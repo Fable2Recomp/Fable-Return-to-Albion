@@ -151,7 +151,8 @@ public partial class FxCheck : Node
             $"{totals.Resolved} resolved ({totals.ByAuthored} authored, {totals.ByName} name, " +
             $"{totals.ByBinding} binding), {totals.NotInBank} resolved to a hash the bank does " +
             $"not hold, {totals.Unresolved} unresolved; {totals.Spawned} ACTUALLY SPAWNED " +
-            "after the one-shot and dedup gates");
+            $"after the one-shot and dedup gates, {totals.SpawnedInactive} of them spawned inactive " +
+            "(InitialActive/StartActive false: hidden until the guest switches them on)");
 
         GetTree().Quit(0);
     }
@@ -670,6 +671,24 @@ public partial class FxCheck : Node
         public int NotInBank;
         public int Unresolved;
         public int Spawned;
+        public int SpawnedInactive;
+    }
+
+    /// <summary>Spawned effects that start hidden because their placement states InitialActive/StartActive false.</summary>
+    private static int CountInactive(Node node)
+    {
+        int count = 0;
+        foreach (Node child in node.GetChildren())
+        {
+            if (child is Node3D { Visible: false } && child.HasMeta(Engine_LevelFx.InitialActiveMeta))
+            {
+                count++;
+            }
+
+            count += CountInactive(child);
+        }
+
+        return count;
     }
 
     private static void Walk(
@@ -820,6 +839,7 @@ public partial class FxCheck : Node
         var container = new Node3D();
         int spawned = Engine_LevelFx.Spawn(container, view, supplemental, placements);
         totals.Spawned += spawned;
+        totals.SpawnedInactive += CountInactive(container);
         container.QueueFree();
 
         if (resolved == 0 && notInBank == 0)

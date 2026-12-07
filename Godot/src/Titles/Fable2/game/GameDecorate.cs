@@ -6,6 +6,7 @@ using Godot;
 using Refii.Core;
 using Refii.Host;
 using Refii.Level;
+using Refii.Text;
 using Refii.Ui;
 
 namespace Refii.Titles.Fable2;
@@ -166,8 +167,8 @@ public partial class GameDecorate : Node
                     Refresh();
                     _ui?.Status(status switch
                     {
-                        1 => "Select an object belonging to this home", 2 => "That item is no longer available",
-                        3 => "Could not move this object. Try again.", _ => ""
+                        1 => Engine_UiDecorate.W("NOT_THIS_HOME"), 2 => Engine_UiDecorate.W("GONE"),
+                        3 => Engine_UiDecorate.W("COULD_NOT_MOVE"), _ => ""
                     });
                 }
             }
@@ -184,14 +185,15 @@ public partial class GameDecorate : Node
         if (_waiting)
         {
             _wait -= delta;
-            if (_wait <= 0) { _waiting = false; _awaitSelection = false; _ui.Status("The game did not confirm that action. Try again."); }
+            if (_wait <= 0) { _waiting = false; _awaitSelection = false; _ui.Status(Engine_UiDecorate.W("NOT_CONFIRMED")); }
         }
-        bool focused = GetWindow().HasFocus();
-        int pad = GameInput.JoypadForPad(0);
-        uint buttons = focused ? Buttons(pad) : 0;
+        int pad = GameInput.LiveJoypadForPad(0);
+        bool live = GameInput.DevicesLive || GameInput.KeysLive || pad >= 0;
+        uint buttons = live ? Buttons(pad) : 0;
         uint pressed = buttons & ~_held | TouchBack();
         _held = buttons;
-        if (!focused) { SetAim(-1); _mouse = Vector2.Zero; _scroll = 0; _dragReady = false; Input.MouseMode = Input.MouseModeEnum.Visible; return; }
+        if (!live) { SetAim(-1); _mouse = Vector2.Zero; _scroll = 0; _dragReady = false; Input.MouseMode = Input.MouseModeEnum.Visible; return; }
+        if (!GameInput.PointerLive) { _mouse = Vector2.Zero; _scroll = 0; _dragReady = false; }
         if (_device != Engine_UiInputMode.Generation)
         {
             _device = Engine_UiInputMode.Generation;
@@ -233,7 +235,7 @@ public partial class GameDecorate : Node
         bool fine = Held(Key.Ctrl);
         bool keyboard = Engine_UiInputMode.KeyboardMouse;
         bool worldControls = (_room || _uiHidden) && !_waiting;
-        bool looking = keyboard && worldControls && Input.IsMouseButtonPressed(MouseButton.Right);
+        bool looking = keyboard && worldControls && GameInput.PointerLive && Input.IsMouseButtonPressed(MouseButton.Right);
         var mouseMode = looking ? Input.MouseModeEnum.Captured : Input.MouseModeEnum.Visible;
         if (Input.MouseMode != mouseMode) Input.MouseMode = mouseMode;
         Vector2 previousCursor = _cursor;
@@ -420,7 +422,7 @@ public partial class GameDecorate : Node
                 if (_ghostLoad is not { IsCompleted: true } load) return;
                 _ghostLoad = null;
                 if (load.Result is not { } mesh || mesh.GetSurfaceCount() == 0)
-                { _ui?.Status("This furniture preview could not be loaded"); return; }
+                { _ui?.Status(Engine_UiDecorate.W("PREVIEW_FAILED")); return; }
                 Transform3D offset = _storedId == 0 ? new Transform3D(new Basis(Vector3.Up, Mathf.Pi), Vector3.Zero) :
                     new Transform3D(new Basis(new Vector3(Read("offset1"), Read("offset2"), Read("offset3")),
                         new Vector3(Read("offset4"), Read("offset5"), Read("offset6")), new Vector3(Read("offset7"), Read("offset8"), Read("offset9"))),
@@ -457,7 +459,7 @@ public partial class GameDecorate : Node
         _dirty = false;
         _collisionDirty = !_acceptedPreview;
         if (!_acceptedPreview) CheckCollision();
-        else _ui?.Status(stopped ? "Movement stopped by collision" : "");
+        else _ui?.Status(stopped ? Engine_UiDecorate.W("STOPPED") : "");
         RefreshRotation();
     }
 
@@ -480,8 +482,8 @@ public partial class GameDecorate : Node
         if (_acceptedPreview) { _acceptedPiece = _piece; _acceptedAngles = Angles; }
         if (_ghost?.MaterialOverride is StandardMaterial3D material)
             material.AlbedoColor = _blocked ? new Color(1, 0.12f, 0.08f, 0.45f) : new Color(0.15f, 1, 0.3f, 0.4f);
-        _ui?.Status(outside ? _interior.Ready ? "Keep the object inside this home" : "Waiting for this home's interior"
-            : _blocked ? "Blocked by another object or surface" : "");
+        _ui?.Status(outside ? _interior.Ready ? Engine_UiDecorate.W("KEEP_INSIDE") : Engine_UiDecorate.W("WAITING_INTERIOR")
+            : _blocked ? Engine_UiDecorate.W("BLOCKED") : "");
     }
 
     private void UpdateInterior()
@@ -520,7 +522,7 @@ public partial class GameDecorate : Node
         if (_waiting || _ui?.HelpOpen == true) return;
         if (HasSelection)
         {
-            if (_ghost is null) { _ui?.Status("Wait for the furniture preview before placing"); return; }
+            if (_ghost is null) { _ui?.Status(Engine_UiDecorate.W("WAIT_PREVIEW")); return; }
             _pendingMove = false;
             UpdateGhost();
             CheckCollision();
@@ -553,7 +555,7 @@ public partial class GameDecorate : Node
         if (!HasSelection || _waiting || _ui?.HelpOpen == true) return;
         if (_previewCard != 0 || _storedId != 0) { Back(); return; }
         if (_ghost is null || !RoomModels.TryGetValue(_selectedUid, out uint model))
-        { _ui?.Status("Wait for the object to load"); return; }
+        { _ui?.Status(Engine_UiDecorate.W("WAIT_OBJECT")); return; }
         Transform3D p = _ghostOffset;
         Command("Store", FormattableString.Invariant($"\"0x{model:x8}\",{p.Basis.X.X:R},{p.Basis.X.Y:R},{p.Basis.X.Z:R},{p.Basis.Y.X:R},{p.Basis.Y.Y:R},{p.Basis.Y.Z:R},{p.Basis.Z.X:R},{p.Basis.Z.Y:R},{p.Basis.Z.Z:R},{p.Origin.X:R},{p.Origin.Y:R},{p.Origin.Z:R}"));
         _pendingMove = false; _waiting = true; _wait = 3;
@@ -671,22 +673,22 @@ public partial class GameDecorate : Node
         {
             int kind = Math.Clamp((int)Read("room" + i + ".kind"), 0, Engine_DecorateCatalog.Types.Length - 1);
             ulong uid = ReadUid("room" + i + ".uid");
-            _targets.Add((uid, Engine_DecorateCatalog.Types[kind]));
+            _targets.Add((uid, Engine_OwnWords.Say(Engine_DecorateCatalog.Types[kind])));
             if (uid != 0) RoomAddresses[uid] = previous.GetValueOrDefault(uid);
-            if (_room) _labels.Add(Engine_DecorateCatalog.Types[kind]);
+            if (_room) _labels.Add(Engine_OwnWords.Say(Engine_DecorateCatalog.Types[kind]));
         }
         if (!_room)
         {
-            foreach (var row in Engine_UiInventorySource.Rows("15"))
-                if (Engine_DecorateCatalog.Current?.Items.ContainsKey(row.Id) == true)
-                { _cards.Add(row.Id); _stored.Add(0); _labels.Add(row.Label); }
+            foreach ((uint record, string label) in Engine_UiInventorySource.Carried(Engine_UiInventorySource.Category.Furniture))
+                if (Engine_DecorateCatalog.Current?.Items.ContainsKey(record) == true)
+                { _cards.Add(record); _stored.Add(0); _labels.Add(label); }
             int storedCount = Math.Clamp((int)Read("storedcount"), 0, 4096);
             for (int i = 1; i <= storedCount; i++)
             {
                 int id = (int)Read("stored" + i + ".id");
                 int kind = Math.Clamp((int)Read("stored" + i + ".kind"), 0, Engine_DecorateCatalog.Types.Length - 1);
                 if (id <= 0) continue;
-                _cards.Add(0); _stored.Add(id); _labels.Add(Engine_DecorateCatalog.Types[kind]);
+                _cards.Add(0); _stored.Add(id); _labels.Add(Engine_OwnWords.Say(Engine_DecorateCatalog.Types[kind]));
             }
         }
         if (!_room) _row = Math.Clamp(_row, 0, Math.Max(0, _labels.Count - 1));
@@ -730,7 +732,7 @@ public partial class GameDecorate : Node
         _rotationEntry = RotationText();
         _editingRotation = true; _replaceRotationText = true;
         _mouse = Vector2.Zero; _scroll = 0;
-        _ui?.Status("Enter degrees; Enter to accept, Esc to cancel");
+        _ui?.Status(Engine_UiDecorate.W("ENTER_DEGREES"));
         RefreshRotation();
     }
 
@@ -738,11 +740,11 @@ public partial class GameDecorate : Node
     {
         if (!_editingRotation) return;
         if (accept && !Engine_DecorateControls.TryRotation(_rotationEntry, OriginAngles[_editAxis], out _))
-        { _ui?.Status("Enter a valid angle"); return; }
+        { _ui?.Status(Engine_UiDecorate.W("BAD_ANGLE")); return; }
         _editingRotation = false;
         if (!accept) { _pendingMove = false; SetAngle(_rotationBeforeEdit); _dirty = true; UpdateGhost(); }
         _dragReady = false; _mouse = Vector2.Zero; _scroll = 0;
-        _held = Buttons(GameInput.JoypadForPad(0));
+        _held = Buttons(GameInput.LiveJoypadForPad(0));
         _ui?.Status(""); RefreshRotation();
     }
 
@@ -939,7 +941,7 @@ public partial class GameDecorate : Node
         else if (hit >= Engine_UiDecorate.PageSize + 4 && hit <= Engine_UiDecorate.PageSize + 5 && !_room)
         { _row = Math.Clamp(_row + (hit == Engine_UiDecorate.PageSize + 4 ? -1 : 1) * Engine_UiDecorate.PageSize, 0, Math.Max(0, _labels.Count - 1)); Refresh(); }
     }
-    private static bool Held(Key key) => Input.IsPhysicalKeyPressed(key);
+    private static bool Held(Key key) => GameInput.KeysLive && Input.IsPhysicalKeyPressed(key);
     private static float Keys(Key minus, Key plus) => (Held(plus) ? 1 : 0) - (Held(minus) ? 1 : 0);
     private static bool Pad(int pad, JoyButton button) => pad >= 0 && Input.IsJoyButtonPressed(pad, button);
     private static float Trigger(int pad, JoyAxis axis) => pad >= 0 ? Math.Max(0, Input.GetJoyAxis(pad, axis)) : 0;
@@ -952,7 +954,7 @@ public partial class GameDecorate : Node
     {
         uint b = 0;
         if (Held(Key.Enter) || Pad(pad, JoyButton.A)) b |= 1;
-        b |= TouchButtons();
+        if (GameInput.DevicesLive) b |= TouchButtons();
         if (Held(Key.Escape) || Pad(pad, JoyButton.B)) b |= 2;
         if (Held(Key.Tab) || Pad(pad, JoyButton.X)) b |= 4;
         if (Held(Key.H) || Pad(pad, JoyButton.Back)) b |= 8;

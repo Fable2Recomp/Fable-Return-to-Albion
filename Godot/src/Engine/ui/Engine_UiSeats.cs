@@ -34,9 +34,9 @@ public static class Engine_UiSeats
     }
 
     /// <summary>
-    /// The group of the node that seats the menus (<c>Engine_UiPresentationHost.MenuLayer</c>):
-    /// identity on the whole window, one player's half while that player's menu is open on split
-    /// screen.
+    /// The group of the node that holds the menus (<c>Engine_UiPresentationHost.MenuLayer</c>).
+    /// Nothing seats it today — menus fill the window on split screen too — so every transform
+    /// below is the identity; they keep a clip measured in laid-out space if a layer is ever seated.
     /// </summary>
     public const string MenuLayerGroup = "refii_ui_menu_layer";
 
@@ -99,6 +99,15 @@ public static class Engine_UiSeats
     /// <summary>The seat a player's own UI takes: their half while split, else the whole window.</summary>
     public static Seat For(int player, bool split) =>
         !split ? Seat.Whole : player == 2 ? Seat.PlayerTwo : Seat.PlayerOne;
+
+    /// <summary>
+    /// Whether a menu or box standing in <paramref name="seat"/> covers the world behind it across
+    /// the whole window. Menus are not seated (<see cref="MenuLayerGroup"/>): on split screen one
+    /// player's page or box fills the window and stands over both halves, so both halves are covered
+    /// behind it, as a book's backdrop and a box's `Background` dim cover the window. A box seated in
+    /// one player's half covers nothing; solo, the window is one player's view and nothing is added.
+    /// </summary>
+    public static bool CoversBothHalves(Seat seat, bool split) => split && seat == Seat.Whole;
 
     /// <summary>One seat's place on the window and on the canvas.</summary>
     /// <param name="Window">The seat's size in window pixels — what its anchors resolve against.</param>

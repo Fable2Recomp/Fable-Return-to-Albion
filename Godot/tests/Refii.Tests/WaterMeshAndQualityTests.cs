@@ -73,7 +73,7 @@ public sealed class WaterMeshAndQualityTests
 		AssertThat(Engine_WaterQuality.MirrorFor(WaterQualityTier.Low))
 			.IsEqual(new WaterMirrorSpec(false, 256, 4, 50f, 4f));
 		AssertThat(Engine_WaterQuality.MirrorFor(WaterQualityTier.Balanced))
-			.IsEqual(new WaterMirrorSpec(true, 272, 2, 800f, 4f));
+			.IsEqual(new WaterMirrorSpec(true, 272, 4, 300f, 4f));
 		AssertThat(Engine_WaterQuality.MirrorFor(WaterQualityTier.High))
 			.IsEqual(new WaterMirrorSpec(true, 352, 2, 1200f, 3.5f));
 		AssertThat(Engine_WaterQuality.MirrorFor(WaterQualityTier.Ultra))
@@ -180,6 +180,62 @@ public sealed class WaterMeshAndQualityTests
 	}
 
 	[TestCase]
+	public void BuildBodyChunks_SplitsWideRiverIntoCompactChunksPreservingTrianglesAndUvs()
+	{
+		const float extent = 96f;
+		const int cells = 48;
+		var mask = new byte[cells * cells];
+		for (int i = 0; i < mask.Length; i++)
+		{
+			mask[i] = 1;
+		}
+
+		var body = new WaterBody { BaseHeight = 5.0f };
+		body.Tiles.Add(new WaterTile
+		{
+			CentreX = 0f,
+			CentreZ = 0f,
+			ExtentX = extent,
+			ExtentZ = extent,
+			CellsX = cells,
+			CellsZ = cells,
+			Mask = mask,
+		});
+
+		TerrainMesh? combined = Engine_WaterMesh.BuildBody(body, fullPatches: false);
+		AssertThat(combined).IsNotNull();
+
+		System.Collections.Generic.List<TerrainMesh> chunks = Engine_WaterMesh.BuildBodyChunks(body, 24.0f);
+		AssertThat(chunks.Count).IsEqual(16); // 96x96 split into 24x24 grid = 4x4 chunks
+
+		int totalChunkTris = 0;
+		foreach (TerrainMesh chunk in chunks)
+		{
+			AssertThat(chunk.Indices.Length % 3).IsEqual(0);
+			totalChunkTris += chunk.Indices.Length / 3;
+			int vertCount = chunk.Positions.Length / 3;
+			AssertThat(chunk.Uvs.Length).IsEqual(vertCount * 2);
+
+			float minX = float.MaxValue, maxX = float.MinValue;
+			for (int v = 0; v < vertCount; v++)
+			{
+				float px = chunk.Positions[v * 3];
+				float py = chunk.Positions[(v * 3) + 1];
+				float pz = chunk.Positions[(v * 3) + 2];
+				AssertThat(Math.Abs(py - 5.0f)).IsLess(1e-5f);
+				AssertThat(Math.Abs(chunk.Uvs[v * 2] - px)).IsLess(1e-4f);
+				AssertThat(Math.Abs(chunk.Uvs[(v * 2) + 1] - pz)).IsLess(1e-4f);
+				if (px < minX) minX = px;
+				if (px > maxX) maxX = px;
+			}
+			// Merged boundary quads overhang slightly, so each 24m chunk stays bounded far below monolith 96m.
+			AssertThat(maxX - minX).IsLess(36.0f);
+		}
+
+		AssertThat(totalChunkTris).IsEqual(combined!.Indices.Length / 3);
+	}
+
+	[TestCase]
 	public void ThemeBlendInto_MatchesAllocatingBlendAndSelectsDominantNormalMap()
 	{
 		var a = new WaterTheme
@@ -281,6 +337,10 @@ public sealed class WaterMeshAndQualityTests
 		// Full-frame planar mirror (no planar_edge border box fade), front-to-back SSR crossing,
 		// channel-packed mipmapped foam + directional V-wake, and zero Voronoi spiderwebs or open-water swell bands.
 		AssertThat(clean.Contains("planar_edge", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("reproj_valid > 0.65", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("rq_valid", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("planar_cov", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("ripple_edge_damp", StringComparison.Ordinal)).IsTrue();
 		AssertThat(clean.Contains("prev_in_front", StringComparison.Ordinal)).IsTrue();
 		AssertThat(clean.Contains("foreground_occluder", StringComparison.Ordinal)).IsTrue();
 		AssertThat(clean.Contains("body_edge_sea(", StringComparison.Ordinal)).IsTrue();
@@ -523,7 +583,7 @@ public sealed class WaterMeshAndQualityTests
 		const float aspect = 16f / 9f;
 		float mirrorFov = Engine_WaterQuality.ComputeOverscanFov(mainFov, Engine_WaterQuality.MirrorOverscanFactor);
 		AssertThat(mirrorFov).IsGreater(60f);
-		AssertThat(mirrorFov).IsLess(66f);
+		AssertThat(mirrorFov).IsLess(72f);
 
 		Vector3 origin = new(5f, 36f, -12f);
 		var eye = new Transform3D(Basis.LookingAt(new Vector3(0f, -0.25f, -1f).Normalized(), Vector3.Up), origin);
@@ -552,12 +612,45 @@ public sealed class WaterMeshAndQualityTests
 			{
 				Vector3 cornerRay = fwd + (sx * mainTanX * right) + (sy * mainTanY * up);
 				Vector2 uv = ProjectUv(reproj, origin + (cornerRay * 40f));
-				AssertThat(uv.X).IsGreaterEqual(0.04f);
-				AssertThat(uv.X).IsLessEqual(0.96f);
-				AssertThat(uv.Y).IsGreaterEqual(0.04f);
-				AssertThat(uv.Y).IsLessEqual(0.96f);
+				AssertThat(uv.X).IsGreaterEqual(0.06f);
+				AssertThat(uv.X).IsLessEqual(0.94f);
+				AssertThat(uv.Y).IsGreaterEqual(0.06f);
+				AssertThat(uv.Y).IsLessEqual(0.94f);
 			}
 		}
+
+		// A 3.5-degree horizontal pan stays inside the 1.18x overscan mirror bounds.
+		Basis pannedBasis = eye.Basis.Rotated(Vector3.Up, -3.5f * (MathF.PI / 180f));
+		Vector3 pannedEdgeRay = (-pannedBasis.Column2) + (mainTanX * pannedBasis.Column0);
+		Vector2 pannedUv = ProjectUv(reproj, origin + (pannedEdgeRay * 40f));
+		AssertThat(pannedUv.X).IsGreaterEqual(0.01f);
+		AssertThat(pannedUv.X).IsLessEqual(0.99f);
+	}
+
+	[TestCase]
+	public void AdaptiveMirrorRefresh_WakesImmediatelyOnPanOrbitOrDeactivatedMirrorAndHoldsWhenSteady()
+	{
+		Vector3 origin = new(0f, 32f, 0f);
+		var baseEye = new Transform3D(Basis.LookingAt(Vector3.Forward, Vector3.Up), origin);
+		var slightTurn = new Transform3D(baseEye.Basis.Rotated(Vector3.Up, Mathf.DegToRad(0.5f)), origin);
+		var fastPan = new Transform3D(baseEye.Basis.Rotated(Vector3.Up, Mathf.DegToRad(3.0f)), origin);
+		var orbitMove = new Transform3D(baseEye.Basis, origin + new Vector3(0.45f, 0f, 0f));
+
+		AssertThat(Engine_WaterQuality.NeedsImmediateMirrorRefresh(baseEye, slightTurn, 60f, 60f)).IsFalse();
+		AssertThat(Engine_WaterQuality.NeedsImmediateMirrorRefresh(baseEye, fastPan, 60f, 60f)).IsTrue();
+		AssertThat(Engine_WaterQuality.NeedsImmediateMirrorRefresh(baseEye, orbitMove, 60f, 60f)).IsTrue();
+		AssertThat(Engine_WaterQuality.NeedsImmediateMirrorRefresh(baseEye, baseEye, 60f, 60.8f)).IsTrue();
+
+		// Wakes at 0 frames if never rendered or mirror was deactivated on readers.
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(0, 4, 24, hasRendered: false, mirrorActiveOnReaders: false, staleInputs: false, immediateRefresh: false)).IsTrue();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(1, 4, 24, hasRendered: true, mirrorActiveOnReaders: false, staleInputs: false, immediateRefresh: false)).IsTrue();
+
+		// Breaks multi-frame cadence on rapid pan/orbit, while holding steady frames at Cadence/HoldFrames.
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(1, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: true, immediateRefresh: true)).IsTrue();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(2, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: true, immediateRefresh: false)).IsFalse();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(4, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: false, immediateRefresh: false)).IsFalse();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(4, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: true, immediateRefresh: false)).IsTrue();
+		AssertThat(Engine_WaterQuality.ShouldRenderMirrorFrame(24, 4, 24, hasRendered: true, mirrorActiveOnReaders: true, staleInputs: false, immediateRefresh: false)).IsTrue();
 	}
 
 	[TestCase]
@@ -1031,5 +1124,30 @@ public sealed class WaterMeshAndQualityTests
 
 		string starSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(celDir!, "stars.gdshader"));
 		AssertThat(starSrc.Contains("moon_occluder", StringComparison.Ordinal)).IsTrue();
+	}
+
+	[TestCase]
+	public void WaterBorderFoam_SyncsWidthDensityAndSwashToVertexWaveRise()
+	{
+		string shaderPath = Path.Combine(FindGodotRoot(), "src", "Engine", "level", "water", "water.gdshader");
+		string clean = StripShaderComments(File.ReadAllText(shaderPath));
+
+		// Unified vertex-to-fragment wave elevation & rise velocity signal feeds always-present shoreline foam
+		// width (trough_band -> crest_band), density (trough_energy -> crest_energy), and swash advection.
+		AssertThat(clean.Contains("varying vec3 v_wave_state;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("add_swell_wave_vel(", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float trough_band = mix(0.048, 0.072, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float crest_band = mix(0.115, 0.215, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float trough_energy = mix(0.36, 0.48, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float crest_energy = mix(0.68, 0.88, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("eval_packed_foam(v_world.xz, foam_warp, swash_world, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap)", StringComparison.Ordinal)).IsTrue();
+
+		// Guard against synthetic periodic wash/pop cycles that cause shoreline foam to vanish and reappear on a patterned rotation.
+		AssertThat(clean.Contains("wash_cycle", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("bank_wash", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("wall_wash", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("pop_shift", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("w_foam_phase", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("w_foam_time", StringComparison.Ordinal)).IsFalse();
 	}
 }

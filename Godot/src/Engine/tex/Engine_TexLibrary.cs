@@ -695,66 +695,96 @@ public static class Engine_TexLibrary
 			return;
 		}
 
-		var freedIds = new List<ulong>();
-		lock (Gate)
-		{
-			FailedUntil.Clear();
-			ComposedOrms.Clear();
-			ComposedOrmsOverLimit.Clear();
-
-			var items = new List<(string Key, long Bytes, long LastAccess)>(Live.Count + LiveOrm.Count);
-			foreach ((string memKey, Entry entry) in Live)
+			var freedIds = new List<ulong>();
+			long evictedBytes = 0L;
+			long remainingBytes = 0L;
+			lock (Gate)
 			{
-				if (entry.Texture is not null)
-				{
-					items.Add(("T:" + memKey, entry.ApproxBytes, entry.LastAccess));
-				}
-			}
+				FailedUntil.Clear();
+				ComposedOrms.Clear();
+				ComposedOrmsOverLimit.Clear();
 
-			foreach ((string ormKey, OrmEntry ormEntry) in LiveOrm)
-			{
-				if (ormEntry.Texture is not null)
+				var items = new List<(string Key, long Bytes, long LastAccess)>(Live.Count + LiveOrm.Count);
+				var deadWeakKeys = new List<string>();
+				foreach ((string memKey, Entry entry) in Live)
 				{
-					items.Add(("O:" + ormKey, ormEntry.ApproxBytes, ormEntry.LastAccess));
-				}
-			}
-
-			List<string> evict = SelectLruKeysToEvict(items, maxBytes);
-			for (int i = 0; i < evict.Count; i++)
-			{
-				string tagged = evict[i];
-				if (tagged.StartsWith("T:", StringComparison.Ordinal))
-				{
-					string k = tagged[2..];
-					if (Live.Remove(k, out Entry? removed))
+					if (entry.Texture is not null)
 					{
-						if (removed.TracedRidId != 0)
-						{
-							freedIds.Add(removed.TracedRidId);
-						}
+						items.Add(("T:" + memKey, entry.ApproxBytes, entry.LastAccess));
+					}
+					else if (entry.WeakTexture is null || !entry.WeakTexture.TryGetTarget(out _))
+					{
+						deadWeakKeys.Add(memKey);
+					}
+				}
 
-						if (removed.Texture is { } tex)
+				for (int i = 0; i < deadWeakKeys.Count; i++)
+				{
+					Live.Remove(deadWeakKeys[i]);
+				}
+
+				foreach ((string ormKey, OrmEntry ormEntry) in LiveOrm)
+				{
+					if (ormEntry.Texture is not null)
+					{
+						items.Add(("O:" + ormKey, ormEntry.ApproxBytes, ormEntry.LastAccess));
+					}
+				}
+
+				long totalBefore = 0L;
+				for (int i = 0; i < items.Count; i++)
+				{
+					totalBefore += Math.Max(0L, items[i].Bytes);
+				}
+
+				List<string> evict = SelectLruKeysToEvict(items, maxBytes);
+				for (int i = 0; i < evict.Count; i++)
+				{
+					string tagged = evict[i];
+					if (tagged.StartsWith("T:", StringComparison.Ordinal))
+					{
+						string k = tagged[2..];
+						if (Live.Remove(k, out Entry? removed))
 						{
-							CpuImages.Remove(tex);
-							LibraryEntries.Remove(tex);
+							evictedBytes += Math.Max(0L, removed.ApproxBytes);
+							if (removed.TracedRidId != 0)
+							{
+								freedIds.Add(removed.TracedRidId);
+							}
+
+							if (removed.Texture is { } tex)
+							{
+								CpuImages.Remove(tex);
+								LibraryEntries.Remove(tex);
+							}
+						}
+					}
+					else if (tagged.StartsWith("O:", StringComparison.Ordinal))
+					{
+						string k = tagged[2..];
+						if (LiveOrm.Remove(k, out OrmEntry? removedOrm))
+						{
+							evictedBytes += Math.Max(0L, removedOrm.ApproxBytes);
+							if (removedOrm.TracedRidId != 0)
+							{
+								freedIds.Add(removedOrm.TracedRidId);
+							}
 						}
 					}
 				}
-				else if (tagged.StartsWith("O:", StringComparison.Ordinal))
-				{
-					string k = tagged[2..];
-					if (LiveOrm.Remove(k, out OrmEntry? removedOrm) && removedOrm.TracedRidId != 0)
-					{
-						freedIds.Add(removedOrm.TracedRidId);
-					}
-				}
-			}
-		}
 
-		for (int i = 0; i < freedIds.Count; i++)
-		{
-			Refii.Core.Engine_TracedMemory.Free(TracedPool, freedIds[i]);
-		}
+				remainingBytes = Math.Max(0L, totalBefore - evictedBytes);
+			}
+
+			for (int i = 0; i < freedIds.Count; i++)
+			{
+				Refii.Core.Engine_TracedMemory.Free(TracedPool, freedIds[i]);
+			}
+
+			if ((freedIds.Count > 0 || evictedBytes > 0L) && !Refii.Core.Engine_AppRoot.IsTestHost)
+			{
+				GD.Print($"[tex] trim to {maxBytes / 1048576.0:0} MB: evicted {freedIds.Count} entry(s) ({evictedBytes / 1048576.0:0.0} MB), remaining {remainingBytes / 1048576.0:0.0} MB");
+			}
 	}
 
 	/// <summary>
@@ -865,10 +895,13 @@ public static class Engine_TexLibrary
 			}
 
 			Engine_TextureUpload.SetImage(texture, image, world: true, allowD3D12Replace: false);
+			long refreshedBytes = Math.Max(256L, image.GetDataSize());
 			lock (Gate)
 			{
 				entry.HasAlpha = hasAlpha;
 				entry.State = EnhancementState.None;
+				entry.ApproxBytes = refreshedBytes;
+				entry.LastAccess = NextAccess();
 				Interlocked.Increment(ref entry.Version);
 			}
 
@@ -2989,13 +3022,16 @@ public static class Engine_TexLibrary
 					Engine_TextureUpload.SetImage(target, image, world: true);
 					Engine_TextureUpload.RetireTransientImage(image);
 					retired = true;
-					Interlocked.Add(ref _pumpedBytesThisFrame, image.GetDataSize());
-					Refii.Core.Engine_TracedMemory.Resize(TracedPool, target.GetRid().Id, (ulong)image.GetDataSize());
+					long swappedBytes = Math.Max(256L, image.GetDataSize());
+					Interlocked.Add(ref _pumpedBytesThisFrame, swappedBytes);
+					Refii.Core.Engine_TracedMemory.Resize(TracedPool, target.GetRid().Id, (ulong)swappedBytes);
 					lock (Gate)
 					{
 						entry.State = kind == JobKind.Enhance
 							? EnhancementState.Enhanced
 							: EnhancementState.None;
+						entry.ApproxBytes = swappedBytes;
+						entry.LastAccess = NextAccess();
 						Interlocked.Increment(ref entry.Version);
 					}
 				}

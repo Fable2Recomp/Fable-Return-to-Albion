@@ -106,7 +106,10 @@ public partial class Engine_ClassicImpostorMips : CompositorEffect
         {
             Refii.Core.Engine_RdRetire.Pump(_rd);
         }
-        if (!_ready || _rd is null || renderData.GetRenderSceneBuffers() is not RenderSceneBuffersRD buffers)
+        // Released here, on the render thread: a wrapper left to the GC holds a freed viewport's buffers
+        // until the finalizer thread destroys them, where RenderingDevice.free_rid is refused.
+        using RenderSceneBuffers? sceneBuffers = _ready && _rd is not null ? renderData.GetRenderSceneBuffers() : null;
+        if (!_ready || _rd is null || sceneBuffers is not RenderSceneBuffersRD buffers)
         {
             return;
         }

@@ -6,14 +6,18 @@
 // AN ICON is stated by its Init (CWorldIconBase sub_82B87938), each Update the registry's tick runs
 // on it (CWorldIcon3D sub_82225AC8, the HUD-element icon's sub_82B866C8: `visible` is that call's
 // argument, sub_8222FA78) and the emotion icon's ring tick (sub_829C2F98); it leaves when the
-// registry erases it (sub_82615CD8) or it is destroyed (sub_82B878A8). Only the icons the last
-// Update drew are exported: the guest hides the rest (`vt+60` at 0x82225B10, its element through
-// `vt+24` at 0x82B86AC8).
+// registry erases it (sub_82615CD8) or it is destroyed (sub_82B878A8). Only the icons an Update drew
+// in the guest's latest HF step or the one before are exported (the table's VISIBLE, stamped by the
+// step game_tick_pump.cpp states): the guest draws an icon only inside a visible Update (the draw
+// `vt+64` at 0x822261B0), hides the rest (`vt+60` at 0x82225B10, its element through `vt+24` at
+// 0x82B86AC8), and runs no Update at all while a GUI screen is over the game (the tick's
+// sub_821F7F98 at 0x826138C0) — the Sanctuary, the pause and save screens.
 //
 // A CHOICE is stated by the list add every creator reaches (sub_8260FF38), restated after the
 // press/release handler (sub_826103E8) and leaves at its deleter (sub_826131F0). Its icon is the
 // stated emotion icon the guest's own lookup sub_82615168(R, Name, entity) would return: the same
-// name and, when the record names an entity, the same entity (sub_82265BC0).
+// name and, when the record names an entity, the same entity (sub_82265BC0) — while it is drawn, as
+// above; a record whose icon is not drawn is exported with none.
 
 #include <cstdint>
 #include <cstring>
@@ -105,73 +109,6 @@ uint32_t Length(const char* value) { return static_cast<uint32_t>(std::strlen(va
 
 extern "C" {
 
-/// Fable 2's layout, export for export. Words per icon: type, texture id, rgba, entity,
-/// persistent, flags, pool slot (none: 0xFFFFFFFF), the guest's icon object. Values: anchor x y z,
-/// scale, seconds left, age. Text: title NUL opinion NUL. Flags: bit0 fading out (+100), bit1 a
-/// HUD-element icon (no texture of its own; the type names its button or marker), bit3 emotion
-/// ring on (+692), bit4 ring complete (+700), bit5 the guest holds a live image for it (+148).
-/// rgba: the icon's colour with alpha 255 — the guest fades by SCALE, which `scale` carries.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWorldSprites(uint32_t* words, uint32_t word_capacity, float* values,
-                                                        uint32_t value_capacity, char* text, uint32_t text_capacity,
-                                                        uint32_t max_icons) {
-  constexpr uint32_t kWords = 8u;
-  constexpr uint32_t kValues = 6u;
-  if (text != nullptr && text_capacity > 0u) {
-    text[0] = '\0';
-  }
-  if (words == nullptr || values == nullptr) {
-    return 0u;
-  }
-
-  TextWriter writer{text, text_capacity};
-  uint32_t written = 0u;
-  for (const StatedIcon& icon : Snapshot().rows) {
-    if (written >= max_icons) {
-      break;
-    }
-    if (!icon.Visible() || icon.Kind() == 0u) {
-      continue;
-    }
-    const char* title = icon.Pooled() ? "" : icon.title;
-    const char* opinion = icon.Pooled() ? "" : icon.opinion;
-    if ((written + 1u) * kWords > word_capacity || (written + 1u) * kValues > value_capacity ||
-        !writer.Fits(Length(title) + Length(opinion))) {
-      break;
-    }
-
-    const uint32_t stated = icon.Flags();
-    uint32_t flags = (stated & REFII_WORLD_ICON_FADING) != 0u ? 1u : 0u;
-    if (icon.Pooled()) {
-      flags |= 2u;
-    } else {
-      if ((stated & REFII_WORLD_ICON_RING_ON) != 0u) flags |= 8u;
-      if ((stated & REFII_WORLD_ICON_RING_COMPLETE) != 0u) flags |= 16u;
-      if ((stated & REFII_WORLD_ICON_IMAGE_LIVE) != 0u) flags |= 32u;
-    }
-
-    uint32_t* w = words + (written * kWords);
-    float* v = values + (written * kValues);
-    w[0] = icon.words[1];
-    w[1] = icon.words[2];
-    w[2] = (icon.words[3] & 0xFFFFFF00u) | 0xFFu;
-    w[3] = icon.words[4];
-    w[4] = (stated & REFII_WORLD_ICON_PERSISTENT) != 0u ? 1u : 0u;
-    w[5] = flags;
-    w[6] = 0xFFFFFFFFu;
-    w[7] = icon.icon;
-    v[0] = icon.values[0];
-    v[1] = icon.values[1];
-    v[2] = icon.values[2];
-    v[3] = icon.values[3];
-    v[4] = icon.values[4];
-    v[5] = icon.values[5];
-    writer.Put(title);
-    writer.Put(opinion);
-    ++written;
-  }
-  return written;
-}
-
 /// The HUD-element icons the guest draws (the hold icon 35, the player markers 52/53, the button
 /// prompts 31..34 and 66..69), types and entities in stated order. `out_flags` bit0: the registry
 /// states icons — its enable byte R+52 is set once as the HUD is built (sub_824CD3F8 at 0x824CD474)
@@ -196,6 +133,29 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWorldIcons(uint32_t* out_flags, uint3
     if (out_types != nullptr) out_types[written] = icon.words[1];
     if (out_entities != nullptr) out_entities[written] = icon.words[4];
     ++written;
+  }
+  return written;
+}
+
+/// The icons the guest placed on its screen (the emotion icon, world_icon_hooks.cpp: RefiiF3EmotionIconAnchor /
+/// RefiiF3EmotionIconPlaced), among those RefiiHostGetWorldSprites exports: per icon its object (words) and
+/// six values — the target anchor x y z in guest world units, the guest's screen offset of the icon from
+/// that anchor's projection x y (its camera's pixels, +y down), and that camera's viewport height in pixels.
+/// An icon whose last placement paired with no projection in front of the camera is not listed.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFable3WorldIconScreens(uint32_t* icons, float* values, uint32_t max_icons) {
+  if (icons == nullptr || values == nullptr) {
+    return 0u;
+  }
+  uint32_t written = 0u;
+  for (const StatedIcon& icon : Snapshot().rows) {
+    if (written >= max_icons) {
+      break;
+    }
+    if (!icon.Visible() || icon.Kind() == 0u ||
+        refii_bridge_world_icon_screen_read(icon.icon, values + (written * REFII_WORLD_ICON_SCREEN_VALUES)) == 0u) {
+      continue;
+    }
+    icons[written++] = icon.icon;
   }
   return written;
 }
@@ -226,6 +186,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFable3EmotionChoices(uint32_t* words,
   const uint32_t count = refii_bridge_emotion_choices_read(records.data(), choice_words.data(), choice_values.data(),
                                                            choice_text.data(),
                                                            static_cast<uint32_t>(choice_text.size()), kMaxChoices);
+  if (count == 0u) {
+    return 0u;
+  }
   const IconSnapshot& icons = Snapshot();
 
   TextWriter writer{text, text_capacity};
@@ -248,8 +211,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFable3EmotionChoices(uint32_t* words,
     const uint32_t entity = cw[3];
     const StatedIcon* icon = nullptr;
     for (const StatedIcon& candidate : icons.rows) {
-      if (candidate.Kind() == REFII_WORLD_ICON_CLASS_EMOTION && std::strcmp(candidate.name, name) == 0 &&
-          (entity == 0u || candidate.words[4] == entity)) {
+      if (candidate.Kind() == REFII_WORLD_ICON_CLASS_EMOTION && candidate.Visible() &&
+          std::strcmp(candidate.name, name) == 0 && (entity == 0u || candidate.words[4] == entity)) {
         icon = &candidate;
         break;
       }

@@ -125,6 +125,10 @@ public static class Engine_MaterialCopy
 			long from = Refii.Core.Engine_ServerSyncs.Begin();
 			var duplicate = (ShaderMaterial)source.Duplicate();
 			Refii.Core.Engine_ServerSyncs.End(Refii.Core.Engine_ServerSyncs.Site.MaterialDuplicate, from);
+			if (duplicate.NextPass is ShaderMaterial nextPass)
+			{
+				duplicate.NextPass = Shallow(nextPass, callerFile, callerMember);
+			}
 			return duplicate;
 		}
 

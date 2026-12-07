@@ -54,7 +54,7 @@ internal static class Engine_FxFastPaths
 	/// largest keyframe alpha, widened by the rounding of the lerp between two of them. Infinity
 	/// (no early rejection) when any alpha is not finite.
 	/// </summary>
-	internal static float AlphaCeiling(float[] alphas)
+	internal static float AlphaCeiling(ReadOnlySpan<float> alphas)
 	{
 		float max = 0f, magnitude = 0f;
 		foreach (float a in alphas)

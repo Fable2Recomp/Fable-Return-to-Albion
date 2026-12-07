@@ -13,7 +13,15 @@ from ..registry import tool
     "Swap a guest function's dispatch slot for a recording trampoline: counts calls, keeps "
     "the last r3..r8 and LR, runs the original. Who calls sub_82XXXXXX, how often, with "
     "what — no rebuild, nothing stopped. do='set' (addr, or a symbol name), 'clear' (slot), "
-    "'read' (all armed slots). 16 slots. Only works on recompiled function STARTS.",
+    "'read' (all armed slots). 16 slots. Only works on recompiled function STARTS.\n\n"
+    "WHAT IT COUNTS: the slot is the function's entry in the guest's indirect-call table, so a "
+    "probe counts calls that look the function up there — `bctrl` through a vtable or "
+    "function pointer, and the host's own Execute. A direct `bl` was recompiled into a direct "
+    "C++ call and is NEVER counted: a function only ever reached by `bl` reads 0 however often "
+    "it runs. Check its xrefs in IDA first. Known must-hits (vtable +0x14, once per step): "
+    "Fable 2 lhTickDelegate_ForwardToInner TU1 822C1BD0 / disc 822C1BC8 (in game and at the "
+    "front end; stops while the pause book is open); Fable 3 App_TickInput TU3 82188640 / "
+    "disc 82188728 (about 30/s, world and front end).",
     {
         "do": {"type": "string", "enum": ["set", "clear", "read"]},
         "addr": {"type": "string", "description": "set: function start, hex — or an IDA name."},
@@ -38,6 +46,9 @@ def probe(args):
     if what == "clear":
         return ask({"op": "probe", "do": "clear", "slot": args.get("slot", -1)})
     reply = ask({"op": "probe", "do": "read"})
+    if reply.get("ok") and any(not entry.get("hits") for entry in reply.get("probes", [])):
+        reply["note"] = ("0 hits counts only indirect calls (bctrl, Execute): a function "
+                         "reached only by a direct bl is never counted")
     if reply.get("ok") and symbols.loaded():
         for entry in reply.get("probes", []):
             entry["symbol"] = symbols.resolve(int(entry["addr"], 16))
@@ -88,9 +99,10 @@ def call(args):
 
 @tool(
     "refii_lua",
-    "The guest's GUI Lua is CUT (no presentation carries g_Menu or the GUI library any "
-    "more), so this reports that and runs nothing; use refii_action 'debug-gamelua:<chunk>' "
-    "for the game VM.",
+    "Post a Lua chunk to the GAME VM: prefix it '@game ' and the reply says whether it ran "
+    "(r3 1) or the Lua error — refii_eval returns values instead. '@frontend ' posts it to the "
+    "mods' front-end Lua (no answer). The guest's GUI Lua is CUT (no presentation carries a "
+    "script library), so a chunk with neither prefix is answered at once with that.",
     {
         "chunk": {"type": "string", "description": "The Lua source to run."},
         "timeout": {"type": "integer", "description": "Seconds to wait (default 10)."},
@@ -100,7 +112,7 @@ def call(args):
 def lua(args):
     import time
     posted = ask({"op": "lua", "chunk": str(args.get("chunk", ""))})
-    if not posted.get("ok"):
+    if not posted.get("ok") or posted.get("posted"):
         return posted
     before = posted.get("seqBefore", 0)
     deadline = time.monotonic() + min(int(args.get("timeout", 10)), 60)

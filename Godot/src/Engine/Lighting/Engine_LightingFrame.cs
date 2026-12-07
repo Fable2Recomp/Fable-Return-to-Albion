@@ -263,7 +263,6 @@ public static class Engine_LightingFrame
 	public const float ModernAuthoredAmbientBlend = 0.0f;
 
 	private static int _switchesGen = -1;
-	private static bool? _modernAmbient;
 	private static bool? _volumetricFog;
 
 	private static void CheckGeneration()
@@ -273,7 +272,6 @@ public static class Engine_LightingFrame
 		if (gen != _switchesGen)
 		{
 			_switchesGen = gen;
-			_modernAmbient = null;
 			_sunShadows = null;
 			_volumetricFog = null;
 			lock (_cvarCache)
@@ -298,47 +296,7 @@ public static class Engine_LightingFrame
 			|| model.Equals("fable", StringComparison.OrdinalIgnoreCase);
 	}
 
-	public static bool ModernModel
-	{
-		get
-		{
-			if (Refii.Core.Engine_AppRoot.IsTestHost)
-			{
-				string forcedTest = System.Environment.GetEnvironmentVariable("REFII_LIGHTING_MODEL") ?? string.Empty;
-				if (forcedTest.Length != 0)
-				{
-					return !IsClassic(forcedTest);
-				}
-			}
-
-			CheckGeneration();
-			bool? known = _modernAmbient;
-			if (known is null)
-			{
-				try
-				{
-					string forced = System.Environment.GetEnvironmentVariable("REFII_LIGHTING_MODEL") ?? string.Empty;
-					if (forced.Length != 0)
-					{
-						known = !IsClassic(forced);
-					}
-					else
-					{
-						known = !Refii.Core.Engine_RefiiConfig.Read(out _)
-							.TryGetValue("lighting_model", out string? model) ||
-							!IsClassic(model);
-					}
-				}
-				catch (Exception)
-				{
-					known = true;
-				}
-				_modernAmbient = known;
-			}
-
-			return known.Value;
-		}
-	}
+	public static bool ModernModel => Refii.Core.Engine_RendererMode.ModernModel;
 
 	private static bool? _sunShadows;
 

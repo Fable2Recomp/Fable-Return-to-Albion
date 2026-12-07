@@ -58,6 +58,7 @@
 //   use_item(p, def [, opts]) · equip_weapon(p, def [, opts]) · perform_expression(p, expression [, held [, opts]])
 //   assign_spell(p, spell [, opts]) (opts {ungated = true}) · release_expression(p)
 //   sprinting(p) · end_sprint(p) · _set_locomotion(p, key, value|false) · locomotion(p, key)
+//   go_to_partner(p) -> outcome (Refii.PARTNER_*: 1 on its way)
 //   set_parry(p, window, wedge) · parry(p) -> window, wedge
 //   expressions(p) · spells_known(p) · selected_expression(p) · record_string(def, field) · record_int(def, field)
 //   record_number(def, field) · record_bool(def, field) · record_exists(def) · add_item(e, def [, n]) -> item, added
@@ -86,6 +87,8 @@
 //   (set_menu_rows is the preamble's: it writes the rows table as the bus text)
 //   _write(kind, field, value) · _error(text)
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -93,28 +96,53 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <rex/logging.h>
 
+#include "core/achievement_statement.h"
+#include "core/coop_item_receivers.h"
+#include "core/coop_item_rule.h"
+#include "core/lua_hash_rule.h"
 #include "core/guest_build.h"
+#include "core/joiner_use_text.h"
 #include "core/mod_values.h"
 #include "core/refii_mod.h"
+#include "core/payload_bridge.h"
 #include "core/rex_payload_bridge.h"
+#include "hooks/keyboard_ui.h"
 #include "hooks/ppc_externs.h"
 
 /// The local co-op screen mode (guest_tick_pump.cpp).
 extern "C" int RefiiCoopSplitScreen(void);
 extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
 extern "C" void RefiiCoopSetPartnerDog(uint32_t dog);
+/// Player two brought a hero (a character from a save), not the plain henchman (guest_tick_pump.cpp).
+extern "C" int RefiiCoopGetOwnHero(void);
+extern "C" int32_t RefiiModPlayerWhoUsed(uint8_t* base, uint32_t thing);
+extern "C" void RefiiCoopLocalPlayerTwoCall(int on);
 extern "C" void RefiiCoopSetJobWorker(int player);
+extern "C" void RefiiCoopSetJobAsker(int player);
 extern "C" void RefiiCoopPartnerScreen(int on);
+extern "C" int RefiiCoopPartnerCameraUpdating(void);
+extern "C" void RefiiPlayerIconsFromCamera(int on);
+extern "C" int RefiiCoopPartnerCameraGeneration(void);
 extern "C" void RefiiCoopSetEstateBuyer(int player);
+extern "C" int32_t RefiiEstateBuyerOpens(PPCContext* ctx, uint8_t* base, int32_t stated);
 extern "C" void RefiiEndRedecorating(PPCContext* ctx, uint8_t* base, uint32_t entity);
 extern "C" void refii_bridge_estate_intent_post(const char* text);
+extern "C" void refii_bridge_camera_offset_set(int32_t player, const float* seven, int32_t on);
+extern "C" void refii_bridge_coop_tether_stated(float distance, float separation);
 extern "C" uint32_t refii_household_resolve_uid(PPCContext* ctx, uint8_t* base, uint64_t uid);
 extern "C" void refii_household_context(int32_t on);
+extern "C" int32_t refii_household_received_item(PPCContext* ctx, uint8_t* base, uint32_t hash);
+extern "C" int32_t refii_household_carry_target(char* out, uint32_t capacity);
+extern "C" void refii_household_state_use_target(PPCContext* ctx, uint8_t* base);
+extern "C" int32_t refii_crime_screen_open_here(PPCContext* ctx, uint8_t* base, const char* charge, int32_t fine,
+                                                int32_t pay_fine, int32_t community_service, const char* service_key,
+                                                uint32_t guard);
+extern "C" uint64_t refii_household_shared_uid(uint8_t* base, uint32_t entity);
 extern "C" void refii_household_forward_speech(uint8_t* base, uint32_t speaker, float seconds);
-extern "C" int32_t refii_household_children_two(uint8_t* base);
 extern "C" int32_t refii_household_follower_two(PPCContext* ctx, uint8_t* base, int32_t index, uint32_t* entity,
                                                 uint32_t* flags);
 
@@ -142,16 +170,24 @@ PPC_EXTERN_FUNC(rex_CECGroupMind_AddGroupMinds);
 
 namespace refii::vfs {
 bool WriteModEventField(int32_t kind, const char* field, double value);
+// coop_estate_statements.cpp: the host has stated this sale sign's building here.
+bool EstateStatedSign(PPCContext& ctx, uint8_t* base, uint32_t sign);
+// display_box_hooks.cpp: a wide LHString handle's text.
+std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle);
 // guest_tick_pump.cpp: a component off an entity by id, the guest's own layout.
 uint32_t EntityComponent(uint8_t* base, uint32_t entity, uint32_t id);
 // mod_commands.cpp: the camera per player.
 void ModCameraStated(PPCContext& ctx, uint8_t* base, uint32_t hero, int32_t mode);
+void ModCameraZoomStated(PPCContext& ctx, uint8_t* base, uint32_t hero, const char* set, int32_t level,
+                         const float* values);
 bool ModCameraHold(PPCContext& ctx, uint8_t* base, uint32_t hero, int32_t* mode, float* fov, float* pitch, float* blend,
                    int32_t* flags, uint32_t* revision);
 void ModCameraHeld(uint8_t* base, uint32_t hero, int32_t bits);
 void NoteLuaCancelled();
 void BoxSeatEnter(uint8_t* base, int32_t player);
 void BoxSeatLeave(uint8_t* base);
+// gui_screen_stub_receive_items.cpp: the open received card's owner, until it closes.
+void StateReceivedCardOwner(PPCContext& ctx, uint8_t* base, bool player_two);
 uint32_t PlayModFxOnHandle(const char* name, const float* xyz, uint32_t handle, const refii_mod_fx_options* options);
 uint32_t PlaceModLightOnHandle(uint32_t handle, const float* xyz, const float* rgb, float energy, float range,
                                const refii_mod_light_options* options);
@@ -355,14 +391,24 @@ struct Lua {
     return refii_mod_handle_address(static_cast<uint32_t>(Clamp(Number(index), 0.0, 4294967295.0)));
   }
   int32_t Int(int32_t index) { return static_cast<int32_t>(Clamp(Number(index), -2147483648.0, 2147483647.0)); }
-  /// A hash: a "0x…" (or decimal) string, or a number.
+  /// A hash: a "0x…" (or decimal) string, or a number up to 2^24 (core/lua_hash_rule.h: the VM's numbers are
+  /// 32-bit floats, so a larger one is already some other id) — refused as 0 with one line.
   uint32_t Hash(int32_t index) {
     if (Type(index) == kTypeString) {
       char text[64];
       String(index, text, sizeof(text));
       return static_cast<uint32_t>(std::strtoul(text, nullptr, 0));
     }
-    return static_cast<uint32_t>(Clamp(Number(index), 0.0, 4294967295.0));
+    const double value = Number(index);
+    if (!refii::mods::LuaNumberIsExactHash(value)) {
+      static std::atomic<bool> said{false};
+      if (Type(index) == kTypeNumber && !said.exchange(true)) {
+        REXLOG_WARN("[mods] a record id passed as a Lua number ({:.0f}) is refused: the game's Lua numbers are "
+                    "32-bit floats and lose ids above 2^24; pass it as \"0x…\" text (Refii.hash)", value);
+      }
+      return 0u;
+    }
+    return static_cast<uint32_t>(value);
   }
   void PushHash(uint32_t hash) {
     char text[16];
@@ -1042,11 +1088,23 @@ REFII_LUA_NATIVE(NativeItemCount) {
 }
 
 // Refii.add_item(e, def [, n]) -> item, added: n of def (1 when nil; at most 100) through the
-// game's own add (refii_mod_add_items); the last item's handle (nil for none) and how many were added.
+// game's own add (refii_mod_add_items: the co-op item rule and the joiner's owner rule first); the last
+// item's handle (nil for none) and how many were added.
 REFII_LUA_NATIVE(NativeAddItem) {
   const int32_t count = lua.Type(3) == kTypeNumber ? lua.Int(3) : 1;
   uint32_t last = 0u;
   const int32_t added = refii_mod_add_items(&lua.ctx, lua.base, lua.Entity(1), lua.Hash(2), count, &last);
+  lua.PushHandle(last);
+  lua.PushNumber(added);
+  RESULTS(2);
+}
+
+// Core co-op only. Refii._add_item_shipped(e, def [, n]) -> item, added: Refii.add_item without the co-op item
+// rule (refii::vfs::AddItemsAsShipped), for the core Lua's adds the rule has already placed (a partner's copy).
+REFII_LUA_NATIVE(NativeAddItemShipped) {
+  const int32_t count = lua.Type(3) == kTypeNumber ? lua.Int(3) : 1;
+  uint32_t last = 0u;
+  const int32_t added = ::refii::vfs::AddItemsAsShipped(&lua.ctx, lua.base, lua.Entity(1), lua.Hash(2), count, &last);
   lua.PushHandle(last);
   lua.PushNumber(added);
   RESULTS(2);
@@ -1201,6 +1259,48 @@ REFII_LUA_NATIVE(NativeSetPartnerDog) {
   RESULTS(0);
 }
 
+// Refii._partner() -> hero, flags: player two's standing (refii_mod_partner: the hero's handle, nil while
+// absent; REFII_PARTNER_STATE_* as a number), for the preamble's Refii.partner().
+REFII_LUA_NATIVE(NativePartner) {
+  uint32_t flags = 0u;
+  const uint32_t hero = refii_mod_partner(lua.base, &flags);
+  if (hero != 0u) {
+    lua.PushHandle(hero);
+  } else {
+    lua.PushNil();
+  }
+  lua.PushNumber(static_cast<double>(flags));
+  RESULTS(2);
+}
+
+// Refii.can_travel(p) / Refii.can_select_quest(p) -> bool: the host-only co-op rules (refii_mod_can_travel,
+// refii_mod_can_select_quest).
+REFII_LUA_NATIVE(NativeCanTravel) {
+  lua.PushBoolean(refii_mod_can_travel(lua.Int(1)) != 0);
+  RESULTS(1);
+}
+
+REFII_LUA_NATIVE(NativeCanSelectQuest) {
+  lua.PushBoolean(refii_mod_can_select_quest(lua.Int(1)) != 0);
+  RESULTS(1);
+}
+
+// Refii._two_is_hero(): whether player two brought a hero (a character from a save) rather than
+// standing as the plain henchman — the one statement every hero-only feature of the core Lua keys on.
+REFII_LUA_NATIVE(NativeTwoIsHero) {
+  lua.PushBoolean(RefiiCoopGetOwnHero() != 0);
+  RESULTS(1);
+}
+
+// Refii._used_by(thing): the player whose own character made the newest use of `thing` (0 none, 1, 2):
+// the user the use routine was given (mod_events.cpp rex_CECOnActionUse_Use), before the shipped swap of
+// a henchman user for hero one (TU1 0x82821CBC in sub_828219F8; disc sub_82753478) that the script's
+// EntityUsingItem carries.
+REFII_LUA_NATIVE(NativeUsedBy) {
+  lua.PushNumber(RefiiModPlayerWhoUsed(lua.base, lua.Entity(1)));
+  RESULTS(1);
+}
+
 // Refii._job_worker(p) / Refii._estate_buyer(p): the core Lua's statements of who works the
 // running job and who the real-estate screen about to open buys for (0 none, 1, 2).
 // Core only: Refii._restore_group_minds() -> count. Every group-mind component in the world
@@ -1262,8 +1362,19 @@ REFII_LUA_NATIVE(NativeRestoreGroupMinds) {
   RESULTS(1);
 }
 
+// The worker is also stated to the shell (stated value 26: 1 no job, 2 player one, 3 player two; 0 never stated), which
+// stands the job's HUD pieces — the corner box, the job multiplier, the bar fill — on that player's screen.
 REFII_LUA_NATIVE(NativeJobWorker) {
-  RefiiCoopSetJobWorker(lua.Int(1));
+  const int32_t player = lua.Int(1);
+  RefiiCoopSetJobWorker(player);
+  refii_bridge_stated_value(26u, player == 1 || player == 2 ? static_cast<uint32_t>(player) + 1u : 1u);
+  RESULTS(0);
+}
+
+// Refii._job_asker(p): the core Lua's statement of whose a job sign's acceptance box is (0 player one's, 2 player
+// two's): the top box's buttons take that player's pad (coop_ui_hooks.cpp RefiiCoopTopBoxPlayer).
+REFII_LUA_NATIVE(NativeJobAsker) {
+  RefiiCoopSetJobAsker(lua.Int(1));
   RESULTS(0);
 }
 
@@ -1273,9 +1384,581 @@ REFII_LUA_NATIVE(NativePartnerScreen) {
   RESULTS(0);
 }
 
-REFII_LUA_NATIVE(NativeEstateBuyer) {
-  RefiiCoopSetEstateBuyer(lua.Int(1));
+// Refii._partner_player_icons(on): player two's camera's GUI.SetShouldDrawPlayerIcons, stated for player two's
+// half (stated value 25: 1 off, 2 on; the core camera chunk's wrap, CoopHeroLua.cs) instead of the one HUD's.
+REFII_LUA_NATIVE(NativePartnerPlayerIcons) {
+  refii_bridge_stated_value(25u, lua.Boolean(1) ? 2u : 1u);
   RESULTS(0);
+}
+
+// Refii._partner_camera_alphas(e1, a1, e2, a2, ...): player two's camera's fade book, stated whole at the end of
+// each of its fade-ups by the core camera chunk's wrap (CoopHeroLua.cs; its SetCameraAlpha calls write no guest
+// field); no arguments empties it. Each entity is a game Entity userdata or a handle (EntityArgument); one that
+// resolves to nothing is left out. Read by the shell for player two's half (core/payload_bridge.h).
+uint32_t EntityArgument(Lua& lua, int32_t index);
+REFII_LUA_NATIVE(NativePartnerCameraAlphas) {
+  constexpr int32_t kMaxPairs = 512;
+  uint32_t entities[kMaxPairs];
+  float alphas[kMaxPairs];
+  uint32_t count = 0u;
+  const int32_t top = lua.Top();
+  for (int32_t index = 1; index + 1 <= top && count < static_cast<uint32_t>(kMaxPairs); index += 2) {
+    const uint32_t entity = EntityArgument(lua, index);
+    if (entity == 0u) {
+      continue;
+    }
+    const double alpha = lua.Number(index + 1);
+    entities[count] = entity;
+    alphas[count] = static_cast<float>(alpha < 0.0 ? 0.0 : alpha > 1.0 ? 1.0 : alpha);
+    ++count;
+  }
+  refii_bridge_partner_camera_alphas_set(entities, alphas, count);
+  RESULTS(0);
+}
+
+// Refii._camera_player_icons(on): true around a camera's own GUI.SetShouldDrawPlayerIcons (SACCamera:Activate /
+// :Deactivate, the core camera chunk's wrap), so the native's send to the session's partner is skipped: a
+// camera's switch is its own machine's (coop_player_icons.cpp RefiiPlayerIconsStayHere).
+REFII_LUA_NATIVE(NativeCameraPlayerIcons) {
+  RefiiPlayerIconsFromCamera(lua.Boolean(1) ? 1 : 0);
+  RESULTS(0);
+}
+
+// Refii._partner_camera_update(): true while player two's camera manager updates in local co-op, its
+// selection and its mode's frame update both (coop_hero_hooks.cpp RefiiCoopPartnerCameraUpdating).
+REFII_LUA_NATIVE(NativePartnerCameraUpdate) {
+  lua.PushBoolean(RefiiCoopPartnerCameraUpdating() != 0);
+  RESULTS(1);
+}
+
+// Refii._partner_camera_manager(): which camera manager player two's is, a number that moves on at every
+// Player built with one (a join, a re-join); 0 before the first (coop_hero_hooks.cpp
+// RefiiCoopPartnerCameraGeneration).
+REFII_LUA_NATIVE(NativePartnerCameraManager) {
+  lua.PushNumber(static_cast<double>(RefiiCoopPartnerCameraGeneration()));
+  RESULTS(1);
+}
+
+// Refii._estate_buyer(player) -> opens: before the sale sign's GUI.DisplayRealEstateScreen, the player the
+// opener runs as. States the buyer the screen's binding takes (RefiiCoopEstateBuyer) as
+// RefiiEstateBuyerOpens answers it (hero two on an online joiner, mod_events.cpp); false: no building
+// for that buyer, the screen is not opened.
+REFII_LUA_NATIVE(NativeEstateBuyer) {
+  const int32_t stated = lua.Int(1);
+  const int32_t buyer = RefiiEstateBuyerOpens(&lua.ctx, lua.base, stated);
+  RefiiCoopSetEstateBuyer(buyer);
+  REXLOG_INFO("Refii estate: GUI.DisplayRealEstateScreen asked as player {}, buyer {}, frame {}", stated, buyer,
+              refii::mods::LoadU32(lua.base, refii::guest::Address(0x83319650u)));
+  lua.PushBoolean(buyer != 0);
+  RESULTS(1);
+}
+
+uint32_t EntityArgument(Lua& lua, int32_t index);
+
+// Core co-op only, an online joiner: Refii._estate_look(sign) tells the host this machine is about to
+// open the sale sign `sign` (the `look` intent, mod_events.cpp ReplayEstateIntent), so the host
+// states its building's book here (coop_estate_statements.cpp); Refii._estate_ready(sign, frames) —
+// the host's statement for that building has arrived; `frames` is how many world frames the caller
+// still waits, and on the last one an unanswered sign is logged. `sign` is the script's own
+// ItemBeingUsed, a game Entity userdata (EntityArgument; a handle number is taken too).
+REFII_LUA_NATIVE(NativeEstateLook) {
+  const uint32_t sign = EntityArgument(lua, 1);
+  const uint64_t uid = sign != 0u ? (static_cast<uint64_t>(refii::mods::LoadU32(lua.base, sign + 20u)) << 32) |
+                                        refii::mods::LoadU32(lua.base, sign + 24u)
+                                  : 0u;
+  if (uid == 0u) {
+    REXLOG_WARN("Refii estate: the joiner's sale sign is no live entity here; the host is not asked for its book");
+    RESULTS(0);
+    return;
+  }
+  char text[64];
+  std::snprintf(text, sizeof(text), "look:%016llX:0", static_cast<unsigned long long>(uid));
+  refii_bridge_estate_intent_post(text);
+  REXLOG_INFO("Refii estate: the joiner asks the host for the book of sale sign {:016X}, frame {}", uid,
+              refii::mods::LoadU32(lua.base, refii::guest::Address(0x83319650u)));
+  RESULTS(0);
+}
+
+REFII_LUA_NATIVE(NativeEstateReady) {
+  const uint32_t sign = EntityArgument(lua, 1);
+  const int32_t frames = lua.Int(2);
+  const bool ready = sign != 0u && refii::vfs::EstateStatedSign(lua.ctx, lua.base, sign);
+  if (ready || frames == 1) {
+    const uint64_t uid = sign != 0u ? (static_cast<uint64_t>(refii::mods::LoadU32(lua.base, sign + 20u)) << 32) |
+                                          refii::mods::LoadU32(lua.base, sign + 24u)
+                                    : 0u;
+    if (ready) {
+      REXLOG_INFO("Refii estate: the host's book of sale sign {:016X} is here; the page opens on it", uid);
+    } else {
+      REXLOG_WARN("Refii estate: no book from the host for sale sign {:016X} in time; the page is not opened", uid);
+    }
+  }
+  lua.PushBoolean(ready);
+  RESULTS(1);
+}
+
+namespace {
+constexpr int32_t kTypeUserdata = 7;
+
+/// The record hash of the inventory item a Lua InventoryItem userdata holds. Its body holds a POINTER
+/// to the item's handle: the GUI.DisplayReceivedItem binding passes `*body` as the handle
+/// (`bl lua_touserdata` / `lwz r3,0(r3)` / `bctrl`, TU1 0x8235C1E0..0x8235C1EC, disc 0x823B1E68..
+/// 0x823B1E74), and its core `sub_82304EF8` takes the item from the handle's first word (TU1 0x82304F0C
+/// `lwz r11,0(r4)`). The record hash is item+4 (`sub_821DA348` stores it there, with the GDB entry at
+/// +8; `CECInventory_FindItemByRecordHash` compares it, 0x824F1CE4), the count item+12. 0 for anything
+/// else, an Entity userdata included.
+uint32_t ItemAddress(Lua& lua, int32_t index) {
+  if (lua.Type(index) != kTypeUserdata) {
+    return 0u;
+  }
+  PPCContext check = lua.Work();
+  check.r4.s64 = index;
+  check.r5.u32 = refii::guest::Address(kEntityTypeName);
+  rex_lhLua_IsFableType(check, lua.base);
+  if (check.r3.u32 != 0) {
+    return 0u;
+  }
+  PPCContext data = lua.Work();
+  data.r4.s64 = index;
+  rex_lua_touserdata(data, lua.base);
+  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  const uint32_t body = data.r3.u32;
+  const uint32_t handle = plausible(body) ? refii::mods::LoadU32(lua.base, body) : 0u;
+  const uint32_t item = plausible(handle) ? refii::mods::LoadU32(lua.base, handle) : 0u;
+  if (!plausible(item)) {
+    return 0u;
+  }
+  const uint32_t count = refii::mods::LoadU32(lua.base, item + 12u);
+  return count >= 1u && count <= 0xFFFFu ? item : 0u;
+}
+
+uint32_t ItemRecord(Lua& lua, int32_t index) {
+  const uint32_t item = ItemAddress(lua, index);
+  return item != 0u ? refii::mods::LoadU32(lua.base, item + 4u) : 0u;
+}
+
+/// The player (1, 2) whose hero holds the item, else 0. The item's first word is the inventory it was made
+/// in (the InventoryItem constructor `stw r4,0(r31)`, TU1 sub_82763E88 0x82763EA0 / disc sub_82740CA0, r4 the
+/// CECInventory CECInventory_AddOneOfRecord hands it, 0x824F0988), and the inventory's +4 its entity (the
+/// receiver Inventory.AddItem tests, `lwz r11,4(r29) ; lwz r10,0x28(r11)` TU1 0x824F0B18 / disc 0x8261A800).
+int32_t ItemHolder(Lua& lua, uint32_t item) {
+  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
+  const uint32_t inventory = plausible(item) ? refii::mods::LoadU32(lua.base, item) : 0u;
+  const uint32_t entity = plausible(inventory) ? refii::mods::LoadU32(lua.base, inventory + 4u) : 0u;
+  return plausible(entity) ? refii_mod_player_of(lua.base, entity) : 0;
+}
+}  // namespace
+
+// Core co-op only. Refii._item_record(item) — the record hash ("0x…") of a game InventoryItem
+// userdata, or nil (ItemRecord above).
+REFII_LUA_NATIVE(NativeItemRecord) {
+  const uint32_t hash = ItemRecord(lua, 1);
+  if (hash != 0u) {
+    lua.PushHash(hash);
+  } else {
+    lua.PushNil();
+  }
+  RESULTS(1);
+}
+
+// ---- WHO RECEIVES AN ITEM IN CO-OP (core/coop_item_rule.h) -----------------------------------------
+
+extern "C" uint32_t RefiiGdbRecordId(PPCContext* ctx, uint8_t* base, const char* name);
+
+namespace {
+
+/// The story records (core/coop_story_items.inc) as the game names them: each script name resolved the
+/// way Inventory.AddItemOfType resolves it (`NGDB_CRecord_Get_int(g_GDBManager, name, 0)`, TU1 0x823FE948
+/// in `sub_823FE8B8`), a family's prefix with 0..99 appended as `"Prefix" ..i` builds it. Asked once, when
+/// the database answers (the silver key's record is its test). Guest tick thread only.
+struct StoryRecords {
+  bool ready = false;
+  uint32_t silver_key = 0u;
+  std::vector<uint32_t> ids;
+
+  bool Has(uint32_t id) const { return std::binary_search(ids.begin(), ids.end(), id); }
+};
+
+const StoryRecords& Story(PPCContext* ctx, uint8_t* base) {
+  static StoryRecords records;
+  if (records.ready) {
+    return records;
+  }
+  records.silver_key = RefiiGdbRecordId(ctx, base, "ObjectInventorySilverKey");
+  if (records.silver_key == 0u) {
+    return records;
+  }
+  const auto add = [&](const std::string& name) {
+    if (const uint32_t id = RefiiGdbRecordId(ctx, base, name.c_str()); id != 0u) {
+      records.ids.push_back(id);
+    }
+  };
+#define REFII_STORY_ITEM(name) add(name);
+#define REFII_STORY_FAMILY(prefix)        \
+  for (int32_t n = 0; n < 100; ++n) {     \
+    add(prefix + std::to_string(n));      \
+  }
+#include "core/coop_story_items.inc"
+#undef REFII_STORY_ITEM
+#undef REFII_STORY_FAMILY
+  std::sort(records.ids.begin(), records.ids.end());
+  records.ids.erase(std::unique(records.ids.begin(), records.ids.end()), records.ids.end());
+  records.ready = true;
+  REXLOG_INFO("Refii co-op items: {} story record(s) resolved from the quest scripts' table", records.ids.size());
+  return records;
+}
+
+}  // namespace
+
+// Core co-op only. Refii._coop_item(record, source, receiver) -> to, copy, id, category, rating, story: who
+// receives one add (core/coop_item_rule.h); or nil, why. `record` is the item's id ("0x…": Refii._item_record,
+// Refii._pickup_record) or a script's item name, which the database resolves as Inventory.AddItemOfType does;
+// `source` 1 placed, 2 granted, 3 a silver-key chest; `receiver` the player (1 or 2) the script named. `to` is
+// the player whose hero takes it, `copy` the player who gets their own copy (0 none), `id` the record's id,
+// `story` 1 / 0 (-1 while the story table is not resolved yet).
+// THE ITEM'S DATA IS ITS InventoryItemComponent's, as the game reads it: an item's record (the entity
+// record) holds a reference to that component and none of the item's own properties. The InventoryItem
+// constructor takes its category from it — `addi r7,…"InventoryItemComponent"` / `bl sub_821B24F8` / `bl
+// sub_822A99E8` (the reference by name, `GDBEntry_GetPropTyped(entry, fnv, 6)` + FindEntryByHash) / `li r5,5`
+// / `bl GDBEntry_GetPropTyped` "Category" / `stw r11,0x10(r31)` (TU1 sub_82763E88 0x82763F08..0x82763F3C,
+// disc sub_82740CA0 0x82740D20..0x82740D54) — and the item description its rating, `mr r3,r29` (the component)
+// / "Rating" / `bl sub_823BF820` (TU1 sub_824698D8 0x82469900..0x8246998C, disc sub_82835508 0x82835530..
+// 0x828355BC). Asked of the record itself, both are absent (the first build of this rule did that and decided
+// nothing).
+/// WHO RECEIVES ONE ADD of the item record `record` (core/coop_item_rule.h): its InventoryItemComponent's
+/// Category and Rating and the story table decide, for `source` (refii::coop::ItemSource) and `receiver` (the
+/// player, 1 or 2, the add names). False, with `why`, when the record has no item data to judge. The one entry
+/// every surface's rule goes through (refii::vfs::CoopItemReceivers, below): the core Lua's (Refii._coop_item)
+/// and the mods' add (refii_mod_add_items).
+bool ItemVerdict(PPCContext* ctx, uint8_t* base, uint32_t record, int32_t source, int32_t receiver,
+                 ::refii::vfs::CoopItemVerdict* out) {
+  *out = ::refii::vfs::CoopItemVerdict{};
+  out->who = {receiver == 2 ? 2 : 1, 0};
+  if (record == 0u) {
+    out->why = "no record of that name in the database";
+    return false;
+  }
+  uint32_t component = 0u;
+  if (refii_mod_record_ref(ctx, base, record, "InventoryItemComponent", &component) == 0 || component == 0u) {
+    out->why = "the record has no InventoryItemComponent";
+    return false;
+  }
+  int32_t category = -1;
+  if (refii_mod_record_int(ctx, base, component, "Category", &category) == 0) {
+    out->why = "its InventoryItemComponent states no Category";
+    return false;
+  }
+  int32_t rating = 0;
+  refii_mod_record_int(ctx, base, component, "Rating", &rating);
+  const StoryRecords& story = Story(ctx, base);
+  const bool listed = story.ready && story.Has(record);
+  const uint32_t flags = refii::coop::ItemRuleFlags(category, rating, story.ready && record == story.silver_key, listed,
+                                                    source);
+  out->who = refii::coop::Receivers(flags, receiver == 2 ? 2 : 1);
+  out->category = category;
+  out->rating = rating;
+  out->story = !story.ready ? -1 : (listed ? 1 : 0);
+  return true;
+}
+
+REFII_LUA_NATIVE(NativeCoopItem) {
+  uint32_t record = 0u;
+  if (lua.Type(1) == kTypeString) {
+    char text[96];
+    lua.String(1, text, sizeof(text));
+    record = text[0] == '0' && (text[1] == 'x' || text[1] == 'X') ? static_cast<uint32_t>(std::strtoul(text, nullptr, 16))
+                                                                  : RefiiGdbRecordId(&lua.ctx, lua.base, text);
+  } else {
+    record = lua.Hash(1);
+  }
+  ::refii::vfs::CoopItemVerdict verdict;
+  if (!ItemVerdict(&lua.ctx, lua.base, record, lua.Int(2), lua.Int(3), &verdict)) {
+    lua.PushNil();
+    lua.PushString(verdict.why);
+    RESULTS(2);
+    return;
+  }
+  lua.PushNumber(static_cast<double>(verdict.who.to));
+  lua.PushNumber(static_cast<double>(verdict.who.copy));
+  lua.PushHash(record);
+  lua.PushNumber(static_cast<double>(verdict.category));
+  lua.PushNumber(static_cast<double>(verdict.rating));
+  lua.PushNumber(static_cast<double>(verdict.story));
+  RESULTS(6);
+}
+
+// Core co-op only. Refii._pickup_record(e) -> the id ("0x…") of the item Inventory.AddEntity makes of the
+// world entity e, or nil: CECInventory_AddEntity's own choice (TU1 0x824F0E38..0x824F0E64 / disc
+// 0x8261AB20..0x8261AB4C) — `lwz r11,0x18 ; lwz r5,0x1C ; cmplwi r11,0 ; ble`: the entity's record +0x1C,
+// or, when +0x18 is set, the "parent" of the entry the pair {+0x1C, +0x20} names (`sub_821B24F8` /
+// `sub_821B2710`, then `sub_82A00658` / `sub_829FB908`: GDBEntry_GetPropTyped(entry, "parent", 6)).
+REFII_LUA_NATIVE(NativePickupRecord) {
+  const uint32_t entity = lua.Entity(1);
+  uint32_t record = 0u;
+  if (entity >= 0x10000u && entity < 0xC0000000u) {
+    record = refii::mods::LoadU32(lua.base, entity + 0x1Cu);
+    if (refii::mods::LoadU32(lua.base, entity + 0x18u) != 0u) {
+      PPCContext work = refii::mods::Frame(lua.ctx);
+      const uint32_t pair = (work.r1.u32 + 0x80u) & ~0xFu;
+      refii::mods::StoreU32(lua.base, pair, record);
+      refii::mods::StoreU32(lua.base, pair + 4u, refii::mods::LoadU32(lua.base, entity + 0x20u));
+      work.r3.u64 = pair;
+      record = 0u;
+      if (refii::mods::CallGuest(work, lua.base, refii::guest::Address(0x821B24F8u)) && work.r3.u32 >= 0x10000u) {
+        const uint32_t entry = work.r3.u32;
+        work = refii::mods::Frame(lua.ctx);
+        work.r3.u64 = entry;
+        if (refii::mods::CallGuest(work, lua.base, refii::guest::Address(0x82A00658u))) {
+          record = work.r3.u32;
+        }
+      }
+    }
+  }
+  if (record != 0u) {
+    lua.PushHash(record);
+  } else {
+    lua.PushNil();
+  }
+  RESULTS(1);
+}
+
+// Core co-op only. Refii._received_card_fill(item, on) -> bracketed: THE CARD'S TEXT IS ITS RECEIVER'S. The card's fill
+// takes the title and description from the item it finds in the LOCAL player's bag: `sub_82538DF8` (disc
+// `sub_82404598`, the same 153 instructions) writes +60 / +64 the empty text first (`stw r6,0x3C(r31)` 0x82538E70,
+// `stw r5,0x40(r31)` 0x82538E80), then `sub_8229EE78(sub_821C7CE0(G))` (0x82538E88 / 0x82538E94; disc 0x82404628 /
+// 0x82404634), its component 13, `CECInventory_FindItemByRecordHash` (0x82538FDC) and, found, the item's name and
+// description keys (`stw r10,0x3C(r31)` 0x8253900C, `stw r8,0x40(r31)` 0x82539038). Player two's item is in player
+// two's bag, so its card had no title. `on` true, around the shipped GUI.DisplayReceivedItem: in local co-op with
+// player two a hero and player two holding the item, the call is made for player two (RefiiCoopLocalPlayerTwoCall:
+// `sub_821C7CE0` answers player two, RefiiCoopShopPlayer) and true comes back; `on` false closes that bracket.
+REFII_LUA_NATIVE(NativeReceivedCardFill) {
+  if (lua.Boolean(2)) {
+    const uint32_t item = ItemAddress(lua, 1);
+    const bool two = item != 0u && ItemHolder(lua, item) == 2 && refii_mod_coop_mode(lua.base) == 1 &&
+                     RefiiCoopGetOwnHero() != 0;
+    if (two) {
+      RefiiCoopLocalPlayerTwoCall(1);
+    }
+    lua.PushBoolean(two);
+  } else {
+    RefiiCoopLocalPlayerTwoCall(0);
+    lua.PushBoolean(false);
+  }
+  RESULTS(1);
+}
+
+// Core co-op only. Refii._received_card_owner(item) -> player, stated | nil, why: THE RECEIVED CARD IS ITS
+// RECEIVER'S. The card's opener (`sub_823C4340`: SetScreen(8), SetActiveScreen, CGUIReceiveItems_SetItem,
+// EnterGuiMode, TU1 0x823C4378..0x823C43AC) states no GUI owner, so the card inherits the last statement — player
+// one's, whoever received (the 2026-11-28 run: both of player two's cards 'menu owner: player 1 over screen 8').
+// Called just after GUI.DisplayReceivedItem(item) opened it: the item's holder (ItemHolder) is stated the GUI's
+// owner the way a world screen's opener states it (StateReceivedCardOwner, gui_screen_stub_receive_items.cpp),
+// in local co-op with player two a hero; `stated` false where nothing was stated (online, solo, the henchman).
+REFII_LUA_NATIVE(NativeReceivedCardOwner) {
+  const uint32_t item = ItemAddress(lua, 1);
+  const int32_t holder = item != 0u ? ItemHolder(lua, item) : 0;
+  if (holder == 0) {
+    lua.PushNil();
+    lua.PushString(item == 0u ? "no item" : "no hero holds the item");
+    RESULTS(2);
+    return;
+  }
+  const bool state = refii_mod_coop_mode(lua.base) == 1 && RefiiCoopGetOwnHero() != 0;
+  if (state) {
+    refii::vfs::StateReceivedCardOwner(lua.ctx, lua.base, holder == 2);
+  }
+  lua.PushNumber(static_cast<double>(holder));
+  lua.PushBoolean(state);
+  RESULTS(2);
+}
+
+// Core co-op only, an online joiner. Refii._received_item(hash) opens the received card on this
+// player's own item of that record (a host run's GUI.DisplayReceivedItem); true when opened.
+REFII_LUA_NATIVE(NativeReceivedItem) {
+  const uint32_t hash = lua.Hash(1);
+  const bool opened = refii_household_received_item(&lua.ctx, lua.base, hash) != 0;
+  if (opened) {
+    // received_card: the joiner's own card, its own player two's.
+    refii::mods::ReceivedCardEvent e{};
+    PPCContext e_ctx = lua.ctx;
+    e.ctx = &e_ctx;
+    e.base = lua.base;
+    e.record = hash;
+    e.owner_stated = false;
+    e.player = 2;
+    refii::mods::Dispatch(e);
+  }
+  lua.PushBoolean(opened);
+  RESULTS(1);
+}
+
+// Core co-op only. Refii._received_card_stated(item, stated): the received_card event for the card the shipped
+// GUI.DisplayReceivedItem(item) just opened on this machine — its holder (ItemHolder), `stated` whether the card's
+// input was stated that player's (Refii._received_card_owner). Nothing for an item no hero holds.
+REFII_LUA_NATIVE(NativeReceivedCardStated) {
+  const uint32_t item = ItemAddress(lua, 1);
+  const int32_t holder = item != 0u ? ItemHolder(lua, item) : 0;
+  const uint32_t record = holder != 0 ? ItemRecord(lua, 1) : 0u;
+  if (holder != 0 && record != 0u) {
+    refii::mods::ReceivedCardEvent e{};
+    PPCContext e_ctx = lua.ctx;
+    e.ctx = &e_ctx;
+    e.base = lua.base;
+    e.record = record;
+    e.owner_stated = lua.Boolean(2);
+    e.player = holder;
+    refii::mods::Dispatch(e);
+  }
+  RESULTS(0);
+}
+
+// Core co-op only. Refii._item_rule_stated(record, receiver, to, copy, story, source): the item_rule event for a
+// shipped script's add the core Lua's wrappers placed (C.ItemRule, Refii._coop_item's verdict); `copy` 0 for none.
+REFII_LUA_NATIVE(NativeItemRuleStated) {
+  refii::mods::ItemRuleEvent e{};
+  PPCContext e_ctx = lua.ctx;
+  e.ctx = &e_ctx;
+  e.base = lua.base;
+  e.record = lua.Hash(1);
+  e.receiver = lua.Int(2);
+  e.to = lua.Int(3);
+  e.copy = lua.Int(4);
+  e.copies = e.copy != 0 ? 1 : 0;
+  e.story = lua.Int(5);
+  e.source = lua.Int(6);
+  e.by_mod = false;
+  e.player = e.to;
+  if (e.record != 0u && (e.to == 1 || e.to == 2)) {
+    refii::mods::Dispatch(e);
+  }
+  RESULTS(0);
+}
+
+// Core co-op only, an online joiner. Refii._use_carried(item, class [, target uid]) — the host uses
+// this item of hero two's as the script `class` for its hero two, the hero's target as given
+// (`carry|<hash>|<class>|<uid>`, mod_events.cpp). True when sent.
+REFII_LUA_NATIVE(NativeUseCarried) {
+  const uint32_t hash = ItemRecord(lua, 1);
+  char name[72];
+  lua.String(2, name, sizeof(name));
+  char aimed[32];
+  lua.String(3, aimed, sizeof(aimed));
+  const unsigned long long target = std::strtoull(aimed, nullptr, 16);
+  const bool ok = refii_mod_coop_mode(lua.base) == 3 && hash != 0u && refii::coop::UseClassName(name);
+  if (ok) {
+    char text[120];
+    std::snprintf(text, sizeof(text), "carry|%08X|%s|%016llX", hash, name, target);
+    refii_bridge_estate_intent_post(text);
+  }
+  lua.PushBoolean(ok);
+  RESULTS(1);
+}
+
+// Core co-op only, the host. Refii._use_stated_target() — the target ("0x…") the joiner's hero had
+// when it used the carried item whose run is being made now, or nil.
+REFII_LUA_NATIVE(NativeUseStatedTarget) {
+  char text[40];
+  if (refii_household_carry_target(text, sizeof(text)) != 0) {
+    lua.PushString(text);
+  } else {
+    lua.PushNil();
+  }
+  RESULTS(1);
+}
+
+// Core co-op only, an online joiner, once a world frame. Refii._use_target_state() states this hero's
+// use target to the host when it changes (mod_events.cpp refii_household_state_use_target).
+REFII_LUA_NATIVE(NativeUseTargetState) {
+  refii_household_state_use_target(&lua.ctx, lua.base);
+  RESULTS(0);
+}
+
+// Core co-op only. Refii._dog_name(dog) — the name its player gave the dog: its naming component's
+// (comp20) LHString at +52 when that holds text (what the co-op kit samples, guest_tick_pump.cpp), or nil.
+REFII_LUA_NATIVE(NativeDogName) {
+  const uint32_t naming = refii_mod_component(lua.base, lua.Entity(1), 20u);
+  const uint32_t custom = naming != 0u ? refii::mods::LoadU32(lua.base, naming + 52u) : 0u;
+  std::string name;
+  if (custom >= 0x10000u && custom < 0xC0000000u && refii::mods::LoadU32(lua.base, custom + 4u) != 0u) {
+    name = refii::vfs::ReadStatedWideLhString(lua.base, naming + 52u);
+  }
+  if (name.empty() || name.size() > 60u) {
+    lua.PushNil();
+  } else {
+    lua.PushString(name.c_str());
+  }
+  RESULTS(1);
+}
+
+namespace {
+/// A creature's scars: its morph component's (comp116) vector of 12-byte entries at +24..+28, which
+/// `Morph.RemoveRandomScar` (TU1 0x825F32B0 / disc 0x8248B3E8) picks from and erases.
+bool Scars(uint8_t* base, uint32_t entity, uint32_t* morph, uint32_t* first, uint32_t* count) {
+  *morph = refii_mod_component(base, entity, 116u);
+  if (*morph == 0u) {
+    return false;
+  }
+  *first = refii::mods::LoadU32(base, *morph + 24u);
+  const uint32_t last = refii::mods::LoadU32(base, *morph + 28u);
+  if (last < *first || (last - *first) % 12u != 0u || (last - *first) > 12u * 256u) {
+    return false;
+  }
+  *count = (last - *first) / 12u;
+  return true;
+}
+}  // namespace
+
+// Core co-op only. Refii._scars(e) — the scars as text, one "a.b.c" (the entry's three words, hex)
+// per scar joined by ",", or nil without a morph component.
+REFII_LUA_NATIVE(NativeScars) {
+  uint32_t morph = 0u, first = 0u, count = 0u;
+  if (!Scars(lua.base, lua.Entity(1), &morph, &first, &count)) {
+    lua.PushNil();
+    RESULTS(1);
+    return;
+  }
+  std::string text;
+  for (uint32_t i = 0; i < count && i < 16u; ++i) {
+    char entry[32];
+    std::snprintf(entry, sizeof(entry), "%s%x.%x.%x", i == 0u ? "" : ",", refii::mods::LoadU32(lua.base, first + 12u * i),
+                  refii::mods::LoadU32(lua.base, first + 12u * i + 4u), refii::mods::LoadU32(lua.base, first + 12u * i + 8u));
+    text += entry;
+  }
+  lua.PushString(text.c_str());
+  RESULTS(1);
+}
+
+// Core co-op only, an online joiner. Refii._scar_remove(e, index) — the host's scar removal, the
+// scar it chose (0-based), done here as `Morph.RemoveRandomScar` does it after its pick: the entries
+// after it moved down one, the end back 12 bytes, the dirty byte +16 set, then its refresh
+// `sub_825F2518(comp116)` (its erase TU1 0x825F3320..0x825F3384; disc `sub_8248A650`). True when removed.
+REFII_LUA_NATIVE(NativeScarRemove) {
+  uint32_t morph = 0u, first = 0u, count = 0u;
+  const int32_t index = lua.Int(2);
+  if (refii_mod_coop_mode(lua.base) != 3 || !Scars(lua.base, lua.Entity(1), &morph, &first, &count) || index < 0 ||
+      static_cast<uint32_t>(index) >= count) {
+    lua.PushBoolean(false);
+    RESULTS(1);
+    return;
+  }
+  for (uint32_t at = first + 12u * static_cast<uint32_t>(index); at + 12u < first + 12u * count; at += 12u) {
+    for (uint32_t w = 0; w < 12u; w += 4u) {
+      refii::mods::StoreU32(lua.base, at + w, refii::mods::LoadU32(lua.base, at + 12u + w));
+    }
+  }
+  refii::mods::StoreU32(lua.base, morph + 28u, first + 12u * (count - 1u));
+  lua.base[morph + 16u] = 1u;
+  PPCContext work = refii::mods::Frame(lua.ctx);
+  work.r3.u64 = morph;
+  lua.PushBoolean(refii::mods::CallGuest(work, lua.base, refii::guest::Address(0x825F2518u)));
+  RESULTS(1);
+}
+
+// Core co-op only, an online joiner: Refii._estate_blocked() — the host's copy of this machine's hero holds
+// CUTSCENE_RULE_NO_PROPERTY_SCREEN (coop_estate_statements.cpp), the rule the sale sign's script asks.
+REFII_LUA_NATIVE(NativeEstateBlocked) {
+  lua.PushBoolean(refii::vfs::EstateBlockedForTwo());
+  RESULTS(1);
 }
 
 // Core co-op only: Refii._household(action, uid, value) sends player two's household action to the
@@ -1339,9 +2022,24 @@ REFII_LUA_NATIVE(NativeForwardSpeech) {
   RESULTS(0);
 }
 
-// Core co-op only: Refii._children_two() — how many children hero two's family records hold.
-REFII_LUA_NATIVE(NativeChildrenTwo) {
-  lua.PushNumber(refii_household_children_two(lua.base));
+
+// Core co-op only: Refii._keyboard_pending() — a platform keyboard request is up and unanswered (keyboard_ui.cpp);
+// the joiner's dog rename waits on it (CoopHeroLua.cs RefiiCoop.JoinerRenameDog).
+REFII_LUA_NATIVE(NativeKeyboardPending) {
+  lua.PushBoolean(refii::vfs::KeyboardUiPending());
+  RESULTS(1);
+}
+
+// Core co-op only: Refii._crime_screen(charge, fine, pay, serve, key, guard) — the online joiner opens the host's
+// arrest with the host's own charge text (crime_screen_stated.cpp refii_crime_screen_open_here); true when opened.
+REFII_LUA_NATIVE(NativeCrimeScreen) {
+  char charge[2048];
+  char key[256];
+  lua.String(1, charge, sizeof(charge));
+  lua.String(5, key, sizeof(key));
+  const bool opened = refii_crime_screen_open_here(&lua.ctx, lua.base, charge, lua.Int(2), lua.Boolean(3) ? 1 : 0,
+                                                   lua.Boolean(4) ? 1 : 0, key, lua.Entity(6)) != 0;
+  lua.PushBoolean(opened);
   RESULTS(1);
 }
 
@@ -1430,6 +2128,84 @@ REFII_LUA_NATIVE(NativePlayerSaveText) {
     refii_mod_player_save_text(lua.Int(1), key, text.c_str());
   }
   RESULTS(0);
+}
+
+// Core only: THE SAVE'S SIDECAR for script state (Engine_SaveCompatLua: everything of ours a save's Lua
+// table would carry). Player one's store blob `key` (refii_blob_<key>.bin beside the save, written with its
+// other files after the package write; read before the guest unpersists the save):
+//   Refii._lua_state_put(key, text)        the text, up to 1 MiB (empty: none)
+//   Refii._lua_state_get(key, offset) -> s  kLuaStatePiece bytes of it from `offset` ("" past its end):
+//                                          a native pushes at most one frame's scratch, so Lua reads it
+//                                          piece by piece.
+constexpr uint32_t kLuaStatePiece = 0x200u;
+
+REFII_LUA_NATIVE(NativeLuaStatePut) {
+  char key[96];
+  lua.String(1, key, sizeof(key));
+  size_t length = 0;
+  const std::string text = lua.LongString(2, 1u << 20, &length);
+  if (key[0] == 0 || length >= (1u << 20)) {
+    REXLOG_WARN("Refii save sidecar: '{}' not kept ({} bytes, over 1 MiB)", key, length);
+    RESULTS(0);
+    return;
+  }
+  refii_bridge_player_blob_set(1, key, text.empty() ? nullptr : reinterpret_cast<const uint8_t*>(text.data()),
+                               static_cast<uint32_t>(text.size()));
+  RESULTS(0);
+}
+
+REFII_LUA_NATIVE(NativeLuaStateGet) {
+  char key[96];
+  lua.String(1, key, sizeof(key));
+  const int32_t offset = lua.Int(2);
+  const int32_t size = key[0] != 0 ? refii_bridge_player_blob_get(1, key, nullptr, 0u) : -1;
+  if (size <= 0 || offset < 0 || offset >= size) {
+    lua.PushString("");
+    RESULTS(1);
+    return;
+  }
+  std::vector<uint8_t> bytes(static_cast<size_t>(size));
+  refii_bridge_player_blob_get(1, key, bytes.data(), static_cast<uint32_t>(bytes.size()));
+  const size_t count = std::min<size_t>(kLuaStatePiece, bytes.size() - static_cast<size_t>(offset));
+  std::string piece(reinterpret_cast<const char*>(bytes.data()) + offset, count);
+  piece.erase(std::find(piece.begin(), piece.end(), '\0'), piece.end());
+  lua.PushLongString(piece.c_str());
+  RESULTS(1);
+}
+
+// ACHIEVEMENTS PER CHARACTER, as the machine that plays the hero states them (core/achievement_statement.h):
+// the statement in player p's store, the same text Godot's RefiiHost twins read, so both surfaces answer
+// alike — and on both co-op machines, the partner's hero included.
+static refii::achievements::Statement AchievementStatement(int32_t player) {
+  char text[REFII_MOD_PLAYER_TEXT_MAX + 1];
+  if ((player != 1 && player != 2) ||
+      refii_mod_player_text(player, refii::achievements::kStatementKey, text, sizeof(text)) <= 0) {
+    return {};
+  }
+  return refii::achievements::ParseStatement(text);
+}
+
+// Refii.achievement_unlocked(p, id): whether the hero player p plays has unlocked achievement id.
+REFII_LUA_NATIVE(NativeAchievementUnlocked) {
+  const refii::achievements::Statement statement = AchievementStatement(lua.Int(1));
+  const int32_t id = lua.Int(2);
+  lua.PushBoolean(statement.valid && id > 0 && refii::achievements::Holds(statement.hero, static_cast<uint32_t>(id)));
+  RESULTS(1);
+}
+
+// Refii.achievements(p): the ids the hero player p plays has unlocked, ascending, "id,id,…" ("" for none).
+REFII_LUA_NATIVE(NativeAchievements) {
+  const refii::achievements::Statement statement = AchievementStatement(lua.Int(1));
+  lua.PushString(statement.valid ? refii::achievements::IdList(statement.hero).c_str() : "");
+  RESULTS(1);
+}
+
+// Refii.character_id(p): the character id of the hero player p plays (the one its saves carry in
+// refii_save.json), "" before the game bound one or when p plays no hero.
+REFII_LUA_NATIVE(NativeCharacterId) {
+  const refii::achievements::Statement statement = AchievementStatement(lua.Int(1));
+  lua.PushString(statement.valid ? statement.character.c_str() : "");
+  RESULTS(1);
 }
 
 REFII_LUA_NATIVE(NativePlayerValueHash) {
@@ -1634,14 +2410,16 @@ REFII_LUA_NATIVE(NativePerceivedRenown) {
 
 // Refii.uid(e): the entity's own 64-bit UniqueID (+0x14 high, +0x18 low) as "0x…": the same on
 // both co-op machines and across saves, unlike a handle; nil for no entity.
+// Refii.uid(e): the UID both machines know `e` by — its own UniqueID on the session host, a replica's net id (the
+// host's UID) on a client (mod_events.cpp SharedUid, the guest's `sub_821B2390`); Refii._by_uid takes it back.
 REFII_LUA_NATIVE(NativeUid) {
   const uint32_t entity = lua.Entity(1);
   if (entity == 0u) {
     lua.PushNil();
   } else {
+    const uint64_t uid = refii_household_shared_uid(lua.base, entity);
     char text[24];
-    std::snprintf(text, sizeof(text), "0x%08x%08x", refii::mods::LoadU32(lua.base, entity + 0x14u),
-                  refii::mods::LoadU32(lua.base, entity + 0x18u));
+    std::snprintf(text, sizeof(text), "0x%08x%08x", static_cast<uint32_t>(uid >> 32), static_cast<uint32_t>(uid));
     lua.PushString(text);
   }
   RESULTS(1);
@@ -1824,6 +2602,85 @@ REFII_LUA_NATIVE(NativeCameraStated) {
   const uint32_t hero = EntityArgument(lua, 1);
   if (hero != 0u) {
     refii::vfs::ModCameraStated(lua.ctx, lua.base, hero, lua.Int(2));
+  }
+  RESULTS(0);
+}
+
+// Refii._camera_zoom_stated(hero, set, level, combat, string_length, cage_radius, max_cage_radius, height,
+// focal_offset, fov, max_coop_distance): the core chunk's statement of the zoom level hero's camera uses.
+REFII_LUA_NATIVE(NativeCameraZoomStated) {
+  const uint32_t hero = EntityArgument(lua, 1);
+  char set[64];
+  lua.String(2, set, sizeof(set));
+  float values[8];
+  for (int32_t i = 0; i < 8; ++i) {
+    values[i] = static_cast<float>(lua.Number(4 + i));
+  }
+  if (hero != 0u) {
+    refii::vfs::ModCameraZoomStated(lua.ctx, lua.base, hero, set, lua.Int(3), values);
+  }
+  RESULTS(0);
+}
+
+// Refii._camera_read(what, p [, x, y [, z]]): the camera's read calls (refii_mod_requests.h), flat for the
+// preamble's Refii.camera_* — 1 pose (12 numbers), 2 stated (11), 3 view (4), 4 screen (mode, split),
+// 5 ray (6), 6 project (7: refii_mod_camera_project of the point x, y, z); nil where there is none.
+REFII_LUA_NATIVE(NativeCameraRead) {
+  const int32_t what = lua.Int(1);
+  const int32_t player = lua.Int(2);
+  float out[12] = {};
+  int32_t count = 0;
+  if (what == 1 && refii_mod_camera_pose(player, out) != 0) {
+    count = 12;
+  } else if (what == 2 && refii_mod_camera_stated(player, out) != 0) {
+    count = 11;
+  } else if (what == 3 && refii_mod_camera_view(player, out) != 0) {
+    count = 4;
+  } else if (what == 4) {
+    int32_t split = 0;
+    out[0] = static_cast<float>(refii_mod_camera_screen_mode(&split));
+    out[1] = static_cast<float>(split);
+    count = 2;
+  } else if (what == 5) {
+    const float x = lua.Type(3) == kTypeNumber ? static_cast<float>(lua.Number(3)) : 0.5f;
+    const float y = lua.Type(4) == kTypeNumber ? static_cast<float>(lua.Number(4)) : 0.5f;
+    if (refii_mod_camera_ray(player, x, y, out) != 0) {
+      count = 6;
+    }
+  } else if (what == 6 && lua.Type(3) == kTypeNumber && lua.Type(4) == kTypeNumber && lua.Type(5) == kTypeNumber) {
+    if (refii_mod_camera_project(player, static_cast<float>(lua.Number(3)), static_cast<float>(lua.Number(4)),
+                                 static_cast<float>(lua.Number(5)), out) != 0) {
+      count = 7;
+    }
+  }
+  if (count == 0) {
+    lua.PushNil();
+    RESULTS(1);
+    return;
+  }
+  for (int32_t i = 0; i < count; ++i) {
+    lua.PushNumber(out[i]);
+  }
+  RESULTS(count);
+}
+
+// Refii._camera_offset_stated(p, on, right, up, back, yaw, pitch, roll, fov): the display offset the
+// camera store resolved for player p (Engine_ModLuaCamera.cs), for the shell's drawn frame only.
+REFII_LUA_NATIVE(NativeCameraOffsetStated) {
+  float seven[7];
+  for (int32_t i = 0; i < 7; ++i) {
+    seven[i] = static_cast<float>(lua.Number(3 + i));
+  }
+  refii_bridge_camera_offset_set(lua.Int(1), seven, lua.Boolean(2) ? 1 : 0);
+  RESULTS(0);
+}
+
+// Refii._coop_tether_stated(distance, separation): the core camera chunk's statement each camera tick of the
+// co-op leash — the distance its camera last stated to Debug.SetLimitCharacterDistance and the heroes' head-to-head
+// separation, as the leash sub_821A0298 measures it — for hybrid's split (Engine_CameraScreens).
+REFII_LUA_NATIVE(NativeCoopTetherStated) {
+  if (lua.Type(1) == kTypeNumber && lua.Type(2) == kTypeNumber) {
+    refii_bridge_coop_tether_stated(static_cast<float>(lua.Number(1)), static_cast<float>(lua.Number(2)));
   }
   RESULTS(0);
 }
@@ -2135,6 +2992,13 @@ REFII_LUA_NATIVE(NativeSprinting) {
 
 REFII_LUA_NATIVE(NativeEndSprint) {
   lua.PushBoolean(refii_mod_end_sprint(&lua.ctx, lua.base, lua.Int(1)) != 0);
+  RESULTS(1);
+}
+
+// Refii.go_to_partner(p) -> outcome: player p's hero beside the other player's by the game's own teleport
+// (refii_mod_go_to_partner); 1 on its way, else why not (REFII_PARTNER_*).
+REFII_LUA_NATIVE(NativeGoToPartner) {
+  lua.PushNumber(refii_mod_go_to_partner(&lua.ctx, lua.base, lua.Int(1)));
   RESULTS(1);
 }
 
@@ -2841,12 +3705,19 @@ Native g_natives[] = {
     {"player_value_hash", &NativePlayerValueHash, 0},
     {"player_save_hash", &NativePlayerSaveHash, 0},
     {"player_here", &NativePlayerHere, 0},
+    {"achievement_unlocked", &NativeAchievementUnlocked, 0},
+    {"achievements", &NativeAchievements, 0},
+    {"character_id", &NativeCharacterId, 0},
     {"event_replica", &NativeEventReplica, 0},
     {"attack_mode", &NativeAttackMode, 0},
     {"camera_mode", &NativeCameraMode, 0},
     {"_camera_override", &NativeCameraOverride, 0},
     {"fov", &NativeCameraFov, 0},
     {"_camera_stated", &NativeCameraStated, 0},
+    {"_camera_zoom_stated", &NativeCameraZoomStated, 0},
+    {"_camera_read", &NativeCameraRead, 0},
+    {"_camera_offset_stated", &NativeCameraOffsetStated, 0},
+    {"_coop_tether_stated", &NativeCoopTetherStated, 0},
     {"_camera_hold", &NativeCameraHold, 0},
     {"_camera_held", &NativeCameraHeld, 0},
     {"hide_part", &NativeHidePart, 0},
@@ -2854,17 +3725,49 @@ Native g_natives[] = {
     {"player_dog", &NativePlayerDog, 0},
     {"player_for", &NativePlayerFor, 0},
     {"_set_partner_dog", &NativeSetPartnerDog, 0},
+    {"_two_is_hero", &NativeTwoIsHero, 0},
+    {"_used_by", &NativeUsedBy, 0},
+    {"_partner", &NativePartner, 0},
+    {"can_travel", &NativeCanTravel, 0},
+    {"can_select_quest", &NativeCanSelectQuest, 0},
+    {"_received_card_stated", &NativeReceivedCardStated, 0},
+    {"_item_rule_stated", &NativeItemRuleStated, 0},
     {"_restore_group_minds", &NativeRestoreGroupMinds, 0},
+    {"_lua_state_put", &NativeLuaStatePut, 0},
+    {"_lua_state_get", &NativeLuaStateGet, 0},
     {"_job_worker", &NativeJobWorker, 0},
+    {"_job_asker", &NativeJobAsker, 0},
     {"_estate_buyer", &NativeEstateBuyer, 0},
+    {"_estate_look", &NativeEstateLook, 0},
+    {"_estate_ready", &NativeEstateReady, 0},
+    {"_estate_blocked", &NativeEstateBlocked, 0},
+    {"_item_record", &NativeItemRecord, 0},
+    {"_coop_item", &NativeCoopItem, 0},
+    {"_add_item_shipped", &NativeAddItemShipped, 0},
+    {"_pickup_record", &NativePickupRecord, 0},
+    {"_received_card_owner", &NativeReceivedCardOwner, 0},
+    {"_received_card_fill", &NativeReceivedCardFill, 0},
+    {"_use_carried", &NativeUseCarried, 0},
+    {"_use_stated_target", &NativeUseStatedTarget, 0},
+    {"_use_target_state", &NativeUseTargetState, 0},
+    {"_received_item", &NativeReceivedItem, 0},
+    {"_dog_name", &NativeDogName, 0},
+    {"_scars", &NativeScars, 0},
+    {"_scar_remove", &NativeScarRemove, 0},
     {"_household", &NativeHousehold, 0},
     {"_by_uid", &NativeByUid, 0},
     {"_end_redecorating", &NativeEndRedecorating, 0},
     {"_followers_two", &NativeFollowersTwo, 0},
     {"_household_context", &NativeHouseholdContext, 0},
-    {"_children_two", &NativeChildrenTwo, 0},
     {"_forward_speech", &NativeForwardSpeech, 0},
+    {"_keyboard_pending", &NativeKeyboardPending, 0},
+    {"_crime_screen", &NativeCrimeScreen, 0},
     {"_partner_screen", &NativePartnerScreen, 0},
+    {"_partner_player_icons", &NativePartnerPlayerIcons, 0},
+    {"_partner_camera_alphas", &NativePartnerCameraAlphas, 0},
+    {"_camera_player_icons", &NativeCameraPlayerIcons, 0},
+    {"_partner_camera_update", &NativePartnerCameraUpdate, 0},
+    {"_partner_camera_manager", &NativePartnerCameraManager, 0},
     {"_consent_ask", &NativeConsentAsk, 0},
     {"_key_taken", &NativeKeyTaken, 0},
     {"_consent_answer", &NativeConsentAnswer, 0},
@@ -2912,6 +3815,7 @@ Native g_natives[] = {
     {"release_expression", &NativeReleaseExpression, 0},
     {"sprinting", &NativeSprinting, 0},
     {"end_sprint", &NativeEndSprint, 0},
+    {"go_to_partner", &NativeGoToPartner, 0},
     {"_set_locomotion", &NativeSetLocomotion, 0},
     {"locomotion", &NativeLocomotion, 0},
     {"set_parry", &NativeSetParry, 0},
@@ -2986,6 +3890,11 @@ bool AllocateThunks() {
 }  // namespace
 
 namespace refii::vfs {
+
+bool CoopItemReceivers(PPCContext* ctx, uint8_t* base, uint32_t record, int32_t source, int32_t receiver,
+                       CoopItemVerdict* out) {
+  return ItemVerdict(ctx, base, record, source, receiver, out);
+}
 
 void RegisterModLuaNatives(PPCContext& ctx, uint8_t* base, uint32_t state) {
   if (state < 0x10000u || state >= 0xC0000000u || !AllocateThunks()) {

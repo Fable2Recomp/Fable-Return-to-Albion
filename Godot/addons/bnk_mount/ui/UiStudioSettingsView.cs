@@ -15,8 +15,8 @@ namespace Refii.Assets.UI;
 /// <see cref="ModSettingsUi"/>) — label, description and type for each setting in
 /// <c>settings.json</c>, a slider's range, a choice's options — and the page itself in the preview:
 /// the game's options book (<c>optionsscreen</c>, built by <see cref="Engine_UiBookSet"/> on the
-/// preview's host) with the edited file's page painted on it by the game's own
-/// <see cref="Engine_UiHostOptionsPage.Paint(System.Func{int, int}, bool, int)"/>.
+/// preview's host) with the edited file's page drawn on it by the game's own options template
+/// (<see cref="Engine_UiOptionsPageView"/> over <see cref="Engine_UiHostOptionsPage.Model"/>).
 /// </summary>
 /// <remarks>
 /// The page is <see cref="ModSettingsUi.PreviewPage"/> over the files as edited, not the enabled
@@ -47,6 +47,9 @@ public partial class UiStudioSettingsView : VBoxContainer
 
 	/// <summary>The game's options book on the preview's host, once built.</summary>
 	private Engine_UiOwnedBook? _book;
+
+	/// <summary>The options template's page on <see cref="_book"/>, once drawn.</summary>
+	private Engine_UiOptionsPageView? _page;
 
 	/// <summary>The row the preview's cursor is on.</summary>
 	private int _cursor;
@@ -443,7 +446,12 @@ public partial class UiStudioSettingsView : VBoxContainer
 		_book.HostOpacity = Engine_UiDetailPages.Opacities(screen, null);
 		_book.HostPositions = Engine_UiDetailPages.Positions(screen, default, null);
 		_book.HostRotations = Engine_UiDetailPages.Rotations(screen, null);
-		Engine_UiHostOptionsPage.Paint(_book, page.Paint(index, open: true, cursor: _cursor));
+		if (Refii.Core.Engine_TitleGame.Active.OptionsPageLayout is { } layout)
+		{
+			Engine_UiOptionsPageView? view = Engine_UiOptionsPageView.Stand(ref _page, _book, layout, page.Name);
+			view?.Show(page.Model(index, open: true, cursor: _cursor));
+		}
+
 		_book.Visible = true;
 		_book.SetLive(null, null, null);
 		_preview.SetStatus($"'{page.Title}' on the game's options book — {page.Count} row(s).");

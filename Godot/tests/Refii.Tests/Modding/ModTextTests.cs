@@ -236,14 +236,17 @@ public class ModTextTests
 
 		string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { repo }.Concat(parts).ToArray()));
 		AssertThat(Read("Fable2", "src", "vfs", "src", "hooks", "mod_lua_natives.cpp").Contains("{\"_text\", &NativeText, 0}", StringComparison.Ordinal)).IsTrue();
-		AssertThat(Read("Fable2", "src", "vfs", "src", "hooks", "mod_frontend_lua.cpp").Contains("{\"__refii_text\", &NativeText, 0}", StringComparison.Ordinal)).IsTrue();
+		AssertThat(Read("Fable2", "src", "vfs", "src", "hooks", "mod_frontend_lua.cpp").Contains("{\"__refii_text\", &NativeText}", StringComparison.Ordinal)).IsTrue();
 		AssertThat((Read("Fable2", "src", "vfs", "include", "core", "refii_mod.h") + Read("src", "runtime", "include", "core", "refii_mod_requests.h"))
 			.Contains("extern \"C\" int32_t refii_mod_text(const char* text, char* out, uint32_t capacity);", StringComparison.Ordinal)).IsTrue();
 		AssertThat(Read("src", "runtime", "include", "core", "payload_bridge.h")
 			.Contains("int32_t refii_bridge_mod_text(const char* text, size_t length, char* out, uint32_t capacity);", StringComparison.Ordinal)).IsTrue();
 		AssertThat(Read("src", "hostcore", "src", "host_exports.cpp")
 			.Contains("REFII_HOST_ABI_EXPORT void RefiiHostSetModTextLookup(refii::mods::HostModTextFn lookup)", StringComparison.Ordinal)).IsTrue();
-		AssertThat(Read("Godot", "src", "host", "HostBridge.cs")
+		string hostBridge = string.Concat(Directory.EnumerateFiles(
+			Path.Combine(repo, "Godot", "src", "host"),
+			"HostBridge*.cs").Select(File.ReadAllText));
+		AssertThat(hostBridge
 			.Contains("private static extern void RefiiHostSetModTextLookup(IntPtr lookup);", StringComparison.Ordinal)).IsTrue();
 
 		// Installed wherever the guest's asset reader is, desktop and Android.

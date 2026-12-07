@@ -773,7 +773,6 @@ public class HdrTonemapTests
 
         var model = new Refii.Launcher.Core.RuntimeSettingsModel();
         model.Values["lighting_model"] = "modern";
-        model.Values["materials_modernized"] = "true";
         model.Values["modern_tone_curve"] = "fable";
         AssertThat(model.CurrentLook()).IsEqual("modern_fable");
 
@@ -784,11 +783,10 @@ public class HdrTonemapTests
         AssertThat(model.CurrentLook()).IsEqual("modern_filmic");
 
         model.Values["lighting_model"] = "classic";
-        model.Values["materials_modernized"] = "false";
         AssertThat(model.CurrentLook()).IsEqual("classic");
 
         model.Values["lighting_model"] = "modern";
-        model.Values["materials_modernized"] = "false";
+        model.Values["modern_tone_curve"] = "invalid_custom_curve";
         AssertThat(model.CurrentLook()).IsEqual("custom");
 
         // Verify top-level Bloom Scale visibility in standard (non-advanced) Launcher settings:

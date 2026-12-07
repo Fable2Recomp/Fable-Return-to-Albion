@@ -273,6 +273,7 @@ public partial class GameVideo : Node
 	/// what it is: fullscreen replaces the preview, a UI sprite's movie (the guest's own frozen
 	/// choice for the same card) is dropped.</summary>
 	private byte[]? _heldGuestOpen;
+	private ulong _lastVideoPollGuestFrame = ulong.MaxValue;
 
 	/// <summary>The decoded frame as a texture a UI quad can sample, or null when not playing.</summary>
 	public Texture2D? FrameTexture =>
@@ -297,29 +298,35 @@ public partial class GameVideo : Node
 			return;
 		}
 
-		byte[]? requested = HostBridge.GetRequestedVideo(out uint generation, _lastRequest);
-		if (generation != _lastRequest)
+		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+		if (_decoder is not null || Refii.Core.Engine_GuestFrame.Changed || gf != _lastVideoPollGuestFrame)
 		{
-			_lastRequest = generation;
+			_lastVideoPollGuestFrame = gf;
 
-			// A request carries either the loaded file or its path; the name wins wherever
-			// there is one and the guest's buffer is only the fallback. `Engine_VideoLibrary`
-			// indexes `art/videos` and every `.bik` ships loose, so the host can resolve
-			// anything the guest can — and a failed `BinkOpen` leaves a null handle the guest
-			// derefs twice a frame (`BinkDoFrame` 0x82A41F34, and 0x82A42244).
-			string path = HostBridge.GetRequestedVideoName(out _);
-			if (path.Length != 0 && ResolveMovie(path) is { } byName)
+			byte[]? requested = HostBridge.GetRequestedVideo(out uint generation, _lastRequest);
+			if (generation != _lastRequest)
 			{
-				requested = byName;
-			}
+				_lastRequest = generation;
 
-			if (_decoderIsHost && HasHostMovie)
-			{
-				_heldGuestOpen = requested;
-			}
-			else
-			{
-				StartVideo(requested);
+				// A request carries either the loaded file or its path; the name wins wherever
+				// there is one and the guest's buffer is only the fallback. `Engine_VideoLibrary`
+				// indexes `art/videos` and every `.bik` ships loose, so the host can resolve
+				// anything the guest can — and a failed `BinkOpen` leaves a null handle the guest
+				// derefs twice a frame (`BinkDoFrame` 0x82A41F34, and 0x82A42244).
+				string path = HostBridge.GetRequestedVideoName(out _);
+				if (path.Length != 0 && ResolveMovie(path) is { } byName)
+				{
+					requested = byName;
+				}
+
+				if (_decoderIsHost && HasHostMovie)
+				{
+					_heldGuestOpen = requested;
+				}
+				else
+				{
+					StartVideo(requested);
+				}
 			}
 		}
 
@@ -341,30 +348,30 @@ public partial class GameVideo : Node
 		if (VideoSkip && _decoder is not null && !HasHostMovie && OnVideoLayer())
 		{
 			_skipPlayClock += delta;
-			bool mouse = Input.IsMouseButtonPressed(MouseButton.Left);
+			bool mouse = GameInput.PointerLive && Input.IsMouseButtonPressed(MouseButton.Left);
 			bool a = GameInput.AHeld;
 
-			if (!GetWindow().HasFocus())
+			// A press held across the window taking focus is released before it skips.
+			if (GameInput.DevicesLive && !_skipDevicesLive)
 			{
 				_skipMouseArmed = false;
 				_skipAArmed = false;
 			}
-			else
-			{
-				if (!mouse)
-				{
-					_skipMouseArmed = true;
-				}
-				if (!a)
-				{
-					_skipAArmed = true;
-				}
 
-				if (_skipPlayClock >= VideoSkipAfter
-					&& ((_skipMouseArmed && mouse) || (_skipAArmed && a)))
-				{
-					Skip(_skipMouseArmed && mouse ? "player: mouse" : "player: A");
-				}
+			_skipDevicesLive = GameInput.DevicesLive;
+			if (!mouse)
+			{
+				_skipMouseArmed = true;
+			}
+			if (!a)
+			{
+				_skipAArmed = true;
+			}
+
+			if (_skipPlayClock >= VideoSkipAfter
+				&& ((_skipMouseArmed && mouse) || (_skipAArmed && a)))
+			{
+				Skip(_skipMouseArmed && mouse ? "player: mouse" : "player: A");
 			}
 		}
 
@@ -382,6 +389,9 @@ public partial class GameVideo : Node
 	}
 
 	private bool _wasEmbedded;
+
+	/// <summary>Whether the devices were live when the skip last looked (<see cref="GameInput.DevicesLive"/>).</summary>
+	private bool _skipDevicesLive = true;
 
 	/// <summary>
 	/// PLAYS A MOVIE THE HOST CHOSE, on the element the host names.

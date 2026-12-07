@@ -81,6 +81,23 @@ public sealed class LightingTheme
     /// the frame to know when the sky no longer describes where the hero stands.
     /// </summary>
     public float PaintedWeight { get; set; }
+
+    public void CopyFrom(LightingTheme src)
+    {
+        HasAny = src.HasAny;
+        HasMainLightColour = src.HasMainLightColour;
+        HasMainLightShadowed = src.HasMainLightShadowed;
+        HasAmbientColour = src.HasAmbientColour;
+        HasLightmapColour = src.HasLightmapColour;
+        HasDarkeningColour = src.HasDarkeningColour;
+        Array.Copy(src.MainLightColour, MainLightColour, 3);
+        Array.Copy(src.AmbientColour, AmbientColour, 3);
+        Array.Copy(src.LightmapColour, LightmapColour, 3);
+        Array.Copy(src.DarkeningColour, DarkeningColour, 3);
+        MainLightShadowed = src.MainLightShadowed;
+        SourceTimeOfDay = src.SourceTimeOfDay;
+        PaintedWeight = src.PaintedWeight;
+    }
 }
 
 public static class Engine_LightingTheme
@@ -120,6 +137,36 @@ public static class Engine_LightingTheme
         {
             target[i] = stated ? a[i] + ((b[i] - a[i]) * w) : a[i];
         }
+    }
+
+    /// <summary>The lighting theme of ONE named record (Fable 2 pushed/scripted override).</summary>
+    public static bool TryExtractRecord(
+        IReadOnlyList<byte[]> gdbs, uint recordHash, out LightingTheme theme, bool overridesOnly = true)
+    {
+        theme = new LightingTheme();
+        var chain = Chain.Create(gdbs);
+        if (chain is null || Refii.Level.Engine_EnvironmentTheme.CarriesEnvThemes(gdbs))
+        {
+            return false;
+        }
+
+        bool applied = false;
+        foreach (RecordRef rec in chain.LookupAll(recordHash))
+        {
+            applied |= ApplyThemeRecord(chain, rec, theme, overridesOnly);
+        }
+
+        theme.HasAny = applied;
+        return applied;
+    }
+
+    /// <summary>The lighting theme ONE Fable 3 <c>.envtheme</c> states at <paramref name="targetTime"/>.</summary>
+    public static bool TryExtractEnvTheme(Engine_EnvThemeFile file, float targetTime, LightingTheme theme)
+    {
+        float at = float.IsFinite(targetTime) && targetTime >= 0f ? targetTime : 0.5f;
+        ApplyEnvTheme(Engine_EnvThemeFile.Evaluate(new[] { file }, at), theme);
+        theme.SourceTimeOfDay = at - MathF.Floor(at);
+        return theme.HasAny;
     }
 
     /// <summary>The lighting theme of ONE day set, by its record hash — a painted layer's.</summary>

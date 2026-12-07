@@ -33,21 +33,24 @@ public partial class GameUi
 	/// <summary>Once a frame: the joiner's intents out, restated until acknowledged.</summary>
 	private void DriveCoopEstate(double delta)
 	{
-		while (Fable2Bridge.TakeEstateIntent() is { } intent)
-		{
-			if (CoopSession.PeerStanding && !CoopSession.LocalCoop)
-			{
-				_estateOut.Add((++_estateSeq, intent));
-				_estateRestate = 0.0;
-			}
-		}
-
 		if (!CoopSession.PeerStanding)
 		{
 			_estateOut.Clear();
 			_estateSeq = 0u;
 			_estateRan = 0u;
 			return;
+		}
+
+		if (Refii.Core.Engine_GuestFrame.Changed)
+		{
+			while (Fable2Bridge.TakeEstateIntent() is { } intent)
+			{
+				if (!CoopSession.LocalCoop)
+				{
+					_estateOut.Add((++_estateSeq, intent));
+					_estateRestate = 0.0;
+				}
+			}
 		}
 
 		_estateRestate -= delta;

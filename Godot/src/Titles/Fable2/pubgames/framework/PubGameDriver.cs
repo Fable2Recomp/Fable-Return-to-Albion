@@ -1,4 +1,5 @@
 using Godot;
+using Refii.Game;
 
 namespace Refii.Titles.Fable2.PubGames.Framework;
 
@@ -23,7 +24,7 @@ public sealed class PubGameDriver
     private ulong _lastProcessFrame;
 
     /// <summary>Advances <paramref name="game"/> if it is due; returns the milliseconds advanced, or 0.</summary>
-    public double Advance(PubGame game, double deltaSeconds, Node host)
+    public double Advance(PubGame game, double deltaSeconds)
     {
         ulong frame = Engine.GetProcessFrames();
         bool resumed = _lastProcessFrame != 0 && frame > _lastProcessFrame + 1;
@@ -31,7 +32,7 @@ public sealed class PubGameDriver
         if (resumed)
         {
             _elapsed = 0;
-            SamplePad(game, host);
+            SamplePad(game);
             game.UpdatePadAfterPause();
             return 0;
         }
@@ -44,15 +45,14 @@ public sealed class PubGameDriver
 
         double ticks = _elapsed;
         _elapsed = 0;
-        SamplePad(game, host);
+        SamplePad(game);
         game.OnEnterFrame(ticks);
         return ticks;
     }
 
-    private void SamplePad(PubGame game, Node host)
+    private void SamplePad(PubGame game)
     {
-        Window? window = host.IsInsideTree() ? host.GetWindow() : null;
-        PubGameInput.Sample sample = PubGameInput.Read(window is null || window.HasFocus());
+        PubGameInput.Sample sample = PubGameInput.Read(GameInput.PointerLive);
 
         int pressed = (_lastButtons ^ sample.Buttons) & sample.Buttons;
         _lastButtons = sample.Buttons;

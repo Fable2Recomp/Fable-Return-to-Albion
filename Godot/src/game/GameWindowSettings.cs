@@ -33,6 +33,9 @@ public readonly partial struct GameWindowSettings
 	/// <summary>Frame cap; 0 is uncapped. The sim's fixed step is unaffected.</summary>
 	public int MaxFps { get; init; }
 
+	/// <summary>Frame cap when window is unfocused; 0 leaves background rendering uncapped.</summary>
+	public int UnfocusedMaxFps { get; init; }
+
 	/// <summary>`draw_latency_ticks`: a pinned draw latency in game ticks; 0 follows the frame time.</summary>
 	public float DrawLatencyTicks { get; init; }
 
@@ -235,6 +238,7 @@ public readonly partial struct GameWindowSettings
 					.Equals("off", StringComparison.OrdinalIgnoreCase),
 			VsyncMode = Engine_RefiiConfig.String(values, "vsync_mode", "mailbox").Trim().ToLowerInvariant(),
 			MaxFps = Math.Max(0, Engine_RefiiConfig.Int(values, "max_fps", 0)),
+			UnfocusedMaxFps = ParseUnfocusedMaxFps(Engine_RefiiConfig.Int(values, "unfocused_max_fps", 0)),
 			DrawLatencyTicks = Engine_RefiiConfig.Float(values, "draw_latency_ticks", 0f),
 			MeshLodPixels = Math.Clamp(Engine_RefiiConfig.Float(values, "mesh_lod_pixels", 1f), 0f, 64f),
 			SunShadowMap = ResolveConfiguredSunShadowMap(values),
@@ -398,8 +402,11 @@ public readonly partial struct GameWindowSettings
 		}
 		: RenderScalePercent / 100.0f;
 
+	private static int ParseUnfocusedMaxFps(int raw) =>
+		raw <= 0 ? 0 : Math.Clamp(raw, 1, 500);
+
 	public override string ToString() =>
 		$"{Size.X}x{Size.Y} fullscreen={Fullscreen} borderless={Borderless} monitor={Monitor} " +
-		$"vsync={Vsync}/{VsyncMode} maxFps={MaxFps} renderScale={RenderScale * 100f:0}% scaler={Scaler}/{FsrQuality} msaa={Msaa}x " +
+		$"vsync={Vsync}/{VsyncMode} maxFps={MaxFps} unfocusedMaxFps={UnfocusedMaxFps} renderScale={RenderScale * 100f:0}% scaler={Scaler}/{FsrQuality} msaa={Msaa}x " +
 		$"ssaa={ScreenSpaceAa} taa={Taa} aniso={Anisotropic}x hdr={Hdr} ({Source})";
 }

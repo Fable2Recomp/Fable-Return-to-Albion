@@ -32,6 +32,9 @@ public static class Engine_HeroTextureMorph
 
         public bool HasAlpha { get; set; }
 
+        /// <summary>Guest <c>TexHeader.Flags &amp; 0x20</c>: mode 1 layers blend by flat weight, ignoring layer alpha.</summary>
+        public bool IgnoreLayerAlpha { get; set; }
+
         public bool Ok { get; set; }
 
         public byte[] Rgba { get; set; } = Array.Empty<byte>();
@@ -751,14 +754,14 @@ public static class Engine_HeroTextureMorph
                     for (int j = 0; j < committed.Count; j++)
                     {
                         (int replacedSlot, Texture2D composited) = committed[j];
-                        Refii.Models.Engine_ClassicMaterial.SetOnPasses(copy,
+                        SetOnAllPasses(copy,
                             Refii.Models.Engine_ClassicMaterial.TextureParameter(copy, replacedSlot), composited);
                     }
 
                     if (orm is not null)
                     {
-                        copy.SetShaderParameter("orm_tex", orm);
-                        copy.SetShaderParameter("has_height", hasHeight);
+                        SetOnAllPasses(copy, "orm_tex", orm);
+                        SetOnAllPasses(copy, "has_height", hasHeight);
                     }
 
                     if (canCache)
@@ -1205,7 +1208,7 @@ public static class Engine_HeroTextureMorph
 
         try
         {
-            return BlendAndPrepare(output, width, height, original, layers, decoded, overlays, map, cacheKey, epoch, stored);
+            return BlendAndPrepare(output, width, height, original, layers, decoded, overlays, map, cacheKey, epoch, stored, source.IgnoreLayerAlpha);
         }
         finally
         {
@@ -1213,6 +1216,25 @@ public static class Engine_HeroTextureMorph
             {
                 System.Buffers.ArrayPool<byte>.Shared.Return(pooled);
             }
+        }
+    }
+
+    internal static int EffectiveLayerMode(int mode, bool ignoreLayerAlpha) =>
+        ignoreLayerAlpha && mode == 1 ? 3 : mode;
+
+    internal static void SetOnAllPasses(ShaderMaterial copy, StringName parameter, Variant value)
+    {
+        if (copy.HasMeta(Refii.Models.Engine_ClassicMaterial.ClassicMeta))
+        {
+            Refii.Models.Engine_ClassicMaterial.SetOnPasses(copy, parameter, value);
+            return;
+        }
+
+        ShaderMaterial? current = copy;
+        for (int depth = 0; current is not null && depth < 8; depth++)
+        {
+            current.SetShaderParameter(parameter, value);
+            current = current.NextPass as ShaderMaterial;
         }
     }
 
@@ -1227,7 +1249,8 @@ public static class Engine_HeroTextureMorph
         OverlayMap map,
         string cacheKey,
         long epoch,
-        string? stored)
+        string? stored,
+        bool ignoreLayerAlpha = false)
     {
         bool normalSlot = map == OverlayMap.Normal;
         // Whether every layer, mask and bump was there; a composite built without one is not kept.
@@ -1243,7 +1266,7 @@ public static class Engine_HeroTextureMorph
             if (decoded[i] is { Ok: true } over)
             {
                 over = Fit(over, width, height);
-                Blend(output, width, height, over, over, layer.Mode, layer.Weight,
+                Blend(output, width, height, over, over, EffectiveLayerMode(layer.Mode, ignoreLayerAlpha), layer.Weight,
                     layer.HasTint ? new Colourise(layer.Tint, layer.Brightness) : null);
             }
             else
@@ -1675,7 +1698,9 @@ public static class Engine_HeroTextureMorph
                         : Math.Min(over.Width - 1, x * over.Width / width);
 
                     int src = ((sy * over.Width) + sx) * 4;
-                    float alpha = (over.Rgba[src + 3] / 255.0f) * entry.Weight;
+                    float alpha = !additive && source.IgnoreLayerAlpha
+                        ? entry.Weight
+                        : (over.Rgba[src + 3] / 255.0f) * entry.Weight;
                     if (alpha <= 0.0f)
                     {
                         continue;
@@ -1780,6 +1805,11 @@ public static class Engine_HeroTextureMorph
 
         if (bytes is not null)
         {
+            if (Refii.Textures.TexHeader.TryParse(bytes, out Refii.Textures.TexHeader hdr, out _))
+            {
+                value.IgnoreLayerAlpha = (hdr.Flags & 0x20) != 0;
+            }
+
             try
             {
                 using Image? image = Engine_TexImage.TryCreateImage(bytes, out bool hasAlpha, out _);

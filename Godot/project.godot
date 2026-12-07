@@ -94,6 +94,10 @@ ui_keyboard_mode={
 "type": "bool",
 "value": false
 }
+ui_keyboard_mode_two={
+"type": "bool",
+"value": false
+}
 fx_scene_depth={
 "type": "sampler2D",
 "value": ""
@@ -105,6 +109,18 @@ fx_scene_depth_second={
 fx_scene_depth_valid={
 "type": "float",
 "value": 0.0
+}
+fx_scene_depth_prev_view={
+"type": "mat4",
+"value": Projection(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+}
+fx_scene_depth_prev_view_second={
+"type": "mat4",
+"value": Projection(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+}
+fx_scene_depth_prev_fov_scale={
+"type": "vec2",
+"value": Vector2(1, 1)
 }
 dynamic_sky_time={
 "type": "float",

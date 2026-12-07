@@ -62,7 +62,9 @@ public partial class Engine_FxAdditiveLayer : Node
     /// texture, so the next publish re-queries the viewport texture RID.</summary>
     private static readonly bool[] _stale = new bool[Views];
     private static readonly bool[] _publishedActive = new bool[Views];
+    private static readonly bool[] _renderingThisFrame = new bool[Views];
     private static ulong _activeFrame;
+    private static ulong _dirtyFrame;
 
     private SubViewport _viewport = null!;
     private Camera3D _camera = null!;
@@ -84,6 +86,20 @@ public partial class Engine_FxAdditiveLayer : Node
     private bool _sizeDirty = true;
     private float _lastScale3D = -1f;
     private bool _enabled = true;
+    private bool _wasActive;
+    private int _warmFrames;
+    private bool _needsClearFrame;
+    private Vector2I _lastRenderedSize;
+    private Transform3D _lastCamTransform;
+    private bool _hasLastCam;
+    private Camera3D.ProjectionType _lastCamProjection = (Camera3D.ProjectionType)(-1);
+    private float _lastCamFov = float.NaN;
+    private float _lastCamSize = float.NaN;
+    private float _lastCamNear = float.NaN;
+    private float _lastCamFar = float.NaN;
+    private Camera3D.KeepAspectEnum _lastCamKeepAspect = (Camera3D.KeepAspectEnum)(-1);
+    private float _lastCamHOffset = float.NaN;
+    private float _lastCamVOffset = float.NaN;
 
     /// <summary>Whether the viewport's texture resolved to a render-device texture the post
     /// chain can sample; without it nothing routed here would ever reach the screen.</summary>
@@ -121,6 +137,13 @@ public partial class Engine_FxAdditiveLayer : Node
 
     /// <summary>Called by a system that put ONE/ONE geometry on the layer this frame.</summary>
     public static void NotifyActive() => _activeFrame = Engine.GetProcessFrames();
+
+    /// <summary>Called when additive FX geometry stepped, emitted, rebased, or cleared this frame.</summary>
+    public static void NotifyDirty() => _dirtyFrame = Engine.GetProcessFrames();
+
+    /// <summary>Whether <paramref name="view"/>'s additive FX SubViewport is actively re-rendering this frame.</summary>
+    public static bool IsViewRenderingThisFrame(int view) =>
+        (uint)view < Views && System.Threading.Volatile.Read(ref _renderingThisFrame[view]);
 
     /// <summary>Whether <paramref name="view"/>'s additive FX layer is actively rendering this frame.</summary>
     public static bool IsViewActive(int view)
@@ -189,13 +212,11 @@ public partial class Engine_FxAdditiveLayer : Node
     public void SetEnabled(bool on)
     {
         _enabled = on;
-        if (_viewport is not null)
+        _wasActive = false;
+        _needsClearFrame = !on;
+        if (_viewport is not null && !on && _viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
         {
-            var wantMode = on ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
-            if (_viewport.RenderTargetUpdateMode != wantMode)
-            {
-                _viewport.RenderTargetUpdateMode = wantMode;
-            }
+            _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
         }
 
         if (_second is not null && GodotObject.IsInstanceValid(_second))
@@ -227,7 +248,7 @@ public partial class Engine_FxAdditiveLayer : Node
         {
             Name = "AdditiveViewport",
             TransparentBg = false,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,
             RenderTargetClearMode = SubViewport.ClearMode.Always,
             Msaa3D = Viewport.Msaa.Disabled,
             UseDebanding = false,
@@ -279,8 +300,9 @@ public partial class Engine_FxAdditiveLayer : Node
     }
 
     /// <summary>
-    /// View 0's: hosts this instance on player one's view and builds view 1's while the screen is
-    /// split; back on the window, and view 1's freed, when it rejoins.
+    /// View 0's: builds view 1's while the two views are open (Engine_Views.Open) and frees it when they
+    /// close; hosts this instance on player one's view while they are drawn and on the window while it
+    /// draws, so a split or rejoin re-hosts and builds nothing.
     /// </summary>
     private void FollowViews()
     {
@@ -289,11 +311,11 @@ public partial class Engine_FxAdditiveLayer : Node
             return;
         }
 
-        if (Refii.Core.Engine_Views.Split &&
+        if (Refii.Core.Engine_Views.Open &&
             Refii.Core.Engine_Views.FirstViewport is { } first && GodotObject.IsInstanceValid(first) &&
             Refii.Core.Engine_Views.SecondViewport is { } second && GodotObject.IsInstanceValid(second))
         {
-            _host = first;
+            _host = Refii.Core.Engine_Views.Split ? first : _windowHost;
             BindHostSizeSignal();
             if (_second is null || !GodotObject.IsInstanceValid(_second))
             {
@@ -472,13 +494,9 @@ public partial class Engine_FxAdditiveLayer : Node
 
         // Nothing routes here while the chain cannot composite the layer, but a particle notified
         // on the frame the route closed must not keep it rendering.
+        ulong frame = Engine.GetProcessFrames();
         bool active = _enabled && Refii.Lighting.Engine_PostFxRoute.LayersReachScreen &&
-            Engine.GetProcessFrames() - _activeFrame <= 1;
-        var wantMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
-        if (_viewport.RenderTargetUpdateMode != wantMode)
-        {
-            _viewport.RenderTargetUpdateMode = wantMode;
-        }
+            frame - _activeFrame <= 1;
 
         bool stale;
         lock (Gate)
@@ -500,17 +518,101 @@ public partial class Engine_FxAdditiveLayer : Node
             QueueViewportRidRefresh();
         }
 
+        bool renderThisFrame = false;
         if (active)
         {
-            _camera.GlobalTransform = main.GlobalTransform;
-            _camera.Projection = main.Projection;
-            _camera.Fov = main.Fov;
-            _camera.Size = main.Size;
-            _camera.Near = main.Near;
-            _camera.Far = main.Far;
-            _camera.KeepAspect = main.KeepAspect;
-            _camera.HOffset = main.HOffset;
-            _camera.VOffset = main.VOffset;
+            if (!_wasActive)
+            {
+                _warmFrames = 2;
+                _wasActive = true;
+            }
+
+            Transform3D camTransform = main.GlobalTransform;
+            Camera3D.ProjectionType camProj = main.Projection;
+            float camFov = main.Fov;
+            Engine_FxDepthCaptureEffect.PublishPrevViewForDepth(_view, camTransform, camFov, frame);
+            float camSize = main.Size;
+            float camNear = main.Near;
+            float camFar = main.Far;
+            Camera3D.KeepAspectEnum camKeepAspect = main.KeepAspect;
+            float camHOffset = main.HOffset;
+            float camVOffset = main.VOffset;
+
+            bool camChanged = !_hasLastCam ||
+                !_lastCamTransform.IsEqualApprox(camTransform) ||
+                _lastCamProjection != camProj ||
+                MathF.Abs(_lastCamFov - camFov) > 1e-4f ||
+                MathF.Abs(_lastCamSize - camSize) > 1e-4f ||
+                MathF.Abs(_lastCamNear - camNear) > 1e-4f ||
+                MathF.Abs(_lastCamFar - camFar) > 1e-4f ||
+                _lastCamKeepAspect != camKeepAspect ||
+                MathF.Abs(_lastCamHOffset - camHOffset) > 1e-5f ||
+                MathF.Abs(_lastCamVOffset - camVOffset) > 1e-5f;
+
+            Vector2I currentSize = _viewport.Size;
+            bool dirty = _warmFrames > 0 ||
+                refreshed ||
+                stale ||
+                currentSize != _lastRenderedSize ||
+                (frame - _dirtyFrame <= 1) ||
+                camChanged;
+
+            if (camChanged)
+            {
+                if (!_hasLastCam || !_lastCamTransform.IsEqualApprox(camTransform)) _camera.GlobalTransform = camTransform;
+                if (_lastCamProjection != camProj) _camera.Projection = camProj;
+                if (MathF.Abs(_lastCamFov - camFov) > 1e-4f || float.IsNaN(_lastCamFov)) _camera.Fov = camFov;
+                if (MathF.Abs(_lastCamSize - camSize) > 1e-4f || float.IsNaN(_lastCamSize)) _camera.Size = camSize;
+                if (MathF.Abs(_lastCamNear - camNear) > 1e-4f || float.IsNaN(_lastCamNear)) _camera.Near = camNear;
+                if (MathF.Abs(_lastCamFar - camFar) > 1e-4f || float.IsNaN(_lastCamFar)) _camera.Far = camFar;
+                if (_lastCamKeepAspect != camKeepAspect) _camera.KeepAspect = camKeepAspect;
+                if (MathF.Abs(_lastCamHOffset - camHOffset) > 1e-5f || float.IsNaN(_lastCamHOffset)) _camera.HOffset = camHOffset;
+                if (MathF.Abs(_lastCamVOffset - camVOffset) > 1e-5f || float.IsNaN(_lastCamVOffset)) _camera.VOffset = camVOffset;
+
+                _lastCamTransform = camTransform;
+                _lastCamProjection = camProj;
+                _lastCamFov = camFov;
+                _lastCamSize = camSize;
+                _lastCamNear = camNear;
+                _lastCamFar = camFar;
+                _lastCamKeepAspect = camKeepAspect;
+                _lastCamHOffset = camHOffset;
+                _lastCamVOffset = camVOffset;
+                _hasLastCam = true;
+            }
+
+            if (dirty)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+                _lastRenderedSize = currentSize;
+                if (_warmFrames > 0) --_warmFrames;
+                renderThisFrame = true;
+            }
+            else if (_viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+            }
+            _needsClearFrame = true;
+        }
+        else
+        {
+            _wasActive = false;
+            _warmFrames = 0;
+            if (_needsClearFrame)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+                _needsClearFrame = false;
+                renderThisFrame = true;
+            }
+            else if (_viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+            }
+        }
+
+        if ((uint)_view < Views)
+        {
+            System.Threading.Volatile.Write(ref _renderingThisFrame[_view], renderThisFrame);
         }
 
         lock (Gate)

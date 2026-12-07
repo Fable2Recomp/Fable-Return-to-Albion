@@ -37,6 +37,7 @@ public partial class GameIdlePower : Node
     /// <summary>A stick's rest noise: motion under this is nobody's hand.</summary>
     private const float StickNoise = 0.2f;
 
+    private static GameIdlePower? _active;
     private static bool _menuCapped;
     private static int _configuredCap;
 
@@ -54,6 +55,7 @@ public partial class GameIdlePower : Node
 
     private double _idle, _age;
     private bool _screenLetGo;
+    private bool _wasLoadCoverHeld;
 
     /// <summary>The launcher's power policy: draw on change, the screen on device timeout.</summary>
     public static void EnterLauncher()
@@ -77,12 +79,34 @@ public partial class GameIdlePower : Node
     public static bool CapMenu(double idleSeconds, bool menuUp, bool panelUp, bool coop) =>
         menuUp && !panelUp && !coop && idleSeconds >= MenuIdleSeconds;
 
+    /// <summary>Whether an untouched menu draws at the cap when also accounting for active load cover.</summary>
+    public static bool ShouldCapIdleMenu(
+        double idleSeconds,
+        bool menuUp,
+        bool panelUp,
+        bool coop,
+        bool loadCoverHeld) =>
+        !loadCoverHeld && CapMenu(idleSeconds, menuUp, panelUp, coop);
+
+    /// <summary>Signals host/guest user activity so any active idle menu cap drops immediately.</summary>
+    public static void NotifyActivity()
+    {
+        if (_active is { } active)
+        {
+            active.Touched();
+            return;
+        }
+
+        _menuCapped = false;
+    }
+
     /// <summary>Whether the screen is left to the device timeout.</summary>
     public static bool LetScreenGo(double idleSeconds, int screenMinutes, bool coop) =>
         screenMinutes > 0 && !coop && idleSeconds >= screenMinutes * 60.0;
 
     public override void _Ready()
     {
+        _active = this;
         ProcessMode = ProcessModeEnum.Always;
         // The game's own policy, whatever scene came before it.
         OS.LowProcessorUsageMode = false;
@@ -92,23 +116,44 @@ public partial class GameIdlePower : Node
 
     public override void _ExitTree()
     {
+        if (ReferenceEquals(_active, this))
+        {
+            _active = null;
+        }
         GetWindow().WindowInput -= OnInput;
         _menuCapped = false;
     }
 
     public override void _Process(double delta)
     {
-        _idle += delta;
+        bool loadCoverHeld = GameWorld.CoverHeld || !Refii.Models.Engine_ShaderWarmup.Done;
+        if (loadCoverHeld || _wasLoadCoverHeld)
+        {
+            // Loading time never counts toward idle timeout, and releasing load cover starts gameplay fresh.
+            _idle = 0;
+        }
+        else
+        {
+            _idle += delta;
+        }
+        _wasLoadCoverHeld = loadCoverHeld;
+
+        bool coop = Coop;
+        bool wantCapped = ShouldCapIdleMenu(
+            _idle,
+            Engine_StatedPause.Latched,
+            GamePhotoMode.Active,
+            coop,
+            loadCoverHeld);
+        if (wantCapped != _menuCapped)
+        {
+            _menuCapped = wantCapped;
+            FrameCapChanged?.Invoke();
+        }
+
         _age += delta;
         if (_age < 1) return;
         _age = 0;
-        bool coop = Coop;
-        bool prevCapped = _menuCapped;
-        _menuCapped = CapMenu(_idle, Engine_StatedPause.Latched, GamePhotoMode.Active, coop);
-        if (_menuCapped != prevCapped)
-        {
-            FrameCapChanged?.Invoke();
-        }
         bool letGo = LetScreenGo(_idle, ScreenMinutes, coop);
         if (letGo == _screenLetGo) return;
         _screenLetGo = letGo;

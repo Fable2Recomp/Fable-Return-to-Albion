@@ -110,4 +110,27 @@ public class ShadowReachTests
         AssertThat(list[0]).IsEqual(10);
         AssertThat(list[1]).IsEqual(40);
     }
+
+    [TestCase]
+    public void TestCvarScaledSkinnedRangeAndFrustumShadowCulling()
+    {
+        // Skinned range scales with sun_shadow_reach_scale and caps at sunFarDepth
+        AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(1.0f, 200f)).IsEqual(75.0f);
+        AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(0.5f, 200f)).IsEqual(37.5f);
+        AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(2.0f, 100f)).IsEqual(100.0f);
+
+        // Large buildings (>= 8m) keep 360-degree shadow casting behind camera within reach
+        AssertThat(Engine_ShadowReach.ShouldCastShadowWithFrustum(
+            itemExtent: 12f, distanceToEye: 60f, reachThreshold: 120f, inExpandedFrustum: false, bleedRadius: 18f)).IsTrue();
+
+        // Small/medium props (< 8m) behind camera beyond bleed radius are culled from shadows
+        AssertThat(Engine_ShadowReach.ShouldCastShadowWithFrustum(
+            itemExtent: 2f, distanceToEye: 30f, reachThreshold: 55f, inExpandedFrustum: false, bleedRadius: 18f)).IsFalse();
+
+        // Small/medium props (< 8m) within bleed radius or expanded frustum stay active
+        AssertThat(Engine_ShadowReach.ShouldCastShadowWithFrustum(
+            itemExtent: 2f, distanceToEye: 15f, reachThreshold: 55f, inExpandedFrustum: false, bleedRadius: 18f)).IsTrue();
+        AssertThat(Engine_ShadowReach.ShouldCastShadowWithFrustum(
+            itemExtent: 2f, distanceToEye: 35f, reachThreshold: 55f, inExpandedFrustum: true, bleedRadius: 18f)).IsTrue();
+    }
 }

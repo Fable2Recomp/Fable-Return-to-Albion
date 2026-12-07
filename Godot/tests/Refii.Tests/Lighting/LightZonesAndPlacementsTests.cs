@@ -344,6 +344,17 @@ public class LightZonesAndPlacementsTests
             isIndoorLight: true,
             lightZone: houseB,
             heroZone: houseA)).IsTrue();
+
+        (float smallHalf, float smallGuard) = Engine_LightShadowBudget.ComputeLightHiZProbe(1.0f);
+        AssertThat(smallHalf).IsEqual(0.65f);
+        AssertThat(smallGuard).IsEqual(0.75f);
+
+        (float midHalf, _) = Engine_LightShadowBudget.ComputeLightHiZProbe(5.0f);
+        AssertThat(midHalf).IsEqual(1.5f);
+
+        (float largeHalf, float largeGuard) = Engine_LightShadowBudget.ComputeLightHiZProbe(15.0f);
+        AssertThat(largeHalf).IsEqual(2.25f);
+        AssertThat(largeGuard).IsEqual(0.75f);
     }
 
     [TestCase]

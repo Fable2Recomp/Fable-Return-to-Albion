@@ -16,13 +16,21 @@
 #include <cstring>
 #include <string>
 
+#include <rex/logging.h>
 #include <rex/ppc.h>
 
 #include "core/payload_bridge.h"
 #include "core/mod_values.h"
+#include "gui_statements.h"
+#include "interaction_guiworld.h"
+#include "joiner_store.h"
 #include "mod_lua.h"
 #include "mod_seam.h"
+#include "save_writer_player.h"
 #include "../../vfs/include/fable3_guest_build.h"
+
+// The per-character achievement seam, in rexruntime (achievement/achievement_runtime.h).
+extern "C" uint64_t RefiiAchievementBindUser(uint32_t user_index, const char* save);
 
 REX_EXTERN(__imp__rex_CECCreature_Die);
 REX_EXTERN(__imp__rex_CECHealth_Modify);
@@ -112,13 +120,15 @@ void RaiseSeals(const uint8_t* base, uint32_t stats, int32_t before, const char*
 namespace {
 /// The zero-health dispatch's call of Die, returned to (`bl CECCreature_Die` 0x8262A8B4).
 const refii::guest::Addr kDieFromHealth{0x8262A8B8u};
+/// The health component of the zero-health dispatch running on this thread (its r3), else 0.
+thread_local uint32_t t_dispatch_health = 0u;
 }  // namespace
 
 // entity_died. CECCreature_Die (c, killer, category, hit): runs once, gated on the alive byte
 // c+0x18 and c+0x28 != 8 (`lwz r9,0x28(r3); cmpwi r9,8; beq; lbz r11,0x18(r3); beq; stb r22,0x18(r3)`,
 // 0x826771cc..0x826771fc); the creature is c+4. A death by damage — Die called from the zero-health
-// dispatch sub_8262A560, the return address 0x8262A8B8 — is decided: the dispatch's health component is
-// its r29 (`mr r29,r3` 0x8262A574, never written again in the function) and a cancel gives it the
+// dispatch sub_8262A560, the return address 0x8262A8B8 (disc 0x82602854 / 0x82602858) — is decided: the
+// dispatch's health component is its own r3 (rex_CECHealth_CheckDeath's argument) and a cancel gives it the
 // dispatch's own cannot-die answer, health 1.0 (`lbz r11,0x4F(r29)` then `stfs f0,0x14(r29)` of
 // flt_82065440 = 1.0, 0x8262A878..8C), and skips Die; the dispatch goes on to its health packet
 // (`mr r3,r29; bl CNetHealthPacket_p_ctor_p` 0x8262A8B8), as for any hit that left health above zero.
@@ -132,7 +142,7 @@ REX_EXTERN(rex_CECCreature_Die) {
   if (dies && modlua::Wants(kEntityDied)) {
     const std::string fields = Fields("entity=%u,player=%d,killer=%u,killer_player=%d", Handle(base, entity),
                                       modlua::PlayerOf(base, entity), Handle(base, killer), modlua::PlayerOf(base, killer));
-    const uint32_t health = ctx.r29.u32;
+    const uint32_t health = t_dispatch_health;
     if (static_cast<uint32_t>(ctx.lr) == kDieFromHealth && Plausible(health) && Word(base, health + 4u) == entity) {
       const modlua::Verdict verdict = modlua::Decide(ctx, base, kEntityDied, fields);
       if (verdict.cancelled) {
@@ -178,7 +188,10 @@ REX_EXTERN(rex_CECHealth_CheckDeath) {
       }
     }
   }
+  const uint32_t outer = t_dispatch_health;
+  t_dispatch_health = health;
   __imp__rex_CECHealth_CheckDeath(ctx, base);
+  t_dispatch_health = outer;
 }
 
 // health_changed. CECHealth_Modify (h, -, f1 delta, r5 attacker, r6 hit): health h+0x14
@@ -532,7 +545,8 @@ constexpr int32_t kSaveWritten = 103;
 
 /// Inside SpendExperienceAmounts: its Modify calls are spends of the cost it was handed.
 int g_experience_spend = 0;
-/// Inside player two's package write (it looks player two up, `li r4,2`, then writes the hero package).
+/// Inside player two's package write (it looks player two up, `li r4,2`, then writes the hero package):
+/// the guard keeping player two's hero out of the save player one plays.
 int g_saving_player_two = 0;
 
 /// The GUI manager (`dword_83596F84`): its +0x38 holds the screen word at +4 (SetScreen `stw r28,4(r10)`
@@ -770,35 +784,55 @@ REX_EXTERN(rex_CGameModePause_Remove) {
   RaisePaused(ctx, base, mode, false);
 }
 
-// game_saving. The save manager's WriteSave (r3 manager, r4 CCharString* the file), before it.
+// game_saving. The save manager's WriteSave (r3 manager, r4 CCharString* the file), before it. After it,
+// what the save's GetSaveTable set aside goes back (its Lua section: sub_8231FBD0, TU3 bl 0x822FA1AC / disc
+// sub_82318CD8 bl 0x822F6854).
 REX_EXTERN(rex_lhSaveManager_WriteSave) {
   if (modlua::Wants(kGameSaving)) {
     modlua::QueueEvent(kGameSaving, Fields("file='%s'", CharString(base, ctx.r4.u32).c_str()));
   }
+  const PPCContext entry = ctx;
   __imp__rex_lhSaveManager_WriteSave(ctx, base);
+  PPCContext work = entry;
+  modlua::AfterScriptSave(work, base);
 }
 
 namespace {
 
 /// REFII_MOD_HOST_SAVE_KIND (Fable 2's core/refii_mod_events.h): a written package, `player=N,name='X'`;
-/// the host stamps its sidecar (refii_save.json) with the mod set it was written under.
+/// the host stamps its sidecar (refii_save.json) with the mod set it was written under. `,partner=1` when
+/// it is the couch partner's: player two's hero written on the machine that plays both players
+/// (refii_bridge_player_owned() 3). On the 360 that save is the partner profile's content, which player
+/// one's continue never lists (character_binding_hooks.cpp, PLAYER ONE'S CONTINUE); the stamp marks it so.
 constexpr int kHostSaveKind = 1004;
 
 /// After a package write, as Fable 2's player-state hooks do: the player's saved mod values go beside
 /// it (refii_player.txt in the package's folder, the running title's savegame root), the host stamps
-/// it, then save_written is raised.
-void RaiseSaveWritten(uint8_t* base, uint32_t name, bool ok) {
-  const int32_t player = g_saving_player_two > 0 ? 2 : 1;
+/// it, then save_written is raised. `player` is the session player the writer's r5 states
+/// (SessionPlayerOfWrite, save_writer_player.h). An online joiner's values go only into the save they
+/// were read from (joiner_store.h): until the adoption has read them, the save keeps its own.
+void RaiseSaveWritten(uint8_t* base, uint32_t name, int32_t player, bool ok) {
   const std::string package = CharString(base, name);
   if (ok && !package.empty()) {
-    refii_bridge_player_write_saved(player, package.c_str());
+    if (refii::fable3::StoreMayBeWritten(refii_bridge_player_owned(), player,
+                                         refii_bridge_player_loaded_from(player, package.c_str()) != 0)) {
+      refii_bridge_player_write_saved(player, package.c_str());
+    } else {
+      REXLOG_WARN("Refii saves: player {}'s mod values were not read from '{}' (the adoption of this machine's hero "
+                  "reads them); its refii_player.txt is NOT written over",
+                  player, package);
+    }
     std::string fields = "player=" + std::to_string(player) + ",name='";
     for (const char c : package) {
       if (c != '\'' && c != '\\' && c != '\n' && c != ',') {
         fields += c;
       }
     }
-    refii::mods::PostEvent(kHostSaveKind, fields + "'");
+    fields += '\'';
+    if (player == 2 && refii_bridge_player_owned() == 3u) {
+      fields += ",partner=1";
+    }
+    refii::mods::PostEvent(kHostSaveKind, fields);
   }
   if (modlua::Wants(kSaveWritten)) {
     modlua::QueueEvent(kSaveWritten, Fields("player=%d,save='%s',ok=%s", player, package.c_str(), ok ? "true" : "false"));
@@ -808,18 +842,32 @@ void RaiseSaveWritten(uint8_t* base, uint32_t name, bool ok) {
 }  // namespace
 
 // save_written. The full package writer and the hero-only one (r3 manager, r4 CCharString* the
-// package; r3 1 written, 0 failed), after each; inside player two's bracket (sub_822F9108, `li r4,2`)
-// the hero package is player two's.
+// package, r5 the guest player whose hero it saves; r3 1 written, 0 failed), after each.
 REX_EXTERN(rex_lhSaveManager_WritePackage) {
   const uint32_t name = ctx.r4.u32;
+  const int32_t player = refii::fable3::SessionPlayerOfWrite(ctx.r5.u32, refii_bridge_player_owned());
   __imp__rex_lhSaveManager_WritePackage(ctx, base);
-  RaiseSaveWritten(base, name, (ctx.r3.u32 & 0xFFu) != 0u);
+  RaiseSaveWritten(base, name, player, (ctx.r3.u32 & 0xFFu) != 0u);
 }
 
+// Inside player two's bracket the hero package goes to the manager's +4 (sub_822F9108: `addi r29,r3,4`
+// 0x822F9128, `mr r4,r29` + `bl sub_822F9608` 0x822F91A8..0x822F91B4); one save set holds both players'
+// heroes, so player two's hero is never written into the save player one plays (the manager's +0,
+// sub_822F8940 `sub_82228298((int *)a1, v26)` 0x822F8BCC): r3 = 0, the writer's "not written".
 REX_EXTERN(rex_lhSaveManager_WriteHeroPackage) {
   const uint32_t name = ctx.r4.u32;
+  const int32_t player = refii::fable3::SessionPlayerOfWrite(ctx.r5.u32, refii_bridge_player_owned());
+  if (g_saving_player_two > 0) {
+    const std::string target = CharString(base, name);
+    if (!target.empty() && target == CharString(base, ctx.r3.u32)) {
+      REXLOG_WARN("Refii saves: player two's hero NOT written into '{}', the save player one plays", target);
+      ctx.r3.u64 = 0u;
+      RaiseSaveWritten(base, name, player, false);
+      return;
+    }
+  }
   __imp__rex_lhSaveManager_WriteHeroPackage(ctx, base);
-  RaiseSaveWritten(base, name, (ctx.r3.u32 & 0xFFu) != 0u);
+  RaiseSaveWritten(base, name, player, (ctx.r3.u32 & 0xFFu) != 0u);
 }
 
 REX_EXTERN(rex_lhSaveManager_WritePlayerTwo) {
@@ -1543,6 +1591,8 @@ const refii::guest::Addr kInitialSave{0x83597958u};
 const refii::guest::Addr kInitialLevel{0x8359794Cu};
 const refii::guest::Addr kProfiles{0x835979F8u};
 const refii::guest::Addr kInitialClientSave{0x8359795Cu};
+/// The active user (TU3 0x832DF7BC / disc 0x8329ED38), as the load mode's builder takes it.
+const refii::guest::Addr kStartUser{0x832DF7BCu};
 /// The commit a refused boot start is made again by: the player's START on the splash (Fable 3's front
 /// end has no pump action for it; see the report's open question).
 constexpr const char* kStartCommit = "START";
@@ -1679,11 +1729,27 @@ REX_EXTERN(rex_FrontEnd_PickSave) {
 // +0, the current save's name; LoadFailQuestSave the quest's fail save), a new game, a co-op join. Read-only
 // here — the front end is already gone and skipping the builder would leave the game with no load mode;
 // the one start that can be refused, the boot's, was decided at the pick and is not raised again.
+// It is also where a game starts for Godot: `@Game.Starts`, before the load it pushes (a save's load states
+// its own settings after this, e.g. the join mode through CECPlayer_vf11; a new game states none).
+// It is also player one's adoption point (character_binding_hooks.cpp): the builder loads
+// InitialSaveGameName as the active user (`lwz r5,dword_832DF7BC@l(r11)` 0x8234CDAC / 0x823459B8's twin),
+// an empty one a new game, so that user's hero comes from that save before its Player is set up.
 REX_EXTERN(rex_Game_BuildStart) {
   const uint32_t current = Word(base, kGame);
-  if (Plausible(current) && modlua::Wants(kStartGame)) {
+  bool builds = false;
+  if (Plausible(current)) {
     PPCContext work = Frame(ctx);
-    if (CallSlot(work, base, current, 6u) && (work.r3.u32 & 0xFFu) == 0u) {
+    builds = CallSlot(work, base, current, 6u) && (work.r3.u32 & 0xFFu) == 0u;
+  }
+  if (builds) {
+    refii::fable3::Statement("@Game.Starts").Post();
+    const uint32_t user = Word(base, kStartUser);
+    if (user < 4u) {
+      RefiiAchievementBindUser(user, CharString(base, kInitialSave).c_str());
+    }
+  }
+  if (builds && modlua::Wants(kStartGame)) {
+    {
       const std::string save = CharString(base, kInitialSave);
       const bool stated = !save.empty() && save == g_stated_save;
       g_stated_save.clear();
@@ -2015,6 +2081,7 @@ REX_EXTERN(rex_CECPlayerDrunkenness_Drink) {
     }
   }
   __imp__rex_CECPlayerDrunkenness_Drink(ctx, base);
+  refii_bridge_drunk_note_activity();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2130,6 +2197,10 @@ REX_EXTERN(rex_GameComponentSwitchManager_OnArrived) {
   const uint32_t entity = Plausible(manager) ? Deref(base, manager + 4u) : 0u;
   __imp__rex_GameComponentSwitchManager_OnArrived(ctx, base);
   const int side = CurrentIsSanctuary(ctx, base);
+  if (side >= 0) {
+    // Every arrival, for Godot's couch screen (interaction_guiworld.cpp).
+    refii::fable3::StateCurrentComponent(side);
+  }
   if (side < 0 || side == g_in_sanctuary) {
     return;
   }
@@ -2829,6 +2900,7 @@ REX_EXTERN(rex_CECPlayerDrunkenness_Vomit) {
   const uint32_t component = ctx.r3.u32;
   const uint32_t before = Word(base, component + 0x20u);
   __imp__rex_CECPlayerDrunkenness_Vomit(ctx, base);
+  refii_bridge_drunk_note_activity();
   const uint32_t after = Word(base, component + 0x20u);
   if (after == before || !Plausible(component) || !modlua::Wants(kVomit)) {
     return;

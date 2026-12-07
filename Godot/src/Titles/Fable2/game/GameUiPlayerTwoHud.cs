@@ -38,13 +38,6 @@ public partial class GameUi
 		"dpad.dpad.dpadmenu.group.down.down", "dpad.dpad.dpadmenu.group.right.right",
 	};
 
-	/// <summary>
-	/// The d-pad's per-slot toggles in the same slot order. Hero one's are stated by the shipped
-	/// scripts (`GUI.ToggleElement`) for the one HUD; nothing states them for hero two, so player
-	/// two's slot is on while their fill gives it art.
-	/// </summary>
-	private static readonly string[] DpadSlotToggles = { "DPadUp", "DPadLeft", "DPadDown", "DPadRight" };
-
 	/// <summary>Player two's d-pad slot toggles over the shared ones (ordinal → slide).</summary>
 	private readonly System.Collections.Generic.Dictionary<int, int> _hudTwoDpadSlides = new();
 
@@ -60,13 +53,25 @@ public partial class GameUi
 	private float _twoGift;
 	private bool _twoHudStated;
 
+	/// <summary>Player two's own statement for their half, held through hybrid's swap (Fable2PlayerTwoHudHold).</summary>
+	private Fable2PlayerTwoHudHold<Fable2Bridge.PlayerTwoHud> _twoHudHold;
+
+	/// <summary>No statement yet for player two's half: no title, every d-pad slot empty.</summary>
+	private static readonly Fable2Bridge.PlayerTwoHud NothingStatedTwo =
+		new(0u, string.Empty, new[] { string.Empty, string.Empty, string.Empty, string.Empty });
+
 	private void DrivePlayerTwoHud()
 	{
 		var overlay = _hudTwo?.Values;
-		bool split = Refii.Core.Engine_Views.Split && CoopSession.LocalCoop && overlay?.Under is not null &&
+
+		// Player two's half stands while two views are drawn — through all of hybrid's swap, though the
+		// guest's builders state hero two's d-pad and title only while it is told the screen is split.
+		// The half keeps its own last statement until it is parked; nothing in it falls back to the
+		// shared HUD's, which are player one's.
+		bool drawn = Refii.Core.Engine_Views.Split && CoopSession.LocalCoop && overlay?.Under is not null &&
 			_hud?.Bindings is not null;
-		Fable2Bridge.PlayerTwoHud? hud = split ? Fable2Bridge.GetPlayerTwoHud() : null;
-		if (hud is not { } stated || _hud?.Bindings is not { } bindings || overlay is null)
+		Fable2Bridge.PlayerTwoHud? hud = _twoHudHold.Take(drawn, drawn ? Fable2Bridge.GetPlayerTwoHud() : null);
+		if (!drawn || _hud?.Bindings is not { } bindings || overlay is null)
 		{
 			if (_twoHudStated)
 			{
@@ -82,6 +87,7 @@ public partial class GameUi
 		}
 
 		_twoHudStated = true;
+		Fable2Bridge.PlayerTwoHud stated = hud ?? NothingStatedTwo;
 		HostBridge.TargetedQuery query = Fable2Bridge.GetPlayerTwoTargetedQuery();
 		bool up = query.Known && query.Present;
 
@@ -140,16 +146,17 @@ public partial class GameUi
 	}
 
 	/// <summary>
-	/// Player two's d-pad icons onto the four slot elements of their half, and each slot's toggle:
-	/// on (2) while the fill gave it art, off (1) when it gave none, as `sub_823FE848` folds a toggle.
+	/// Player two's d-pad icons onto the four slot elements of their half, and each slot's toggle —
+	/// the slot's HIGHLIGHT (the pulsing glow), which nothing states for hero two: `Off`
+	/// (Fable2PlayerTwoDpad).
 	/// </summary>
 	private void DriveDpadTwo(string[] icons, Engine_UiBindings bindings)
 	{
-		for (int i = 0; i < DpadSlotToggles.Length && i < icons.Length; ++i)
+		for (int i = 0; i < Fable2PlayerTwoDpad.Toggles.Length && i < icons.Length; ++i)
 		{
-			foreach (int ordinal in bindings.Elements(Engine_UiBindings.Kind.SlideToggle, Refii.Core.Engine_GameHash.Fnv1(DpadSlotToggles[i])))
+			foreach (int ordinal in bindings.Elements(Engine_UiBindings.Kind.SlideToggle, Refii.Core.Engine_GameHash.Fnv1(Fable2PlayerTwoDpad.Toggles[i])))
 			{
-				_hudTwoDpadSlides[ordinal] = icons[i].Length != 0 ? 2 : 1;
+				_hudTwoDpadSlides[ordinal] = Fable2PlayerTwoDpad.Off;
 			}
 		}
 
@@ -157,16 +164,14 @@ public partial class GameUi
 		Refii.Textures.Engine_TextureNameTable? names = _presentation?.TextureNames;
 		for (int i = 0; i < slots.Length && i < icons.Length; ++i)
 		{
-			uint texture = 0u;
 			if (icons[i].Length != 0)
 			{
 				names?.Add(icons[i]);
-				texture = Refii.Core.Engine_GameHash.ResourcePath(icons[i].ToLowerInvariant());
 			}
 
 			foreach (int ordinal in slots[i])
 			{
-				_hudTwoTextures[ordinal] = texture != 0 ? texture : _hudScreen?.Nodes[ordinal].Quad?.TextureHash ?? 0;
+				_hudTwoTextures[ordinal] = Fable2PlayerTwoDpad.Texture(icons[i], _hudScreen?.Nodes[ordinal].Quad?.TextureHash ?? 0u);
 			}
 		}
 
@@ -212,7 +217,7 @@ public partial class GameUi
 		Release(_hudTwoQuerySlides);
 		Release(_hudTwoDpadSlides);
 		Release(_hudTwoOverrideSlides);
-		ApplyHudHold(ref _hudHoldTwo, ref _hudHoldTwoKey, doc, slides, active, own, 2);
+		ApplyHudHold(ref _hudHoldTwo, ref _hudHoldTwoKey, doc, slides, active, own, shared.Animated, 2);
 
 		if (_hudTwoResolve is null || !ReferenceEquals(_hudTwoResolveScreen, doc))
 		{

@@ -173,13 +173,12 @@ public partial class Engine_ClassicDisplacement : Node
     private static bool _registered;
 
     private static readonly System.Collections.Generic.List<MeshInstance3D> Meshes = new();
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<uint, byte> Records = new();
 
     /// <summary>A `.save` record whose static mesh states UseDisplacement (the level build). Any thread.</summary>
-    public static void NoteRecord(uint record) => Records[record] = 0;
+    public static void NoteRecord(uint record) => Refii.Fx.Engine_DisplacementMeshes.NoteRecord(record);
 
-    /// <summary>Whether the level build noted <paramref name="record"/> as a displacement mesh (either renderer).</summary>
-    public static bool IsNoted(uint record) => record != 0u && Records.ContainsKey(record);
+    /// <summary>Whether the level build noted <paramref name="record"/> as a displacement mesh.</summary>
+    public static bool IsNoted(uint record) => Refii.Fx.Engine_DisplacementMeshes.IsNoted(record);
 
     /// <summary>
     /// A node drawing a record noted by <see cref="NoteRecord"/> becomes a displacement mesh: the
@@ -188,7 +187,7 @@ public partial class Engine_ClassicDisplacement : Node
     /// </summary>
     public static bool AdoptRecord(uint record, MeshInstance3D node, Mesh mesh)
     {
-        if (!Engine_ClassicMaterial.Active || record == 0u || !Records.ContainsKey(record))
+        if (!Engine_ClassicMaterial.Active || !Refii.Fx.Engine_DisplacementMeshes.IsNoted(record))
         {
             return false;
         }
@@ -258,10 +257,18 @@ public partial class Engine_ClassicDisplacement : Node
 
     private readonly float[] _quads = new float[1 + MaxQuads * 16];
     private readonly MeshInstance3D?[] _quadNodes = new MeshInstance3D?[MaxQuads];
+    private readonly ArrayMesh?[] _quadMeshes = new ArrayMesh?[MaxQuads];
+    private readonly Vector2[] _quadCorners = new Vector2[4];
+    private readonly Vector3[] _quadVertices = new Vector3[4];
+    private readonly Vector2[] _quadUvs = new Vector2[4];
+    private static readonly int[] QuadIndices = { 1, 0, 2, 2, 0, 3 };
+    private Godot.Collections.Array? _quadArrays;
     private readonly float[] _rowPs = new float[Engine_ClassicConstants.Floats];
     private readonly float[] _rowVs = new float[Engine_ClassicConstants.Floats];
     private ShaderMaterial? _quadMaterial;
     private bool _quadTried;
+    private bool _quadsPumpedOnce;
+    private int _lastQuadCount;
     private int _quadRow;
 
     /// <summary>
@@ -273,17 +280,29 @@ public partial class Engine_ClassicDisplacement : Node
     /// </summary>
     private int PumpQuads()
     {
+        if (_quadsPumpedOnce && !Refii.Core.Engine_GuestFrame.Changed)
+        {
+            return _lastQuadCount;
+        }
+        _quadsPumpedOnce = true;
+
         uint got = Refii.Host.HostBridge.GetDisplacementQuads(_quads);
         int count = got >= 1 ? System.Math.Min((int)_quads[0], MaxQuads) : 0;
         if (count > 0 && !EnsureQuad())
         {
             count = 0;
         }
+        _lastQuadCount = count;
+        if (count > 0 && _quadArrays is null)
+        {
+            _quadArrays = new Godot.Collections.Array();
+            _quadArrays.Resize((int)Mesh.ArrayType.Max);
+        }
         for (int i = 0; i < MaxQuads; i++)
         {
             if (i >= count)
             {
-                if (_quadNodes[i] is { } idle)
+                if (_quadNodes[i] is { } idle && idle.Visible)
                 {
                     idle.Visible = false;
                 }
@@ -295,39 +314,45 @@ public partial class Engine_ClassicDisplacement : Node
             float w = _quads[at + 14], h = _quads[at + 15];
             if (w <= 0f || h <= 0f)
             {
+                if (_quadNodes[i] is { } invalid && invalid.Visible)
+                {
+                    invalid.Visible = false;
+                }
                 continue;
             }
             // v0 (x0, y0), v1 (x0, y1), v2 (x1, y1), v3 (x1, y0), turned about the centre by the
             // rotation with the extents corrected for aspect (0x82A81C10..; as shipped 0).
-            var corners = new Vector2[] { new(x0, y0), new(x0, y1), new(x1, y1), new(x1, y0) };
+            _quadCorners[0] = new Vector2(x0, y0);
+            _quadCorners[1] = new Vector2(x0, y1);
+            _quadCorners[2] = new Vector2(x1, y1);
+            _quadCorners[3] = new Vector2(x1, y0);
             if (angle != 0f)
             {
                 var centre = new Vector2((x0 + x1) * 0.5f, (y0 + y1) * 0.5f);
                 float cos = Mathf.Cos(angle), sin = Mathf.Sin(angle);
                 for (int k = 0; k < 4; k++)
                 {
-                    Vector2 d = corners[k] - centre;
-                    corners[k] = centre + new Vector2(d.X * cos - d.Y * sin, d.X * sin + d.Y * cos);
+                    Vector2 d = _quadCorners[k] - centre;
+                    _quadCorners[k] = centre + new Vector2(d.X * cos - d.Y * sin, d.X * sin + d.Y * cos);
                 }
             }
-            var vertices = new Vector3[4];
-            var uvs = new Vector2[4];
             for (int k = 0; k < 4; k++)
             {
                 // The stage reads xr_file_pos(VERTEX) = (x, -z, y): the pixel point (x, H - y) at depth z.
-                vertices[k] = new Vector3(corners[k].X, z, -(h - corners[k].Y));
-                uvs[k] = new Vector2(_quads[at + 6 + k * 2], _quads[at + 7 + k * 2]);
+                _quadVertices[k] = new Vector3(_quadCorners[k].X, z, -(h - _quadCorners[k].Y));
+                _quadUvs[k] = new Vector2(_quads[at + 6 + k * 2], _quads[at + 7 + k * 2]);
             }
-            var arrays = new Godot.Collections.Array();
-            arrays.Resize((int)Mesh.ArrayType.Max);
-            arrays[(int)Mesh.ArrayType.Vertex] = vertices;
-            arrays[(int)Mesh.ArrayType.TexUV] = uvs;
-            arrays[(int)Mesh.ArrayType.Index] = new[] { 1, 0, 2, 2, 0, 3 };
-            var mesh = new ArrayMesh();
-            Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, arrays);
-            arrays.Dispose();
+            _quadArrays![(int)Mesh.ArrayType.Vertex] = _quadVertices;
+            _quadArrays[(int)Mesh.ArrayType.TexUV] = _quadUvs;
+            _quadArrays[(int)Mesh.ArrayType.Index] = QuadIndices;
+            ArrayMesh mesh = _quadMeshes[i] ??= new ArrayMesh();
+            mesh.ClearSurfaces();
+            Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, _quadArrays);
             MeshInstance3D node = _quadNodes[i] ??= NewQuad();
-            node.Mesh = mesh;
+            if (!ReferenceEquals(node.Mesh, mesh))
+            {
+                node.Mesh = mesh;
+            }
             node.Visible = true;
 
             Engine_ClassicConstants.CopyFrame(true, _rowPs);
@@ -396,8 +421,18 @@ public partial class Engine_ClassicDisplacement : Node
         _registered = true;
         var image = Image.CreateEmpty(1, 1, false, Image.Format.Rf);
         RenderingServer.GlobalShaderParameterAdd(SceneDepthName,
-            RenderingServer.GlobalShaderParameterType.Sampler2D, ImageTexture.CreateFromImage(image));
+            RenderingServer.GlobalShaderParameterType.Sampler2D,
+            Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image));
         RenderingServer.GlobalShaderParameterAdd(SceneDepthSecondName,
-            RenderingServer.GlobalShaderParameterType.Sampler2D, ImageTexture.CreateFromImage(image));
+            RenderingServer.GlobalShaderParameterType.Sampler2D,
+            Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image));
+    }
+
+    /// <summary>Drops region-scoped Classic displacement mesh materials and tracked instances on unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        MeshMaterials.Clear();
+        Meshes.Clear();
+        Drawn = 0;
     }
 }

@@ -166,7 +166,7 @@ public static class Engine_ClassicFeed
             Vector3 eye = cloudCamera.GlobalPosition;
             Vector3 forward = -cloudCamera.GlobalTransform.Basis.Z;
             Refii.Level.Engine_ClassicClouds.Pump(
-                new Vector3(-eye.X, eye.Z, eye.Y), new Vector3(-forward.X, forward.Z, forward.Y),
+                Refii.Core.Engine_GuestCoords.GodotToGuest(eye), Refii.Core.Engine_GuestCoords.GodotToGuest(forward),
                 new Vector3(_frame[132], _frame[133], _frame[134]), new Vector3(_frame[136], _frame[137], _frame[138]));
             for (int v = 1; v < Engine_ClassicViews.Count; v++)
             {
@@ -175,7 +175,7 @@ public static class Engine_ClassicFeed
                     Vector3 viewEye = viewCamera.GlobalPosition;
                     Vector3 viewForward = -viewCamera.GlobalTransform.Basis.Z;
                     Refii.Level.Engine_ClassicClouds.PumpView(v,
-                        new Vector3(-viewEye.X, viewEye.Z, viewEye.Y), new Vector3(-viewForward.X, viewForward.Z, viewForward.Y),
+                        Refii.Core.Engine_GuestCoords.GodotToGuest(viewEye), Refii.Core.Engine_GuestCoords.GodotToGuest(viewForward),
                         new Vector3(_frame[136], _frame[137], _frame[138]));
                 }
             }
@@ -292,10 +292,11 @@ public static class Engine_ClassicFeed
         Vs(Engine_ClassicRegisters.Vs.CameraPixelOffset, 0f, 0f, 0f, 0f);
     }
 
-    /// <summary>The camera the frame is drawn from: the game's, or the editor's 3D view.</summary>
+    /// <summary>The primary camera the frame is drawn from (respects Freeze View / Split Screen), or editor view.</summary>
     private static Camera3D? ViewCamera()
     {
-        if (Godot.Engine.GetMainLoop() is SceneTree tree && tree.Root.GetCamera3D() is { } camera)
+        if (Godot.Engine.GetMainLoop() is SceneTree tree &&
+            Refii.Core.Engine_Views.Primary(tree.Root.GetCamera3D()) is { } camera)
         {
             return camera;
         }
@@ -335,7 +336,7 @@ public static class Engine_ClassicFeed
     /// <summary>Frames pumped, and frames that found the guest's lighting globals.</summary>
     public static (long Frames, long Fed) Counts => (_frames, _fed);
 
-    private static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 
     private static int Theme(int index) => ThemeBase + index * 4;
 

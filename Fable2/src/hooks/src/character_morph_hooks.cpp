@@ -14,6 +14,9 @@
 #include "core/refii_mod_events.h"
 
 extern "C" REX_FUNC(__imp__rex_CECMorph_GetWeight);
+/// Player two brought a hero (a character from a save) rather than standing as the plain henchman.
+extern "C" int RefiiCoopGetOwnHero(void);
+extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
 extern "C" REX_FUNC(rex_CECStats_FlushAppearance);
 
 // MURGO'S MIRROR FOR BOTH PLAYERS. Each player's look is the player store's `character_morphs.*`
@@ -21,9 +24,8 @@ extern "C" REX_FUNC(rex_CECStats_FlushAppearance);
 // so both co-op machines hold both looks. Godot turns each into the weights of the weight function
 // `sub_822DA028` and the inputs villagers judge, and publishes them per player as
 // `refii.character_morphs.p<N>.*` (GameCharacterMorphs); this file answers both from them, for the
-// hero of the player they belong to. The Mirror settings a player edits are this machine's settings
-// slot 1 (`character_morphs`, the player whose pad is pad 0) or slot 2 (`character_morphs2`, local
-// co-op's player two): the slot's player is published below from the store's own owners.
+// hero of the player they belong to. Which player this machine's pads play — slot 1 the player whose
+// pad is pad 0, slot 2 local co-op's player two — is published below from the store's own owners.
 
 namespace {
 
@@ -57,6 +59,7 @@ constexpr const char* kJudgedNames[kJudgedCount] = {"tan", "fat", "height", "str
 /// One player's published look and the hero it applies to.
 struct Look {
   std::atomic<uint32_t> hero{0};
+  std::atomic<uint32_t> dog{0};
   std::atomic<bool> manual{false};
   std::atomic<bool> adult{false};
   std::array<std::atomic<float>, 19> weights{};
@@ -66,11 +69,11 @@ struct Look {
 
 Look g_looks[2];
 
-/// The guest player bound to each settings slot, as last published.
+/// The guest player each pad slot plays, as last published.
 float g_slots[2] = {-1, -1};
 
-/// Heroes whose appearance waits to be flushed, one a tick.
-std::array<uint32_t, 4> g_refresh{};
+/// Entities (heroes and their dogs) whose appearance waits to be flushed, one a tick.
+std::array<uint32_t, 8> g_refresh{};
 
 /// Each player's hero as of the last tick, manual or not: the mod morphs answer for both.
 std::array<std::atomic<uint32_t>, 2> g_heroes{};
@@ -108,6 +111,26 @@ Look* LookOf(uint32_t entity) {
     if (look.hero.load(std::memory_order_acquire) == entity && look.manual.load(std::memory_order_acquire)) return &look;
   }
   return nullptr;
+}
+
+/// The look applied to a Hero Dog `entity`, or null: either player's dog while that player is manual.
+Look* LookOfDog(uint32_t entity) {
+  if (entity == 0u) return nullptr;
+  for (Look& look : g_looks) {
+    if (look.dog.load(std::memory_order_acquire) == entity && look.manual.load(std::memory_order_acquire)) return &look;
+  }
+  return nullptr;
+}
+
+// Hero type 12 is zero when Evil + Corrupt (which uses Hero type 14 = 1 - (p + m)),
+// whereas the Dog's type 12 depends solely on Morality ((0.5 - m) * 2). Reconstruct
+// it algebraically from w14 and purity without changing the published bridge keys.
+float DogEvilWeight(float w12, float w14, float purity) {
+  if (w12 > 0.0f) return w12;
+  if (w14 > 0.0f && std::isfinite(purity)) {
+    return std::clamp((purity + w14 - 0.5f) * 2.0f, 0.0f, 1.0f);
+  }
+  return 0.0f;
 }
 
 void Judge(const PPCRegister& entity, PPCRegister& value, Judged input) {
@@ -156,7 +179,7 @@ bool Refresh(PPCContext* ctx, uint8_t* base, uint32_t hero) {
   return true;
 }
 
-// Settings slot 1 is the player this machine's pad 0 plays: player one alone, in local co-op and
+// Slot 1 is the player this machine's pad 0 plays: player one alone, in local co-op and
 // hosting, player two on an online joiner. Slot 2 is local co-op's player two (both players here).
 // Read from the store's owners (refii_mod_player_here), the same answer its writes are checked by.
 void PublishSlots() {
@@ -257,10 +280,14 @@ void Tick(PPCContext* ctx, uint8_t* base, float) {
     const bool changed = Load(look, player);
     const bool manual = look.manual.load(std::memory_order_acquire);
     const uint32_t hero = manual ? refii_mod_player_hero(base, player) : 0;
+    const uint32_t dog = manual ? RefiiCoopPlayerDog(base, player) : 0u;
     look.adult.store(hero != 0 && Adult(ctx, base, hero), std::memory_order_release);
     const uint32_t previous = look.hero.exchange(hero, std::memory_order_acq_rel);
+    const uint32_t previous_dog = look.dog.exchange(dog, std::memory_order_acq_rel);
     if (previous != hero) QueueRefresh(previous);
+    if (previous_dog != dog) QueueRefresh(previous_dog);
     if (manual && (changed || previous != hero)) QueueRefresh(hero);
+    if (manual && (changed || previous_dog != dog)) QueueRefresh(dog);
     if (changed) {
       refii::mods::AppearanceChangedEvent e{};
       PPCContext e_ctx = *ctx;
@@ -327,6 +354,24 @@ extern "C" REX_FUNC(rex_CECMorph_GetWeight) {
     ctx.f1.f64 = adult.f1.f64 > 0 ? look->weights[type].load(std::memory_order_relaxed) : 0;
     return;
   }
+  if ((type == 9u || type == 12u) && component >= 0x10000u && component < 0xC0000000u) {
+    if (Look* dog_look = LookOfDog(refii::mods::LoadU32(base, component + 4))) {
+      // Do not call r4 = 1 on the Dog component (dogs have no comp57/CECAge so it returns 0);
+      // reuse the owning Hero's adult gate so Childhood puppies remain unmorphed.
+      if (!dog_look->adult.load(std::memory_order_acquire)) {
+        ctx.f1.f64 = 0.0;
+        return;
+      }
+      if (type == 9u) {
+        ctx.f1.f64 = dog_look->weights[9].load(std::memory_order_relaxed);
+      } else {
+        ctx.f1.f64 = DogEvilWeight(dog_look->weights[12].load(std::memory_order_relaxed),
+                                   dog_look->weights[14].load(std::memory_order_relaxed),
+                                   dog_look->judged[kPurity].load(std::memory_order_relaxed));
+      }
+      return;
+    }
+  }
   __imp__rex_CECMorph_GetWeight(ctx, base);
 }
 
@@ -355,11 +400,26 @@ void RefiiMirrorCheckAge(PPCRegister& r30, PPCRegister& f13) { Judge(r30, f13, k
 // type 1. The hook stands before the compare and jumps to the add (TU1 0x8236553C -> 0x82365544,
 // disc 0x82360BDC -> 0x82360BE4), so player two gets the morph component every adult hero gets,
 // from its own CECStats (the co-op apply writes the hero's into it), its own CECAge and its scars.
-void RefiiMirrorMorphForPlayerTwo() { Once(g_said_morph, "player two's hero is given its morph component"); }
+// ONLY A HERO PLAYER TWO BROUGHT: false runs the shipped compare (`cmplw cr6, r27, r3`), so the plain
+// henchman's body stays unmorphed, as shipped; any other entity takes the add either way.
+bool RefiiMirrorMorphForPlayerTwo() {
+  if (RefiiCoopGetOwnHero() == 0) {
+    return false;
+  }
+  Once(g_said_morph, "player two's hero is given its morph component");
+  return true;
+}
 
 // The same player-two skip in ApplyTextureLayers (`sub_8220DE88`, disc `sub_8220DFC0`): the
 // definition's TextureMorphs loop (Layer / MorphTexture / OriginalTexture) is passed over for hero
 // two — `lwz r31,-8(r30)` the entity, `bl sub_828E5A78`, `cmplw cr6,r31,r3`, `beq cr6,loc_8220EF70`
 // (0x8220EB78..BC; r16/r17 are set before the branch). The hook stands on the branch and goes on to
-// the loop (TU1 0x8220EBBC -> 0x8220EBC0, disc 0x8220ECF4 -> 0x8220ECF8).
-void RefiiMirrorTextureMorphsForPlayerTwo() { Once(g_said_texture, "player two's texture morphs are applied"); }
+// the loop (TU1 0x8220EBBC -> 0x8220EBC0, disc 0x8220ECF4 -> 0x8220ECF8). For the plain henchman false
+// runs the shipped `beq` (their body keeps its own textures).
+bool RefiiMirrorTextureMorphsForPlayerTwo() {
+  if (RefiiCoopGetOwnHero() == 0) {
+    return false;
+  }
+  Once(g_said_texture, "player two's texture morphs are applied");
+  return true;
+}

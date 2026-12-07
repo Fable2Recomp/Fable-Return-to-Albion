@@ -19,6 +19,12 @@ public partial class Fable3Boxes
 	private string _modMenuRoot = string.Empty;
 	private uint _menuWasDown;
 
+	/// <summary>The player the menu was opened for (Engine_UiModMenus.Standalone.Player): the menu takes that player's pad.</summary>
+	private int _modMenuPlayer = Fable3ActingPlayer.One;
+
+	/// <summary>The buttons down on the pad of the player the menu stands for.</summary>
+	private uint ModMenuPad() => Refii.Game.GameInput.Seen(Fable3ActingPlayer.PadOf(_modMenuPlayer)).Buttons;
+
 	/// <summary>A mod's menu stands and has the pad.</summary>
 	public static bool ModMenuUp { get; private set; }
 
@@ -44,7 +50,7 @@ public partial class Fable3Boxes
 
 		ModMenuUp = true;
 		Engine_UiModMenus.Focus(_modMenu, _modMenuRoot, Engine_UiCommandList.HostList);
-		uint down = Refii.Game.GameInput.Pad0.Buttons;
+		uint down = ModMenuPad();
 		uint pressed = down & ~_menuWasDown;
 		_menuWasDown = down;
 		if (!input)
@@ -122,7 +128,8 @@ public partial class Fable3Boxes
 		view.Bind(template.Build());
 		_modMenu = view;
 		_modMenuRoot = request.Menu;
-		_menuWasDown = Refii.Game.GameInput.Pad0.Buttons;
+		_modMenuPlayer = request.Player == Fable3ActingPlayer.Two ? Fable3ActingPlayer.Two : Fable3ActingPlayer.One;
+		_menuWasDown = ModMenuPad();
 		Engine_UiModMenus.StandaloneOpened(view, request.Menu, request.Player);
 		QueueRedraw();
 	}
@@ -146,8 +153,8 @@ public partial class Fable3Boxes
 		QueueRedraw();
 	}
 
-	/// <summary>The menu's rows in Fable 3's box look: the scrolled window of its visible rows, indented by depth.</summary>
-	private void DrawModMenu(Vector2 size, float scale, Engine_BabelDatabase? strings)
+	/// <summary>The menu's rows in Fable 3's box look (<see cref="DrawList"/>): the scrolled window of its visible rows, indented by depth.</summary>
+	private void DrawModMenu(Engine_BabelDatabase? strings)
 	{
 		if (_modMenu?.Menu is not { } menu || _font is null)
 		{
@@ -161,45 +168,30 @@ public partial class Fable3Boxes
 		last -= 1;
 		first = Mathf.Clamp(first, 0, rows.Count);
 		last = Mathf.Clamp(last, first - 1, rows.Count - 1);
-		int count = last - first + 1;
-		float width = Mathf.Min(BoxWidth * scale, size.X - (2f * Padding * scale));
-		float inner = width - (2f * Padding * scale);
-		float lineHeight = _font.Font.LineHeight * scale;
-		float rowHeight = lineHeight + (6f * scale);
 		// The open menu's own template title (a tag or literal), else its name.
 		string shownMenu = _modMenu.OpenedMenuName ?? _modMenuRoot;
 		string title = Engine_UiTemplates.Menu(shownMenu) is { Title.Length: > 0 } shown ? shown.Title : shownMenu;
-		float height = lineHeight + (Mathf.Max(count, 1) * rowHeight) + lineHeight + (3f * Padding * scale);
-		var rect = new Rect2(new Vector2((size.X - width) * 0.5f, (size.Y - height) * 0.5f), new Vector2(width, height));
-		DrawRect(rect, Panel);
-
-		Vector2 pen = rect.Position + new Vector2(Padding * scale, Padding * scale);
-		Engine_UiCanvasText.DrawLine(this, _font, Text(title, strings), pen, scale, TitleColour);
-		pen.Y += lineHeight + (Padding * 0.5f * scale);
 		Engine_UiExpandableMenu.Item? highlighted = menu.Highlighted;
+		var shownRows = new List<Row>(System.Math.Max(last - first + 1, 0));
+		int highlight = -1;
 		for (int i = first; i <= last; ++i)
 		{
 			Engine_UiExpandableMenu.Item item = rows[i];
 			if (ReferenceEquals(item, highlighted))
 			{
-				DrawRect(new Rect2(pen - new Vector2(6f * scale, 2f * scale), new Vector2(inner + (12f * scale), rowHeight)), new Color(1f, 1f, 1f, 0.15f));
+				highlight = i - first;
 			}
 
-			float indent = Mathf.Max(0, item.Depth - 1) * 18f * scale;
 			string label = item.StatedLabel ?? Text(item.TextTag, strings);
 			if (item.Children.Count > 0)
 			{
 				label += item.IsOpen ? "  -" : "  +";
 			}
 
-			Engine_UiCanvasText.DrawLine(this, _font, label, pen + new Vector2(indent, 0f), scale, item.IsGhosted ? Disabled : Colors.White);
-			pen.Y += rowHeight;
+			shownRows.Add(new Row(label, !item.IsGhosted, Mathf.Max(0, item.Depth - 1) * 18f));
 		}
 
-		string back = Label(null, "GUI_DIALOG_BACK", strings);
-		float backWidth = Fable3Prompts.Measure(_font, back, scale);
-		Fable3Prompts.Draw(this, _font, "B", back,
-			new Vector2(rect.End.X - (Padding * scale) - backWidth, rect.End.Y - (Padding * scale) - lineHeight), scale, Colors.White);
+		DrawList(Text(title, strings), shownRows, highlight, centred: false, Label(null, "GUI_DIALOG_BACK", strings), null);
 	}
 
 	/// <summary>A row or title tag in Fable 3's text, else the shared view's own reading (a mod's {TAG} literal, or as written).</summary>

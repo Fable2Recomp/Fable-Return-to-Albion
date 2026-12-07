@@ -934,21 +934,21 @@ struct AnimState {
     uint32_t counts = 0u;  // WalkCount bits
 };
 
-/// RefiiHostGetEntityAnimState's walk (anim_feed.cpp states the contract and the out words).
+/// EntityAnimState walk given an already-loaded `EntitySpan` and `Components` vector so callers
+/// computing both animation leaves and pose gate reuse a single component read.
 template <typename Memory>
-AnimState EntityAnimState(const Memory& memory, uint32_t entity, uint32_t* out_words, uint32_t word_capacity,
-                          uint32_t* out_flags) {
+AnimState EntityAnimStateResolved(const Memory& memory, const EntitySpan<Memory>& entity_fields,
+                                  const Components& components, uint32_t* out_words, uint32_t word_capacity,
+                                  uint32_t* out_flags) {
     AnimState state;
     if (out_flags != nullptr) {
         *out_flags = 0u;
     }
-    if (out_words == nullptr || word_capacity < kLeafWords || !Plausible(entity)) {
+    if (out_words == nullptr || word_capacity < kLeafWords) {
         return state;
     }
 
-    const EntitySpan<Memory> entity_fields(memory, entity);
     uint32_t flags = PhysicsOwnsPose(memory, entity_fields) ? 8u : 0u;
-    const Components components(memory, entity_fields);
     const uint32_t manager = components.Find(kAnimationManager);
     const bool tu3 = Tu3();
     const ManagerSpan<Memory> fields(memory, manager);
@@ -1115,6 +1115,21 @@ AnimState EntityAnimState(const Memory& memory, uint32_t entity, uint32_t* out_w
     }
     state.leaves = flat.leaves;
     return state;
+}
+
+/// RefiiHostGetEntityAnimState's walk (anim_feed.cpp states the contract and the out words).
+template <typename Memory>
+AnimState EntityAnimState(const Memory& memory, uint32_t entity, uint32_t* out_words, uint32_t word_capacity,
+                          uint32_t* out_flags) {
+    if (out_flags != nullptr) {
+        *out_flags = 0u;
+    }
+    if (out_words == nullptr || word_capacity < kLeafWords || !Plausible(entity)) {
+        return AnimState{};
+    }
+    const EntitySpan<Memory> entity_fields(memory, entity);
+    const Components components(memory, entity_fields);
+    return EntityAnimStateResolved(memory, entity_fields, components, out_words, word_capacity, out_flags);
 }
 
 /// RefiiHostGetAnimMask's read: the kind-4 node's bytes, its skeleton id when asked.

@@ -157,10 +157,13 @@ public sealed partial class Engine_HudLayout
     /// <para><paramref name="AnyNode"/> cuts an element of any type by that name, not only a
     /// component: Fable 3's box screens hold their frame art (`BlackBox`, `TopLine`, `BottomLine`) in
     /// a plain node (`BedMenu.Medium2`, `StatsBox.Large2`), cut under its named parent.</para>
+    /// <para><paramref name="Every"/> cuts every element of that name under the parent, each its own
+    /// piece (`group.{Label}.{Name}#{ordinal}`), not only the first: Fable 3's box screens author their
+    /// glints as siblings of one name (`TreasureAccounts.fx2` ×4, `DivorceMessageBox.fx2` ×3).</para>
     /// </remarks>
     public readonly record struct GroupSubtree(
         string Name, string Label, Anchor? Anchor, float Depth,
-        bool AnchorFromContents = false, string? Parent = null, bool AnyNode = false);
+        bool AnchorFromContents = false, string? Parent = null, bool AnyNode = false, bool Every = false);
 
     /// <summary>
     /// The active title's HUD rules (<see cref="Refii.Core.Engine_TitleGame.HudLayout"/>), which
@@ -201,6 +204,55 @@ public sealed partial class Engine_HudLayout
     /// <summary>A screen's piece each half draws from its own player's values on split screen.</summary>
     public static bool EachPlayerOnSplit(Piece piece) => Rules.EachPlayerOnSplit(piece);
 
+    /// <summary>The elements one couch player owns inside a piece (<see cref="Engine_HudTitleLayout.SeatedElements"/>).</summary>
+    public static IReadOnlyList<(string Element, Engine_UiSeats.Seat Owner)> SeatedElements(Piece piece) =>
+        Rules.SeatedElements(piece);
+
+    /// <summary>Where a seated element's contents stand across its piece on the cut (<see cref="Engine_HudTitleLayout.SeatedElementCentre"/>).</summary>
+    public static float SeatedElementCentre(Piece piece, string element) => Rules.SeatedElementCentre(piece, element);
+
+    /// <summary>
+    /// A seated element's place across its piece: from <paramref name="cut"/>, moved by its contents' place
+    /// <paramref name="centre"/> onto the centre line in a half that draws it (<paramref name="seated"/>); as cut on the
+    /// whole window.
+    /// </summary>
+    public static float SeatedElementX(float cut, float centre, bool seated) => seated ? cut - centre : cut;
+
+    /// <summary>
+    /// Whether a view in <paramref name="seat"/> leaves out an element <paramref name="owner"/> owns: a seated half
+    /// leaves out the other player's; the whole window, and an element no player owns, are always drawn.
+    /// </summary>
+    public static bool HidesInSeat(Engine_UiSeats.Seat seat, Engine_UiSeats.Seat owner) =>
+        seat != Engine_UiSeats.Seat.Whole && owner != Engine_UiSeats.Seat.Whole && owner != seat;
+
+    /// <summary>A player-two widget its own half draws as authored (<see cref="Engine_HudTitleLayout.StandsAsAuthored"/>).</summary>
+    public static bool StandsAsAuthored(Piece piece) => Rules.StandsAsAuthored(piece);
+
+    /// <summary>
+    /// Whether a view seated in <paramref name="seat"/> draws a piece <paramref name="owner"/> owns: player one's
+    /// half its own player's and the screen's; player two's half player one's (keyed to player two) and, of player
+    /// two's own, only one that stands as authored (<paramref name="standsAsAuthored"/>).
+    /// </summary>
+    public static bool AdmitsOwned(Engine_UiSeats.Seat seat, Engine_UiSeats.Seat owner, bool standsAsAuthored) =>
+        seat == Engine_UiSeats.Seat.PlayerTwo
+            ? owner == Engine_UiSeats.Seat.PlayerOne || (owner == Engine_UiSeats.Seat.PlayerTwo && standsAsAuthored)
+            : owner != Engine_UiSeats.Seat.PlayerTwo;
+
+    /// <summary>
+    /// Whether a view for player two builds a piece a player owns: player one's with a player-two source
+    /// (<paramref name="hasPlayerTwoSource"/>), drawn keyed to it, or player two's own that stands as authored.
+    /// </summary>
+    public static bool BuildsOwned(Engine_UiSeats.Seat owner, bool hasPlayerTwoSource, bool standsAsAuthored) =>
+        owner == Engine_UiSeats.Seat.PlayerOne ? hasPlayerTwoSource : standsAsAuthored;
+
+    /// <summary>
+    /// Whether a once-for-the-window piece is placed on the whole window by a seated view: the screen is split and
+    /// the piece is addressed to no player (<paramref name="onceSeat"/> 0). Such a piece is drawn past its view's
+    /// half, so the view's seat clip leaves it out (Engine_HudView).
+    /// </summary>
+    public static bool PlacedOnWindow(bool wholeWindow, bool onceForTheWindow, int onceSeat) =>
+        !wholeWindow && onceForTheWindow && onceSeat == 0;
+
     /// <summary>A piece of the d-pad.</summary>
     public static bool IsDpad(Piece piece) => Rules.IsDpad(piece);
 
@@ -210,8 +262,139 @@ public sealed partial class Engine_HudLayout
     /// <summary>A screen's piece both halves show from the one shared feed on split screen.</summary>
     public static bool SharedOnSplit(Piece piece) => Rules.SharedOnSplit(piece);
 
+    /// <summary>A piece as a seated half-view places it (<see cref="Engine_HudTitleLayout.SeatedPiece"/>).</summary>
+    public static Piece SeatedPiece(Piece piece) => Rules.SeatedPiece(piece);
+
     /// <summary>The timing meter, which belongs to whichever player armed it.</summary>
     public static bool IsExpressionMeter(Piece piece) => Rules.IsExpressionMeter(piece);
+
+    /// <summary>Whether a seated view clips to its half (<see cref="Engine_HudTitleLayout.KeepsToSeat"/>).</summary>
+    public static bool KeepsToSeat => Rules.KeepsToSeat;
+
+    /// <summary>
+    /// THE MIRRORED HALF: a view in <paramref name="seat"/> mirrors player one's layout when it is player
+    /// two's half of a side-by-side split (not <paramref name="stacked"/>) and the title's shared couch
+    /// screen has player two's HUD at the right edge (<paramref name="titleMirrors"/>). Stacked halves and
+    /// every whole window (solo, the shared couch screen, an online machine) keep the layout as it is.
+    /// </summary>
+    public static bool MirrorsSeat(Engine_UiSeats.Seat seat, bool stacked, bool titleMirrors) =>
+        seat == Engine_UiSeats.Seat.PlayerTwo && !stacked && titleMirrors;
+
+    /// <summary><see cref="MirrorsSeat(Engine_UiSeats.Seat, bool, bool)"/> for the views as drawn now and the active title.</summary>
+    public static bool MirrorsSeat(Engine_UiSeats.Seat seat) =>
+        MirrorsSeat(seat, Refii.Core.Engine_Views.Stacked, Rules.MirrorsSideBySide);
+
+    /// <summary>
+    /// Whether player <paramref name="player"/>'s HUD stands at the RIGHT edge of their view — what a mod
+    /// drawing its own canvas asks (beside its <c>camera_view(p)</c> rect): true for player two's half of a
+    /// side-by-side couch split in a title that mirrors it, false everywhere else.
+    /// </summary>
+    public static bool HudOnRight(int player) =>
+        MirrorsSeat(Engine_UiSeats.For(player, Refii.Core.Engine_Views.Split));
+
+    /// <summary>A piece held to the left or right edge (anything not anchored on the vertical centre line).</summary>
+    public static bool SideAnchored(Piece piece) => SideAnchored(piece.Anchor);
+
+    /// <summary><see cref="SideAnchored(Piece)"/> by its anchor alone.</summary>
+    public static bool SideAnchored(Anchor anchor) => Mathf.Abs(anchor.X - 0.5f) > 0.001f;
+
+    /// <summary>
+    /// Whether a mirrored half (<paramref name="mirrored"/>) moves a piece to the other edge: a side-anchored
+    /// piece, unless it is a player-two widget drawn as authored, which already stands on player two's side.
+    /// </summary>
+    public static bool MirrorsPiece(bool mirrored, Piece piece, bool standsAsAuthored) =>
+        mirrored && SideAnchored(piece) && !standsAsAuthored;
+
+    /// <summary>
+    /// A horizontal span <c>[left, left + width]</c> on a half's canvas (centre-origin) reflected across the
+    /// half's vertical centre line: what was <paramref name="left"/> from the left edge ends the same
+    /// distance from the right one. Returns the new left.
+    /// </summary>
+    public static float Reflect(float left, float width) => -left - width;
+
+    /// <summary>A side-anchored piece a mirrored half moves keeping its parts' order (<see cref="Engine_HudTitleLayout.KeepsReadingOrder"/>).</summary>
+    public static bool KeepsReadingOrder(Piece piece) => Rules.KeepsReadingOrder(piece);
+
+    /// <summary>An element of a turned piece whose pictures keep their orientation (<see cref="Engine_HudTitleLayout.ReadsUpright"/>).</summary>
+    public static bool ReadsUpright(string element) => Rules.ReadsUpright(element);
+
+    /// <summary>
+    /// Whether a mirrored half turns a side-anchored piece over (its art a mirror image, its fills running
+    /// from the outer edge) rather than moving it as one block: a group cut from the file, unless the
+    /// title keeps its parts' order or it holds text, which reads only one way round.
+    /// </summary>
+    public static bool Turns(string ruleId, bool keepsReadingOrder, bool holdsText) =>
+        ruleId.StartsWith("group.", System.StringComparison.Ordinal) && !keepsReadingOrder && !holdsText;
+
+    /// <summary>
+    /// A follower's left edge beside the piece it follows, in a mirrored half where that piece is turned
+    /// over: the follower's offset from the followed rect's left edge (<paramref name="offsetX"/>, canvas
+    /// units, +X right) is taken from its RIGHT edge the other way, so a picture authored beside the
+    /// outer side of a readout or column stays beside its outer side.
+    /// </summary>
+    public static float FollowTurned(float followedLeft, float followedWidth, float offsetX, float width) =>
+        followedLeft + followedWidth - offsetX - width;
+
+    /// <summary>The screen's one top-centre notification (<see cref="Engine_HudTitleLayout.OnceForTheWindow"/>).</summary>
+    public static bool OnceForTheWindow(Piece piece) => Rules.OnceForTheWindow(piece);
+
+    /// <summary>The once-for-the-window piece a notice can be addressed in (<see cref="Engine_HudTitleLayout.TakesAddressedNotice"/>).</summary>
+    public static bool TakesAddressedNotice(Piece piece) => Rules.TakesAddressedNotice(piece);
+
+    /// <summary>A piece of the running job (<see cref="Engine_HudTitleLayout.IsJobPiece"/>).</summary>
+    public static bool IsJobPiece(Piece piece) => Rules.IsJobPiece(piece);
+
+    /// <summary>
+    /// Whether a view in <paramref name="seat"/> draws a job piece while <paramref name="jobSeat"/> names where the
+    /// job's worker plays (<see cref="JobSeat"/>): -1 on no screen of this machine (the other machine's player works
+    /// it), 1 / 2 that player's half — a whole window (solo, the shared couch screen, the worker's own machine) draws it.
+    /// </summary>
+    public static bool AdmitsJob(Engine_UiSeats.Seat seat, int jobSeat) =>
+        jobSeat >= 0 &&
+        (seat == Engine_UiSeats.Seat.Whole ||
+            (jobSeat == 2 ? seat == Engine_UiSeats.Seat.PlayerTwo : seat == Engine_UiSeats.Seat.PlayerOne));
+
+    /// <summary>
+    /// Where the job's pieces stand on this machine: from the stated worker (<paramref name="worker"/>: 0 no job,
+    /// 1 player one, 2 player two, in this machine's numbering of the guest's players) — 0 when no job is stated (the
+    /// pieces are the screen's), the worker's half (1 / 2) on a couch, and in an online session -1 when the worker is
+    /// the other machine's player (a joiner is its guest's player two, the host player one).
+    /// </summary>
+    public static int JobSeat(int worker, bool online, bool joiner) =>
+        worker is 1 or 2 && online && worker != (joiner ? 2 : 1) ? -1 : worker is 1 or 2 ? worker : 0;
+
+    /// <summary>The text box a piece is laid in by Godot (<see cref="Engine_HudTitleLayout.TextBlock"/>), or null.</summary>
+    public static Engine_HudTextBlock.Rule? TextBlock(Piece piece) => Rules.TextBlock(piece);
+
+    /// <summary>A piece raised clear of the subtitle block (<see cref="Engine_HudTitleLayout.RidesSubtitle"/>).</summary>
+    public static bool RidesSubtitle(Piece piece) => Rules.RidesSubtitle(piece);
+
+    /// <summary>
+    /// WHOSE the top-centre notification is: 0 when it is the window's (a guest box — quest, tutorial,
+    /// objective — or a Refii notice for everyone), else the one player a Refii notice is addressed to
+    /// (<paramref name="noticePlayer"/>, Engine_UiNotices.Notice.Player). The guest's box wins the box
+    /// whenever it stands (<paramref name="guestBoxUp"/>); a Refii notice shows only while it is down.
+    /// </summary>
+    public static int NoticeSeat(bool guestBoxUp, bool hostNoticeUp, int noticePlayer) =>
+        !guestBoxUp && hostNoticeUp && noticePlayer is 1 or 2 ? noticePlayer : 0;
+
+    /// <summary>
+    /// Whether a Refii notice takes the top-centre box from the guest's box standing there: only a notice
+    /// addressed to one player (<paramref name="noticePlayer"/> 1 or 2), and only over a box that asks
+    /// nothing — one with an A or a Y button keeps the box, since the player has to answer it.
+    /// </summary>
+    public static bool NoticeOverBox(bool hostNoticeUp, int noticePlayer, bool boxShowsA, bool boxShowsY) =>
+        hostNoticeUp && noticePlayer is 1 or 2 && !boxShowsA && !boxShowsY;
+
+    /// <summary>
+    /// Whether a view in <paramref name="seat"/> draws the top-centre notification addressed to
+    /// <paramref name="noticeSeat"/> (<see cref="NoticeSeat"/>): the whole window always; on split screen
+    /// the addressed player's half only, and the window's notification ONCE — by player one's view, placed
+    /// on the whole window (Engine_HudView), so splitting the screen does not move it.
+    /// </summary>
+    public static bool AdmitsOnce(Engine_UiSeats.Seat seat, int noticeSeat) =>
+        seat == Engine_UiSeats.Seat.Whole ||
+        (noticeSeat == 2 ? seat == Engine_UiSeats.Seat.PlayerTwo : seat == Engine_UiSeats.Seat.PlayerOne);
 
     private readonly List<Piece> _pieces = new();
 
@@ -524,7 +707,7 @@ public sealed partial class Engine_HudLayout
         //   Engine_UiTopBoxLayout from the text Godot draws; the guest's own fit (`sub_823FC8F0`,
         //   TopBoxX/TopBoxY via `sub_823FE638`) places nothing on a headless element and measures
         //   in its own font. Its faders are the guest's stated opacity.
-        foreach ((string name, string label, Anchor? fixedAnchor, float depth, bool fromContents, string? parent, bool anyNode)
+        foreach ((string name, string label, Anchor? fixedAnchor, float depth, bool fromContents, string? parent, bool anyNode, bool every)
             in groups ?? unstated!.Groups)
         {
             for (int i = 0; i < screen.Nodes.Length; ++i)
@@ -547,7 +730,7 @@ public sealed partial class Engine_HudLayout
                 Vector2 canvas = CanvasPositionWide(node);
                 Anchor anchor = fixedAnchor ??
                     (fromContents && ContentsCentre(node) is { } contents ? SnapAnchor(contents) : SnapAnchor(canvas));
-                string id = $"group.{label}.{name}";
+                string id = every ? $"group.{label}.{name}#{node.Ordinal}" : $"group.{label}.{name}";
                 Vector2 offset = OffsetFrom(anchor, canvas);
                 if (arrangement.TryGetValue(id, out (Anchor Anchor, Vector2 Offset) put))
                 {
@@ -568,7 +751,10 @@ public sealed partial class Engine_HudLayout
                     Depth: depth,
                     Placed: true,
                     LiveText: true));
-                break;
+                if (!every)
+                {
+                    break;
+                }
             }
         }
 

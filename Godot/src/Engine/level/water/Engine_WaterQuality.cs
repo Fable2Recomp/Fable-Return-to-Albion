@@ -437,8 +437,58 @@ public static class Engine_WaterQuality
             : fallback;
     }
 
-    /// <summary>Tangential mirror frustum expansion so edge ripples sample genuine off-screen geometry.</summary>
-    public const float MirrorOverscanFactor = 1.10f;
+    /// <summary>Tangential mirror frustum expansion so edge ripples and fast camera pans stay inside the mirror.</summary>
+    public const float MirrorOverscanFactor = 1.18f;
+
+    public const float ImmediateMirrorTurnCosine = 0.9992629f; // ~2.2 degrees
+    public const float ImmediateMirrorMoveMetres = 0.35f;
+    public const float ImmediateMirrorFovDegrees = 0.5f;
+    public const int MirrorDeactivateUnseenFrames = 8;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when camera rotation, translation, or FOV shifted enough to
+    /// break multi-frame mirror cadence and re-render immediately before overscan edges run out.
+    /// </summary>
+    public static bool NeedsImmediateMirrorRefresh(
+        in Transform3D lastEye,
+        in Transform3D currentEye,
+        float lastFov,
+        float currentFov) =>
+        lastEye.Origin.DistanceSquaredTo(currentEye.Origin) > ImmediateMirrorMoveMetres * ImmediateMirrorMoveMetres ||
+        lastEye.Basis.Column2.Dot(currentEye.Basis.Column2) < ImmediateMirrorTurnCosine ||
+        lastEye.Basis.Column1.Dot(currentEye.Basis.Column1) < ImmediateMirrorTurnCosine ||
+        (lastFov > 0f && MathF.Abs(lastFov - currentFov) > ImmediateMirrorFovDegrees);
+
+    /// <summary>
+    /// Decides whether a planar mirror rig should render this frame: wakes immediately on first
+    /// view or reader deactivation, breaks cadence during fast camera pans/orbits, and holds when steady.
+    /// </summary>
+    public static bool ShouldRenderMirrorFrame(
+        int framesSinceRender,
+        int cadence,
+        int holdFrames,
+        bool hasRendered,
+        bool mirrorActiveOnReaders,
+        bool staleInputs,
+        bool immediateRefresh)
+    {
+        if (!hasRendered || !mirrorActiveOnReaders)
+        {
+            return true;
+        }
+
+        if (cadence <= 1)
+        {
+            return true;
+        }
+
+        if (immediateRefresh && framesSinceRender >= 1)
+        {
+            return true;
+        }
+
+        return framesSinceRender >= cadence && (framesSinceRender >= holdFrames || staleInputs);
+    }
 
     /// <summary>
     /// Expands a camera field-of-view angle in degrees by <paramref name="overscan"/> in tangent space
@@ -460,7 +510,7 @@ public static class Engine_WaterQuality
     public static WaterMirrorSpec MirrorFor(WaterQualityTier tier) => tier switch
     {
         WaterQualityTier.Low => new(false, 256, 4, 50f, 4f),
-        WaterQualityTier.Balanced => new(true, 272, 2, 800f, 4f),
+        WaterQualityTier.Balanced => new(true, 272, 4, 300f, 4f),
         WaterQualityTier.High => new(true, 352, 2, 1200f, 3.5f),
         WaterQualityTier.Ultra => new(true, 576, 1, float.PositiveInfinity, 2f),
         _ => new(true, 272, 2, 800f, 4f),

@@ -94,6 +94,9 @@ public static class Engine_LightZones
     /// <summary>The hero's current CECBuilding light zone (0 if unknown, 1 if outdoors, >1 if inside a building).</summary>
     public static uint HeroZone { get; set; } = Refii.Models.Engine_ClassicZones.Outdoors;
 
+    /// <summary>Player two's current CECBuilding light zone on split screen (matches <see cref="HeroZone"/> otherwise).</summary>
+    public static uint SecondViewZone { get; set; } = Refii.Models.Engine_ClassicZones.Outdoors;
+
     /// <summary>Whether the hero is currently inside a building zone or the level is an interior.</summary>
     public static bool IsViewerIndoors => Engine_LightingFrame.CurrentInterior || IsIndoors(HeroZone);
 
@@ -298,7 +301,20 @@ public static class Engine_LightZones
                 // renderable's +0xF4), so a light on a CECBuilding entity is zoned by rend+0xF4
                 // (RefiiHostGetEntityOwnLightZone). Fable 2 keeps the override path it was
                 // verified against; ResolveLightZone's record-hash rule covers its lamp hosts.
-                if (Refii.Models.Engine_ClassicZones.TryEntityOf(lit.Record, out uint host))
+                if (Refii.Models.Engine_ClassicZones.TryStaticZoneOf(lit.Record, out uint staticLightZone, out uint staticOwnZone))
+                {
+                    uint hostZone = Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable3
+                        ? staticOwnZone
+                        : staticLightZone;
+                    uint resolved = ResolveLightZone(lit.Record, hostZone, lit.IgnoreZoning);
+                    if (resolved != 0u && resolved != lit.Zone)
+                    {
+                        lit.Zone = resolved;
+                        LightZoneByNode[lit.Node] = resolved;
+                        Generation++;
+                    }
+                }
+                else if (Refii.Models.Engine_ClassicZones.TryEntityOf(lit.Record, out uint host))
                 {
                     uint hostZone = Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable3
                         ? Refii.Host.HostBridge.GetEntityOwnLightZone(host)
@@ -366,40 +382,61 @@ public static class Engine_LightZones
                 Pending.RemoveAt(_cursor);
                 continue;
             }
-            if (!Refii.Models.Engine_ClassicZones.TryEntityOf(record, out uint entity))
+            uint rawZone;
+            uint entity = 0u;
+            if (Refii.Models.Engine_ClassicZones.TryStaticZoneOf(record, out uint staticZone, out _))
+            {
+                rawZone = staticZone;
+                Refii.Models.Engine_ClassicZones.TryEntityOf(record, out entity);
+            }
+            else if (Refii.Models.Engine_ClassicZones.TryEntityOf(record, out entity))
+            {
+                rawZone = Refii.Host.HostBridge.GetEntityLightZone(entity);
+            }
+            else
             {
                 ++_cursor;
                 continue;
             }
-            uint rawZone = Refii.Host.HostBridge.GetEntityLightZone(entity);
-            if (rawZone == (record & 0x7FFFFFFFu))
-            {
-                string path = node.HasMeta(Refii.Level.Engine_PropStreamer.ModelPathMeta)
-                    ? node.GetMeta(Refii.Level.Engine_PropStreamer.ModelPathMeta).AsString()
-                    : string.Empty;
-                if (!InteriorCountByEntity.TryGetValue(entity, out int intCount))
-                {
-                    intCount = Refii.Host.HostBridge.GetEntityInteriorMeshes(entity).Length;
-                    InteriorCountByEntity[entity] = intCount;
-                }
-                rawZone = ResolvePropZone(record, rawZone, path, intCount, Engine_LevelLights.IsLampHost(record));
-            }
-            uint layers = Zoned(node.Layers, rawZone);
-            if (node.Layers != layers)
-            {
-                node.Layers = layers;
-                if (node is GeometryInstance3D geom)
-                {
-                    bool isIndoorInstance = (layers & (IndoorMask | IndoorLampHostMask)) != 0u;
-                    float instanceAmbient = isIndoorInstance ? Engine_LevelBakedLighting.BuildingInteriorAmbientScale : 1.0f;
-                    Refii.Core.Engine_InstanceParams.Set(geom, Engine_LevelBakedLighting.Param_ambient_scale, instanceAmbient);
-                }
-                if (node is MeshInstance3D meshNode)
-                {
-                    Refii.Entities.Engine_ShadowProxy.Sync(meshNode);
-                }
-            }
+            ApplyPropZone(node, record, entity, rawZone);
             Pending.RemoveAt(_cursor);
+        }
+    }
+
+    /// <summary>Applies a resolved <paramref name="rawZone"/> to a single static prop node and its shadow proxy.</summary>
+    public static void ApplyPropZone(GeometryInstance3D node, uint record, uint entity, uint rawZone)
+    {
+        if (!Active || Engine_LightingFrame.CurrentInterior || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        if (rawZone == (record & 0x7FFFFFFFu))
+        {
+            string path = node.HasMeta(Refii.Level.Engine_PropStreamer.ModelPathMeta)
+                ? node.GetMeta(Refii.Level.Engine_PropStreamer.ModelPathMeta).AsString()
+                : string.Empty;
+            int intCount = 0;
+            if (entity != 0u && !InteriorCountByEntity.TryGetValue(entity, out intCount))
+            {
+                intCount = Refii.Host.HostBridge.GetEntityInteriorMeshes(entity).Length;
+                InteriorCountByEntity[entity] = intCount;
+            }
+            rawZone = ResolvePropZone(record, rawZone, path, intCount, Engine_LevelLights.IsLampHost(record));
+        }
+
+        uint layers = Zoned(node.Layers, rawZone);
+        if (node.Layers != layers)
+        {
+            node.Layers = layers;
+            bool isIndoorInstance = (layers & (IndoorMask | IndoorLampHostMask)) != 0u;
+            Refii.Level.Engine_StaticHiZCuller.MarkInterior(node, (layers & IndoorMask) != 0u);
+            float instanceAmbient = isIndoorInstance ? Engine_LevelBakedLighting.BuildingInteriorAmbientScale : 1.0f;
+            Refii.Core.Engine_InstanceParams.Set(node, Engine_LevelBakedLighting.Param_ambient_scale, instanceAmbient);
+            if (node is MeshInstance3D meshNode)
+            {
+                Refii.Entities.Engine_ShadowProxy.Sync(meshNode);
+            }
         }
     }
 }

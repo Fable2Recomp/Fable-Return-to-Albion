@@ -108,6 +108,21 @@ public static class Engine_UiTemplateJson
 
 	public static int Integer(JsonNode? node, int fallback = 0) => (int)Number(node, fallback);
 
+	/// <summary>A screen's glint channel (Engine_UiScreenTemplate.Glints) as the file spells it: "intensity", "alpha", or "" for none.</summary>
+	private static string GlintsText(Engine_UiParticles.OpacityChannel? channel) => channel switch
+	{
+		Engine_UiParticles.OpacityChannel.Intensity => "intensity",
+		Engine_UiParticles.OpacityChannel.Alpha => "alpha",
+		_ => string.Empty,
+	};
+
+	private static Engine_UiParticles.OpacityChannel? GlintsOf(string text) => text switch
+	{
+		"intensity" => Engine_UiParticles.OpacityChannel.Intensity,
+		"alpha" => Engine_UiParticles.OpacityChannel.Alpha,
+		_ => null,
+	};
+
 	private static string TextOr(JsonObject record, string key, string fallback) =>
 		record.TryGetPropertyValue(key, out JsonNode? node) ? Text(node) : fallback;
 
@@ -370,6 +385,7 @@ public static class Engine_UiTemplateJson
 		screen.RevealedAccept = TextOr(record, "revealedAccept", screen.RevealedAccept);
 		screen.RevealedBack = TextOr(record, "revealedBack", screen.RevealedBack);
 		screen.FlipAction = TextOr(record, "flipAction", screen.FlipAction);
+		screen.XAction = TextOr(record, "xAction", screen.XAction);
 		screen.RowAction = TextOr(record, "rowAction", screen.RowAction);
 		screen.ScrollContent = TextOr(record, "scrollContent", screen.ScrollContent);
 		screen.ScrollMask = TextOr(record, "scrollMask", screen.ScrollMask);
@@ -381,6 +397,7 @@ public static class Engine_UiTemplateJson
 		screen.PageRootUnit = TextOr(record, "pageRootUnit", screen.PageRootUnit);
 		screen.BackdropUnit = TextOr(record, "backdropUnit", screen.BackdropUnit);
 		screen.BoxPresentation = TextOr(record, "boxPresentation", screen.BoxPresentation);
+		if (record.TryGetPropertyValue("glints", out JsonNode? glints)) screen.Glints = GlintsOf(Text(glints));
 
 		if (record.TryGetPropertyValue("ownsList", out JsonNode? owns)) screen.OwnsList = Flag(owns);
 		if (record.TryGetPropertyValue("restFromFile", out JsonNode? rest)) screen.RestFromFile = Flag(rest);
@@ -404,6 +421,18 @@ public static class Engine_UiTemplateJson
 		Strings(record, "wideRight", ref screen.WideRight);
 		Strings(record, "wideGround", ref screen.WideGround);
 		Strings(record, "wideStretch", ref screen.WideStretch);
+		if (record.TryGetPropertyValue("pageSpan", out JsonNode? spanNode))
+		{
+			screen.PageSpan = spanNode is JsonArray { Count: 2 } span
+				? new Vector2(Single(span[0]), Single(span[1]))
+				: null;
+		}
+
+		if (record.TryGetPropertyValue("page", out JsonNode? pageNode))
+		{
+			screen.Page = Engine_UiPageLayout.FromJson(pageNode);
+		}
+
 		Strings(record, "flowMoved", ref screen.FlowMoved);
 		Strings(record, "flowTailMoved", ref screen.FlowTailMoved);
 
@@ -552,6 +581,8 @@ public static class Engine_UiTemplateJson
 		copy.WideRight = new List<string>(screen.WideRight);
 		copy.WideStretch = new List<string>(screen.WideStretch);
 		copy.WideGround = new List<string>(screen.WideGround);
+		copy.PageSpan = screen.PageSpan;
+		copy.Page = screen.Page?.Clone();
 		copy.OwnedElsewhere = new List<string>(screen.OwnedElsewhere);
 		copy.GuestTextUnits = new List<string>(screen.GuestTextUnits);
 		copy.StatFields = new List<(int Id, string Path)>(screen.StatFields);
@@ -650,6 +681,7 @@ public static class Engine_UiTemplateJson
 		Put("revealedAccept", screen.RevealedAccept);
 		Put("revealedBack", screen.RevealedBack);
 		Put("flipAction", screen.FlipAction);
+		Put("xAction", screen.XAction);
 		PutFlag("hasSpellBlade", screen.HasSpellBlade, false);
 		Put("scrollContent", screen.ScrollContent);
 		Put("scrollMask", screen.ScrollMask);
@@ -673,6 +705,7 @@ public static class Engine_UiTemplateJson
 		PutList("chrome", screen.ChromeUnits);
 		PutList("panelSubtrees", screen.PanelSubtrees);
 		PutList("ownedElsewhere", screen.OwnedElsewhere);
+		Put("glints", GlintsText(screen.Glints));
 		Put("boxPresentation", screen.BoxPresentation);
 		PutList("boxUnits", screen.BoxUnits);
 		PutMap("boxPaths", screen.BoxPaths);
@@ -680,6 +713,15 @@ public static class Engine_UiTemplateJson
 		PutList("wideRight", screen.WideRight);
 		PutList("wideGround", screen.WideGround);
 		PutList("wideStretch", screen.WideStretch);
+		if (screen.PageSpan is Vector2 pageSpan)
+		{
+			record["pageSpan"] = new JsonArray { pageSpan.X, pageSpan.Y };
+		}
+
+		if (screen.Page is { } page)
+		{
+			record["page"] = page.ToJson();
+		}
 
 		if (full || screen.PanelFields.Count != 0)
 		{

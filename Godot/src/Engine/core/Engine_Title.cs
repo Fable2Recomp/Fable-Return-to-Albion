@@ -121,6 +121,9 @@ public sealed class Engine_Title
 	/// <summary>How the title's Gameface text element lays out: box canvas, font buckets, line advance.</summary>
 	public Refii.Ui.Engine_UiTextContract UiText { get; private init; } = Refii.Ui.Engine_UiTextContract.Fable2;
 
+	/// <summary>The title's own words where its text banks have none (Refii.Text.Engine_OwnWords).</summary>
+	public Refii.Text.Engine_OwnWords.Table OwnWords { get; private init; } = new();
+
 	/// <summary>
 	/// The instance libraries this title ships in <c>bin/&lt;Folder&gt;/</c>. Every title has its
 	/// host bridge; the vfs and Lua runtime are Fable 2's hooks and the code they call.
@@ -154,13 +157,31 @@ public sealed class Engine_Title
 	public string SaveFolder => Name;
 
 	/// <summary>
-	/// How many saved games the title keeps. Fable 2: 6, stored over the image's 150 by the front end's
-	/// enter (0x82378D38 <c>li r10, 6</c>, 0x82378D3C <c>stw r10, dword_83319620</c>) and compared by the
-	/// save create (0x82445104..0x8244510C: <c>sub_824431E8</c>'s count <c>bge</c> the limit). Fable 3:
-	/// 5, the save create's own constant (0x822F4D50 <c>bl sub_822F2370</c>, 0x822F4D54
-	/// <c>cmpwi r3, 5</c>, 0x822F4D58 <c>bge</c> refuses).
+	/// How many saved games the title keeps. Fable 2: 10 — the game ships 6, stored over the image's 150
+	/// by the front end's enter (0x82378D38 <c>li r10, 6</c>, 0x82378D3C <c>stw r10, dword_83319620</c>)
+	/// and compared by the New Game guard (0x826E0148) and the save create (0x82445104..0x8244510C:
+	/// <c>sub_824431E8</c>'s count <c>bge</c> the limit); our post-hook on that enter stores 10, a rule
+	/// change the user asked for (frontend_stated.cpp). Fable 3: 10 — the game ships 5, a compiled
+	/// constant at five compares per build (the create TU3 0x822F85FC / disc 0x822F4D54 <c>cmpwi r3, 5</c>,
+	/// the front end's continue, the splash, the Options' New Game and its Show); each is answered
+	/// against ten by RefiiF3SaveLimitReached (save_limit_hooks.cpp), the same rule change.
 	/// </summary>
 	public int SaveSlots { get; private init; } = 6;
+
+	/// <summary>
+	/// The files the patched guest reads from the update volume's <c>data\</c>, lifted out of the
+	/// player's own title update package beside the patch (<c>Refii.Launcher.Core.Installer</c>).
+	/// Fable 2 TU1: <c>tu1_data.bnk</c>, opened as <c>update:\data\tu1_data.bnk</c> by
+	/// GameInit_MountDataFileSystems (0x822F2868). Fable 3 TU3: the package manager's refresh
+	/// (sub_822EE318, from the boot sub_822D7260 at 0x822D74F0) opens <c>update:\data</c>
+	/// (sub_822EC6D8: sub_82DB8C20 at 0x822EC740), reads <c>package_collection_info.xml</c>, else
+	/// <c>.xmb</c> (0x822EC760 / 0x822EC7B8; the package ships the .xmb), opens the bank its
+	/// <c>&lt;bankName&gt;</c> names (<c>tu1.bnk</c>, sub_823B41C0 at 0x823B4FA8; <c>.dat</c> beside it)
+	/// and mounts it with its startup.vfsconfig (sub_822ECC38, 0x822ECE74 / 0x822ECEB0). Without the
+	/// collection file the refresh returns at 0x822EC828 and the update's data layer is never mounted.
+	/// <c>tu1.manifest.pkg</c> is read by nothing.
+	/// </summary>
+	public IReadOnlyList<string> TitleUpdateDataFiles { get; private init; } = System.Array.Empty<string>();
 
 	/// <summary>
 	/// The title's folder in the active save profile, <c>assets/saves/&lt;profile&gt;/&lt;SaveFolder&gt;</c>:
@@ -205,7 +226,12 @@ public sealed class Engine_Title
 	public static readonly Engine_Title Fable2 = new(
 		"refii", "Fable 2", "Fable 2: Return to Albion", 0x4D5307F1, "Fable2", "refii_generated",
 		"Fable2", "Fable2TU1", hasHardMods: true, ".f2mod", 0x5DD978FFu, hashedModelNodes: false,
-		"refii_hostbridge", "refii_vfs", "refii_lua");
+		"refii_hostbridge", "refii_vfs", "refii_lua")
+	{
+		OwnWords = Refii.Text.Engine_OwnWords.Fable2,
+		SaveSlots = 10,
+		TitleUpdateDataFiles = new[] { "tu1_data.bnk" },
+	};
 
 	/// <summary>Fable 3 in Return to Albion.</summary>
 	public static readonly Engine_Title Fable3 = new(
@@ -214,7 +240,9 @@ public sealed class Engine_Title
 		"refii_hostbridge", "refii_vfs")
 	{
 		UiText = Refii.Ui.Engine_UiTextContract.Fable3,
-		SaveSlots = 5,
+		OwnWords = Refii.Text.Engine_OwnWords.Fable3,
+		SaveSlots = 10,
+		TitleUpdateDataFiles = new[] { "package_collection_info.xmb", "tu1.bnk", "tu1.bnk.dat" },
 	};
 
 	public static IReadOnlyList<Engine_Title> All { get; } = new[] { Fable2, Fable3 };

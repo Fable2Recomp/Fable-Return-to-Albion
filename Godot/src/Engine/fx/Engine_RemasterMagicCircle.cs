@@ -56,6 +56,7 @@ public static class Engine_RemasterMagicCircle
 
 	private static bool _configured;
 	private static bool _enabled = true;
+	private static bool _configHooked;
 
 	/// <summary>Terrain-conforming circle profile extracted from the live <c>Type 9</c> spline points.</summary>
 	public sealed class CircleProfile
@@ -88,6 +89,7 @@ public static class Engine_RemasterMagicCircle
 		public Godot.Collections.Array? SurfaceArrays;
 
 		public int ActiveChargeLevel = 1;
+		public bool HasLatchedCharge;
 		public float SmoothedChargeLevel = 1f;
 		public Vector3? HeroPosition;
 		public Vector3 SmoothedCenter;
@@ -102,6 +104,8 @@ public static class Engine_RemasterMagicCircle
 		public float SmoothedLuminanceScale = 1f;
 		public bool HasSmoothedColor;
 		public bool SeenThisWalk;
+		public int OracleSlot = -1;
+		public int ReadyFrames;
 
 		// Cached uniform/property values to avoid redundant Godot interop writes.
 		public float LastShaderAlpha = -1f;
@@ -404,8 +408,7 @@ public static class Engine_RemasterMagicCircle
 
 	/// <summary>
 	/// Evaluates whether the remaster magic circle enhancement is enabled for the given config and
-	/// renderer state. Defaults to <c>materials_modernized</c> when <c>fx_remaster_magic_circle</c>
-	/// is not explicitly set, and is strictly off whenever Classic materials are active.
+	/// renderer state. Strictly off whenever Classic materials are active, and defaults to on in Modern mode.
 	/// </summary>
 	public static bool ResolveEnabled(
 		IReadOnlyDictionary<string, string>? config,
@@ -425,15 +428,19 @@ public static class Engine_RemasterMagicCircle
 
 		if (config is null)
 		{
-			return Engine_TexSettings.Modernized;
+			return true;
 		}
 
-		bool modernizedDefault = Refii.Core.Engine_RefiiConfig.Bool(config, Engine_TexSettings.ModernizedKey, true);
-		return Refii.Core.Engine_RefiiConfig.Bool(config, SettingKey, modernizedDefault);
+		return Refii.Core.Engine_RefiiConfig.Bool(config, SettingKey, true);
 	}
 
 	public static void Configure(IReadOnlyDictionary<string, string> config)
 	{
+		if (!_configHooked)
+		{
+			_configHooked = true;
+			Refii.Core.Engine_RefiiConfig.OnConfigChanged += OnConfigChanged;
+		}
 		string forced = OS.GetEnvironment(EnvironmentVariable);
 		_enabled = ResolveEnabled(config, Engine_ClassicMaterial.Active, forced);
 		_configured = true;
@@ -443,7 +450,47 @@ public static class Engine_RemasterMagicCircle
 		}
 	}
 
-	public static bool Active => !Engine_ClassicMaterial.Active && (_configured ? _enabled : Engine_TexSettings.Modernized);
+	private static void OnConfigChanged(string key, string value)
+	{
+		if (!string.Equals(key, SettingKey, StringComparison.Ordinal))
+		{
+			return;
+		}
+		string forced = OS.GetEnvironment(EnvironmentVariable);
+		bool next = forced is "1" or "0"
+			? forced == "1"
+			: !Engine_ClassicMaterial.Active && !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase) && value != "0";
+		_enabled = next;
+		_configured = true;
+		if (!next && _rigs.Count > 0)
+		{
+			ClearAll();
+		}
+	}
+
+	public static bool Active => !Engine_ClassicMaterial.Active && (!_configured || _enabled);
+
+	/// <summary>
+	/// Host-owned geometric solver: populates the circle center, charge-scaled radius, and baseline
+	/// perimeter array purely on the host without requiring a guest spline buffer.
+	/// </summary>
+	public static bool TryBuildHostProfile(
+		Vector3 worldCenter,
+		float chargeLevel,
+		Vector3? heroPosition,
+		CircleProfile into)
+	{
+		if (!worldCenter.IsFinite())
+		{
+			return false;
+		}
+
+		into.Center = worldCenter;
+		into.CenterY = worldCenter.Y;
+		into.Radius = MathF.Max(ResolveTargetRadius(chargeLevel, worldCenter, heroPosition), 0.12f);
+		Array.Fill(into.PerimeterY, worldCenter.Y);
+		return true;
+	}
 
 	/// <summary>
 	/// Pure geometric solver: extracts the live world center, horizontal radius, and 96-bin terrain
@@ -744,14 +791,115 @@ public static class Engine_RemasterMagicCircle
 		Color recipeTint,
 		int activeChargeLevel = 1,
 		ReadOnlySpan<int> slotSpells = default,
-		Vector3? heroPosition = null)
+		Vector3? heroPosition = null,
+		bool lockChargeState = false)
 	{
-		if (effectHash != MagicCircleEffectHash || !Active)
+		if (effectHash != MagicCircleEffectHash || !Active || worldBeamSpline.Length < 8)
 		{
 			return;
 		}
 
-		if (worldBeamSpline.Length < 8 || !GodotObject.IsInstanceValid(parent))
+		ObserveCore(
+			parent,
+			rootKey,
+			worldBeamSpline,
+			hostCenter: null,
+			intensity,
+			lightFade,
+			statedColour,
+			recipeTint,
+			activeChargeLevel,
+			slotSpells,
+			heroPosition,
+			lockChargeState);
+	}
+
+	/// <summary>
+	/// Updates or creates a 100% host-owned remaster magic circle rig centered at <paramref name="worldCenter"/>
+	/// when the guest spline buffer is unavailable or omitted.
+	/// </summary>
+	public static void ObserveHostDriven(
+		Node3D parent,
+		uint rootKey,
+		Vector3 worldCenter,
+		float intensity,
+		float lightFade,
+		Color statedColour,
+		Color recipeTint,
+		int activeChargeLevel = 1,
+		ReadOnlySpan<int> slotSpells = default,
+		Vector3? heroPosition = null,
+		bool lockChargeState = false)
+	{
+		if (!Active || !worldCenter.IsFinite())
+		{
+			return;
+		}
+
+		ObserveCore(
+			parent,
+			rootKey,
+			ReadOnlySpan<Vector3>.Empty,
+			worldCenter,
+			intensity,
+			lightFade,
+			statedColour,
+			recipeTint,
+			activeChargeLevel,
+			slotSpells,
+			heroPosition,
+			lockChargeState);
+	}
+
+	/// <summary>
+	/// Updates the latched charge level and assigned slot palette only while actively charging;
+	/// once released/fading (<paramref name="lockChargeState"/>) or transiently zero-tier,
+	/// preserves the last latched tier and spell theme colours cleanly until removal.
+	/// </summary>
+	public static int ResolveLatchedChargeState(
+		bool lockChargeState,
+		int incomingCharge,
+		ReadOnlySpan<int> incomingSlots,
+		ref bool hasLatchedCharge,
+		ref int activeChargeLevel,
+		Span<int> slotSpells)
+	{
+		int resolvedCharge = lockChargeState || incomingCharge < 1
+			? (hasLatchedCharge ? activeChargeLevel : 1)
+			: Math.Clamp(incomingCharge, 1, MaxChargeTiers);
+
+		if ((!lockChargeState && incomingCharge >= 1) || !hasLatchedCharge)
+		{
+			activeChargeLevel = resolvedCharge;
+			int len = Math.Min(slotSpells.Length, MaxChargeTiers);
+			for (int i = 0; i < len; i++)
+			{
+				slotSpells[i] = i < incomingSlots.Length ? incomingSlots[i] : -1;
+			}
+			if (incomingCharge >= 1)
+			{
+				hasLatchedCharge = true;
+			}
+		}
+
+		return resolvedCharge;
+	}
+
+	private static void ObserveCore(
+		Node3D parent,
+		uint rootKey,
+		ReadOnlySpan<Vector3> worldBeamSpline,
+		Vector3? hostCenter,
+		float intensity,
+		float lightFade,
+		Color statedColour,
+		Color recipeTint,
+		int activeChargeLevel,
+		ReadOnlySpan<int> slotSpells,
+		Vector3? heroPosition,
+		bool lockChargeState)
+	{
+		if (!GodotObject.IsInstanceValid(parent))
 		{
 			return;
 		}
@@ -772,7 +920,13 @@ public static class Engine_RemasterMagicCircle
 			_rigs[rootKey] = rig;
 		}
 
-		if (!TryExtractProfile(worldBeamSpline, rig.Profile))
+		int resolvedCharge = lockChargeState || activeChargeLevel < 1
+			? (rig.HasLatchedCharge ? rig.ActiveChargeLevel : 1)
+			: Math.Clamp(activeChargeLevel, 1, MaxChargeTiers);
+		bool profileOk = worldBeamSpline.Length >= 8
+			? TryExtractProfile(worldBeamSpline, rig.Profile)
+			: hostCenter is { } center && TryBuildHostProfile(center, resolvedCharge, heroPosition, rig.Profile);
+		if (!profileOk)
 		{
 			return;
 		}
@@ -786,11 +940,13 @@ public static class Engine_RemasterMagicCircle
 			MathF.Max(statedColour.B * recipeTint.B, 0f),
 			1f);
 
-		rig.ActiveChargeLevel = Math.Clamp(activeChargeLevel, 1, MaxChargeTiers);
-		for (int i = 0; i < MaxChargeTiers; i++)
-		{
-			rig.SlotSpells[i] = i < slotSpells.Length ? slotSpells[i] : -1;
-		}
+		ResolveLatchedChargeState(
+			lockChargeState,
+			activeChargeLevel,
+			slotSpells,
+			ref rig.HasLatchedCharge,
+			ref rig.ActiveChargeLevel,
+			rig.SlotSpells);
 
 		if (!rig.HasSmoothedState || rig.SmoothedCenter.DistanceSquaredTo(rig.Profile.Center) > 16f)
 		{
@@ -867,14 +1023,40 @@ public static class Engine_RemasterMagicCircle
 			}
 
 			float alpha = Math.Clamp(rig.LiveAlpha, 0f, 1.25f);
-			bool visible = alpha > 0.004f;
+			float freezeReach = Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel);
+			if (rig.OracleSlot >= 0)
+			{
+				float r = MathF.Max(rig.SmoothedRadius + 1.0f, 1.0f);
+				Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+					rig.OracleSlot, rig.SmoothedCenter, new Vector3(r, 2.0f, r), 1.5f, freezeReach);
+			}
+
+			bool frozenHidden = Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(rig.Root.GetInstanceId());
+			bool oracleHidden = false;
+			if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && rig.OracleSlot >= 0)
+			{
+				Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+					Refii.Core.Engine_VisibilityOracle.Query(rig.OracleSlot);
+				oracleHidden = tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+					or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+			}
+			bool visible = alpha > 0.004f && !frozenHidden && !oracleHidden;
+			if (rig.Motes.IsInsideTree() && rig.ReadyFrames < 4)
+			{
+				rig.ReadyFrames++;
+			}
+			bool motesReady = visible && rig.ReadyFrames >= 2;
 			if (rig.RingMeshNode.Visible != visible)
 			{
 				rig.RingMeshNode.Visible = visible;
 			}
-			if (rig.Motes.Emitting != visible)
+			if (rig.Motes.Visible != motesReady)
 			{
-				rig.Motes.Emitting = visible;
+				rig.Motes.Visible = motesReady;
+			}
+			if (rig.Motes.Emitting != motesReady)
+			{
+				rig.Motes.Emitting = motesReady;
 			}
 			if (!visible)
 			{
@@ -1099,7 +1281,7 @@ public static class Engine_RemasterMagicCircle
 		ringMat.SetShaderParameter("fx_soft_inv", 0.0f);
 
 		Image perimImg = Image.CreateEmpty(AngularBins, 1, false, Image.Format.Rf);
-		ImageTexture perimTex = ImageTexture.CreateFromImage(perimImg);
+		ImageTexture perimTex = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(perimImg);
 		Refii.Textures.Engine_TextureUpload.RetireTransientImage(perimImg);
 
 		var moteProc = new ShaderMaterial { Shader = _moteProcessShader };
@@ -1133,7 +1315,8 @@ public static class Engine_RemasterMagicCircle
 			MaterialOverride = moteRender,
 			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
 			ExtraCullMargin = 16.0f,
-			Emitting = true,
+			Visible = false,
+			Emitting = false,
 		};
 
 		var light = new OmniLight3D
@@ -1164,12 +1347,28 @@ public static class Engine_RemasterMagicCircle
 			MoteRenderMaterial = moteRender,
 			PerimeterHeightTex = perimTex,
 			Light = light,
+			OracleSlot = Refii.Core.Engine_VisibilityOracle.Register(
+				Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Fx,
+				Vector3.Zero,
+				new Vector3(2f, 2f, 2f),
+				nearGuardMetres: 1.5f,
+				farDistanceMetres: Engine_FxSystem.EffectiveFreezeDistance(Refii.Lighting.Engine_LightingFrame.ModernModel)),
 		};
 		return rig;
 	}
 
 	private static void DestroyRig(CircleRig rig)
 	{
+		if (rig.OracleSlot >= 0)
+		{
+			Refii.Core.Engine_VisibilityOracle.Unregister(rig.OracleSlot);
+			rig.OracleSlot = -1;
+		}
+		if (GodotObject.IsInstanceValid(rig.Motes))
+		{
+			rig.Motes.Emitting = false;
+			rig.Motes.Visible = false;
+		}
 		if (GodotObject.IsInstanceValid(rig.Light))
 		{
 			Engine_FxLightLimit.SetShown(rig.Light, false);

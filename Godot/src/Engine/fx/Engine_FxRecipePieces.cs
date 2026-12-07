@@ -88,6 +88,16 @@ public static class Engine_FxRecipePieces
 	private const string TextureFolder = "art/fx/pfx_textures/";
 	private static readonly Dictionary<string, Texture2D?> _textures = new(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, ArrayMesh?> _meshes = new(StringComparer.OrdinalIgnoreCase);
+	private static string? _checkedRefDir;
+	private static bool _refDirExists;
+
+	/// <summary>Drops cached recipe textures and meshes on region unload without disposing borrowed resources.</summary>
+	public static void Clear()
+	{
+		_textures.Clear();
+		_meshes.Clear();
+		_checkedRefDir = null;
+	}
 
 	/// <summary>A bank effect texture by leaf name (<c>fxt_flames_double_03</c>), cached; null when missing.</summary>
 	public static Texture2D? LoadTexture(string leaf)
@@ -99,15 +109,25 @@ public static class Engine_FxRecipePieces
 		}
 
 		Texture2D? texture = null;
-		if (FableFx.ReferenceTextureDirectory.Length != 0)
+		string refDir = FableFx.ReferenceTextureDirectory;
+		if (refDir.Length != 0)
 		{
-			string loose = System.IO.Path.Combine(FableFx.ReferenceTextureDirectory, name);
-			if (System.IO.File.Exists(loose))
+			if (!string.Equals(_checkedRefDir, refDir, StringComparison.Ordinal))
 			{
-				texture = Engine_TexImage.TryCreateTexture(System.IO.File.ReadAllBytes(loose), out string looseError);
-				if (texture is null)
+				_checkedRefDir = refDir;
+				_refDirExists = System.IO.Directory.Exists(refDir);
+			}
+
+			if (_refDirExists)
+			{
+				string loose = System.IO.Path.Combine(refDir, name);
+				if (System.IO.File.Exists(loose))
 				{
-					GD.Print($"[fx-recipes] reference texture {loose} did not decode: {looseError}");
+					texture = Engine_TexImage.TryCreateTexture(System.IO.File.ReadAllBytes(loose), out string looseError);
+					if (texture is null)
+					{
+						GD.Print($"[fx-recipes] reference texture {loose} did not decode: {looseError}");
+					}
 				}
 			}
 		}
@@ -332,8 +352,16 @@ public static class Engine_FxEmbers
 			Explosiveness = 0f,
 			Randomness = 0.3f,
 			VisibilityAabb = new Aabb(new Vector3(-piece.RadiusTop - 1f, -1f, -piece.RadiusTop - 1f), new Vector3(2f * piece.RadiusTop + 2f, piece.Height + 2f, 2f * piece.RadiusTop + 2f)),
-			Emitting = true,
+			Emitting = false,
 		};
+		particles.TreeEntered += () => Callable.From(() =>
+		{
+			if (GodotObject.IsInstanceValid(particles) && particles.IsInsideTree())
+			{
+				particles.Emitting = true;
+			}
+		}).CallDeferred();
+		particles.TreeExiting += () => particles.Emitting = false;
 		return particles;
 	}
 }
@@ -380,7 +408,8 @@ public partial class Engine_FxArcs : MeshInstance3D
 		// that sees them largest.
 		Vector3 eye = new(0f, 1f, 10f);
 		float nearest = float.MaxValue;
-		foreach (Camera3D camera in Refii.Core.Engine_Views.Cameras(GetViewport()?.GetCamera3D()))
+		Camera3D? primary = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
+		foreach (Camera3D camera in Refii.Core.Engine_Views.Cameras(primary))
 		{
 			float d = camera.GlobalPosition.DistanceSquaredTo(GlobalPosition);
 			if (d < nearest)

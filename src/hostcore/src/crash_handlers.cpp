@@ -96,9 +96,12 @@
 using namespace refii::hostcore;
 
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(__aarch64__) && !defined(_WIN32)
+#if (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32)
 extern "C" int refii_guarded_copy(void* dst, const void* src, std::size_t size);
 extern "C" const char refii_guarded_copy_end[];
+#if defined(__x86_64__)
+extern "C" void refii_guarded_copy_fault();
+#endif
 #endif
 #if defined(__ANDROID__)
 const std::filesystem::path& RefiiGetAppRoot();
@@ -409,11 +412,11 @@ void Chain(int sig, const struct sigaction& to, siginfo_t* info, void* context) 
     ::signal(sig, SIG_DFL);
 }
 
-#if defined(__aarch64__)
-/// A fault inside `refii_guarded_copy` (guest_access.cpp) returns 0 from it: the copy is a leaf,
-/// so the link register still holds its caller. Returning through sigreturn restores the mask.
+#if defined(__aarch64__) || defined(__x86_64__)
+/// A fault inside `refii_guarded_copy` (guest_access.cpp) returns 0 cleanly without sigsetjmp.
 bool FixupGuardedCopy(void* context) {
     auto* ucontext = static_cast<ucontext_t*>(context);
+#if defined(__aarch64__)
     const uintptr_t pc = static_cast<uintptr_t>(ucontext->uc_mcontext.pc);
     if (pc < reinterpret_cast<uintptr_t>(&refii_guarded_copy) ||
         pc >= reinterpret_cast<uintptr_t>(refii_guarded_copy_end)) {
@@ -422,11 +425,20 @@ bool FixupGuardedCopy(void* context) {
     ucontext->uc_mcontext.regs[0] = 0;
     ucontext->uc_mcontext.pc = ucontext->uc_mcontext.regs[30];
     return true;
+#else
+    const uintptr_t pc = static_cast<uintptr_t>(ucontext->uc_mcontext.gregs[REG_RIP]);
+    if (pc < reinterpret_cast<uintptr_t>(&refii_guarded_copy) ||
+        pc >= reinterpret_cast<uintptr_t>(refii_guarded_copy_end)) {
+        return false;
+    }
+    ucontext->uc_mcontext.gregs[REG_RIP] = reinterpret_cast<greg_t>(&refii_guarded_copy_fault);
+    return true;
+#endif
 }
 #endif
 
 void LastResort(int sig, siginfo_t* info, void* context) {
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
     if ((sig == SIGSEGV || sig == SIGBUS) && FixupGuardedCopy(context)) {
         return;
     }

@@ -70,14 +70,13 @@ public sealed class ParticleVertexLightingTests
     }
 
     [TestCase]
-    public void TheModernParticleShadersAreComposedThroughIt()
+    public void ClassicParticlePathsStayIsolatedFromModernShaderComposition()
     {
-        // The one place the guest's particle and trail shaders are built (both includes go through it).
         string particles = Source("src/Engine/material/Engine_ClassicParticles.cs");
-        int at = particles.IndexOf("private static Shader ModernShader(", StringComparison.Ordinal);
-        AssertThat(at).IsGreater(0);
-        int end = particles.IndexOf("return shader;", at, StringComparison.Ordinal);
-        AssertThat(particles[at..end]).Contains("Engine_ParticleVertexLighting.Apply(");
-        AssertThat(Source("src/Engine/material/Engine_ClassicParticles.Trails.cs")).Contains("ModernShader(ModernTrailInclude");
+        string trails = Source("src/Engine/material/Engine_ClassicParticles.Trails.cs");
+        AssertThat(particles).NotContains("ModernShader(");
+        AssertThat(particles).NotContains("Engine_ParticleVertexLighting.Apply(");
+        AssertThat(trails).NotContains("ModernShader(");
+        AssertThat(trails).NotContains("ModernTrailInclude");
     }
 }

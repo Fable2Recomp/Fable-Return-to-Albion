@@ -20,7 +20,7 @@ public class Fable2BuildParityTests
 	/// </summary>
 	private static readonly (string File, uint Value, string Why)[] NotAddresses =
 	{
-		("Fable2/src/hostbridge/src/host_bridge.cpp", 0x83000000u, "upper bound of a code-pointer sanity range"),
+		("Fable2/src/hostbridge/src/entity_feed.cpp", 0x83000000u, "upper bound of a code-pointer sanity range"),
 		("Fable2/src/vfs/src/core/internal_state_guest.cpp", 0x82A7A000u, "TU1 trace span bound"),
 		("Fable2/src/vfs/src/core/internal_state_guest.cpp", 0x82A7C000u, "TU1 trace span bound"),
 		("Fable2/src/vfs/src/core/internal_state_guest.cpp", 0x82B6D000u, "TU1 trace span bound"),
@@ -38,6 +38,7 @@ public class Fable2BuildParityTests
 		("Godot/src/Engine/level/environment/Engine_ToneMapTheme.cs", 0x82D8E57Au, "theme name hash"),
 		("Godot/src/Engine/entities/Engine_EntityGameplay.cs", 0x83632C03u, "property name hash"),
 		("Godot/src/Engine/entities/Engine_EntityGameplay.cs", 0x820BD770u, "property name hash"),
+		("Fable2/src/hostbridge/tests/entity_walk_test.cpp", 0x83FFFFFCu, "XEX upper boundary literal in PlausibleAddress unit test"),
 	};
 
 	/// <summary>
@@ -54,6 +55,14 @@ public class Fable2BuildParityTests
 			"inlined into the disc epilogue sub_824F23A0; the disc states it via RefiiGuiImageInlined"),
 		("RefiiGuiImageInlined", false,
 			"the disc's counterpart of the TU1 rex_lhGuiRegistry_SetImage hook"),
+		("rex_lhGuiNextEpisodeScreen_Update", true,
+			"screen 13, the Next Episode advert: TU1 only — the disc has no TurnOnNextEpisode, NextEpisode.bgf or GUI_SCREEN_EPISODE_BUY_* string"),
+		("rex_lhGuiNextEpisodeScreen_HandleAction", true,
+			"screen 13, the Next Episode advert: TU1 only (see its Update)"),
+		("rex_lhGuiNextEpisodeScreen_Close", true,
+			"screen 13, the Next Episode advert: TU1 only (see its Update)"),
+		("RefiiNextEpisodeNoPresentation", true,
+			"screen 13's open and close (sub_823D02D8 / sub_823D05A8): TU1 only (see its Update)"),
 	};
 
 	private static readonly string[] Native = { ".cpp", ".h", ".hpp", ".cc", ".c", ".inc" };

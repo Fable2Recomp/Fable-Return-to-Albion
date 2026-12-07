@@ -153,6 +153,23 @@ public static class Engine_TextureUpload
         return false;
     }
 
+    /// <summary>
+    /// Creates an <see cref="ImageTexture"/> from a non-empty <paramref name="image"/> and pins it
+    /// against premature GC disposal while <c>CommandQueueMT</c> drains on the render thread.
+    /// </summary>
+    public static ImageTexture CreateFromImageSafe(Image? image)
+    {
+        if (Refii.Core.Engine_RdHealth.IsDeviceLost ||
+            image is null || !GodotObject.IsInstanceValid(image) || image.IsEmpty())
+        {
+            return new ImageTexture();
+        }
+
+        ImageTexture created = ImageTexture.CreateFromImage(image);
+        PinUploadedImage(image);
+        return created;
+    }
+
     /// <summary>Creates a 2D texture from a caller-owned image.</summary>
     /// <param name="image">Caller-owned decoded image, which is never modified.</param>
     /// <returns>The ordinary Godot texture with capability-compatible storage.</returns>
@@ -200,7 +217,13 @@ public static class Engine_TextureUpload
                 prepared = image;
             }
 
+            if (prepared.IsEmpty())
+            {
+                return new ImageTexture();
+            }
+
             ImageTexture created = ImageTexture.CreateFromImage(prepared);
+            PinUploadedImage(prepared);
             Engine_TexturePrepare.RecordUpload(TextureUploadKind.Create2D, image, prepared);
             if (!Refii.Core.Engine_RdHealth.CheckTextureValid(
                     created.GetRid(), "Engine_TextureUpload.CreateTexture", verifyRdBacking: VerifyRdBackingOnCallerThread))
@@ -238,6 +261,20 @@ public static class Engine_TextureUpload
             currentWidth, currentHeight, currentFormat, currentMipmaps,
             newWidth, newHeight, newFormat, newMipmaps);
 
+    private static int _emptyWriteWarnings;
+
+    private static void NoteEmptyWriteWarning(ImageTexture texture, Image? prepared)
+    {
+        if (System.Threading.Interlocked.Increment(ref _emptyWriteWarnings) > 8)
+        {
+            return;
+        }
+
+        string name = string.IsNullOrEmpty(texture.ResourcePath) ? texture.ResourceName : texture.ResourcePath;
+        string state = prepared is null ? "null" : !GodotObject.IsInstanceValid(prepared) ? "disposed" : "empty";
+        GD.PushWarning($"[tex] skipped {state} image write on '{name}' ({texture.GetWidth()}x{texture.GetHeight()})");
+    }
+
     /// <summary>
     /// Writes <paramref name="prepared"/> into <paramref name="texture"/> inside an active
     /// <see cref="Engine_ServerSyncs.RunGpuUpload"/> scope, updating in place when allowed or replacing
@@ -248,12 +285,14 @@ public static class Engine_TextureUpload
         _ = unconverted;
         if (prepared is null || !GodotObject.IsInstanceValid(prepared) || prepared.IsEmpty())
         {
+            NoteEmptyWriteWarning(texture, prepared);
             return false;
         }
         bool updatedInPlace = false;
         if (CanUpdateInPlace(texture, prepared))
         {
             texture.Update(prepared);
+            PinUploadedImage(prepared);
             updatedInPlace = true;
         }
         else if (!allowD3D12Replace && IsD3D12Driver && texture.GetWidth() > 0 && texture.GetHeight() > 0)
@@ -263,6 +302,7 @@ public static class Engine_TextureUpload
         else
         {
             texture.SetImage(prepared);
+            PinUploadedImage(prepared);
             Layouts.AddOrUpdate(texture, new UploadLayout(
                 prepared.GetWidth(), prepared.GetHeight(), prepared.GetFormat(), prepared.HasMipmaps()));
         }
@@ -347,15 +387,75 @@ public static class Engine_TextureUpload
     }
 
     /// <summary>Frames a transient <see cref="Image"/> passed to <c>texture.Update</c> is held before disposal.</summary>
-    private const ulong TransientImageHoldFrames = 12;
+    private const ulong TransientImageHoldFrames = 64;
 
-    [ThreadStatic]
-    private static System.Collections.Generic.Queue<(Image Image, ulong After)>? _retiredTransientImages;
+    private static readonly object RetiredTransientImagesLock = new();
+    private static readonly System.Collections.Generic.Queue<(Image Image, ulong After, ulong Epoch)> RetiredTransientImages = new();
+    private static readonly System.Collections.Generic.Queue<(Image Image, ulong After, ulong Epoch)> PinnedUploadedImages = new();
+    private static ulong _retireSubmitEpoch;
+    private static long _renderAckEpoch;
+    private static ulong _lastBarrierFrame = ulong.MaxValue;
+
+    private static void AdvanceRenderBarrierLocked(ulong now)
+    {
+        if (!IsSeparateRenderThread || now == _lastBarrierFrame)
+        {
+            return;
+        }
+
+        _lastBarrierFrame = now;
+        ulong epoch = ++_retireSubmitEpoch;
+        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        {
+            long cur = System.Threading.Interlocked.Read(ref _renderAckEpoch);
+            if ((long)epoch > cur)
+            {
+                System.Threading.Interlocked.Exchange(ref _renderAckEpoch, (long)epoch);
+            }
+        }));
+    }
 
     /// <summary>
-    /// Deterministically retires a transient <see cref="Image"/> wrapper twelve rendered frames after
-    /// <c>ImageTexture.Update</c> queues its <c>Ref&lt;Image&gt;</c> onto Godot's render thread, avoiding
-    /// both premature disposal races during startup stalls and GC finalizer churn.
+    /// Keeps a strong managed reference to an uploaded <see cref="Image"/> alive for
+    /// <see cref="TransientImageHoldFrames"/> drawn frames without disposing it, preventing the
+    /// .NET finalizer from freeing fire-and-forget wrappers before Godot's separate render thread
+    /// executes <c>_texture_2d_update</c>.
+    /// </summary>
+    internal static void PinUploadedImage(Image? image)
+    {
+        if (image is null || Refii.Core.Engine_RdHealth.IsTestHost)
+        {
+            return;
+        }
+
+        ulong now = (ulong)System.Math.Max(0, Engine.GetFramesDrawn());
+        bool separate = IsSeparateRenderThread;
+        long ack = separate ? System.Threading.Interlocked.Read(ref _renderAckEpoch) : long.MaxValue;
+        lock (RetiredTransientImagesLock)
+        {
+            while (PinnedUploadedImages.Count > 0)
+            {
+                (_, ulong after, ulong epoch) = PinnedUploadedImages.Peek();
+                if (after > now || (separate && (long)epoch > ack))
+                {
+                    break;
+                }
+                PinnedUploadedImages.Dequeue();
+            }
+
+            if (separate)
+            {
+                AdvanceRenderBarrierLocked(now);
+            }
+            ulong submitEpoch = _retireSubmitEpoch;
+            PinnedUploadedImages.Enqueue((image, now + TransientImageHoldFrames, submitEpoch));
+        }
+    }
+
+    /// <summary>
+    /// Deterministically retires a transient <see cref="Image"/> wrapper after both
+    /// <see cref="TransientImageHoldFrames"/> rendered frames and a render-thread barrier epoch
+    /// advance (under <c>--render-thread separate</c>), eliminating premature disposal races.
     /// </summary>
     /// <param name="image">Transient CPU image whose upload has already been submitted.</param>
     public static void RetireTransientImage(Image? image)
@@ -365,15 +465,38 @@ public static class Engine_TextureUpload
             return;
         }
 
-        System.Collections.Generic.Queue<(Image Image, ulong After)> retired =
-            _retiredTransientImages ??= new System.Collections.Generic.Queue<(Image, ulong)>();
         ulong now = (ulong)System.Math.Max(0, Engine.GetFramesDrawn());
-        while (retired.Count > 0 && retired.Peek().After <= now)
+        bool separate = IsSeparateRenderThread;
+        long ack = separate ? System.Threading.Interlocked.Read(ref _renderAckEpoch) : long.MaxValue;
+        System.Collections.Generic.List<Image>? matured = null;
+        lock (RetiredTransientImagesLock)
         {
-            retired.Dequeue().Image.Dispose();
+            while (RetiredTransientImages.Count > 0)
+            {
+                (_, ulong after, ulong epoch) = RetiredTransientImages.Peek();
+                if (after > now || (separate && (long)epoch > ack))
+                {
+                    break;
+                }
+                matured ??= new System.Collections.Generic.List<Image>();
+                matured.Add(RetiredTransientImages.Dequeue().Image);
+            }
+
+            if (separate)
+            {
+                AdvanceRenderBarrierLocked(now);
+            }
+            ulong submitEpoch = _retireSubmitEpoch;
+            RetiredTransientImages.Enqueue((image, now + TransientImageHoldFrames, submitEpoch));
         }
 
-        retired.Enqueue((image, now + TransientImageHoldFrames));
+        if (matured is not null)
+        {
+            foreach (Image old in matured)
+            {
+                old.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -418,13 +541,20 @@ public static class Engine_TextureUpload
             return Error.Failed;
         }
 
+        if (images is null || images.Count == 0)
+        {
+            return Error.InvalidParameter;
+        }
+
         long bytes = 0;
         for (int i = 0; i < images.Count; i++)
         {
-            if (images[i] is { } layer)
+            if (images[i] is not { } layer || !GodotObject.IsInstanceValid(layer) || layer.IsEmpty())
             {
-                bytes += layer.GetDataSize();
+                return Error.InvalidParameter;
             }
+
+            bytes += layer.GetDataSize();
         }
 
         return Engine_ServerSyncs.RunGpuUpload(bytes, () =>
@@ -440,6 +570,11 @@ public static class Engine_TextureUpload
                 Error direct = texture.CreateFromImages(images);
                 if (direct == Error.Ok)
                 {
+                    for (int i = 0; i < images.Count; i++)
+                    {
+                        PinUploadedImage(images[i]);
+                    }
+
                     _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
                         texture.GetRid(), "Engine_TextureUpload.CreateLayered", verifyRdBacking: VerifyRdBackingOnCallerThread);
                     if (policy.Enabled)
@@ -459,11 +594,18 @@ public static class Engine_TextureUpload
                 out Godot.Collections.Array<Image> prepared,
                 out Godot.Collections.Array preparedStorage,
                 out System.Collections.Generic.List<Image> ownedCopies);
+            bool uploaded = false;
             try
             {
                 Error created = texture.CreateFromImages(prepared);
-                if (created == Error.Ok)
+                uploaded = created == Error.Ok;
+                if (uploaded)
                 {
+                    for (int i = 0; i < prepared.Count; i++)
+                    {
+                        PinUploadedImage(prepared[i]);
+                    }
+
                     _ = Refii.Core.Engine_RdHealth.CheckTextureValid(
                         texture.GetRid(), "Engine_TextureUpload.CreateLayered", verifyRdBacking: VerifyRdBackingOnCallerThread);
                     for (int i = 0; i < images.Count; i++)
@@ -479,7 +621,14 @@ public static class Engine_TextureUpload
             {
                 foreach (Image copy in ownedCopies)
                 {
-                    copy.Dispose();
+                    if (uploaded)
+                    {
+                        RetireTransientImage(copy);
+                    }
+                    else
+                    {
+                        copy.Dispose();
+                    }
                 }
 
                 preparedStorage.Dispose();

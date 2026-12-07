@@ -69,7 +69,9 @@
 // `@Interaction.DyeBar` / `@Interaction.SidePanel`, their meters and toggles being the registry
 // writers hud_hooks.cpp states.
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -77,11 +79,15 @@
 #include <string>
 #include <unordered_map>
 
+#include <rex/logging.h>
 #include <rex/ppc.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
+#include "box_answers.h"
+#include "core/headless_presentation.h"
 #include "gui_statements.h"
+#include "interaction_guiworld.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
 REX_EXTERN(__imp__rex_GuiPresentation_Load);
@@ -96,6 +102,9 @@ REX_EXTERN(__imp__rex_GuiElement_SetStateAt);
 REX_EXTERN(__imp__rex_GuiElement_RestartStateAt);
 REX_EXTERN(__imp__rex_GuiElement_SetTimeAt);
 REX_EXTERN(__imp__rex_GuiElement_SetColour);
+REX_EXTERN(__imp__rex_GuiElement_SetVisibleAt);
+REX_EXTERN(__imp__rex_GuiElement_SetTextNameAt);
+REX_EXTERN(__imp__rex_GuiElement_SetTextTagAt);
 
 namespace {
 
@@ -202,6 +211,16 @@ std::string DocumentName(const std::string& file) {
 
 namespace refii::fable3 {
 
+uint32_t PresentationOfDocument(const std::string& document) {
+  std::lock_guard<std::mutex> lock(g_documents_mutex);
+  for (const auto& [presentation, name] : g_documents) {
+    if (name == document && refii::headless::IsHeadless(presentation)) {
+      return presentation;
+    }
+  }
+  return 0u;
+}
+
 std::string PresentationKey(uint32_t presentation) {
   if (presentation != 0u) {
     std::lock_guard<std::mutex> lock(g_documents_mutex);
@@ -250,6 +269,7 @@ void StateVisible(uint32_t presentation, uint32_t element, const std::string& pa
 // setter sub_82878198 also puts its timeline back to 0 (`vt[9]()->vt[15](tl, elem, 0)` at
 // 0x828781E8). Godot's playback re-enters on each one (Fable3HudDocument.Play).
 void StateState(uint32_t presentation, uint32_t element, const std::string& path, int32_t slide, const char* via) {
+  NoteStatedEntry(presentation, path);
   Post("@Ui.State", presentation, element, path, Number(static_cast<float>(slide)), via);
 }
 
@@ -277,6 +297,24 @@ void StateTexture(uint32_t presentation, uint32_t element, const std::string& pa
   Post("@Ui.Texture", presentation, element, path, Text(texture), via);
 }
 
+void NoteDocument(uint32_t presentation, const std::string& file) {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_last.clear();
+  }
+  const std::string document = DocumentName(file);
+  {
+    std::lock_guard<std::mutex> lock(g_documents_mutex);
+    g_documents[presentation] = document;
+  }
+  ForgetPresentationReaders(presentation);
+  if (document == "hud") {
+    ForgetHudRoot();
+  }
+  g_list_last.store(-1);
+  Statement("@Presentation.Load").Add(Text(Hex(presentation))).Add(Text(file)).Post();
+}
+
 }  // namespace refii::fable3
 
 /// `@Presentation.Load(pres, file)` when the load filled an empty slot; every stated value is
@@ -290,28 +328,23 @@ REX_EXTERN(rex_GuiPresentation_Load) {
     return;
   }
   const uint32_t presentation = LoadGuestU32(base, slot);
-  if (presentation == 0u) {
-    return;
+  if (presentation != 0u) {
+    NoteDocument(presentation, file);
   }
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    g_last.clear();
-  }
-  {
-    std::lock_guard<std::mutex> lock(g_documents_mutex);
-    g_documents[presentation] = DocumentName(file);
-  }
-  g_list_last.store(-1);
-  Statement("@Presentation.Load").Add(Text(Hex(presentation))).Add(Text(file)).Post();
 }
 
-/// sub_82876D78(path, pres, text): the text at entry.
+/// sub_82876D78(path, pres, text): the text at entry. A Godot-owned screen's token is stated and
+/// the body skipped: it would make its path temporary (`bl sub_82225850` 0x82876D90) only to Find
+/// nothing.
 REX_EXTERN(rex_GuiElement_SetTextAt) {
   if (base != nullptr) {
     const std::string path = ReadCharString(base, ctx.r3.u32);
     if (!path.empty()) {
       StateText(ctx.r4.u32, 0u, path, ReadLhString(base, ctx.r5.u32), "82819070");
     }
+  }
+  if (IsPresentationToken(ctx.r4.u32)) {
+    return;
   }
   __imp__rex_GuiElement_SetTextAt(ctx, base);
 }
@@ -353,9 +386,12 @@ REX_EXTERN(rex_InteractionButton_Show) {
   __imp__rex_InteractionButton_Show(ctx, base);
 }
 
-/// sub_82972A70(mode, scroll): the cursor and count it lays out, at entry.
+/// sub_82972A70(mode, scroll): the cursor and count it lays out, at entry. Not for the Sanctuary's
+/// class, whose rows are stated as its fillers keep them and whose cursor is Godot's
+/// (interaction_guiworld.cpp).
 REX_EXTERN(rex_InteractionList_Write) {
-  if (base != nullptr && Plausible(ctx.r3.u32)) {
+  if (base != nullptr && Plausible(ctx.r3.u32) && !IsGuiWorld(base, ctx.r3.u32)) {
+    NoteInteractionList(ctx.r3.u32);
     const int32_t cursor = static_cast<int32_t>(LoadGuestU32(base, ctx.r3.u32 + ModeCursor()));
     const int32_t count = static_cast<int32_t>(LoadGuestU32(base, ctx.r3.u32 + ModeCount()));
     const int32_t scroll = static_cast<int32_t>(ctx.r4.u32);
@@ -539,6 +575,56 @@ REX_EXTERN(rex_InteractionMode_DyeBar) {
   __imp__rex_InteractionMode_DyeBar(ctx, base);
 }
 
+/// THE DYE BAR'S HUE TINT. ShowDyingBar's own branch (sub_8296C150 / disc sub_8295C940 past its partner
+/// test, `bl sub_82966E10` 0x8296C184 / `bl sub_829574B0` 0x8295C974 then `beq` to 0x8296C1E8 / 0x8295C9D8;
+/// the other branch sends the call to the partner's machine) packs its r, g, b arguments — f1 f2 f3, held
+/// in f29 f28 f31 (`fmr` 0x8296C168..0x8296C174 / 0x8295C958..0x8295C964) — as truncated bytes B G R 0xFF
+/// (`fctidz` 0x8296C214..0x8296C22C, `stw r4,0x19C(r31)` 0x8296C260; disc 0x8295CA04..0x8295CA50, +0x1EC;
+/// base the mode) and arms four ticks (`stw r5,0xFC(r31)` / `0x144`). The mode's dye tick sub_8296D168 /
+/// sub_8295D958 finds `UpperElements.DyeingBar.Group.HueSlider` (the CCharString the static initialiser
+/// builds at 0x8320C77C / 0x831DA130) in the mode's presentation `**(mode+0x14)` (`lwz r30,0(r11)`
+/// 0x8296D1A8 / 0x8295D998) and hands its renderable `*(*(elem+4))` those bytes (`bl sub_82B77D88`
+/// 0x8296D1FC / `bl sub_82B42B68` 0x8295D9EC), which sets its four corner colours to (byte 2, byte 1,
+/// byte 0, byte 3) / 255 = (R, G, B, 1) (0x82B77DD0..0x82B77E4C). A headless element has no renderable
+/// (its handle is a zeroed block, core/headless_presentation.h), so the tick's `beq` 0x8296D1D8 /
+/// 0x8295D9C8 passes the call by. Stated at the branch's first instruction ([[midasm_hook]] 0x8296C1E8 /
+/// 0x8295C9D8: r31 the mode, f29 f28 f31 the colour): `@Ui.Colour(pres, 0, path, r, g, b, 255, via)`.
+void RefiiF3DyeBarTint(PPCRegister& mode, PPCRegister& red, PPCRegister& green, PPCRegister& blue) {
+  rex::system::KernelState* state = rex::system::kernel_state();
+  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
+  const uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+  const uint32_t presentation = base != nullptr ? ModePresentation(base, mode.u32) : 0u;
+  if (presentation == 0u) {
+    return;
+  }
+  // `fctidz` then the low byte, as the pack takes it.
+  const auto byte = [](double value) -> uint32_t {
+    const double whole = std::trunc(std::clamp(value, -2147483648.0, 2147483647.0));
+    return static_cast<uint32_t>(static_cast<int64_t>(whole)) & 0xFFu;
+  };
+  const uint32_t r = byte(red.f64);
+  const uint32_t g = byte(green.f64);
+  const uint32_t b = byte(blue.f64);
+  static const std::string kHueSlider = "UpperElements.DyeingBar.Group.HueSlider";
+  if (!Changed(8u, presentation, 0u, kHueSlider, static_cast<size_t>((r << 16) | (g << 8) | b))) {
+    return;
+  }
+  static std::atomic<bool> said{false};
+  if (!said.exchange(true)) {
+    REXLOG_INFO("[fable3-ui] the dye bar's hue tint stated ({}, {}, {}) on {}", r, g, b, kHueSlider);
+  }
+  Statement("@Ui.Colour")
+      .Add(Text(PresentationKey(presentation)))
+      .Add(Text(Hex(0u)))
+      .Add(Text(kHueSlider))
+      .Add(Number(static_cast<float>(r)))
+      .Add(Number(static_cast<float>(g)))
+      .Add(Number(static_cast<float>(b)))
+      .Add(Number(255.0f))
+      .Add(Text("8296C1E8"))
+      .Post();
+}
+
 /// sub_8296BD10(mode, kind, player).
 REX_EXTERN(rex_InteractionMode_SidePanel) {
   Statement("@Interaction.SidePanel")
@@ -554,7 +640,16 @@ REX_EXTERN(rex_GuiElement_SetStateAt) {
     const std::string path = ReadCharString(base, ctx.r3.u32);
     if (!path.empty()) {
       StateState(ctx.r4.u32, 0u, path, static_cast<int32_t>(ctx.r5.u32), "8281A428");
+      if (IsPresentationToken(ctx.r4.u32)) {
+        return;
+      }
+      StatedPathScope scope(ctx.r4.u32, path);
+      __imp__rex_GuiElement_SetStateAt(ctx, base);
+      return;
     }
+  }
+  if (IsPresentationToken(ctx.r4.u32)) {
+    return;
   }
   __imp__rex_GuiElement_SetStateAt(ctx, base);
 }
@@ -565,7 +660,16 @@ REX_EXTERN(rex_GuiElement_RestartStateAt) {
     const std::string path = ReadCharString(base, ctx.r3.u32);
     if (!path.empty()) {
       StateState(ctx.r4.u32, 0u, path, static_cast<int32_t>(ctx.r5.u32), "8281A500");
+      if (IsPresentationToken(ctx.r4.u32)) {
+        return;
+      }
+      StatedPathScope scope(ctx.r4.u32, path);
+      __imp__rex_GuiElement_RestartStateAt(ctx, base);
+      return;
     }
+  }
+  if (IsPresentationToken(ctx.r4.u32)) {
+    return;
   }
   __imp__rex_GuiElement_RestartStateAt(ctx, base);
 }
@@ -584,7 +688,56 @@ REX_EXTERN(rex_GuiElement_SetTimeAt) {
       }
     }
   }
+  if (IsPresentationToken(ctx.r4.u32)) {
+    return;
+  }
   __imp__rex_GuiElement_SetTimeAt(ctx, base);
+}
+
+// THE OTHER PATH SETTERS, for a Godot-owned screen's token only: each is `(CCharString* path, pres,
+// value)`, copies its path (`bl sub_82225850`) and hands the copy to Find (sub_82877D40), which
+// destroys it — SetVisibleAt sub_82877898 / disc sub_82819B90 behind `cmplwi r4,0` (0x828778B4),
+// then sub_828777E8(elem, pres, r5) (0x828778E0); SetTextNameAt sub_82876F38 / disc sub_82819230
+// then GuiElement_SetTextName(elem, CCharString* r5) (0x82876F74); SetTextTagAt sub_82877030 / disc
+// sub_82819328 then GuiElement_SetTextTag(elem, tag r5) (0x8287706C) — the two builds instruction
+// for instruction. Under a token the value is the call's own argument, stated, and the body is
+// skipped whole (no temporary is made, nothing is found). Any other presentation runs the guest's
+// body as before: its element writes are stated where they land (gui_element_hooks.cpp).
+
+/// sub_82877898(path, pres, shown).
+REX_EXTERN(rex_GuiElement_SetVisibleAt) {
+  if (base != nullptr && IsPresentationToken(ctx.r4.u32)) {
+    const std::string path = ReadCharString(base, ctx.r3.u32);
+    if (!path.empty()) {
+      StateVisible(ctx.r4.u32, 0u, path, (ctx.r5.u32 & 0xFFu) != 0u, "82819B90");
+    }
+    return;
+  }
+  __imp__rex_GuiElement_SetVisibleAt(ctx, base);
+}
+
+/// sub_82876F38(path, pres, CCharString* name).
+REX_EXTERN(rex_GuiElement_SetTextNameAt) {
+  if (base != nullptr && IsPresentationToken(ctx.r4.u32)) {
+    const std::string path = ReadCharString(base, ctx.r3.u32);
+    if (!path.empty()) {
+      StateTextName(ctx.r4.u32, 0u, path, ReadCharString(base, ctx.r5.u32, 260u), "82819230");
+    }
+    return;
+  }
+  __imp__rex_GuiElement_SetTextNameAt(ctx, base);
+}
+
+/// sub_82877030(path, pres, tag).
+REX_EXTERN(rex_GuiElement_SetTextTagAt) {
+  if (base != nullptr && IsPresentationToken(ctx.r4.u32)) {
+    const std::string path = ReadCharString(base, ctx.r3.u32);
+    if (!path.empty()) {
+      StateTextTag(ctx.r4.u32, 0u, path, ctx.r5.u32, "82819328");
+    }
+    return;
+  }
+  __imp__rex_GuiElement_SetTextTagAt(ctx, base);
 }
 
 /// sub_82876DF0(elem, pres, colour*): an element's colour at entry — behind `elem && pres`

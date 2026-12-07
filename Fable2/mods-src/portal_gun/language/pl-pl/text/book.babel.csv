@@ -20,3 +20,4 @@ PORTAL_GUN_SETTING_QUALITY_DESCRIPTION,Rozdzielczość widoku przez portal wzgl�
 PORTAL_GUN_SETTING_VIEW_RANGE,Zasięg widoku
 PORTAL_GUN_SETTING_VIEW_RANGE_DESCRIPTION,Powyżej tylu metrów portal przestaje rysować swój widok.
 PORTAL_GUN_EQUIP_A_GUN,Najpierw wyekwipuj broń palną
+PORTAL_GUN_TAKEN,Z Portal Gun korzysta teraz drugi gracz.

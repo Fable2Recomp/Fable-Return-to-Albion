@@ -140,6 +140,9 @@ internal static class DynamicSkyNames
     public static readonly StringName sun_intensity = "sun_intensity";
     public static readonly StringName volumetric_clouds = "volumetric_clouds";
     public static readonly StringName wind_dir = "wind_dir";
+    public static readonly StringName moon_dir_world = "moon_dir_world";
+    public static readonly StringName dynamic_sky_time = "dynamic_sky_time";
+    public static readonly StringName dynamic_sky_lightning = "dynamic_sky_lightning";
 }
 
 public static class Engine_DynamicSky
@@ -193,6 +196,11 @@ public static class Engine_DynamicSky
     {
         get
         {
+            if (Refii.Core.Engine_RendererMode.ClassicActive)
+            {
+                return false;
+            }
+
             int generation = Refii.Core.Engine_Switches.Generation;
             if (generation != _enabledGeneration)
             {
@@ -234,10 +242,6 @@ public static class Engine_DynamicSky
     public static readonly float FogDensityMax =
         Refii.Core.Engine_Switches.Float("dynamic_sky_fog_density", 0.02f);
 
-    private static readonly StringName MoonDirName = "moon_dir_world";
-    private static readonly StringName SkyTimeGlobal = "dynamic_sky_time";
-    private static readonly StringName LightningGlobal = "dynamic_sky_lightning";
-
     public static bool TryParsePreset(string text, out DynamicWeatherPreset preset)
     {
         foreach (DynamicWeatherPreset candidate in Enum.GetValues<DynamicWeatherPreset>())
@@ -273,21 +277,21 @@ public static class Engine_DynamicSky
         bool hasLightning = false;
         foreach (StringName name in Refii.Core.Engine_ServerSyncs.GlobalParameters())
         {
-            hasTime |= name == SkyTimeGlobal;
-            hasLightning |= name == LightningGlobal;
+            hasTime |= name == DynamicSkyNames.dynamic_sky_time;
+            hasLightning |= name == DynamicSkyNames.dynamic_sky_lightning;
         }
 
         if (!hasTime)
         {
             RenderingServer.GlobalShaderParameterAdd(
-                SkyTimeGlobal, RenderingServer.GlobalShaderParameterType.Float, 0f);
+                DynamicSkyNames.dynamic_sky_time, RenderingServer.GlobalShaderParameterType.Float, 0f);
             _globalsAdded = true;
         }
 
         if (!hasLightning)
         {
             RenderingServer.GlobalShaderParameterAdd(
-                LightningGlobal, RenderingServer.GlobalShaderParameterType.Vec4,
+                DynamicSkyNames.dynamic_sky_lightning, RenderingServer.GlobalShaderParameterType.Vec4,
                 new Vector4(0f, 0.3f, 1f, 0f));
             _globalsAdded = true;
         }
@@ -369,7 +373,7 @@ public static class Engine_DynamicSky
     public static void ApplyFrame(ShaderMaterial material, SkyFrame frame, SkyTheme? theme)
     {
         material.SetShaderParameter(DynamicSkyNames.sun_engine, Engine_SkyFrame.ToDome(frame.SunDirection));
-        material.SetShaderParameter(MoonDirName, Engine_SkyFrame.ToGodot(frame.MoonDirection));
+        material.SetShaderParameter(DynamicSkyNames.moon_dir_world, Engine_SkyFrame.ToGodot(frame.MoonDirection));
         material.SetShaderParameter(DynamicSkyNames.sun_intensity, MathF.Max(frame.SkyParams[0], 0.05f));
 
         if (!ThemeColours)
@@ -409,8 +413,8 @@ public static class Engine_DynamicSky
         ShaderMaterial? material = null)
     {
         material?.SetShaderParameter(DynamicSkyNames.cloud_time, skyTime);
-        RenderingServer.GlobalShaderParameterSet(SkyTimeGlobal, skyTime);
-        RenderingServer.GlobalShaderParameterSet(LightningGlobal,
+        RenderingServer.GlobalShaderParameterSet(DynamicSkyNames.dynamic_sky_time, skyTime);
+        RenderingServer.GlobalShaderParameterSet(DynamicSkyNames.dynamic_sky_lightning,
             new Vector4(lightningDir.X, lightningDir.Y, lightningDir.Z, lightning));
     }
 
@@ -435,13 +439,19 @@ public static class Engine_DynamicSky
     {
         float density = Engine_DynamicSkyLighting.FogDensity(usesFableAtmosphere, w.FogHaze, FogDensityMax);
         bool on = density > 1e-5f;
+        bool changed = false;
         if (environment.FogEnabled != on)
         {
             environment.FogEnabled = on;
+            changed = true;
         }
 
         if (!on)
         {
+            if (changed)
+            {
+                Refii.Lighting.Engine_EnvironmentWrites.Touch();
+            }
             return;
         }
 
@@ -450,21 +460,52 @@ public static class Engine_DynamicSky
         Vector3 colour = soft * ((0.08f + (0.87f * day)) * (1f - (w.Overcast * 0.3f)));
         var fogColour = new Color(colour.X, colour.Y, colour.Z);
 
-        environment.FogMode = Godot.Environment.FogModeEnum.Exponential;
-        environment.FogLightEnergy = 1f;
-        environment.FogSkyAffect = 0f;
-        environment.FogAerialPerspective = 0.25f;
-        environment.FogSunScatter = 0f;
-        environment.FogHeightDensity = 0f;
+        if (environment.FogMode != Godot.Environment.FogModeEnum.Exponential)
+        {
+            environment.FogMode = Godot.Environment.FogModeEnum.Exponential;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogLightEnergy - 1f) > 1e-4f)
+        {
+            environment.FogLightEnergy = 1f;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogSkyAffect) > 1e-4f)
+        {
+            environment.FogSkyAffect = 0f;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogAerialPerspective - 0.25f) > 1e-4f)
+        {
+            environment.FogAerialPerspective = 0.25f;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogSunScatter) > 1e-4f)
+        {
+            environment.FogSunScatter = 0f;
+            changed = true;
+        }
+        if (MathF.Abs(environment.FogHeightDensity) > 1e-4f)
+        {
+            environment.FogHeightDensity = 0f;
+            changed = true;
+        }
 
         if (MathF.Abs(environment.FogDensity - density) > 1e-5f)
         {
             environment.FogDensity = density;
+            changed = true;
         }
 
         if (!environment.FogLightColor.IsEqualApprox(fogColour))
         {
             environment.FogLightColor = fogColour;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            Refii.Lighting.Engine_EnvironmentWrites.Touch();
         }
     }
 
@@ -559,6 +600,10 @@ public sealed class Engine_DynamicSkyDriver
     private Vector2 _windDir = new(1f, 0.25f);
     private float _day = 1f;
     private bool _sceneDirty = true;
+    private ShaderMaterial? _cachedMaterial;
+    private float _cachedMotionMultiplier = 1f;
+    private bool _cachedUsesFableAtmosphere;
+    private float _lastAuroraWritten = float.NaN;
 
     public void SetWind(Vector2 direction)
     {
@@ -626,21 +671,29 @@ public sealed class Engine_DynamicSkyDriver
         DynamicWeatherState previous = _now;
         _transition.Advance(delta);
         if (!previous.Equals(_now)) _sceneDirty = true;
+        bool paramsDirty = _sceneDirty || !ReferenceEquals(_cachedMaterial, material);
         if (_sceneDirty)
         {
             Engine_DynamicSky.ApplyWeather(material, _now);
         }
 
-        Variant multiplier = material.GetShaderParameter(DynamicSkyNames.cloud_motion_multiplier);
-        float motion = multiplier.VariantType == Variant.Type.Nil ? 1f : multiplier.AsSingle();
-        motion = float.IsFinite(motion) ? Math.Clamp(motion, 0f, 10f) : 1f;
+        if (paramsDirty)
+        {
+            _cachedMaterial = material;
+            Variant multiplier = material.GetShaderParameter(DynamicSkyNames.cloud_motion_multiplier);
+            float parsedMotion = multiplier.VariantType == Variant.Type.Nil ? 1f : multiplier.AsSingle();
+            _cachedMotionMultiplier = float.IsFinite(parsedMotion) ? Math.Clamp(parsedMotion, 0f, 10f) : 1f;
+            _cachedUsesFableAtmosphere = material.GetShaderParameter(DynamicSkyNames.cubemap_fable_dome).AsBool();
+        }
+
+        float motion = _cachedMotionMultiplier;
         double travel = delta * (previous.WindSpeed + _now.WindSpeed) * 0.5 * motion;
         _cloudX += _windDir.X * travel;
         _cloudY += _windDir.Y * travel;
         material.SetShaderParameter(DynamicSkyNames.cloud_offset, new Vector2((float)_cloudX, (float)_cloudY));
 
         DynamicWeatherState ground = _now with { FogHaze = _now.FogHaze * _haze };
-        bool usesFableAtmosphere = material.GetShaderParameter(DynamicSkyNames.cubemap_fable_dome).AsBool();
+        bool usesFableAtmosphere = _cachedUsesFableAtmosphere;
         bool fogWanted = Engine_DynamicSkyLighting.FogDensity(
             usesFableAtmosphere, ground.FogHaze, Engine_DynamicSky.FogDensityMax) > 1e-5f;
         if (_sceneDirty || (environment is not null && environment.FogEnabled != fogWanted))
@@ -661,7 +714,11 @@ public sealed class Engine_DynamicSkyDriver
         _surface.Advance(delta, _now, _day, surfaces);
         Engine_DynamicSurfaceWeather.Publish(_surface, _time, surfaces, _now.Rain);
         _aurora = Mathf.MoveToward(_aurora, _auroraWanted ? 1f : 0f, delta / 6f);
-        material.SetShaderParameter(DynamicSkyNames.aurora_strength, _aurora);
+        if (_lastAuroraWritten != _aurora)
+        {
+            _lastAuroraWritten = _aurora;
+            material.SetShaderParameter(DynamicSkyNames.aurora_strength, _aurora);
+        }
         precipitation?.AdvanceMotion(delta, _lightning);
         Engine_DynamicSky.ApplyClock(_time, _lightning, _strikeDir, material);
     }

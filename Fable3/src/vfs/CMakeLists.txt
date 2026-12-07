@@ -13,8 +13,9 @@ add_library(refiii_vfs SHARED
     # Which build is running (TU3 or disc), stated by the payload, and the TU3 -> disc address
     # table the hooks and the host bridge translate through (include/fable3_guest_build.h).
     ${CMAKE_CURRENT_LIST_DIR}/src/guest_build.cpp
-    # The debug channel's last probe outcome, stated by the payload's tick for the shell.
-    ${CMAKE_CURRENT_LIST_DIR}/src/debug_result.cpp
+    # The game of the world on screen, stated by the payload's make-current and game destructor
+    # hooks (include/fable3_presented_game.h).
+    ${CMAKE_CURRENT_LIST_DIR}/src/presented_game.cpp
 )
 
 target_include_directories(refiii_vfs

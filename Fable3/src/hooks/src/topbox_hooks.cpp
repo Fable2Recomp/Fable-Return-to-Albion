@@ -21,10 +21,19 @@
 // `*(M+76)[channel]` (+4 begin, +8 end of record pointers, record+0 the id). The Msg (ctor
 // sub_824CF630) is +0 id, +4 title tag, +8 main text object (vtable, +4 its tag), +16 lifetime
 // (float), +20 A label tag, +24 Y label tag, bytes +28 show A, +29 hold A, +31 show Y, +32 hold Y.
-// Stated on return when a channel holds the id: `@TopBox.Post`. Removal sub_824D0470(channel, id)
-// — the per-channel erase every remover reaches (sub_824D1570 at 0x824D15B4) — returns 1 when it
-// erased: `@TopBox.Remove(id)`. Clear sub_824D14C0(M): `@TopBox.Clear`. Answer disc sub_824B70E0(M,
-// answer 1 A / 4 Y): `@TopBox.Answer(answer)`. The current message is the back of the first
+// A post that queued stores its record, sub_824CF6E0's 36-byte copy of the Msg (`bl sub_824CF6E0`
+// 0x824D0F5C, null when the alloc failed, `li r3,0` 0x824D0F6C; disc `bl sub_824B48F0` 0x824B623C, `mr
+// r3,r30` 0x824B6244), to its frame (`stw r3,var_C0` TU3 0x824D0F74; `stw r3,var_D0` disc 0x824B6250)
+// and pushes it onto the back of the channel it names (TU3 `stw r3,0(r4)` 0x824D0FB4 / sub_826A32D8 at
+// 0x824D0FC8; disc 0x824B6288 / sub_82CBDF18 at 0x824B629C); every refusal returns before that store
+// (TU3 0x824D0E88 / 0x824D0ECC, disc 0x824B5F48 / 0x824B6218 to the tail 0x824B62B0), and the disc
+// post returns no status. So `@TopBox.Post` is stated from the record that store hands
+// (RefiiF3TopBoxRecord) during the post, and only then. Removal sub_824D0470(channel,
+// id) — the per-channel erase every remover reaches (sub_824D1570 at 0x824D15B4) — returns 1 when it
+// erased: `@TopBox.Remove(id)`. A timed message ends without it: the countdown sub_82272408 (disc
+// sub_82273E68) frees the record (sub_824D0200 at 0x8227247C; disc sub_824B5410 at 0x82273EDC) and
+// closes the gap itself: `@TopBox.Expire(id, main tag)`. Clear sub_824D14C0(M): `@TopBox.Clear`.
+// Answer disc sub_824B70E0(M, answer 1 A / 4 Y): `@TopBox.Answer(answer)`. The current message is the back of the first
 // non-empty channel (sub_82194538) — Godot's to work out from these.
 
 #include <atomic>
@@ -39,9 +48,10 @@
 REX_EXTERN(__imp__rex_HudTextBox_SetLines);
 REX_EXTERN(__imp__rex_TopBox_Post);
 REX_EXTERN(__imp__rex_TopBox_RemoveFromChannel);
+REX_EXTERN(__imp__rex_TopBox_ExpireRecord);
 REX_EXTERN(__imp__rex_TopBox_Clear);
 // Disc only: TU3 has no counterpart (its answers post through the generic sub_824D1BC0, stated by
-// RefiiF3TopBoxAnswered), so the TU3 payload loads without it.
+// RefiiF3TopBoxAnswered and the replaced hold step), so the TU3 payload loads without it.
 extern "C" __attribute__((weak)) REX_FUNC(__imp__rex_TopBox_Answer);
 
 namespace {
@@ -56,12 +66,6 @@ constexpr uint32_t kLineText = 4u;
 constexpr uint32_t kLineFlag = 8u;
 constexpr uint32_t kMostLines = 32u;
 
-constexpr uint32_t kQueueChannels = 76u;  // M+76 begin, M+80 end (sub_824D1570 at 0x824D1598)
-constexpr uint32_t kChannelBegin = 4u;
-constexpr uint32_t kChannelEnd = 8u;
-constexpr uint32_t kMostChannels = 16u;
-constexpr uint32_t kMostRecords = 64u;
-
 constexpr uint32_t kMsgId = 0u;
 constexpr uint32_t kMsgTitle = 4u;
 constexpr uint32_t kMsgMain = 8u;
@@ -74,32 +78,15 @@ constexpr uint32_t kMsgShowY = 31u;
 constexpr uint32_t kMsgHoldY = 32u;
 
 thread_local uint32_t t_laid_out_box = 0u;
+thread_local bool t_post_queued = false;
+/// The record the running post stored for its push (RefiiF3TopBoxRecord), 0 while it has stored none.
+thread_local uint32_t t_pushed_record = 0u;
 
-/// Whether any channel of the queue holds a record with this id.
-bool Queued(const uint8_t* base, uint32_t manager, uint32_t id) {
-  const uint32_t begin = LoadGuestU32(base, manager + kQueueChannels);
-  const uint32_t end = LoadGuestU32(base, manager + kQueueChannels + 4u);
-  if (!Plausible(begin) || end < begin || (end - begin) / 4u > kMostChannels) {
-    return false;
-  }
-  for (uint32_t at = begin; at < end; at += 4u) {
-    const uint32_t channel = LoadGuestU32(base, at);
-    if (!Plausible(channel)) {
-      continue;
-    }
-    const uint32_t first = LoadGuestU32(base, channel + kChannelBegin);
-    const uint32_t last = LoadGuestU32(base, channel + kChannelEnd);
-    if (!Plausible(first) || last < first || (last - first) / 4u > kMostRecords) {
-      continue;
-    }
-    for (uint32_t slot = first; slot < last; slot += 4u) {
-      const uint32_t record = LoadGuestU32(base, slot);
-      if (Plausible(record) && LoadGuestU32(base, record) == id) {
-        return true;
-      }
-    }
-  }
-  return false;
+/// A record's main text tag (record+8, the text object; +4 its tag). A wide text (kind 4) is
+/// queued with tag 0 whatever its Msg held (TU3 0x824CF8CC; disc 0x824B4ADC).
+uint32_t MainTag(const uint8_t* base, uint32_t record) {
+  const uint32_t main = LoadGuestU32(base, record + kMsgMain);
+  return Plausible(main) ? LoadGuestU32(base, main + 4u) : 0u;
 }
 
 }  // namespace
@@ -134,52 +121,42 @@ REX_EXTERN(rex_HudTextBox_SetLines) {
   t_laid_out_box = outer;
 }
 
+namespace refii::fable3 {
+/// Whether this thread's last post queued its message (it stored a record for its push): the one
+/// answer on both builds, the disc post returning none.
+bool TopBoxPostQueued() { return t_post_queued; }
+}  // namespace refii::fable3
+
 /// sub_824D0CC8(M, channel, msg, target): TU3 folds the disc's (…, broadcast, player) into one target
 /// in r6 (`mr r29,r6` 0x824D0CE4; 1 and 2 are the disc's players, 0 also sends it to the network,
 /// 3 is local only, 4 is never queued) and reads no r7; the disc's player is r7 (`mr r28,r7` disc
-/// 0x824B5F00).
+/// 0x824B5F00). Stated from the record it pushed.
 REX_EXTERN(rex_TopBox_Post) {
-  const uint32_t manager = ctx.r3.u32;
   const uint32_t channel = ctx.r4.u32;
-  const uint32_t msg = ctx.r5.u32;
   const uint32_t player = refii::guest::Pick(ctx.r6.u32, ctx.r7.u32);
-  const bool readable = base != nullptr && Plausible(manager) && Plausible(msg);
-  uint32_t id = 0u, title = 0u, main_vtable = 0u, main_tag = 0u, label_a = 0u, label_y = 0u;
-  float lifetime = 0.0f;
-  uint8_t show_a = 0u, hold_a = 0u, show_y = 0u, hold_y = 0u;
-  if (readable) {
-    id = LoadGuestU32(base, msg + kMsgId);
-    title = LoadGuestU32(base, msg + kMsgTitle);
-    const uint32_t main = LoadGuestU32(base, msg + kMsgMain);
-    if (Plausible(main)) {
-      main_vtable = LoadGuestU32(base, main);
-      main_tag = LoadGuestU32(base, main + 4u);
-    }
-    lifetime = LoadGuestF32(base, msg + kMsgLifetime);
-    label_a = LoadGuestU32(base, msg + kMsgLabelA);
-    label_y = LoadGuestU32(base, msg + kMsgLabelY);
-    show_a = base[msg + kMsgShowA];
-    hold_a = base[msg + kMsgHoldA];
-    show_y = base[msg + kMsgShowY];
-    hold_y = base[msg + kMsgHoldY];
-  }
+  const uint32_t outer = t_pushed_record;
+  t_pushed_record = 0u;
   __imp__rex_TopBox_Post(ctx, base);
-  if (!readable || !Queued(base, manager, id)) {
+  const uint32_t record = t_pushed_record;
+  t_pushed_record = outer;
+  t_post_queued = base != nullptr && Plausible(record);
+  if (!t_post_queued) {
     return;
   }
+  const uint32_t main = LoadGuestU32(base, record + kMsgMain);
   Statement("@TopBox.Post")
-      .Add(Text(Hex(id)))
+      .Add(Text(Hex(LoadGuestU32(base, record + kMsgId))))
       .Add(Number(static_cast<float>(static_cast<int32_t>(channel))))
-      .Add(Text(Hex(title)))
-      .Add(Text(Hex(main_vtable)))
-      .Add(Text(Hex(main_tag)))
-      .Add(Number(lifetime))
-      .Add(Text(Hex(label_a)))
-      .Add(Text(Hex(label_y)))
-      .Add(Boolean(show_a != 0u))
-      .Add(Boolean(hold_a != 0u))
-      .Add(Boolean(show_y != 0u))
-      .Add(Boolean(hold_y != 0u))
+      .Add(Text(Hex(LoadGuestU32(base, record + kMsgTitle))))
+      .Add(Text(Hex(Plausible(main) ? LoadGuestU32(base, main) : 0u)))
+      .Add(Text(Hex(MainTag(base, record))))
+      .Add(Number(LoadGuestF32(base, record + kMsgLifetime)))
+      .Add(Text(Hex(LoadGuestU32(base, record + kMsgLabelA))))
+      .Add(Text(Hex(LoadGuestU32(base, record + kMsgLabelY))))
+      .Add(Boolean(base[record + kMsgShowA] != 0u))
+      .Add(Boolean(base[record + kMsgHoldA] != 0u))
+      .Add(Boolean(base[record + kMsgShowY] != 0u))
+      .Add(Boolean(base[record + kMsgHoldY] != 0u))
       .Add(Number(static_cast<float>(static_cast<int32_t>(player))))
       .Post();
 }
@@ -191,6 +168,20 @@ REX_EXTERN(rex_TopBox_RemoveFromChannel) {
   if ((ctx.r3.u32 & 0xFFu) != 0u) {
     Statement("@TopBox.Remove").Add(Text(Hex(id))).Post();
   }
+}
+
+/// sub_824D0200(record), the record's free; its one caller is the countdown sub_82272408 at 0x8227247C
+/// (disc sub_824B5410 from sub_82273E68 at 0x82273EDC), on a record whose lifetime ran out. Read
+/// before the original frees +8 and the record: `@TopBox.Expire(id, main tag)`.
+REX_EXTERN(rex_TopBox_ExpireRecord) {
+  const uint32_t record = ctx.r3.u32;
+  if (base != nullptr && Plausible(record)) {
+    Statement("@TopBox.Expire")
+        .Add(Text(Hex(LoadGuestU32(base, record + kMsgId))))
+        .Add(Text(Hex(MainTag(base, record))))
+        .Post();
+  }
+  __imp__rex_TopBox_ExpireRecord(ctx, base);
 }
 
 /// sub_824D14C0(M).
@@ -209,9 +200,13 @@ REX_EXTERN(rex_TopBox_Answer) {
   __imp__rex_TopBox_Answer(ctx, base);
 }
 
-/// TU3's hold and press answers (sub_824D1910, sub_824D1B08), on their `bl sub_824D1BC0` (0x824D1A0C,
-/// 0x824D1BA0): r3 is the answer, which sub_824D1BC0 posts as message 101. Not the function itself:
-/// the hold box and the button box answer through it too.
+/// TU3's press answer (sub_824D1B08), on its `bl sub_824D1BC0` (0x824D1BA0): r3 is the answer, which
+/// sub_824D1BC0 posts as message 101. Not the function itself: the hold box and the button box answer
+/// through it too. The hold's answer is stated by the replaced hold step (topbox_answer.cpp).
 void RefiiF3TopBoxAnswered(PPCRegister& answer) {
   Statement("@TopBox.Answer").Add(Number(static_cast<float>(static_cast<int32_t>(answer.u32)))).Post();
 }
+
+/// The post's store of the record it pushes, `stw r3,var_C0(r1)` TU3 0x824D0F74 / `stw r3,var_D0(r1)` disc
+/// 0x824B6250: r3, the record (0 when its alloc failed).
+void RefiiF3TopBoxRecord(PPCRegister& record) { t_pushed_record = record.u32; }

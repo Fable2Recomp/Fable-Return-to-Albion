@@ -63,6 +63,24 @@ public sealed class GameJoypadButtonCaptureTests
         AssertThat(capture.Sample(7, 0)).IsEqual(0u);
     }
 
+    /// <summary>Unfocused, the debug channel's joypad still taps, holds and claims a pad; a device beside it stays muted.</summary>
+    [TestCase]
+    public void ScriptedJoypadPassesTheFocusGate()
+    {
+        var capture = Capture();
+        capture.SetContext(false, default);
+        capture.Capture(7, A, true, scripted: true); capture.Capture(7, A, false, scripted: true);
+        AssertThat(capture.PendingButtons(7, scripted: true)).IsEqual(A);
+        AssertThat(capture.Sample(7, 0, scripted: true)).IsEqual(A);
+        AssertThat(capture.Sample(7, 0, scripted: true)).IsEqual(0u);
+        AssertThat(capture.Sample(7, B, scripted: true)).IsEqual(B);
+        Tap(capture, 8, A);
+        AssertThat(capture.PendingButtons(8)).IsEqual(0u);
+        AssertThat(capture.Sample(8, A)).IsEqual(0u);
+        capture.SetContext(true, default);
+        AssertThat(capture.Sample(8, A)).IsEqual(A);
+    }
+
     /// <summary>A changes-only identity leaves an unchanged menu's click intact and excludes highlight/frame cadence.</summary>
     [TestCase]
     public void EqualRoutingIdentityDoesNotEraseANewClick()

@@ -5,6 +5,11 @@
 // states its own rate: its frame clock sub_82D7D048 advances by dword_8334FB74 / flt_8334FB78
 // per present (presentation interval 2 over 60.0 Hz, read live 2026-10-30) — 30 Hz.
 //
+// THE STATEMENT. Both are written once, by the video setup sub_82D7C7E0 (disc sub_82D4A190), their one
+// writer: `stfs f0,flt_8334FB78` 0x82D7C984 (the mode's refresh, XGetVideoMode's +0x14) and
+// `stw r11,dword_8334FB74` 0x82D7C9B8 (sub_82D7C9E8's answer); disc 0x82D4A334 / 0x82D4A368. The setup
+// has one exit (`li r3,1` 0x82D7C9D8 / 0x82D4A388), so the period is taken as it returns.
+//
 // THE SITE. The engine loop holds its lock (the critical section at the thread's argument)
 // across the frame sub_822E1978 and releases it at 0x822E1924, then calls slot 3 of the app
 // object (*dword_835A76A8, vtable 0x82002548) at 0x822E193C before re-entering at 0x822E1868.
@@ -12,6 +17,7 @@
 // where the lock is free, so the frame's pacing sleep lives here and every waiter gets the
 // whole period to take the lock — the same seam as Fable 2's rex_lhApp_IdleWaitForFlags.
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +28,7 @@
 #include "../../vfs/include/fable3_guest_build.h"
 
 REX_EXTERN(__imp__rex_App_IdleWaitForFlags);
+REX_EXTERN(__imp__rex_Video_SetPresentTiming);
 
 namespace {
 
@@ -35,7 +42,10 @@ uint32_t LoadGuestU32(const uint8_t* base, uint32_t address) {
   return __builtin_bswap32(value);
 }
 
-/// One present period as the guest states it, or zero while it states none.
+/// One present period as the video setup stated it, in steady_clock ticks; zero until it has.
+std::atomic<int64_t> g_period{0};
+
+/// The period the setup's two stores give, or zero for none.
 std::chrono::steady_clock::duration StatedPeriod(const uint8_t* base) {
   const int32_t interval = static_cast<int32_t>(LoadGuestU32(base, kPresentInterval));
   const uint32_t bits = LoadGuestU32(base, kRefreshHz);
@@ -48,8 +58,8 @@ std::chrono::steady_clock::duration StatedPeriod(const uint8_t* base) {
       std::chrono::duration<double>(static_cast<double>(interval) / refresh));
 }
 
-void PacePresent(const uint8_t* base) {
-  const auto period = StatedPeriod(base);
+void PacePresent() {
+  const std::chrono::steady_clock::duration period{g_period.load(std::memory_order_relaxed)};
   if (period == std::chrono::steady_clock::duration::zero()) {
     return;
   }
@@ -73,6 +83,12 @@ REX_EXTERN(rex_App_IdleWaitForFlags) {
   const uint32_t caller = ctx.lr;
   __imp__rex_App_IdleWaitForFlags(ctx, base);
   if (caller == kEngineLoopReturn) {
-    PacePresent(base);
+    PacePresent();
   }
+}
+
+// (video parameters): the present interval and refresh, stored as it returns.
+REX_EXTERN(rex_Video_SetPresentTiming) {
+  __imp__rex_Video_SetPresentTiming(ctx, base);
+  g_period.store(StatedPeriod(base).count(), std::memory_order_relaxed);
 }

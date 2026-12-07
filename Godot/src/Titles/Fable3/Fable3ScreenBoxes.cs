@@ -16,6 +16,9 @@ public static class Fable3ScreenBoxes
 	/// <summary>The front screen's box: what its own calls stated is keyed by it (<see cref="Fable3ScreenStatements"/>).</summary>
 	public static uint ScreenBox { get; private set; }
 
+	/// <summary>The front screen's class as the hooks name it (`screen:options`, `screen:…`, `unknown`), or null.</summary>
+	public static string? ScreenKind { get; private set; }
+
 	public static ulong Generation { get; private set; }
 
 	/// <summary>
@@ -25,18 +28,20 @@ public static class Fable3ScreenBoxes
 	/// </summary>
 	public static string? RootOf(string kind) => Fable3ScreenModel.RootOf(kind);
 
-	public static void Shown(int delta, string? root = null, uint box = 0u)
+	public static void Shown(int delta, string? root = null, uint box = 0u, string? kind = null)
 	{
 		Showing = System.Math.Max(0, Showing + delta);
 		if (delta > 0)
 		{
 			ScreenRoot = root;
 			ScreenBox = box;
+			ScreenKind = kind;
 		}
 		else if (Showing == 0 || root == ScreenRoot)
 		{
 			ScreenRoot = null;
 			ScreenBox = 0u;
+			ScreenKind = null;
 		}
 
 		++Generation;

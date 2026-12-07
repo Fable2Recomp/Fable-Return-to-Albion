@@ -20,3 +20,4 @@ PORTAL_GUN_SETTING_QUALITY_DESCRIPTION,"Die Auflösung der Sicht durch ein Porta
 PORTAL_GUN_SETTING_VIEW_RANGE,Sichtweite
 PORTAL_GUN_SETTING_VIEW_RANGE_DESCRIPTION,Ab so vielen Metern zeichnet ein Portal seine Sicht nicht mehr.
 PORTAL_GUN_EQUIP_A_GUN,Rüste zuerst eine Schusswaffe aus
+PORTAL_GUN_TAKEN,Der andere Spieler benutzt gerade die Portalkanone.

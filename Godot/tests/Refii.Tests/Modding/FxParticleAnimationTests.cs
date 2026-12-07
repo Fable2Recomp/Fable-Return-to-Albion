@@ -83,15 +83,13 @@ public class FxParticleAnimationTests
     }
 
     [TestCase]
-    public void AdditiveMeshIsSuppressedWhenGuestDrawnEvenWithDisplacement()
+    public void AdditiveMeshFollowsAddMeshAndAdditiveLayerWithoutGuestDrawnPolling()
     {
-        // When GuestDrawn is true (e.g. torches with _hasDisplacement = true), _addMesh must NOT
-        // be used so FableFx clears any frame-0 fallback additive surfaces.
-        AssertThat(Engine_FxSystem.ShouldUseAdditiveMesh(guestDrawn: true, hasAddMesh: true, additiveLayerPresent: true))
+        AssertThat(Engine_FxSystem.ShouldUseAdditiveMesh(hasAddMesh: false, additiveLayerPresent: true))
             .IsFalse();
-        AssertThat(Engine_FxSystem.ShouldUseAdditiveMesh(guestDrawn: false, hasAddMesh: true, additiveLayerPresent: true))
+        AssertThat(Engine_FxSystem.ShouldUseAdditiveMesh(hasAddMesh: true, additiveLayerPresent: true))
             .IsTrue();
-        AssertThat(Engine_FxSystem.ShouldUseAdditiveMesh(guestDrawn: false, hasAddMesh: true, additiveLayerPresent: false))
+        AssertThat(Engine_FxSystem.ShouldUseAdditiveMesh(hasAddMesh: true, additiveLayerPresent: false))
             .IsFalse();
     }
 
@@ -102,22 +100,8 @@ public class FxParticleAnimationTests
         AssertThat(Engine_FxSystem.ShouldCullByFade(0.001f)).IsTrue();
         AssertThat(Engine_FxSystem.ShouldCullByFade(0.01f)).IsFalse();
 
-        // Even if GuestDrawn became false because the guest withdrew its render twin past ProcessRadius,
-        // a faded-out effect (LightFade == 0) must not pop into FableFx fallback simulation.
-        AssertThat(Engine_FxSystem.ShouldRunLightsOnly(
-            guestDrawn: false,
-            hasDisplacement: true,
-            guestMeshTwins: true,
-            hasMeshParticles: false,
-            lightFade: 0f)).IsTrue();
-
-        // Close effect with displacement and GuestDrawn = true still steps for _dispMesh.
-        AssertThat(Engine_FxSystem.ShouldRunLightsOnly(
-            guestDrawn: true,
-            hasDisplacement: true,
-            guestMeshTwins: true,
-            hasMeshParticles: false,
-            lightFade: 1f)).IsFalse();
+        AssertThat(Engine_FxSystem.ShouldRunLightsOnly(lightFade: 0f)).IsTrue();
+        AssertThat(Engine_FxSystem.ShouldRunLightsOnly(lightFade: 1f)).IsFalse();
     }
 
     [TestCase]
@@ -237,10 +221,12 @@ public class FxParticleAnimationTests
     }
 
     [TestCase]
-    public void EffectiveFreezeDistanceExtendsTo200mUnderModernLighting()
+    public void EffectiveFreezeDistanceRespectsConfiguredDefaultAndModernConstant()
     {
+        Engine_FxSystem.ResetFreezeDistanceCacheForTests();
         AssertThat(Engine_FxSystem.EffectiveFreezeDistance(modernModel: false)).IsEqual(50f);
-        AssertThat(Engine_FxSystem.EffectiveFreezeDistance(modernModel: true)).IsEqual(200f);
+        AssertThat(Engine_FxSystem.EffectiveFreezeDistance(modernModel: true)).IsEqual(50f);
+        AssertThat(Engine_FxSystem.ModernFreezeDistance).IsEqual(200f);
     }
 
     [TestCase]

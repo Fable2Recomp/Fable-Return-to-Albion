@@ -47,12 +47,12 @@ public abstract class Engine_TitleGame
 	public abstract Engine_Title Title { get; }
 
 	/// <summary>
-	/// The running guest creates and places every standing effect its level places, so the level
-	/// build spawns none of them from the level data (<see cref="Refii.Fx.Engine_LiveFx.GuestOwnsLevelEffects"/>).
-	/// Both Fable 2 and Fable 3 guests create and publish their level-placed <c>CECParticleEmitter</c>
-	/// and <c>CECParticleAttacher</c> effects through the live particle wrappers.
+	/// Under Classic, the guest creates and places every standing effect its level places
+	/// (<see cref="Refii.Fx.Engine_LiveFx.GuestOwnsLevelEffects"/>). Under Modern, standing level
+	/// effects are host-owned by <see cref="Refii.Level.Engine_LevelFx"/> while the guest states
+	/// dynamic, attached, and scripted FX toggles.
 	/// </summary>
-	public virtual bool GuestStatesLevelEffects => true;
+	public virtual bool GuestStatesLevelEffects => Engine_RendererMode.ClassicActive;
 
 	/// <summary>
 	/// A morph-blended model keeps its cloth. Fable 2's guest drops it: its MorphTarget blend copies
@@ -90,6 +90,15 @@ public abstract class Engine_TitleGame
 	/// </summary>
 	public virtual bool PricesAbilitiesInSeals => false;
 
+	/// <summary>Whether missing-model diagnostics enumerate remaining components for this title.</summary>
+	public virtual bool TraceModellessRemainder => false;
+
+	/// <summary>Title-specific entity component ID for character morphs.</summary>
+	public virtual byte MorphComponentId => 17;
+
+	/// <summary>Whether the native guest exposes weapon augment hook installation.</summary>
+	public virtual bool HasWeaponAugmentHook => false;
+
 	/// <summary>
 	/// The title's UI over the world, standing up beside the session before any guest runs (it
 	/// draws from the shipped assets); null when the title has none. The game window drives it
@@ -116,6 +125,9 @@ public abstract class Engine_TitleGame
 	{
 	}
 
+	/// <summary>The card template's art and placement for a screen's owned book; null where the screen is no card.</summary>
+	public virtual Refii.Ui.Engine_UiCardLayout? CardLayout(uint screenId) => null;
+
 	/// <summary>
 	/// The handlers for the title's own verbs, on the shell's dispatcher, after the shell's own
 	/// (the catalog entries are added at <see cref="Install"/>).
@@ -130,6 +142,12 @@ public abstract class Engine_TitleGame
 	/// </summary>
 	public virtual System.Collections.Generic.Dictionary<string, object?>? DebugRequest(
 		string op, System.Text.Json.JsonElement request) => null;
+
+	/// <summary>
+	/// The debug channel's `menu event` (name, event type, id): how the title presses that row. Null
+	/// when its lists are not Godot's, and the channel posts the guest's <c>MenuEvent</c> as before.
+	/// </summary>
+	public virtual System.Collections.Generic.Dictionary<string, object?>? DebugMenuEvent(string name, int type, uint id) => null;
 
 	/// <summary>The debug-channel ops <see cref="DebugRequest"/> answers.</summary>
 	public virtual System.Collections.Generic.IReadOnlyList<string> DebugOps => System.Array.Empty<string>();
@@ -157,10 +175,36 @@ public abstract class Engine_TitleGame
 	public virtual bool LocalCoop => false;
 
 	/// <summary>
+	/// What the guest is to be told about the local co-op screen, every drawn frame
+	/// (Refii.Game.GameSplitView.GuestSplit): true while each player has their own camera — split, or
+	/// hybrid while split. A title that states it from its own co-op session (Fable 2's CoopSession) leaves
+	/// this empty.
+	/// </summary>
+	public virtual void StateCoopSplit(bool split)
+	{
+	}
+
+	/// <summary>
+	/// The guest states ONE screen for both local players right now (Fable 3's Sanctuary: the game's one
+	/// current component is the GUI's for both; a cutscene's shot on player one's camera,
+	/// Refii.Camera.Engine_CutsceneShot), so the split view draws the window's view whole whatever the
+	/// chosen layout, and splits again when it ends. The guest is still told the layout's split
+	/// (<see cref="StateCoopSplit"/>).
+	/// </summary>
+	public virtual bool OneScreen => false;
+
+	/// <summary>
 	/// Whether this title's bridge states the guest's entities (the entity walk). A title that does
 	/// not yet has no first entity pass to wait for, so the world's load hold does not wait on one.
 	/// </summary>
 	public virtual bool StatesEntities => true;
+
+	/// <summary>
+	/// Whether this title's bridge states which dead creatures the guest leaves lying
+	/// (<see cref="Refii.Host.HostBridge.EntityAppearance.GuestCorpseFlag"/>). False keeps the
+	/// host corpse on Engine_CorpsePolicy's exclusions.
+	/// </summary>
+	public virtual bool StatesCorpses => false;
 
 	/// <summary>This machine joined another's game online.</summary>
 	public virtual bool OnlineClient => false;
@@ -200,6 +244,9 @@ public abstract class Engine_TitleGame
 
 	/// <summary>A title interaction places the camera this frame; true when it did.</summary>
 	public virtual bool ApplyCamera(Godot.Camera3D camera) => false;
+
+	/// <summary>A title interaction of player two's places their split-view camera this frame; true when it did.</summary>
+	public virtual bool ApplySecondCamera(Godot.Camera3D camera) => false;
 
 	/// <summary>A title board is on screen and takes the pad itself (Fable 2's pub-game table).</summary>
 	public virtual bool InteractionBoardUp => false;
@@ -257,8 +304,12 @@ public abstract class Engine_TitleGame
 	/// <summary>The guest's stated targeting-highlight blur width, in texels of its half-resolution buffer; 0 when not stated.</summary>
 	public virtual int HighlightWidthTexels => 0;
 
-	/// <summary>Clears any title-side targeting-highlight state cache on region unload.</summary>
-	public virtual void ClearStatedHighlights() { }
+	/// <summary>
+	/// The players targeting <paramref name="entity"/> as the title's targeting states it: bit 0
+	/// player one, bit 1 player two; 0 when the title states none (every view then draws its
+	/// highlight, as on one screen).
+	/// </summary>
+	public virtual int TargetedBy(uint entity) => 0;
 
 	/// <summary>
 	/// A live entity as the title shows it: the guest's statement, or the title's own stand-in
@@ -403,15 +454,6 @@ public abstract class Engine_TitleGame
 	/// <summary>The static population table a menu's `MenuPopulationScript` names, or null.</summary>
 	public virtual Refii.Ui.Engine_UiPopulationTable? PopulationTable(string script) => null;
 
-	/// <summary>A menu the title holds up in place of the screen's own (a dye being chosen), or null.</summary>
-	public virtual string? HeldMenuScript => null;
-
-	/// <summary>
-	/// The menu a screen shows while the title holds one (<see cref="HeldMenuScript"/>), or null for
-	/// the screen's own; on any other screen the title puts its held menu away.
-	/// </summary>
-	public virtual string? OverrideMenuScript(uint screenId) => null;
-
 	/// <summary>A row's command that has nothing to unlearn (a mod's ability), so Y does nothing.</summary>
 	public virtual bool IsModAbilityRow(string command) => false;
 
@@ -454,10 +496,12 @@ public abstract class Engine_TitleGame
 	public virtual string? FindSaveDirectory(string saveRoot, string save) => null;
 
 	/// <summary>
-	/// The guest's own files in a save's folder — what a console or Xenia reads, and all a copy for
-	/// one carries (<see cref="Refii.Save.SaveExport"/>); empty when the title names none.
+	/// The save in <paramref name="directory"/> is about to be read by the guest (the load gate, on the guest
+	/// thread): the title converts what an earlier build of it left there, before the game reads it.
 	/// </summary>
-	public virtual System.Collections.Generic.IReadOnlyList<string> SaveGuestFiles => System.Array.Empty<string>();
+	public virtual void PrepareSaveForLoad(string directory)
+	{
+	}
 
 	/// <summary>The title's string book in the running culture, for shared consumers resolving a Babel tag; null before it is read.</summary>
 	public virtual Refii.Text.Engine_BabelDatabase? Strings => null;
@@ -478,6 +522,12 @@ public abstract class Engine_TitleGame
 	/// <summary>The player whose menus are open on this machine (0 when the title has no such notion).</summary>
 	public virtual int MenuPlayer => 0;
 
+	/// <summary>
+	/// The player whose menu, box or wheel is up now, 0 while none is (the shared prompts follow it on a
+	/// split screen, GameInput's glyph device). By default <see cref="MenuPlayer"/>.
+	/// </summary>
+	public virtual int OpenMenuPlayer => MenuPlayer;
+
 	/// <summary>The title's options-screen cursor the host options page rides: its row.</summary>
 	public virtual int OptionsCursorRow => 0;
 
@@ -493,6 +543,9 @@ public abstract class Engine_TitleGame
 	public virtual void EnterHostOptions(Refii.Ui.Engine_UiHostOptionsPage page)
 	{
 	}
+
+	/// <summary>The options template's art and placement on the title's options book; null where the title has none.</summary>
+	public virtual Refii.Ui.Engine_UiOptionsPageLayout? OptionsPageLayout => null;
 
 	/// <summary>Each session step, after the guest stepped.</summary>
 	public virtual void Step()
@@ -519,7 +572,7 @@ public abstract class Engine_TitleGame
 	{
 	}
 
-	private static Engine_Title? _installed;
+	private static volatile Engine_Title? _installed;
 	private static readonly object InstallLock = new();
 
 	/// <summary>
@@ -528,6 +581,11 @@ public abstract class Engine_TitleGame
 	/// </summary>
 	public static void EnsureInstalled()
 	{
+		if (_installed == Engine_Title.Active)
+		{
+			return;
+		}
+
 		lock (InstallLock)
 		{
 			if (_installed == Engine_Title.Active)

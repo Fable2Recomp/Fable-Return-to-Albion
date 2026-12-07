@@ -147,6 +147,9 @@ public partial class LevelViewer : Node3D
 		layer.AddChild(_caption);
 		_caption.Text = "mounting banks...";
 
+		string dataRoot = Engine_GameData.Resolve();
+		Refii.Core.Engine_RendererMode.Latch();
+
 		// THE CLASSIC LAB. With REFII_LIGHTING_MODEL=classic the region builds on the title's own
 		// shaders, and REFII_CLASSIC_FRAME=<json> replays a frame recorded from a live run (the
 		// debug channel's `classic` op: frame, lightsRaw, mistsRaw) in place of the guest.
@@ -169,7 +172,6 @@ public partial class LevelViewer : Node3D
 		}
 		LabReady();
 
-		string dataRoot = Engine_GameData.Resolve();
 		if (dataRoot.Length == 0)
 		{
 			GD.PrintErr("[level-viewer] no game data found; set REFII_GAME_DATA.");
@@ -230,6 +232,11 @@ public partial class LevelViewer : Node3D
 			return;
 		}
 
+		// The game's per-frame visibility driver (GameWorld.Streaming): props are laid out for GPU
+		// Hi-Z culling, so the lab culls them the same way or its frame costs are not the game's.
+		Refii.Core.Engine_VisibilityOracle.BeginFrame(delta, _camera);
+		Refii.Level.Engine_GpuIndirectFoliage.ProbeIndirectSupport();
+		Refii.Level.Engine_StaticHiZCuller.Tick();
 		Refii.Models.Engine_ClassicPath.Pump(this, _camera, GetViewport().GetVisibleRect().Size);
 		LabPump();
 		if (_shotPath.Length != 0 && _framesRendered == ShotWarmupFrames - 1)
@@ -439,6 +446,12 @@ public partial class LevelViewer : Node3D
 			_labHero.GlobalPosition = _target + new Vector3(0f, -1.2f, 0f);
 			Vector3 local = _region.GlobalTransform.AffineInverse() * _labHero.GlobalPosition;
 			Refii.Lighting.Engine_LevelBakedLighting.LightEntityAt(_labHero, local, Refii.Level.Engine_SkyEnvironmentNode.Current?.Lighting);
+			// LightEntityAt keeps a moving entity's sample in a private cache, not node meta: the
+			// sample it took is the field's answer at the same game-axis point.
+			Refii.Lighting.ProbeSample? heroProbe = Refii.Lighting.Engine_LevelBakedLighting.CurrentProbes is { HasData: true } heroField
+				? heroField.Sample(new Vector3(local.X, local.Z, local.Y))
+				: null;
+			string heroProbeText = heroProbe is { } hp ? $"R{hp.R} G{hp.G} B{hp.B}" : "none";
 			int overrides = 0;
 			for (int i = 0; i < (body?.GetSurfaceCount() ?? 0); i++)
 			{
@@ -447,9 +460,9 @@ public partial class LevelViewer : Node3D
 			if (_labHero.GetSurfaceOverrideMaterial(0) is ShaderMaterial prtMat &&
 				prtMat.GetShaderParameter("vs_g_PRTConstants").Obj is Godot.Collections.Array prt)
 			{
-				GD.Print($"[level-viewer] lab hero prt[0..3]: {string.Join(" ", System.Linq.Enumerable.Take(prt, 4))} probe {_labHero.GetMeta(Refii.Lighting.Engine_LevelBakedLighting.ProbeMetaName)}");
+				GD.Print($"[level-viewer] lab hero prt[0..3]: {string.Join(" ", System.Linq.Enumerable.Take(prt, 4))} probe {heroProbeText}");
 			}
-			GD.Print($"[level-viewer] lab hero: parts {resolved}/{resolved + missing}, surfaces {body?.GetSurfaceCount()}, probe {_labHero.HasMeta(Refii.Lighting.Engine_LevelBakedLighting.ProbeMetaName)}, transfer overrides {overrides}");
+			GD.Print($"[level-viewer] lab hero: parts {resolved}/{resolved + missing}, surfaces {body?.GetSurfaceCount()}, probe {heroProbe is not null}, transfer overrides {overrides}");
 		}
 
 		// REFII_LEVEL_PAINT=Name: geometry under nodes matching Name drawn with a plain red

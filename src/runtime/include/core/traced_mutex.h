@@ -39,7 +39,7 @@ public:
         const bool recorded = context != nullptr && ___tracy_before_lock_lockable_ctx(context) != 0;
         mutex_.lock();
         if (recorded) ___tracy_after_lock_lockable_ctx(context);
-        held_ = context;
+        held_ = recorded ? context : nullptr;
     }
 
     bool try_lock() {

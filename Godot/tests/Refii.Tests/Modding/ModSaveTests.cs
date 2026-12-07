@@ -247,9 +247,12 @@ public class ModSaveTests
 		AssertThat(Ec(hero, "WeaponSetManagerComponent").Child("LastMeleeWeaponID")!.Text).IsEqual(0u);
 		AssertThat(Ec(hero, "WeaponSetManagerComponent").Child("LastRangedWeaponID")!.Text).IsEqual(GameBow);
 
-		// The chest lost its mod sword too; nothing of it is held (the hold is the hero's).
+		// The chest lost its mod sword too, held under the chest's UniqueID.
 		SaveNode chest = stream.Document("EntityManager")!.Child("Entities")!.All("Entity").Last();
 		AssertThat(Inventory(chest)).IsEqual(new List<(uint, int)> { (GamePotion, 1) });
+		AssertThat(held.Entities.Count).IsEqual(1);
+		AssertThat((held.Entities[0].Game, held.Entities[0].Editor)).IsEqual((2u, 9u));
+		AssertThat(held.Entities[0].Held.Inventory.Select(i => (uint)i.Child("RecordID")!.Text!).ToList()).IsEqual(new List<uint> { ModSword });
 
 		AssertThat(held.Inventory.Select(i => (uint)i.Child("RecordID")!.Text!).ToList()).IsEqual(new List<uint> { ModSword, ModHat });
 		AssertThat(held.Worn.Select(w => w.Record).ToList()).IsEqual(new List<uint> { ModHat });
@@ -288,10 +291,162 @@ public class ModSaveTests
 		AssertThat(WornUnits(hero)).IsEqual(new List<int> { 3, 6 });
 		AssertThat(Ec(hero, "WeaponSetManagerComponent").Child("LastMeleeWeaponID")!.Text).IsEqual(ModSword);
 
+		// The chest's sword is back in the chest.
+		SaveNode chest = stream.Document("EntityManager")!.Child("Entities")!.All("Entity").Last();
+		AssertThat(Inventory(chest)).IsEqual(new List<(uint, int)> { (GamePotion, 1), (ModSword, 1) });
+
 		// Filtering again removes exactly what came back.
 		SaveSidecar.HeldRecords again = ModSaveFilter.Filter(stream, new HashSet<uint> { ModSword, ModHat });
 		AssertThat(again.Inventory.Count).IsEqual(2);
+		AssertThat(again.Entities.Single().Held.Inventory.Count).IsEqual(1);
 		AssertThat(WornUnits(hero)).IsEqual(new List<int> { 3 });
+	}
+
+	// ---------------------------------------------------------------- a save holds no mod record
+
+	private static List<SaveSidecar.ModEntry> Running => new()
+	{
+		new SaveSidecar.ModEntry { Name = "souls_combat", Title = "Souls Combat", Version = "0.1.0", Records = { ModSword } },
+		new SaveSidecar.ModEntry { Name = "fancy_hats", Title = "Fancy Hats", Version = "1.2", Records = { ModHat } },
+	};
+
+	private static string NewSlot()
+	{
+		string slot = Path.Combine(Refii.Tests.TestTemp.Root, "refii-modhold-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(slot);
+		Synthetic().WriteFile(Path.Combine(slot, "mainsave.bin"));
+		Synthetic().WriteFile(Path.Combine(slot, "failquestsave.bin"));
+		return slot;
+	}
+
+	/// <summary>
+	/// THE SAVE HOLDS NO MOD RECORD, mods enabled or not: right after the game wrote the save, every
+	/// running mod's records leave mainsave.bin and failquestsave.bin (the hero's, a chest's) for the
+	/// sidecar, each mod's under its name — the same hold a missing mod's records get at a load — and
+	/// the load puts them back where they were.
+	/// </summary>
+	[TestCase]
+	public void TestASaveHoldsEveryModRecordAndTheLoadPutsThemBack()
+	{
+		string slot = NewSlot();
+		try
+		{
+			SaveSidecar.HeldRecords held = ModSaveGate.HoldOnSave(slot, Running, previous: null);
+			AssertThat(held.Inventory.Count).IsEqual(2);
+			foreach (string file in new[] { "mainsave.bin", "failquestsave.bin" })
+			{
+				HashSet<uint> left = ModSaveFilter.RecordsIn(SaveStream.ReadFile(Path.Combine(slot, file)));
+				AssertThat(left.Overlaps(new[] { ModSword, ModHat })).OverrideFailureMessage(file).IsFalse();
+				AssertThat(left.IsSupersetOf(new[] { GamePotion, GameShirt, GameBow })).OverrideFailureMessage(file).IsTrue();
+			}
+
+			SaveSidecar sidecar = SaveSidecar.Read(slot);
+			SaveSidecar.HeldRecords souls = sidecar.Mods!.Held["souls_combat"];
+			AssertThat(souls.Inventory.Select(i => (uint)i.Child("RecordID")!.Text!).ToList()).IsEqual(new List<uint> { ModSword });
+			AssertThat(souls.Melee).IsEqual(ModSword);
+			AssertThat(souls.Entities.Single().Held.Inventory.Count).IsEqual(1);
+			AssertThat(souls.FailQuest!.Inventory.Count).IsEqual(1);
+			AssertThat(sidecar.Mods.Held["fancy_hats"].Worn.Single().Record).IsEqual(ModHat);
+
+			List<string> back = ModSaveGate.PutHeldBackFiles(slot, sidecar, sidecar.Mods,
+				new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "souls_combat", "fancy_hats" }, out List<string> heroless);
+			AssertThat(heroless).IsEmpty();
+			AssertThat(back.Count).IsEqual(2);
+			foreach (string file in new[] { "mainsave.bin", "failquestsave.bin" })
+			{
+				SaveStream stream = SaveStream.ReadFile(Path.Combine(slot, file));
+				AssertThat(Inventory(Hero(stream)).OrderBy(i => i.Record).ToList())
+					.IsEqual(Inventory(Hero(Synthetic())).OrderBy(i => i.Record).ToList());
+				AssertThat(Inventory(stream.Document("EntityManager")!.Child("Entities")!.All("Entity").Last()).Count).IsEqual(2);
+				AssertThat(Ec(Hero(stream), "WeaponSetManagerComponent").Child("LastMeleeWeaponID")!.Text).IsEqual(ModSword);
+			}
+
+			AssertThat(SaveSidecar.Read(slot).Mods!.Held).IsEmpty();
+		}
+		finally
+		{
+			Directory.Delete(slot, true);
+		}
+	}
+
+	/// <summary>A save that holds no record of a running mod — or a game with no mod — is left byte for byte as the game wrote it.</summary>
+	[TestCase]
+	public void TestASaveWithNoModRecordIsLeftAsTheGameWroteIt()
+	{
+		string slot = NewSlot();
+		try
+		{
+			var other = new List<SaveSidecar.ModEntry> { new() { Name = "other", Records = { 0x99999999u } } };
+			byte[] main = File.ReadAllBytes(Path.Combine(slot, "mainsave.bin"));
+			byte[] failQuest = File.ReadAllBytes(Path.Combine(slot, "failquestsave.bin"));
+			foreach (List<SaveSidecar.ModEntry> mods in new[] { other, new List<SaveSidecar.ModEntry>() })
+			{
+				AssertThat(ModSaveGate.HoldOnSave(slot, mods, previous: null).IsEmpty).IsTrue();
+				AssertThat(File.ReadAllBytes(Path.Combine(slot, "mainsave.bin"))).IsEqual(main);
+				AssertThat(File.ReadAllBytes(Path.Combine(slot, "failquestsave.bin"))).IsEqual(failQuest);
+			}
+		}
+		finally
+		{
+			Directory.Delete(slot, true);
+		}
+	}
+
+	/// <summary>
+	/// The game writes failquestsave.bin only at a quest's start: a second save (whose stamp drops the
+	/// enabled mods' holds, the game having written their items again into mainsave.bin) keeps the fail-quest
+	/// part while that file is as the last hold left it, and takes the file's own when the game wrote it again.
+	/// </summary>
+	[TestCase]
+	public void TestTheFailQuestHoldLastsUntilTheGameWritesThatFileAgain()
+	{
+		string slot = NewSlot();
+		try
+		{
+			ModSaveGate.HoldOnSave(slot, Running, previous: null);
+			SaveSidecar.ModsLayer previous = SaveSidecar.Read(slot).Mods!;
+
+			// The second save: the game writes mainsave.bin again, the stamp drops the enabled mods' holds.
+			Synthetic().WriteFile(Path.Combine(slot, "mainsave.bin"));
+			var sidecar = SaveSidecar.Read(slot);
+			sidecar.Mods = ModSaveStamp.Restamp(sidecar.Mods, new SaveSidecar.ModsLayer { Set = Running });
+			sidecar.Write(slot);
+			ModSaveGate.HoldOnSave(slot, Running, previous);
+			SaveSidecar.HeldRecords souls = SaveSidecar.Read(slot).Mods!.Held["souls_combat"];
+			AssertThat(souls.Inventory.Count).IsEqual(1);
+			AssertThat(souls.FailQuest!.Inventory.Count).IsEqual(1);
+
+			// A quest starts: the game writes failquestsave.bin again (the sword in the bag), then a save.
+			previous = SaveSidecar.Read(slot).Mods!;
+			Synthetic().WriteFile(Path.Combine(slot, "mainsave.bin"));
+			Synthetic().WriteFile(Path.Combine(slot, "failquestsave.bin"));
+			sidecar = SaveSidecar.Read(slot);
+			sidecar.Mods = ModSaveStamp.Restamp(sidecar.Mods, new SaveSidecar.ModsLayer { Set = Running });
+			sidecar.Write(slot);
+			ModSaveGate.HoldOnSave(slot, Running, previous);
+			souls = SaveSidecar.Read(slot).Mods!.Held["souls_combat"];
+			AssertThat(souls.FailQuest!.Inventory.Count).IsEqual(1);   // the file's own, not two
+			AssertThat(ModSaveFilter.RecordsIn(SaveStream.ReadFile(Path.Combine(slot, "failquestsave.bin"))).Contains(ModSword)).IsFalse();
+		}
+		finally
+		{
+			Directory.Delete(slot, true);
+		}
+	}
+
+	/// <summary>Player two's kit off a save: an enabled mod's held items, what was worn of them and its weapon ids come back.</summary>
+	[TestCase]
+	public void TestPlayerTwosKitGetsTheHeldItemsBack()
+	{
+		SaveStream stream = Synthetic();
+		SaveSidecar.HeldRecords held = ModSaveFilter.Filter(stream, new HashSet<uint> { ModSword, ModHat });
+		var hero = new Engine_SaveHero.Hero { Melee = 0u, Ranged = GameBow };
+		hero.Inventory.Add((GamePotion, 3));
+		Fable2KitFilter.PutHeldOn(hero, held);
+		AssertThat(hero.Inventory).IsEqual(new List<(uint, int)> { (GamePotion, 3), (ModSword, 1), (ModHat, 2) });
+		AssertThat(hero.Worn).IsEqual(new List<uint> { ModHat });
+		AssertThat(hero.Melee).IsEqual(ModSword);
+		AssertThat(hero.Ranged).IsEqual(GameBow);
 	}
 
 	[TestCase]
@@ -485,40 +640,6 @@ public class ModSaveTests
 			.IsEqual("This save was made with these mods:\nSouls Combat 0.1.0\n");
 	}
 
-
-	// ---------------------------------------------------------------- the export
-
-	[TestCase]
-	public void TestExportCopiesGuestFilesOnlyAndStripsEveryModRecord()
-	{
-		string folder = Path.Combine(Refii.Tests.TestTemp.Root, "refii-modsave-" + Guid.NewGuid().ToString("N"));
-		string save = Path.Combine(folder, "Fable 2", "00000001", "Hero000");
-		Directory.CreateDirectory(save);
-		try
-		{
-			Synthetic().WriteFile(Path.Combine(save, "mainsave.bin"));
-			File.WriteAllText(Path.Combine(save, "herosave.bin"), "hero");
-			File.WriteAllText(Path.Combine(save, "refii_player.txt"), "souls_combat.level=3\n");
-			File.WriteAllText(Path.Combine(save, SaveSidecar.FileName), "{}");
-
-			string destination = SaveExport.DestinationFor(folder, "Hero000");
-			AssertThat(destination).IsEqual(Path.Combine(folder, "Fable 2", "save-export", "4D5307F1", "00000001", "Hero000"));
-			int removed = SaveExport.Copy(save, destination, new HashSet<uint> { ModSword, ModHat });
-
-			AssertThat(removed).IsEqual(4);
-			AssertThat(Directory.GetFiles(destination).Select(Path.GetFileName).OrderBy(n => n).ToList())
-				.IsEqual(new List<string> { "herosave.bin", "mainsave.bin" });
-			SaveStream copy = SaveStream.ReadFile(Path.Combine(destination, "mainsave.bin"));
-			AssertThat(ModSaveFilter.RecordsIn(copy).Overlaps(new[] { ModSword, ModHat })).IsFalse();
-			AssertThat(copy.Tail).IsEqual(Synthetic().Tail);
-			// The original is as it was.
-			AssertThat(ModSaveFilter.RecordsIn(SaveStream.ReadFile(Path.Combine(save, "mainsave.bin"))).Contains(ModSword)).IsTrue();
-		}
-		finally
-		{
-			Directory.Delete(folder, true);
-		}
-	}
 
 	/// <summary>
 	/// A real save, when REFII_SAVE_SAMPLE names one: parsed, re-serialised and compared byte for

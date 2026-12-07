@@ -23,6 +23,15 @@ public static class Engine_SceneWind
     private static Vector3 _direction = new(float.NaN, 0f, 0f);
     private static Vector2 _factors;
 
+    /// <summary>Clears cached wind scale and shader parameters on region transition.</summary>
+    public static void Reset()
+    {
+        _amplitude = null;
+        _scale = null;
+        _direction = new(float.NaN, 0f, 0f);
+        _factors = Vector2.Zero;
+    }
+
     /// <summary>A swaying mesh's amplitude (.mdl +80); the first one fixes the scene's scale.</summary>
     public static void NoteAmplitude(float amplitude)
     {
@@ -32,36 +41,45 @@ public static class Engine_SceneWind
     /// <summary>Reads the frame and publishes the globals. Main thread, once a frame.</summary>
     public static void Pump() => Pump(0f);
 
-    /// <summary>Reads the frame and publishes the wind and display-interpolated tree sway globals. Main thread, once a frame.</summary>
+    /// <summary>Reads host wind in Modern mode and publishes globals. Main thread, once a frame.</summary>
     public static void Pump(float worldDelta)
     {
-        Refii.Level.Engine_GuestAtmosphere.Read();
+        if (Refii.Core.Engine_RendererMode.ClassicActive)
+        {
+            return;
+        }
+
         Vector3 direction = Vector3.Zero;
         Vector2 factors = Vector2.Zero;
-        Vector4 wind = Refii.Level.Engine_GuestAtmosphere.Wind;
-        if (Refii.Level.Engine_GuestAtmosphere.SceneUp)
+        float treeSpeed;
+        float treeClock;
+        float treePhase;
+
         {
-            direction = new Vector3(wind.X, wind.Y, wind.Z);
-            Refii.Level.Engine_Weather.WindWorld = Engine_GmdSkeleton.ZUpToYUp * (direction * wind.W);
-            if (_scale is null && _amplitude is { } amplitude)
+            Refii.Level.WeatherTheme? weather = Refii.Level.Engine_SkyEnvironmentNode.Current?.CurrentWeather;
+            Engine_HostWind.Step(
+                worldDelta,
+                weather,
+                out direction,
+                out float windSpeed,
+                out treeSpeed,
+                out treeClock,
+                out treePhase);
+            Refii.Level.Engine_Weather.WindWorld = Engine_GmdSkeleton.ZUpToYUp * (direction * windSpeed);
+            if (_scale is null && _amplitude is { } amplitude && windSpeed > 1e-4f)
             {
-                _scale = wind.W * amplitude;
+                _scale = windSpeed * amplitude;
             }
-            float s = _scale ?? 0f;
+            float s = _scale ?? (_amplitude is { } a ? windSpeed * a : 0f);
             factors = new Vector2(
                 100f * s / ((direction * 400f).Length() + 1e-10f),
                 100f * s / (Row1 + 1e-10f));
         }
 
-        // The trees' wind and interpolated clock (fable_tree_sway.gdshaderinc), every display frame.
-        float treeTime = worldDelta > 0f
-            ? Refii.Level.Engine_GuestAtmosphere.InterpolatedSeconds(worldDelta)
-            : Refii.Level.Engine_GuestAtmosphere.Seconds();
-        Refii.Level.Engine_GuestAtmosphere.StepTrees(treeTime);
         RenderingServer.GlobalShaderParameterSet(TreeWindName,
-            new Vector4(direction.X, direction.Y, direction.Z, Refii.Level.Engine_GuestAtmosphere.TreeSpeed));
+            new Vector4(direction.X, direction.Y, direction.Z, treeSpeed));
         RenderingServer.GlobalShaderParameterSet(TreeClockName,
-            new Vector2(Refii.Level.Engine_GuestAtmosphere.TreeClock, Refii.Level.Engine_GuestAtmosphere.TreePhase));
+            new Vector2(treeClock, treePhase));
 
         if (direction == _direction && factors == _factors)
         {

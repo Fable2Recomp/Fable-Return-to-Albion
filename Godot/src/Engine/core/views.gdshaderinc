@@ -12,6 +12,8 @@
 // shader declares `fx_scene_depth` itself. Uses explicit textureLod(..., 0.0) so D3D12 / DXIL
 // never emits implicit quad derivatives inside non-uniform depth-test branches.
 global uniform sampler2D fx_scene_depth_second;
+global uniform mat4 fx_scene_depth_prev_view_second;
 #define REFII_SCENE_DEPTH(uv) (REFII_SECOND_VIEW ? textureLod(fx_scene_depth_second, (uv), 0.0) : textureLod(fx_scene_depth, (uv), 0.0))
+#define REFII_SCENE_DEPTH_PREV_VIEW (REFII_SECOND_VIEW ? fx_scene_depth_prev_view_second : fx_scene_depth_prev_view)
 
 #endif

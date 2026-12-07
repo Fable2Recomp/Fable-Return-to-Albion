@@ -44,6 +44,100 @@ local function IsStyle(style)
 	return type(style) == "table" and style.ValidStates ~= nil and style.Limits ~= nil
 end
 
+-- THE SAVE HOLDS THE GAME'S TABLES AS SHIPPED. The game's save copies its AI by value (CombatRegister and
+-- AIManager, with each combatant's CombatInfo, its Style and its wheel), so every change below to a table of
+-- the game's goes through S.Set, which keeps the shipped value first; while a save is built and written
+-- (Refii.on_save) the shipped values stand, and ours come back after. What is only ours (a combatant's tier,
+-- its block chance, a wheel's extra tokens, a style's tier) lives in our own tables, keyed weakly by the
+-- game's object. The wrapped functions are the runtime's to set aside (Fable3SaveCompatLua).
+local NIL = {}
+S.Journal = setmetatable({}, { __mode = "k" })
+S.Info = setmetatable({}, { __mode = "k" })
+S.Tokens = setmetatable({}, { __mode = "k" })
+S.StyleTier = setmetatable({}, { __mode = "k" })
+S.Patched = setmetatable({}, { __mode = "k" })
+
+function S.Set(t, k, v)
+	local journal = S.Journal[t]
+	if journal == nil then
+		journal = {}
+		S.Journal[t] = journal
+	end
+	if journal[k] == nil then
+		local shipped = rawget(t, k)
+		if shipped == nil then
+			journal[k] = NIL
+		else
+			journal[k] = shipped
+		end
+	end
+	rawset(t, k, v)
+end
+
+-- The value the game had at t[k] before our first change.
+function S.Shipped(t, k)
+	local journal = S.Journal[t]
+	local shipped = journal ~= nil and journal[k] or nil
+	if shipped == nil then
+		return rawget(t, k)
+	elseif shipped == NIL then
+		return nil
+	end
+	return shipped
+end
+
+local function TakeAI()
+	local held = {}
+	for t, journal in pairs(S.Journal) do
+		local ours = {}
+		for k, shipped in pairs(journal) do
+			local v = rawget(t, k)
+			if v == nil then
+				ours[k] = NIL
+			else
+				ours[k] = v
+			end
+			if shipped == NIL then
+				rawset(t, k, nil)
+			else
+				rawset(t, k, shipped)
+			end
+		end
+		held[t] = ours
+	end
+	S.Held = held
+end
+
+local function GiveAI()
+	local held = S.Held
+	S.Held = nil
+	if held == nil then
+		return
+	end
+	for t, ours in pairs(held) do
+		for k, v in pairs(ours) do
+			if v == NIL then
+				rawset(t, k, nil)
+			else
+				rawset(t, k, v)
+			end
+		end
+	end
+end
+
+if Refii.on_save then
+	Refii.on_save("souls_combat.ai", TakeAI, GiveAI)
+end
+
+local function InfoOf(info)
+	local ours = S.Info[info]
+	if ours == nil then
+		ours = {}
+		S.Info[info] = ours
+	end
+	return ours
+end
+
 -- Casting is an opening. Each hero's last spell launch (the spell_launched event, after the
 -- spell really exists), by handle.
 S.CastExtraTokens = 1
@@ -110,32 +204,37 @@ local function CombatantTier(info)
 	return "fodder"
 end
 
--- The caps on one style's own numbers. The shipped number is kept on the style the first time
--- (SoulsShippedGap), so a wider gap after a narrower one still computes from the shipped base; the
--- courtesy waits are fixed per tier. A formation break's SecondsToWaitAfterTargetIsHitOverride
--- (CombatGroupMind:BreakFormation, 0.5) still wins over the style's wait, as shipped.
+-- The caps on one style's own numbers, from the shipped ones (S.Shipped), so a wider gap after a
+-- narrower one still computes from the shipped base; the courtesy waits are fixed per tier. A formation
+-- break's SecondsToWaitAfterTargetIsHitOverride (CombatGroupMind:BreakFormation, 0.5) still wins over the
+-- style's wait, as shipped.
 local function ApplyStyleCaps(style)
-	local tier = S.Tiers[style.SoulsTier]
-	if style.MinSecondsBetweenMeleeAttacks ~= nil then
-		style.SoulsShippedGap = style.SoulsShippedGap or style.MinSecondsBetweenMeleeAttacks
-		style.MinSecondsBetweenMeleeAttacks = math.min(style.SoulsShippedGap, TierGap(style.SoulsTier))
+	local name = S.StyleTier[style]
+	local tier = S.Tiers[name]
+	local gap = S.Shipped(style, "MinSecondsBetweenMeleeAttacks")
+	if gap ~= nil then
+		S.Set(style, "MinSecondsBetweenMeleeAttacks", math.min(gap, TierGap(name)))
 	end
-	if style.SecondsToWaitAfterTargetIsHit then
-		style.SecondsToWaitAfterTargetIsHit = math.min(style.SecondsToWaitAfterTargetIsHit, tier.hit)
+	local hit = S.Shipped(style, "SecondsToWaitAfterTargetIsHit")
+	if hit then
+		S.Set(style, "SecondsToWaitAfterTargetIsHit", math.min(hit, tier.hit))
 	end
-	if style.SecondsToWaitAfterTargetIsAttacked then
-		style.SecondsToWaitAfterTargetIsAttacked = math.min(style.SecondsToWaitAfterTargetIsAttacked, tier.attacked)
+	local attacked = S.Shipped(style, "SecondsToWaitAfterTargetIsAttacked")
+	if attacked then
+		S.Set(style, "SecondsToWaitAfterTargetIsAttacked", math.min(attacked, tier.attacked))
 	end
 end
 
+local function TierCaps(style)
+	S.StyleTier[style] = S.StyleTier[style] or StyleTier(style)
+	ApplyStyleCaps(style)
+end
+
+-- The styles patched so far: this run's and the copies a loaded save brought (CombatInfo.Update below).
 local function ApplyTierCaps()
-	if not CombatStyles then
-		return
-	end
-	for _, style in pairs(CombatStyles) do
+	for style, _ in pairs(S.Patched) do
 		if IsStyle(style) then
-			style.SoulsTier = style.SoulsTier or StyleTier(style)
-			ApplyStyleCaps(style)
+			TierCaps(style)
 		end
 	end
 end
@@ -143,16 +242,18 @@ end
 -- Each combatant's tier, on its first update with a style (CombatInfo.Update below); a style
 -- fought with by a higher tier than it holds is raised to it.
 function S.NoteCombatantTier(info)
-	info.SoulsTierStyle = info.Style
-	info.SoulsBlockChance = nil
+	local ours = InfoOf(info)
+	ours.tier_style = info.Style
+	ours.block = nil
+	ours.tier = nil
 	if not IsStyle(info.Style) then
 		return
 	end
-	info.SoulsTier = CombatantTier(info)
+	ours.tier = CombatantTier(info)
 	local style = info.Style
-	style.SoulsTier = style.SoulsTier or StyleTier(style)
-	if S.Tiers[info.SoulsTier].rank > S.Tiers[style.SoulsTier].rank then
-		style.SoulsTier = info.SoulsTier
+	S.StyleTier[style] = S.StyleTier[style] or StyleTier(style)
+	if S.Tiers[ours.tier].rank > S.Tiers[S.StyleTier[style]].rank then
+		S.StyleTier[style] = ours.tier
 		ApplyStyleCaps(style)
 	end
 end
@@ -163,7 +264,6 @@ local kGapSettings = {
 	["souls_combat.ai_gap_boss"] = true,
 }
 
-ApplyTierCaps()
 Refii.on("setting_changed", function(e)
 	if kGapSettings[e.key] then
 		ApplyTierCaps()
@@ -184,15 +284,16 @@ end)
 -- when the setting or its style changes.
 local function PushBlockChance(info)
 	local style = info.Style
-	if not (style.CanBlock and style.BlockData and info.SoulsTier) then
+	local ours = InfoOf(info)
+	if not (style.CanBlock and style.BlockData and ours.tier) then
 		return
 	end
-	local chance = TierBlock(info.SoulsTier)
+	local chance = TierBlock(ours.tier)
 	local shipped = style.BlockData.PercentChanceToBlockInitialHit or 0
 	if chance < shipped then
 		chance = shipped
 	end
-	if info.SoulsBlockChance == chance or not (Block and Block.IsAvailable(info.Combatant)) then
+	if ours.block == chance or not (Block and Block.IsAvailable(info.Combatant)) then
 		return
 	end
 	local data = {}
@@ -201,7 +302,7 @@ local function PushBlockChance(info)
 	end
 	data.PercentChanceToBlockInitialHit = chance
 	Block.SetAIBlockingBalanceData(info.Combatant, data)
-	info.SoulsBlockChance = chance
+	ours.block = chance
 end
 
 
@@ -270,6 +371,129 @@ local function PunishWindow(info)
 	return nil
 end
 
+-- ONE STYLE'S PATCHES, once per style table: CombatStyles' own (S.ApplyAI) and each copy a loaded save
+-- brought (a combatant's Style is saved with it by value; CombatInfo.Update below meets it). A copy is the
+-- shipped style as the save holds it, so it is patched as the shipped one is.
+function S.PatchStyle(style)
+	if type(style) ~= "table" or S.Patched[style] then
+		return
+	end
+	S.Patched[style] = true
+	if IsStyle(style) then
+		S.PatchCombatStyle(style)
+	end
+	-- Trolls wait less after landing a hit (BehaviourTrollAttack reads
+	-- `Balance.SecondsToWaitAfterHittingTarget` from Style.Balance[health status], live).
+	if style.IsTroll and type(style.Balance) == "table" then
+		for _, balance in pairs(style.Balance) do
+			local wait = type(balance) == "table" and S.Shipped(balance, "SecondsToWaitAfterHittingTarget") or nil
+			if wait then
+				S.Set(balance, "SecondsToWaitAfterHittingTarget", math.min(wait, 3))
+			end
+		end
+	end
+end
+
+function S.PatchCombatStyle(style)
+	-- The style's gaps by tier.
+	TierCaps(style)
+
+	-- The shipped anti-spam rule (CombatStates:AntiSpamCheck, in CombatStyles.StandardMeleeCombatStates
+	-- and StandardRangedCombatStates): when SpellsToTrigger spells (or ShotsToTrigger shots) hit an
+	-- enemy within TimeToCheckFor seconds (Combat.GetNumberOfHitsOfTypeInTime), its group breaks
+	-- formation (CombatGroupMind:BreakFormation(TimeToAggroFor)). Shipped on some styles only; now at
+	-- most 2 spells or 3 shots in at least 6 s, for at least 8 s, on every style in a group.
+	local spam = style.AntiSpamData
+	if spam == nil then
+		S.Set(style, "AntiSpamData", { TimeToCheckFor = 6, ShotsToTrigger = 3, SpellsToTrigger = 2, TimeToAggroFor = 8 })
+	else
+		S.Set(spam, "TimeToCheckFor", math.max(S.Shipped(spam, "TimeToCheckFor") or 0, 6))
+		S.Set(spam, "ShotsToTrigger", math.min(S.Shipped(spam, "ShotsToTrigger") or 3, 3))
+		S.Set(spam, "SpellsToTrigger", math.min(S.Shipped(spam, "SpellsToTrigger") or 2, 2))
+		S.Set(spam, "TimeToAggroFor", math.max(S.Shipped(spam, "TimeToAggroFor") or 0, 8))
+	end
+
+	-- The riposte: a pushed-back block puts the enemy in the SoftBlocking situation
+	-- (CombatSituationsFunctions:TranslateBlockTypeToCombatSituation: BLOCK_TYPE_PUSHED_BACK), where
+	-- attacks ignore the token and the timers (DoesSituationIgnoreTimersAndFacing: `arg1 >=
+	-- CombatSituations.SoftBlocking`), but only when the style lists sequences for it. The bandit-like
+	-- styles that block that way but ship none get a two-strike counter (at most every 3 s) plus their
+	-- own melee list (CombatSequences.SoulsRiposte, S.ApplyAI). CombatInfo:ApplyStyle's attack zones
+	-- (CombatSequences:GetAttackZones) include it for every combatant made after.
+	if CombatSequences and CombatSequences.SoulsRiposte and CombatSituations and CombatGroupTypes and EBlockType
+		and style.Sequences and style.CanBlock and style.BlockData
+		and style.CombatGroupType == CombatGroupTypes.BanditLike
+		and style.BlockData.PrimaryBlockType == EBlockType.BLOCK_TYPE_PUSHED_BACK
+		and style.ValidStates[CombatSituations.SoftBlocking]
+		and style.Sequences[CombatSituations.SoftBlocking] == nil
+		and style.Sequences[CombatSituations.Melee] then
+		local list = { { "SoulsRiposte", 3 } }
+		for _, entry in ipairs(style.Sequences[CombatSituations.Melee]) do
+			list[#list + 1] = entry
+		end
+		S.Set(style.Sequences, CombatSituations.SoftBlocking, list)
+	end
+
+	-- Circling: an enemy without the token may only play idle-priority sequences (ScoreSequence: `if
+	-- arg2.IsActiveAttacker then return nil` below Movement), and for most styles those are standing
+	-- (Idle) and taunting (BanditGoad). Those get a 6 s cooldown and the shipped side-steps
+	-- (CombatSequences.IdleStrafeLeft / IdleStrafeRight, idle priority, Near to Far, the
+	-- CombatStrafeLeft / CombatStrafeRight animations every CanStrafe style already steps with in
+	-- OuterRingSpreadOut) are added, so the waiting ring moves round the hero instead of watching.
+	local melee = CombatSituations and CombatSequences and CombatSequences.IdleStrafeLeft and CombatSequences.IdleStrafeRight
+		and style.Sequences and style.Sequences[CombatSituations.Melee]
+	if melee and style.CanStrafe and not style.NonFormation then
+		local has = {}
+		for i, entry in ipairs(melee) do
+			local name = type(entry) == "table" and entry[1] or entry
+			has[name] = true
+			if name == "Idle" or name == "BanditGoad" then
+				S.Set(melee, i, { name, 6 })
+			end
+		end
+		if not has.IdleStrafeLeft then
+			S.Set(melee, #melee + 1, { "IdleStrafeLeft", 2.5 })
+		end
+		if not has.IdleStrafeRight then
+			S.Set(melee, #melee + 1, { "IdleStrafeRight", 2.5 })
+		end
+	end
+
+	-- Boss phases: no shipped style lists UpdateEnrage (combatstates/hobbecombatstates.lua) among its
+	-- states, so the Enrage tables (the Hobbe leaders' roar, damage and speed boost) are dormant. A
+	-- boss-tier style that has one enrages below half health; an enraged enemy attacks without the
+	-- token (CanAttackTarget) until Enrage.Duration passes (CombatInfo:Update: Combat.ClearEnrage).
+	-- The Hobbe styles share CombatStyles.StandardCombatStates, so a boss style is given its own copy
+	-- of its states before the state is added; CombatInfo:GetCombatStates reads them at ApplyStyle.
+	local states = CombatSituations and style.ValidStates[CombatSituations.Melee]
+	if states and style.Enrage and S.StyleTier[style] == "boss" and CombatStates and CombatStates.UpdateEnrage then
+		local own = {}
+		for situation, list in pairs(style.ValidStates) do
+			own[situation] = list
+		end
+		local copy = {}
+		for i, state in ipairs(states) do
+			copy[i] = state
+		end
+		own[CombatSituations.Melee] = copy
+		S.Set(style, "ValidStates", own)
+		S.Set(style.Enrage, "WhenHealthBelowPercent", 50)
+		S.Set(style.Enrage, "MinSecondsBetween", 20)
+		S.Set(style.Enrage, "Duration", 10)
+		local after, has = nil, false
+		for i, state in ipairs(copy) do
+			if state == "UpdateEnrage" then
+				has = true
+			elseif state == "WaitForActionToFinish" then
+				after = i
+			end
+		end
+		if not has then
+			table.insert(copy, (after or 0) + 1, "UpdateEnrage")
+		end
+	end
+end
+
 -- EACH RUN OF THE GAME'S AI SCRIPTS. Fable III runs combatwheel.lua, combatinfo.lua, the styles and
 -- the sequences at each main-game world init (a new game, every save load:
 -- lhLuaScriptSystem_RunPostLoadScripts, after this file runs), and each run builds new tables. The
@@ -282,11 +506,9 @@ function S.ApplyAI()
 	S.AppliedInfo, S.AppliedStyles = CombatInfo, CombatStyles
 	-- The shipped functions the wraps call are this run's.
 	S.WheelCreate, S.UpdateActiveAttacker, S.ApplyStyle, S.CombatInfoUpdate, S.FindBestSequence = nil, nil, nil, nil, nil
-	-- The styles' gaps by tier: the styles are this run's too.
-	ApplyTierCaps()
 
 	if CombatWheel and WheelRing then
-		CombatWheel.ActiveAttackerTimeOut = Setting("ai_token_seconds", 1.5)
+		S.Set(CombatWheel, "ActiveAttackerTimeOut", Setting("ai_token_seconds", 1.5))
 
 		-- ProngLimit is a literal in CombatWheel:Create, kept on each wheel's ring; WheelRing:Add and
 		-- WheelRing:GrabBestAttackers (`self.ProngLimit or #arg3 + 1`, at each Rejig) read it. Restated
@@ -295,7 +517,7 @@ function S.ApplyAI()
 		CombatWheel.Create = function(self, defender_info)
 			local wheel = S.WheelCreate(self, defender_info)
 			if wheel and wheel.InnerRing then
-				wheel.InnerRing.ProngLimit = Setting("ai_ring_slots", 4)
+				S.Set(wheel.InnerRing, "ProngLimit", Setting("ai_ring_slots", 4))
 			end
 			return wheel
 		end
@@ -320,10 +542,10 @@ function S.ApplyAI()
 		end
 
 		local function GrantExtraTokens(wheel)
-			local held = wheel.SoulsTokens
+			local held = S.Tokens[wheel]
 			if held == nil then
 				held = {}
-				wheel.SoulsTokens = held
+				S.Tokens[wheel] = held
 			end
 			local count = (wheel.ActiveAttacker and wheel.ActiveAttacker.IsActiveAttacker) and 1 or 0
 			for info, tick in pairs(held) do
@@ -364,11 +586,15 @@ function S.ApplyAI()
 			end
 		end
 
+		-- The timeout on the wheel's own class: CombatWheel's, or the copy a loaded save gave its wheels.
 		S.UpdateActiveAttacker = S.UpdateActiveAttacker or CombatWheel.UpdateActiveAttacker
 		CombatWheel.UpdateActiveAttacker = function(self)
-			CombatWheel.ActiveAttackerTimeOut = Setting("ai_token_seconds", 1.5)
+			local class = getmetatable(self)
+			if type(class) == "table" then
+				S.Set(class, "ActiveAttackerTimeOut", Setting("ai_token_seconds", 1.5))
+			end
 			if self.InnerRing then
-				self.InnerRing.ProngLimit = Setting("ai_ring_slots", 4)
+				S.Set(self.InnerRing, "ProngLimit", Setting("ai_ring_slots", 4))
 			end
 			local granted = S.UpdateActiveAttacker(self)
 			GrantExtraTokens(self)
@@ -381,7 +607,7 @@ function S.ApplyAI()
 		S.ApplyStyle = S.ApplyStyle or CombatInfo.ApplyStyle
 		CombatInfo.ApplyStyle = function(self, ...)
 			local result = S.ApplyStyle(self, ...)
-			self.SoulsBlockChance = nil
+			InfoOf(self).block = nil
 			return result
 		end
 	end
@@ -391,50 +617,34 @@ function S.ApplyAI()
 	-- self.ReadyToStrafe = true`), BehaviourCombat:Update then starts strafing (AIMovement.SetStrafe),
 	-- and BehaviourCombat:MoveTo walks a strafing creature (`EM_BIPED_STRAFE` -> NAV_SPEED_WALK) where
 	-- it would sprint. A token holder now sprints to within ai_close_in_distance before it strafes;
-	-- without a token the style's own distance stands.
+	-- without a token the style's own distance stands. EnterStrafeDist is read in CombatInfo:Update only
+	-- (combatinfo.lua 792; ApplyStyle sets it, 71), so ours stands for the shipped Update alone and the
+	-- shipped value is back after it (unless the update changed it). Update never yields.
 	if CombatInfo and CombatInfo.Update then
 		S.CombatInfoUpdate = S.CombatInfoUpdate or CombatInfo.Update
+		local function Restore(self, shipped, ours, ...)
+			if self.EnterStrafeDist == ours then
+				self.EnterStrafeDist = shipped
+			end
+			return ...
+		end
 		CombatInfo.Update = function(self, ...)
-			if self.SoulsTierStyle ~= self.Style then
+			if InfoOf(self).tier_style ~= self.Style then
+				S.PatchStyle(self.Style)
 				S.NoteCombatantTier(self)
 			end
-			if self.SoulsTier and IsStyle(self.Style) then
+			if InfoOf(self).tier and IsStyle(self.Style) then
 				PushBlockChance(self)
 			end
-			if self.EnterStrafeDist ~= nil then
-				if self.SoulsStrafeDist == nil or self.SoulsStrafeDistFrom ~= self.Style then
-					self.SoulsStrafeDist = self.EnterStrafeDist
-					self.SoulsStrafeDistFrom = self.Style
-				end
-				if self.IsActiveAttacker then
-					self.EnterStrafeDist = math.min(self.SoulsStrafeDist, Setting("ai_close_in_distance", 3))
-				else
-					self.EnterStrafeDist = self.SoulsStrafeDist
+			local shipped = self.EnterStrafeDist
+			if shipped ~= nil and self.IsActiveAttacker then
+				local ours = math.min(shipped, Setting("ai_close_in_distance", 3))
+				if ours ~= shipped then
+					self.EnterStrafeDist = ours
+					return Restore(self, shipped, ours, S.CombatInfoUpdate(self, ...))
 				end
 			end
 			return S.CombatInfoUpdate(self, ...)
-		end
-	end
-
-	-- The shipped anti-spam rule (CombatStates:AntiSpamCheck, in CombatStyles.StandardMeleeCombatStates
-	-- and StandardRangedCombatStates): when SpellsToTrigger spells (or ShotsToTrigger shots) hit an
-	-- enemy within TimeToCheckFor seconds (Combat.GetNumberOfHitsOfTypeInTime), its group breaks
-	-- formation (CombatGroupMind:BreakFormation(TimeToAggroFor)). Shipped on some styles only; now at
-	-- most 2 spells or 3 shots in at least 6 s, for at least 8 s, on every style in a group.
-	if CombatStyles then
-		for _, style in pairs(CombatStyles) do
-			if IsStyle(style) then
-				local spam = style.AntiSpamData
-				if spam == nil then
-					spam = { TimeToCheckFor = 6, ShotsToTrigger = 3, SpellsToTrigger = 2, TimeToAggroFor = 8 }
-					style.AntiSpamData = spam
-				else
-					spam.TimeToCheckFor = math.max(spam.TimeToCheckFor or 0, 6)
-					spam.ShotsToTrigger = math.min(spam.ShotsToTrigger or 3, 3)
-					spam.SpellsToTrigger = math.min(spam.SpellsToTrigger or 2, 2)
-					spam.TimeToAggroFor = math.max(spam.TimeToAggroFor or 0, 8)
-				end
-			end
 		end
 	end
 
@@ -446,7 +656,7 @@ function S.ApplyAI()
 		for _, sequence in pairs(CombatSequences) do
 			if type(sequence) == "table" and sequence.Actions and sequence.IsCombo and not sequence.CounterAttack
 				and sequence.Priority and sequence.Priority >= SequencePriorities.Attack then
-				sequence.Uninterruptable = true
+				S.Set(sequence, "Uninterruptable", true)
 			end
 		end
 	end
@@ -480,16 +690,10 @@ function S.ApplyAI()
 		end
 	end
 
-	-- The riposte: a pushed-back block puts the enemy in the SoftBlocking situation
-	-- (CombatSituationsFunctions:TranslateBlockTypeToCombatSituation: BLOCK_TYPE_PUSHED_BACK), where
-	-- attacks ignore the token and the timers (DoesSituationIgnoreTimersAndFacing: `arg1 >=
-	-- CombatSituations.SoftBlocking`), but only when the style lists sequences for it. The bandit-like
-	-- styles that block that way but ship none get a two-strike counter (at most every 3 s) plus their
-	-- own melee list. Added at load, so CombatInfo:ApplyStyle's attack zones (CombatSequences:
-	-- GetAttackZones) include it for every combatant made after.
+	-- The riposte's two-strike counter (S.PatchStyle lists it for the styles that block that way).
 	if CombatSequences and CombatSituations and CombatZones and CombatStyles and CombatGroupTypes
 		and SequencePriorities and EScriptableAction and EBlockType then
-		CombatSequences.SoulsRiposte = {
+		S.Set(CombatSequences, "SoulsRiposte", {
 			CounterAttack = true,
 			IsCombo = true,
 			Priority = SequencePriorities.Attack,
@@ -499,99 +703,13 @@ function S.ApplyAI()
 				{ Type = EScriptableAction.MELEE_STRIKE, Anim = "StrikeLeft", SpeedMultiplier = 1.1 },
 				{ Type = EScriptableAction.MELEE_STRIKE, Anim = "StrikeRight" },
 			},
-		}
-		for _, style in pairs(CombatStyles) do
-			if IsStyle(style) and style.Sequences and style.CanBlock and style.BlockData
-				and style.CombatGroupType == CombatGroupTypes.BanditLike
-				and style.BlockData.PrimaryBlockType == EBlockType.BLOCK_TYPE_PUSHED_BACK
-				and style.ValidStates[CombatSituations.SoftBlocking]
-				and style.Sequences[CombatSituations.SoftBlocking] == nil
-				and style.Sequences[CombatSituations.Melee] then
-				local list = { { "SoulsRiposte", 3 } }
-				for _, entry in ipairs(style.Sequences[CombatSituations.Melee]) do
-					list[#list + 1] = entry
-				end
-				style.Sequences[CombatSituations.SoftBlocking] = list
-			end
-		end
+		})
 	end
 
-	-- Circling: an enemy without the token may only play idle-priority sequences (ScoreSequence: `if
-	-- arg2.IsActiveAttacker then return nil` below Movement), and for most styles those are standing
-	-- (Idle) and taunting (BanditGoad). Those get a 6 s cooldown and the shipped side-steps
-	-- (CombatSequences.IdleStrafeLeft / IdleStrafeRight, idle priority, Near to Far, the
-	-- CombatStrafeLeft / CombatStrafeRight animations every CanStrafe style already steps with in
-	-- OuterRingSpreadOut) are added, so the waiting ring moves round the hero instead of watching.
-	if CombatStyles and CombatSituations and CombatSequences and CombatSequences.IdleStrafeLeft and CombatSequences.IdleStrafeRight then
+	-- Every style of this run.
+	if CombatStyles then
 		for _, style in pairs(CombatStyles) do
-			local melee = IsStyle(style) and style.Sequences and style.Sequences[CombatSituations.Melee]
-			if melee and style.CanStrafe and not style.NonFormation then
-				local has = {}
-				for i, entry in ipairs(melee) do
-					local name = type(entry) == "table" and entry[1] or entry
-					has[name] = true
-					if name == "Idle" or name == "BanditGoad" then
-						melee[i] = { name, 6 }
-					end
-				end
-				if not has.IdleStrafeLeft then
-					melee[#melee + 1] = { "IdleStrafeLeft", 2.5 }
-				end
-				if not has.IdleStrafeRight then
-					melee[#melee + 1] = { "IdleStrafeRight", 2.5 }
-				end
-			end
-		end
-	end
-
-	-- Boss phases: no shipped style lists UpdateEnrage (combatstates/hobbecombatstates.lua) among its
-	-- states, so the Enrage tables (the Hobbe leaders' roar, damage and speed boost) are dormant. A
-	-- boss-tier style that has one enrages below half health; an enraged enemy attacks without the
-	-- token (CanAttackTarget) until Enrage.Duration passes (CombatInfo:Update: Combat.ClearEnrage).
-	-- The Hobbe styles share CombatStyles.StandardCombatStates, so a boss style is given its own copy
-	-- of its states before the state is added; CombatInfo:GetCombatStates reads them at ApplyStyle.
-	-- Trolls wait less after landing a hit (BehaviourTrollAttack reads
-	-- `Balance.SecondsToWaitAfterHittingTarget` from Style.Balance[health status], live).
-	if CombatStyles and CombatSituations then
-		for _, style in pairs(CombatStyles) do
-			local states = IsStyle(style) and style.ValidStates[CombatSituations.Melee]
-			if states and style.Enrage and style.SoulsTier == "boss" and CombatStates and CombatStates.UpdateEnrage then
-				if not style.SoulsOwnStates then
-					local own = {}
-					for situation, list in pairs(style.ValidStates) do
-						own[situation] = list
-					end
-					local melee = {}
-					for i, state in ipairs(states) do
-						melee[i] = state
-					end
-					own[CombatSituations.Melee] = melee
-					style.ValidStates = own
-					style.SoulsOwnStates = true
-					states = melee
-				end
-				style.Enrage.WhenHealthBelowPercent = 50
-				style.Enrage.MinSecondsBetween = 20
-				style.Enrage.Duration = 10
-				local after, has = nil, false
-				for i, state in ipairs(states) do
-					if state == "UpdateEnrage" then
-						has = true
-					elseif state == "WaitForActionToFinish" then
-						after = i
-					end
-				end
-				if not has then
-					table.insert(states, (after or 0) + 1, "UpdateEnrage")
-				end
-			end
-			if type(style) == "table" and style.IsTroll and type(style.Balance) == "table" then
-				for _, balance in pairs(style.Balance) do
-					if type(balance) == "table" and balance.SecondsToWaitAfterHittingTarget then
-						balance.SecondsToWaitAfterHittingTarget = math.min(balance.SecondsToWaitAfterHittingTarget, 3)
-					end
-				end
-			end
+			S.PatchStyle(style)
 		end
 	end
 end

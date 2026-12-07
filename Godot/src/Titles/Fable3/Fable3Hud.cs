@@ -95,18 +95,9 @@ public partial class Fable3Hud : Fable3Canvas
 	{
 		new("InteractionMenuRight", "InteractionButtons", null, 0f, true, "LowerElements"),
 
-		// The option list: a three-row window over the guest's list. sub_82963DE0 writes the row at
-		// the cursor (mode+116) into `Buttons.Button3` (sub_82961340 at 0x82963ED8), the next two into
-		// Button2 / Button1 (0x82963F5C / 0x82964050) and the leaving one into DissapearingButton —
-		// committing "" to a row past the end's and the leaving row's `Title` (the box guards
-		// 0x82963FA4 / 0x82964098 / 0x829641F4, `@Ui.Text`, ui_stated_hooks.cpp
-		// RefiiF3InteractionRowEmptied) and hiding it (sub_82819AE0 at 0x82963FEC / 0x829640E0 /
-		// 0x8296423C), so no row keeps a label from an earlier pass. The
-		// cursor IS Button3, the only row with `Selection_Box_Glow`. A scroll moves the cursor and
-		// plays the list root's slide 3 (down, sub_82963D18 at 0x82963D9C) or 4 (up, sub_82964248 at
-		// 0x82964520) through sub_8281A500 -> sub_8281A490 -> SetState (0x8281A4AC); a refresh sets 2
-		// (sub_82963BE0 at 0x82963C28).
-		new("InteractionMenuScrollableList", "InteractionList", null, 0f, true, "LowerElements"),
+		// The option list (`LowerElements.InteractionMenuScrollableList`) is not cut here: Godot draws it
+		// itself, in the PC arrangement, from the same statements (Fable3InteractionList). The document's
+		// playback still runs its component, whose clock is the guest's scroll gate (StateReached).
 
 		// The info box: one component whose slide is the panel, IM+64 — staged by sub_82963040
 		// (0x8296307C), rested at 1 by the mode's clear (0x825C400C) and close (0x825C62F0), stated at
@@ -152,8 +143,13 @@ public partial class Fable3Hud : Fable3Canvas
 	};
 
 	private Fable3Presentations? _host;
+	private bool _stood;
+	private static Fable3Hud? _standing;
 	private Engine_UiScreenFade _fade = null!;
 	private readonly List<Fable3HudDocument> _documents = new();
+	private ulong _lastVisualGen;
+	private Vector2I _lastViewportSize;
+	private int _hudWarmFrames = 2;
 
 	protected override void Build()
 	{
@@ -168,6 +164,42 @@ public partial class Fable3Hud : Fable3Canvas
 		_host = new Fable3Presentations { Name = "Presentations", LoadsInBackground = true };
 		_host.Loaded += Stand;
 		Root.AddChild(_host);
+		_standing = this;
+	}
+
+	public override void _ExitTree()
+	{
+		if (_standing == this)
+		{
+			_standing = null;
+		}
+	}
+
+	/// <summary>
+	/// A document's pattern book — its art by element name, for a Fable 3 surface that borrows a
+	/// piece of another document (<see cref="Fable3ListCursor"/>) — or null until the banks are
+	/// indexed and the documents stand.
+	/// </summary>
+	public static Engine_UiTheme? Book(string document) =>
+		_standing is { _stood: true, _host: { } host } ? host.PatternBookFor(document) : null;
+
+	/// <summary>The standing view of <paramref name="document"/> (a box screen's frame, <see cref="Fable3ScreenFrames"/>), or null.</summary>
+	public static Fable3HudDocument? Standing(string document)
+	{
+		if (_standing is not { _stood: true } hud)
+		{
+			return null;
+		}
+
+		foreach (Fable3HudDocument stood in hud._documents)
+		{
+			if (stood.Document == document && stood.View is not null)
+			{
+				return stood;
+			}
+		}
+
+		return null;
 	}
 
 	/// <summary>Builds every document's view once the banks are indexed.</summary>
@@ -178,29 +210,93 @@ public partial class Fable3Hud : Fable3Canvas
 			return;
 		}
 
+		// Share the primary document's guest Engine_HudValues feed via Under across all secondary
+		// documents so only one Engine_HudView polls HostBridge HUD channels per guest frame.
+		Engine_HudValues? sharedValues = null;
+		_stood = true;
 		foreach (Fable3HudDocument document in _documents)
 		{
-			if (document.View is null && document.Stand(_host, Root) && document.Document == "hud" &&
-				_host.DocumentFor(document.Document) is { } screen)
+			if (document.View is null && document.Stand(_host, Root, sharedValues))
 			{
-				ReportUncut(screen);
-				Fable3WorldIcons.UseHud(screen);
+				sharedValues ??= document.View?.Values;
+				if (document.Document == "hud" && _host.DocumentFor(document.Document) is { } screen)
+				{
+					ReportUncut(screen);
+					Fable3WorldIcons.UseHud(screen);
+				}
 			}
 		}
 	}
 
+	/// <summary>Whether the screen fade stands under the UI this frame (Engine_UiScreenFade.StandsUnderUi, Fable 2's rule).</summary>
+	/// <remarks>
+	/// The guest submits its fade before its GUI (GameLoop_HighFrequencyUpdate: the fader `*(*(0x83596F3C)+0xA4)+0x3C`
+	/// into sub_82181920 at TU3 0x82255D88 / disc 0x82256B58, then the GUI's virtuals +8 and +12 at TU3 0x82255E14 /
+	/// 0x82255E30, disc 0x82256BE4 / 0x82256C00), so its own box is read over a held fade: START in an in-game
+	/// cutscene raises the pause message GUI_SCREEN_PAUSE_ICS on a black screen (CGUIInput_vf1: its message box at
+	/// TU3 0x8260101C / disc 0x825D6058) and waits for START again. The console's own UI (a system box, the
+	/// keyboard, the guide's pages) is drawn over the title's fade too, and the splash raised under a held fade
+	/// (after a failed join).
+	/// </remarks>
+	public static bool FadeUnderUi(bool guestBox, bool refiiBox, bool keyboard, bool hostOptions, bool splash) =>
+		Engine_UiScreenFade.StandsUnderUi(guestBox, refiiBox || keyboard || hostOptions || splash);
+
 	protected override void Frame(double delta)
 	{
-		Engine_UiSceneBuilder.SetViewportActive(
-			CanvasViewport,
-			!Refii.Game.GameWorld.CoverHeld && !Refii.Game.GameVideo.PlayedWithin(2) && !Fable3Splash.Showing);
+		bool active = !Refii.Core.Engine_RdHealth.IsDeviceLost &&
+			!Refii.Game.GameWorld.CoverHeld &&
+			!Refii.Game.GameVideo.PlayedWithin(2) &&
+			!Fable3Splash.Showing;
+		_fade.UnderUi = FadeUnderUi(Fable3Boxes.GuestUp, Fable3Boxes.RefiiUp, Fable3Keyboard.IsOpen, Fable3HostOptions.IsOpen, Fable3Splash.Showing);
 		_fade.Drive();
 		Vector2 window = GetViewportRect().Size;
+		ulong visualGen = 0ul;
 		foreach (Fable3HudDocument document in _documents)
 		{
 			document.Frame(window);
 			Fable3EndScreens.Gate(document);
 			Fable3ScreenFrames.Gate(document);
+			if (document.View is { } view)
+			{
+				visualGen = unchecked((visualGen * 31ul) + view.VisualGeneration + (view.Visible ? 1ul : 0ul));
+			}
+			if (document.ViewTwo is { } viewTwo)
+			{
+				visualGen = unchecked((visualGen * 131ul) + viewTwo.VisualGeneration + (viewTwo.Visible ? 1ul : 0ul));
+			}
+		}
+
+		if (!active)
+		{
+			_hudWarmFrames = 2;
+			if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+			{
+				CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+			}
+			return;
+		}
+
+		Vector2I vpSize = CanvasViewport.Size;
+		if (vpSize != _lastViewportSize)
+		{
+			_lastViewportSize = vpSize;
+			_hudWarmFrames = 2;
+		}
+
+		bool dirty = _hudWarmFrames > 0 || visualGen != _lastVisualGen;
+		if (_hudWarmFrames > 0)
+		{
+			--_hudWarmFrames;
+		}
+		_lastVisualGen = visualGen;
+
+		if (dirty)
+		{
+			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+		}
+		else if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+		{
+			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
 		}
 	}
 

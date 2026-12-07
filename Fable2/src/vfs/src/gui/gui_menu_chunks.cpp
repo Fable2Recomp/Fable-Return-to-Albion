@@ -1,4 +1,5 @@
 #include "gui/gui_menu_chunks.h"
+#include "core/queue_put_back.h"
 
 #include <algorithm>
 #include <atomic>
@@ -37,6 +38,7 @@ std::vector<MenuChunkCall>& Pending() {
 
 std::atomic<uint64_t> g_recorded{0};
 std::atomic<uint64_t> g_dropped{0};
+std::atomic<uint32_t> g_pending_count{0};
 
 /// Ceiling: a full repopulation is a few hundred chunks and nothing guarantees the host is
 /// draining. The oldest is dropped — the newest statements are the list's current state — and
@@ -183,6 +185,11 @@ void NotePopulate(const MenuChunkCall& call) {
             } else if (is("g_Menu:RefreshChildsButtonText(") && parent != nullptr &&
                        !parent->text.empty()) {
                 RestateCapturedMenuRow(name->text, &parent->text, nullptr, nullptr, &text_tag->text);
+            } else if (is("g_Menu:RefreshButtonText(") || is("g_Menu:RefreshButton(")) {
+                // By name, the first row so named, as the script's `GetMenuItem(String1)`: the item books'
+                // page fills take the new mark off the seen row this way (`sub_829B5160` 0x829B55AC,
+                // `sub_829B6310` 0x829B67C8).
+                RestateCapturedMenuRow(name->text, nullptr, nullptr, nullptr, &text_tag->text);
             }
         }
         return;
@@ -297,6 +304,7 @@ extern "C" void refii_bridge_run_menu_chunk(const char* chunk, size_t length,
 
     NotePopulate(call);
     Pending().push_back(std::move(call));
+    g_pending_count.store(static_cast<uint32_t>(Pending().size()), std::memory_order_release);
 }
 
 extern "C" uint32_t refii_bridge_menu_root_rows(uint32_t presentation) {
@@ -331,11 +339,42 @@ extern "C" uint32_t refii_bridge_menu_last_spawn_ordinal(uint32_t presentation) 
     return found == Populates().end() ? 0u : found->second.last;
 }
 
+extern "C" int32_t refii_bridge_staged_menu_attribute(const char* name, char* text, uint32_t text_capacity,
+                                                      float* number) {
+    std::lock_guard<std::mutex> lock(Mutex());
+    const MenuChunkAttribute* staged = StagedNamed(Staged(), name);
+    if (staged == nullptr) {
+        return 0;
+    }
+    if (text != nullptr && text_capacity != 0u) {
+        const size_t take = std::min<size_t>(staged->text.size(), text_capacity - 1u);
+        std::memcpy(text, staged->text.data(), take);
+        text[take] = '\0';
+    }
+    if (number != nullptr) {
+        *number = staged->number;
+    }
+    return 1;
+}
+
 std::vector<MenuChunkCall> TakeMenuChunkCalls() {
+    if (g_pending_count.load(std::memory_order_acquire) == 0u) {
+        return {};
+    }
     std::vector<MenuChunkCall> taken;
     std::lock_guard<std::mutex> lock(Mutex());
     taken.swap(Pending());
+    g_pending_count.store(0u, std::memory_order_release);
     return taken;
+}
+
+void PutBackMenuChunkCalls(std::vector<MenuChunkCall>& taken, std::size_t from) {
+    if (from >= taken.size()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(Mutex());
+    PutBackFront(Pending(), taken, from);
+    g_pending_count.store(static_cast<uint32_t>(Pending().size()), std::memory_order_release);
 }
 
 void MenuChunkCounters(uint64_t* out_recorded, uint32_t* out_pending, uint64_t* out_dropped) {
@@ -346,8 +385,7 @@ void MenuChunkCounters(uint64_t* out_recorded, uint32_t* out_pending, uint64_t* 
         *out_dropped = g_dropped.load(std::memory_order_relaxed);
     }
     if (out_pending != nullptr) {
-        std::lock_guard<std::mutex> lock(Mutex());
-        *out_pending = static_cast<uint32_t>(Pending().size());
+        *out_pending = g_pending_count.load(std::memory_order_acquire);
     }
 }
 

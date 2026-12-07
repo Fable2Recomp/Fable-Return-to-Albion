@@ -151,12 +151,6 @@ uint32_t FilingElement();
 /// nothing named it.
 bool ElementName(uint32_t element, uint32_t& presentation, std::string& path);
 
-/// THE HEADLESS PRESENTATIONS (headless_presentation_hooks.cpp): after the attribute-string read
-/// sub_828760D0(out, element, pres, &name) answered "", the FILE's string attribute of a headless
-/// element constructed into `out` (the shared core's AnswerAttributeString); true when it answered.
-bool HeadlessAnswerAttributeString(PPCContext& ctx, uint8_t* base, uint32_t out, uint32_t element,
-                                   uint32_t presentation, uint32_t name);
-
 /// A presentation as a statement names it: `=<document>` once its load was seen (the .bgf's stem,
 /// lower-cased: `=hud`, `=interactionmode`), else its address in hex (ui_stated_hooks.cpp).
 std::string PresentationKey(uint32_t presentation);
@@ -203,6 +197,66 @@ uint32_t TopBoxName(const uint8_t* base);
 /// States the GUI screen id `*(*(GUI+0x38)+4)` as one of its writers left it
 /// (game_state_hooks.cpp): every writer that is not the screen set calls this as it returns.
 void StateGuiScreen(const uint8_t* base);
+
+/// True while this thread runs one of the epilogue's writers (end_screen_hooks.cpp): Epilogue_Show,
+/// its gold body or its item body. Their text writes (rex_HudText_Set) name questcompletion.bgf's
+/// TextNames, which no registry files (the document is Godot's), and are stated as `@Hud.Text`.
+bool EpilogueWriting();
+
+/// The live headless presentation whose load named `document` (PresentationKey without its `=`), or 0.
+uint32_t PresentationOfDocument(const std::string& document);
+
+/// What a presentation's load does for Godot (ui_stated_hooks.cpp): every stated value forgotten,
+/// `presentation` keyed by `file`'s document, its readers reset, then `@Presentation.Load(pres,
+/// file)`. The real load (rex_GuiPresentation_Load) and the token of a Godot-owned screen
+/// (screen_cut_hooks.cpp) both end here.
+void NoteDocument(uint32_t presentation, const std::string& file);
+
+/// A Godot-owned screen's presentation token (screen_cut_hooks.cpp): what `Pres(box)` answers for a
+/// box whose screen the loader no longer makes. Never a guest address (below 0x10000); every path
+/// setter states it and returns, Find and Resolve answer no element for it.
+bool IsPresentationToken(uint32_t presentation);
+
+/// The token of the Godot-owned screen `screen_id` (the loader's id), and its document named for it
+/// from the loader's own file map (screen_cut_hooks.cpp): for a screen with no box (the credits).
+uint32_t ScreenToken(uint32_t screen_id);
+void NameScreenToken(PPCContext& ctx, uint8_t* base, uint32_t screen_id);
+
+/// THE RUNTIME'S READERS ANSWERED FROM STATEMENTS (ui_reader_hooks.cpp).
+/// A slide the guest set through GuiElement_SetState (gui_element_hooks.cpp, after the setter ran):
+/// the path its path setter names the owner by, for the scroll gate.
+void NoteStatedSlide(uint32_t element, uint32_t presentation, int32_t slide);
+/// A `@Ui.State` posted for `path` (ui_stated_hooks.cpp StateState): the entry Godot counts too.
+void NoteStatedEntry(uint32_t presentation, const std::string& path);
+/// A presentation loaded into an empty slot: its stated slides and entries start afresh.
+void ForgetPresentationReaders(uint32_t presentation);
+/// hud.bgf loaded into an empty slot: `@Hud.Root` states the new root's first write (screen_stated_hooks.cpp).
+void ForgetHudRoot();
+/// The save menu freed with its screen manager: `@SaveMenu.Row` states the next menu's first write.
+void ForgetSaveMenu();
+/// The save menu its open last stated and no close or free has ended, or 0.
+uint32_t OpenSaveMenu();
+/// The open save menu's cursor (+12) as its open or its redraw sub_829B5350 last stated it, or 0.
+int32_t SaveMenuRow();
+/// The path setter (SetStateAt / RestartStateAt) running on this thread names the owner its
+/// GuiElement_SetState reaches.
+class StatedPathScope {
+ public:
+  StatedPathScope(uint32_t presentation, const std::string& path);
+  ~StatedPathScope();
+  StatedPathScope(const StatedPathScope&) = delete;
+  StatedPathScope& operator=(const StatedPathScope&) = delete;
+
+ private:
+  uint32_t presentation_ = 0;
+  std::string path_;
+  uint32_t outer_presentation_ = 0;
+  std::string outer_path_;
+};
+/// The guest-tick action prefix Godot states the readers' values under.
+inline constexpr char kUiReaderAction[] = "ui-";
+/// One posted action under kUiReaderAction: `ui-box:`, `ui-reached:` or `ui-live:`.
+void AnswerUiReaderAction(const char* action);
 
 /// A statement under a `@Family.Event` name with its arguments, in order.
 class Statement {

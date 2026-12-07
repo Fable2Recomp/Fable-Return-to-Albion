@@ -230,4 +230,11 @@ public static class Engine_PropFade
 			}
 		}
 	}
+
+	/// <summary>Clears active prop fade arrivals on region unload.</summary>
+	public static void ClearRegionCaches()
+	{
+		Arrivals.Clear();
+		_tickedFrame = ulong.MaxValue;
+	}
 }

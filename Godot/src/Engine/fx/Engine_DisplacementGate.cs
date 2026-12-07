@@ -345,7 +345,7 @@ public static class Engine_DisplacementGate
         Camera3D? live = dispCamera is not null ? LiveCamera(dispCamera) : null;
         if (live is not null && !GodotObject.IsInstanceValid(live)) live = null;
         // The camera the world view draws with, as the debug channel reads it.
-        Camera3D? world = Refii.Game.GameEntities.Current?.GetViewport()?.GetCamera3D();
+        Camera3D? world = Refii.Core.Engine_Views.Primary(Refii.Game.GameEntities.Current?.GetViewport()?.GetCamera3D());
         lines.Add("[disp-gate] cam disp=" + CameraText(dispCamera) + " live=" + CameraText(live) +
             " world=" + CameraText(world is not null && GodotObject.IsInstanceValid(world) ? world : null) +
             " liveIsDisp=" + (live is not null && ReferenceEquals(live, dispCamera) ? "yes" : "no"));
@@ -359,7 +359,7 @@ public static class Engine_DisplacementGate
             {
                 row.Append(" c=").Append(V(w.Box.GetCenter())).Append(" s=").Append(V(w.Box.Size));
                 if (eye is { } at) row.Append(" d=").Append(at.DistanceTo(w.Box.GetCenter()).ToString("0.0")).Append('m');
-                if (frustum) row.Append(Engine_DisplacementMeshes.BoxTouchesFrustum(w.Box, Transform3D.Identity, Frustum) ? " in" : " out");
+                if (frustum) row.Append(Refii.Core.Engine_VisibilityOracle.IsAabbInView(w.Box, Frustum, Engine_DisplacementMeshes.FrustumSlack) ? " in" : " out");
             }
             lines.Add(row.ToString());
         }
@@ -382,9 +382,9 @@ public static class Engine_DisplacementGate
     /// <summary>An effect's haze box in the world: the disp mesh's box grown by the instance's cull margin. Pure.</summary>
     public static Aabb EffectBox(Transform3D placed, Aabb local) => (placed * local).Grow(EffectMargin);
 
-    /// <summary>A mesh particle's box: generous, as the mesh's own size is not known here. Pure.</summary>
+    /// <summary>A mesh particle's haze box: tight radius scaled to the particle size. Pure.</summary>
     public static Aabb MeshParticleBox(Transform3D placed, Vector3 local, float scale) =>
-        new Aabb(placed * local, Vector3.Zero).Grow(FableFx.FreezeRadius * MathF.Max(1f, MathF.Abs(scale)));
+        new Aabb(placed * local, Vector3.Zero).Grow(MathF.Max(1.0f, MathF.Abs(scale) * 2.5f));
 
     /// <summary>A body's haze box: its parts and stated box under its transform, padded. Pure.</summary>
     public static Aabb BodyBox(Transform3D placed, Aabb local) => (placed * local).Grow(BodyPad);
@@ -394,7 +394,7 @@ public static class Engine_DisplacementGate
     {
         foreach (Aabb box in boxes)
         {
-            if (Engine_DisplacementMeshes.BoxTouchesFrustum(box, Transform3D.Identity, planes)) return true;
+            if (Refii.Core.Engine_VisibilityOracle.IsAabbInView(box, planes, Engine_DisplacementMeshes.FrustumSlack)) return true;
         }
         return false;
     }
@@ -476,7 +476,7 @@ public static class Engine_DisplacementGate
     {
         for (int i = 0; i < count; i++)
         {
-            if (wakers[i].HasBox && Engine_DisplacementMeshes.BoxTouchesFrustum(wakers[i].Box, Transform3D.Identity, planes)) return true;
+            if (wakers[i].HasBox && Refii.Core.Engine_VisibilityOracle.IsAabbInView(wakers[i].Box, planes, Engine_DisplacementMeshes.FrustumSlack)) return true;
         }
         return false;
     }
@@ -491,6 +491,13 @@ public static class Engine_DisplacementGate
         _seenAny = false;
         _haveLast = false;
         _nowBoxless = _beforeBoxless = false;
+        Logged.Clear();
+    }
+
+    /// <summary>Drops accumulated displacement diagnostic keys on region unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        Logged.Clear();
     }
 
     private static bool Wake(Kind kind, object? owner, string? label, Aabb box, bool hasBox, bool wakeOutright = true)
@@ -563,14 +570,8 @@ public static class Engine_DisplacementGate
         return tested;
     }
 
-    internal static bool ReadFrustum(Camera3D camera, Plane[] into)
-    {
-        Godot.Collections.Array<Plane> planes = camera.GetFrustum();
-        using var handle = (Godot.Collections.Array)planes;
-        if (planes.Count != into.Length) return false;
-        for (int i = 0; i < into.Length; i++) into[i] = planes[i];
-        return true;
-    }
+    internal static bool ReadFrustum(Camera3D camera, Plane[] into) =>
+        Refii.Core.Engine_VisibilityOracle.ExtractFrustumPlanes(camera, into);
 
     // ---- The debug reply ----
 
@@ -650,7 +651,7 @@ public static class Engine_DisplacementGate
             }
             if (waker.HasBox && haveFrustum)
             {
-                row["inView"] = Engine_DisplacementMeshes.BoxTouchesFrustum(waker.Box, Transform3D.Identity, Frustum);
+                row["inView"] = Refii.Core.Engine_VisibilityOracle.IsAabbInView(waker.Box, Frustum, Engine_DisplacementMeshes.FrustumSlack);
             }
             named.Add(row);
         }

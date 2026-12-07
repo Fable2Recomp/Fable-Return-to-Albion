@@ -32,7 +32,8 @@ namespace Refii.Ui;
 /// a keycap, so the atlas cells and the animated strips keep their UVs. The atlas quads show their
 /// keycap texture while <c>ui_keyboard_mode</c> is set — set whenever a face button is not the
 /// shipped art. Proxies are shared textures: they follow ONE player's device, the one with the
-/// input (<see cref="GlyphPlayer"/>, <see cref="PadFamily"/>).
+/// input (<see cref="GlyphPlayer"/>, <see cref="PadFamily"/>); a surface that is player two's alone
+/// takes player two's own set (Engine_UiKeyGlyphs.PlayerTwo.cs).
 ///
 /// Art that is not a texture — the pub games' SWF prompt shapes — makes the same choice per
 /// button (<see cref="PromptShowsShipped"/>) and, drawn, carries a keycap texture in its place.
@@ -97,6 +98,9 @@ public static partial class Engine_UiKeyGlyphs
 
 		/// <summary>A stick or D-pad prompt's direction (`LeftUp`), else none.</summary>
 		public Direction Arrow;
+
+		/// <summary>Player two's twin (Engine_UiKeyGlyphs.PlayerTwo.cs), drawn on first ask.</summary>
+		public ImageTexture? Two;
 	}
 
 	private static readonly Dictionary<string, Proxy> _proxies = new(StringComparer.Ordinal);
@@ -125,6 +129,17 @@ public static partial class Engine_UiKeyGlyphs
 	private static int _drawnSignature;
 
 	private static bool _drawnOnce;
+	private static bool _pendingKeysMode;
+	private static readonly Queue<string> _pendingKeycaps = new();
+	private static readonly Queue<Proxy> _pendingProxies = new();
+	private static readonly Queue<(OrbCell Cell, ImageTexture Texture)> _pendingOrbs = new();
+
+	/// <summary>Frame budget in milliseconds for secondary key-glyph redraws after an input-mode switch.</summary>
+	public const double SecondaryGlyphBudgetMs = 2.5;
+
+	/// <summary>True once per-frame secondary glyph rasterization has reached its millisecond budget.</summary>
+	public static bool ShouldDeferSecondaryGlyphRedraw(double elapsedMs, double budgetMs = SecondaryGlyphBudgetMs) =>
+		budgetMs > 0.0 && elapsedMs >= budgetMs;
 
 	/// <summary>The buttons the `abyx` atlas's columns show, idle and pressed rows alike.</summary>
 	private static readonly string[] AtlasColumns = { "A", "B", "Y", "X" };
@@ -141,13 +156,24 @@ public static partial class Engine_UiKeyGlyphs
 	/// <summary>Bumped whenever <see cref="Update"/> redraws, for a view that chooses between the shipped art and a glyph.</summary>
 	public static int Generation { get; private set; }
 
-	/// <summary>The keycap a quad carries for <paramref name="button"/> — one object per button.</summary>
+	/// <summary>
+	/// The keycap a quad carries for <paramref name="button"/> — one object per button and set: player
+	/// two's inside a player-two surface (<see cref="Surface"/>).
+	/// </summary>
 	public static ImageTexture KeycapFor(string button)
 	{
+		if (SurfacePlayer == 2)
+		{
+			return KeycapTwo(button);
+		}
+
 		if (!_keycaps.TryGetValue(button, out ImageTexture? keycap))
 		{
-			keycap = Engine_TextureUpload.CreateTexture(Keycap(button));
+			Image img = Keycap(button);
+			keycap = Engine_TextureUpload.CreateTexture(img);
+			Engine_TextureUpload.RetireTransientImage(img);
 			_keycaps[button] = keycap;
+			_keycapButtons[keycap.GetInstanceId()] = button;
 		}
 
 		return keycap;
@@ -206,7 +232,9 @@ public static partial class Engine_UiKeyGlyphs
 			DrawPadCell(canvas, cell, button, arrow);
 		}
 
-		ImageTexture texture = Engine_TextureUpload.CreateTexture(canvas.ToImage(mipmaps: true));
+		Image img = canvas.ToImage(mipmaps: true);
+		ImageTexture texture = Engine_TextureUpload.CreateTexture(img);
+		Engine_TextureUpload.RetireTransientImage(img);
 		_actionGlyphs[cacheKey] = texture;
 		return texture;
 	}
@@ -295,7 +323,7 @@ public static partial class Engine_UiKeyGlyphs
 	{
 		var canvas = new Canvas(KeycapSize, KeycapSize);
 		var cell = new Rect2I(0, 0, KeycapSize, KeycapSize);
-		if (Engine_UiInputMode.Keycaps)
+		if (DrawnKeys(Engine_UiInputMode.Keycaps))
 		{
 			string label = LabelFor?.Invoke(button) ?? button;
 			if (!BlitPack(canvas, cell, KeyPackName(label)))
@@ -459,7 +487,8 @@ public static partial class Engine_UiKeyGlyphs
 
 	/// <summary>
 	/// The texture to hand out for a path: a proxy for a button glyph, the texture itself for
-	/// anything else.
+	/// anything else. Always the shared set's; a loader hands a surface its own through
+	/// <see cref="ForSurface"/>.
 	/// </summary>
 	public static Texture2D Wrap(string virtualPath, Texture2D original)
 	{
@@ -506,6 +535,7 @@ public static partial class Engine_UiKeyGlyphs
 		};
 		RegisterSourceImage(proxy.Texture, initial);
 		_proxies[key] = proxy;
+		_byTexture[proxy.Texture.GetInstanceId()] = proxy;
 
 		// The enhancer swaps a sharper image into the original later; the pad art follows it.
 		// (A drawn glyph keeps itself — it is redrawn on the next switch.)
@@ -514,6 +544,11 @@ public static partial class Engine_UiKeyGlyphs
 			if (!Engine_UiInputMode.Keycaps && ShowsShipped(proxy.Button))
 			{
 				Draw(proxy, Engine_UiInputMode.Keycaps);
+			}
+
+			if (proxy.Two is not null && DrawTwo(() => ShowsShipped(proxy.Button)))
+			{
+				RedrawTwin(proxy);
 			}
 		};
 
@@ -526,6 +561,11 @@ public static partial class Engine_UiKeyGlyphs
 	/// </summary>
 	public static void Update()
 	{
+		if (UpdateTwo())
+		{
+			++Generation;
+		}
+
 		bool keys = Engine_UiInputMode.Keycaps;
 		var hash = new HashCode();
 		hash.Add(keys);
@@ -549,27 +589,109 @@ public static partial class Engine_UiKeyGlyphs
 		int signature = hash.ToHashCode();
 		if (_drawnOnce && signature == _drawnSignature)
 		{
+			DrainPendingUpdates(SecondaryGlyphBudgetMs);
 			return;
 		}
 
 		_drawnOnce = true;
 		_drawnSignature = signature;
 		++Generation;
+		_pendingKeysMode = keys;
+		_pendingKeycaps.Clear();
+		_pendingProxies.Clear();
+		_pendingOrbs.Clear();
 
 		RenderingServer.GlobalShaderParameterSet("ui_keyboard_mode", !AtlasShowsShipped(keys));
-		foreach (Proxy proxy in _proxies.Values)
+
+		// Update face buttons + cursor orbs synchronously on frame 0; queue secondary glyphs
+		// and proxies for bounded per-frame drain so device switches stay below ~2.5 ms.
+		foreach (string button in Buttons)
 		{
-			Draw(proxy, keys);
+			if (!_keycaps.ContainsKey(button))
+			{
+				continue;
+			}
+
+			if (button is "A" or "B" or "X" or "Y")
+			{
+				RedrawKeycap(button);
+			}
+			else
+			{
+				_pendingKeycaps.Enqueue(button);
+			}
 		}
 
-		foreach ((string button, ImageTexture keycap) in _keycaps)
+		foreach (Proxy proxy in _proxies.Values)
 		{
-			Engine_TextureUpload.SetImage(keycap, Keycap(button), allowD3D12Replace: false);
+			if (proxy.Button is "A" or "B" or "X" or "Y")
+			{
+				_pendingProxies.Enqueue(proxy);
+			}
+		}
+
+		foreach (Proxy proxy in _proxies.Values)
+		{
+			if (proxy.Button is not ("A" or "B" or "X" or "Y"))
+			{
+				_pendingProxies.Enqueue(proxy);
+			}
 		}
 
 		foreach ((OrbCell cell, ImageTexture orb) in _orbs.Values)
 		{
-			Engine_TextureUpload.SetImage(orb, DrawOrb(cell), allowD3D12Replace: false);
+			_pendingOrbs.Enqueue((cell, orb));
+		}
+
+		DrainPendingUpdates(SecondaryGlyphBudgetMs);
+	}
+
+	private static void RedrawKeycap(string button)
+	{
+		if (!_keycaps.TryGetValue(button, out ImageTexture? keycap))
+		{
+			return;
+		}
+
+		Image img = Keycap(button);
+		Engine_TextureUpload.SetImage(keycap, img, allowD3D12Replace: false);
+		Engine_TextureUpload.RetireTransientImage(img);
+	}
+
+	private static void DrainPendingUpdates(double budgetMs)
+	{
+		if (_pendingOrbs.Count == 0 && _pendingProxies.Count == 0 && _pendingKeycaps.Count == 0)
+		{
+			return;
+		}
+
+		long started = System.Diagnostics.Stopwatch.GetTimestamp();
+		while (_pendingOrbs.Count > 0)
+		{
+			(OrbCell cell, ImageTexture orb) = _pendingOrbs.Dequeue();
+			Image img = DrawOrb(cell);
+			Engine_TextureUpload.SetImage(orb, img, allowD3D12Replace: false);
+			Engine_TextureUpload.RetireTransientImage(img);
+		}
+
+		while (_pendingProxies.Count > 0)
+		{
+			if (ShouldDeferSecondaryGlyphRedraw(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, budgetMs))
+			{
+				return;
+			}
+
+			Draw(_pendingProxies.Dequeue(), _pendingKeysMode);
+		}
+
+		while (_pendingKeycaps.Count > 0)
+		{
+			if (ShouldDeferSecondaryGlyphRedraw(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, budgetMs))
+			{
+				return;
+			}
+
+			RedrawKeycap(_pendingKeycaps.Dequeue());
 		}
 	}
 
@@ -855,6 +977,11 @@ public static partial class Engine_UiKeyGlyphs
 			proxy.BaseHeight,
 			proxy.Scale,
 			keys);
+		if (drawn is null || drawn.IsEmpty())
+		{
+			GD.PushWarning($"[glyphs] skipped empty proxy glyph for '{proxy.Button}' (base {proxy.BaseWidth}x{proxy.BaseHeight} scale {proxy.Scale})");
+			return;
+		}
 		RegisterSourceImage(proxy.Texture, drawn);
 		Engine_TextureUpload.SetImage(proxy.Texture, drawn, allowD3D12Replace: false);
 	}
@@ -875,7 +1002,7 @@ public static partial class Engine_UiKeyGlyphs
 			return Engine_PadRemap.FromGlyphButton(button);
 		}
 
-		PadInput? shown = Engine_PadRemap.For(GlyphPlayer).Shown(game);
+		PadInput? shown = Engine_PadRemap.For(DrawnPlayer).Shown(game);
 		unbound = shown is null;
 		return shown;
 	}
@@ -883,14 +1010,14 @@ public static partial class Engine_UiKeyGlyphs
 	/// <summary>Whether the pad prompt for <paramref name="button"/> is the shipped Xbox art.</summary>
 	private static bool ShowsShipped(string button)
 	{
-		if (Style != GlyphStyle.Xbox)
+		if (DrawnStyle != GlyphStyle.Xbox)
 		{
 			return false;
 		}
 
 		PadInput? physical = PhysicalFor(button, out bool unbound);
 		bool alone = !unbound && physical == Engine_PadRemap.FromGlyphButton(button);
-		return alone && KeepsShippedArt(false, Style, alone,
+		return alone && KeepsShippedArt(false, DrawnStyle, alone,
 			Engine_UiGlyphPack.Find(PackName, PadPackName(physical, Direction.None)) is not null);
 	}
 
@@ -919,8 +1046,8 @@ public static partial class Engine_UiKeyGlyphs
 			return;
 		}
 
-		bool ps5 = PadFamily == ControllerFamily.PlayStation5;
-		DrawPadGlyph(canvas, cell, new PadGlyph(physical, arrow, button is "LS" or "RS"), Style, ps5);
+		bool ps5 = DrawnFamily == ControllerFamily.PlayStation5;
+		DrawPadGlyph(canvas, cell, new PadGlyph(physical, arrow, button is "LS" or "RS"), DrawnStyle, ps5);
 	}
 
 	/// <summary>A pad input's file name in a pack (see <see cref="Engine_UiGlyphPack"/>).</summary>
@@ -1351,13 +1478,27 @@ public static partial class Engine_UiKeyGlyphs
 				continue;
 			}
 
-			BlitGlyph(image, g, left, top, g.DrawWidth * scale, height * scale, colour);
+			BlitGlyph(image, g, left, top, g.DrawWidth * scale, height * scale, colour, scale);
 		}
 	}
 
-	/// <summary>Draws one glyph's coverage as the rim colour, sampled bilinearly.</summary>
+	/// <summary>
+	/// A label's coverage at <paramref name="magnified"/> drawn pixels per atlas texel, by the text shader's rule for
+	/// magnified text (ui_text.gdshader, "LEGIBLE AT ANY SIZE"): the atlas is a 720p coverage mask whose edge is about one
+	/// texel wide, so a magnified read is re-contrasted about its half point by the magnification (at most 8) and the edge
+	/// is one drawn pixel wide; at or below 1:1 the shipped coverage stands.
+	/// </summary>
+	internal static float LabelCoverage(float coverage, float magnified) =>
+		magnified <= 1f
+			? coverage
+			: Math.Clamp(((coverage - 0.5f) * Math.Min(magnified, 8f)) + 0.5f, 0f, 1f);
+
+	/// <summary>
+	/// Draws one glyph's coverage in <paramref name="colour"/>, sampled bilinearly; at <paramref name="magnified"/> drawn
+	/// pixels per atlas texel the coverage is <see cref="LabelCoverage"/>'s.
+	/// </summary>
 	private static void BlitGlyph(Canvas image, BitmapGlyph g, float left, float top,
-		float width, float height, Color colour)
+		float width, float height, Color colour, float magnified = 1f)
 	{
 		int x0 = Math.Max(0, (int)Math.Floor(left));
 		int x1 = Math.Min(image.Width, (int)Math.Ceiling(left + width));
@@ -1372,7 +1513,7 @@ public static partial class Engine_UiKeyGlyphs
 			for (int x = x0; x < x1; ++x)
 			{
 				float u = Mathf.Lerp(g.U0, g.U1, (x + 0.5f - left) / width);
-				float coverage = Sample((u * aw) - 0.5f, (v * ah) - 0.5f);
+				float coverage = LabelCoverage(Sample((u * aw) - 0.5f, (v * ah) - 0.5f), magnified);
 				if (coverage <= 0.01f)
 				{
 					continue;

@@ -1064,15 +1064,13 @@ public sealed class FxTrailTests
 		AssertThat(Engine_RemasterMagicCircle.TryExtractProfile(farWide, aimedProfile)).IsTrue();
 		AssertThat(aimedProfile.Radius).IsEqualApprox(35.0f, 0.2f);
 
-		// Settings & Classic-mode isolation invariants.
-		var modernCfg = new Dictionary<string, string> { ["materials_modernized"] = "true" };
-		var unmodernCfg = new Dictionary<string, string> { ["materials_modernized"] = "false" };
-		var explicitOff = new Dictionary<string, string> { ["materials_modernized"] = "true", ["fx_remaster_magic_circle"] = "false" };
+		// Settings & Classic-mode isolation invariants (materials are always modernized in Modern mode).
+		var modernCfg = new Dictionary<string, string>();
+		var circleOff = new Dictionary<string, string> { ["fx_remaster_magic_circle"] = "false" };
 		AssertThat(Engine_RemasterMagicCircle.ResolveEnabled(modernCfg, classicMaterialActive: false)).IsTrue();
 		AssertThat(Engine_RemasterMagicCircle.ResolveEnabled(modernCfg, classicMaterialActive: true)).IsFalse();
-		AssertThat(Engine_RemasterMagicCircle.ResolveEnabled(unmodernCfg, classicMaterialActive: false)).IsFalse();
-		AssertThat(Engine_RemasterMagicCircle.ResolveEnabled(explicitOff, classicMaterialActive: false)).IsFalse();
-		AssertThat(Engine_RemasterMagicCircle.ResolveEnabled(unmodernCfg, classicMaterialActive: false, envOverride: "1")).IsTrue();
+		AssertThat(Engine_RemasterMagicCircle.ResolveEnabled(circleOff, classicMaterialActive: false)).IsFalse();
+		AssertThat(Engine_RemasterMagicCircle.ResolveEnabled(circleOff, classicMaterialActive: false, envOverride: "1")).IsTrue();
 	}
 
 	[TestCase]

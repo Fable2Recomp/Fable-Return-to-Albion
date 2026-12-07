@@ -198,6 +198,19 @@ public partial class Engine_PostFxHalos : Node
 		}
 	}
 
+	/// <summary>Drops region-scoped halo entries, sky halos, and visibility tracking on region unload.</summary>
+	public static void ClearRegionCaches()
+	{
+		using (Gate.Hold())
+		{
+			Entries.Clear();
+			Sky.Clear();
+			SkyVisibility.Clear();
+			Published.Clear();
+			_publishedArray = default;
+		}
+	}
+
 	/// <summary>
 	/// True when this frame's halos go unbuilt because the post chain does not composite or consume
 	/// bloom (<see cref="Refii.Lighting.Engine_PostFxParams.HalosConsumed"/>). Prunes freed lights and clears published state.
@@ -260,7 +273,7 @@ public partial class Engine_PostFxHalos : Node
 		// ONE LIST FOR EVERY VIEW. The post-FX projects each halo through the camera it is
 		// rendering, but what is published here is shared: the distance fade is taken from the
 		// nearest view's eye, and a sky halo hangs off the window camera's.
-		Camera3D? camera = GetViewport()?.GetCamera3D();
+		Camera3D? camera = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
 		Vector3 eye = camera is not null && GodotObject.IsInstanceValid(camera) && camera.IsInsideTree()
 			? camera.GlobalPosition
 			: Vector3.Zero;
@@ -281,62 +294,65 @@ public partial class Engine_PostFxHalos : Node
 		}
 
 		_build.Clear();
-		foreach (Halo halo in _live)
+		if (!Refii.Core.Engine_RendererMode.ClassicActive)
 		{
-			Light3D light = halo.Light;
-			if (!GodotObject.IsInstanceValid(light) || !light.IsInsideTree() || !light.IsVisibleInTree())
+			foreach (Halo halo in _live)
 			{
-				continue;
-			}
-
-			float energy = light.LightEnergy;
-			if (energy <= 1e-4f)
-			{
-				continue;
-			}
-
-			Vector3 at = light.GlobalPosition;
-
-			// The guest's glow rides colour × intensity × (flicker × DISTANCE FADE) — the
-			// +0x1C0 product — so the sprite dies with its light instead of outliving the
-			// renderer's cull. Godot's distance fade happens inside the renderer where this
-			// feed cannot see it, so the same window is applied here.
-			if (eyes > 0 && light.DistanceFadeEnabled)
-			{
-				float fadeBegin = light.DistanceFadeBegin;
-				float fadeLength = light.DistanceFadeLength;
-				float end = fadeBegin + fadeLength;
-				float minDistSq = float.MaxValue;
-				for (int e = 0; e < eyes; e++)
-				{
-					minDistSq = MathF.Min(minDistSq, _eyes[e].DistanceSquaredTo(at));
-				}
-
-				if (minDistSq >= end * end)
+				Light3D light = halo.Light;
+				if (!GodotObject.IsInstanceValid(light) || !light.IsInsideTree() || !light.IsVisibleInTree())
 				{
 					continue;
 				}
 
-				if (minDistSq > fadeBegin * fadeBegin)
+				float energy = light.LightEnergy;
+				if (energy <= 1e-4f)
 				{
-					float dist = MathF.Sqrt(minDistSq);
-					energy *= Math.Clamp(
-						(end - dist) / MathF.Max(fadeLength, 0.01f), 0f, 1f);
+					continue;
 				}
-			}
 
-			Color c = Refii.Lighting.Engine_LightColour.Linear(light);
-			var colour = new Vector3(c.R * energy, c.G * energy, c.B * energy);
-			if (MathF.Max(MathF.Max(colour.X, colour.Y), colour.Z) <= 1e-3f)
-			{
-				continue;
-			}
+				Vector3 at = light.GlobalPosition;
 
-			float half = light is OmniLight3D omni
-				? Math.Clamp(omni.OmniRange * HalfPerRange, HalfMin, HalfMax)
-				: HalfMin;
-			_build.Add(new WorldHalo(
-				at, colour, half, LayerFor(halo.TextureHash)));
+				// The guest's glow rides colour × intensity × (flicker × DISTANCE FADE) — the
+				// +0x1C0 product — so the sprite dies with its light instead of outliving the
+				// renderer's cull. Godot's distance fade happens inside the renderer where this
+				// feed cannot see it, so the same window is applied here.
+				if (eyes > 0 && light.DistanceFadeEnabled)
+				{
+					float fadeBegin = light.DistanceFadeBegin;
+					float fadeLength = light.DistanceFadeLength;
+					float end = fadeBegin + fadeLength;
+					float minDistSq = float.MaxValue;
+					for (int e = 0; e < eyes; e++)
+					{
+						minDistSq = MathF.Min(minDistSq, _eyes[e].DistanceSquaredTo(at));
+					}
+
+					if (minDistSq >= end * end)
+					{
+						continue;
+					}
+
+					if (minDistSq > fadeBegin * fadeBegin)
+					{
+						float dist = MathF.Sqrt(minDistSq);
+						energy *= Math.Clamp(
+							(end - dist) / MathF.Max(fadeLength, 0.01f), 0f, 1f);
+					}
+				}
+
+				Color c = Refii.Lighting.Engine_LightColour.Linear(light);
+				var colour = new Vector3(c.R * energy, c.G * energy, c.B * energy);
+				if (MathF.Max(MathF.Max(colour.X, colour.Y), colour.Z) <= 1e-3f)
+				{
+					continue;
+				}
+
+				float half = light is OmniLight3D omni
+					? Math.Clamp(omni.OmniRange * HalfPerRange, HalfMin, HalfMax)
+					: HalfMin;
+				_build.Add(new WorldHalo(
+					at, colour, half, LayerFor(halo.TextureHash)));
+			}
 		}
 
 		// Under classic, the guest's own halo list: the lights `sub_82274370` draws LIGHTHALO for
@@ -535,9 +551,12 @@ public partial class Engine_PostFxHalos : Node
 				image.SetData(image.GetWidth(), image.GetHeight(), false, Image.Format.Rgba8, rgba);
 			}
 
-			_sprites.Add(image);
-			layer = _sprites.Count - 1;
-			_arrayDirty = true;
+			if (!image.IsEmpty())
+			{
+				_sprites.Add(image);
+				layer = _sprites.Count - 1;
+				_arrayDirty = true;
+			}
 		}
 
 		_spriteLayers[id] = layer;
@@ -568,9 +587,12 @@ public partial class Engine_PostFxHalos : Node
 				image.ClearMipmaps();
 			}
 
-			_sprites.Add(image);
-			layer = _sprites.Count - 1;
-			_arrayDirty = true;
+			if (!image.IsEmpty())
+			{
+				_sprites.Add(image);
+				layer = _sprites.Count - 1;
+				_arrayDirty = true;
+			}
 		}
 		else if (_reported.Add(hash))
 		{

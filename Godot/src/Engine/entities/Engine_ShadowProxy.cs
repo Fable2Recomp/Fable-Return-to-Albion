@@ -91,7 +91,7 @@ public static class Engine_ShadowProxy
 	/// The cast-only mesh of a rigid model with nothing hidden, or null when merging saves
 	/// nothing; <paramref name="merged"/> is how many surfaces became one. Cached per mesh.
 	/// </summary>
-	public static ArrayMesh? MergedCaster(ArrayMesh source, out int merged, bool always = false)
+	public static ArrayMesh? MergedCaster(ArrayMesh source, out int merged, bool always = false, bool allowSingleOpaque = false)
 	{
 		merged = 0;
 		if (!AnyShadowsEnabled(Enabled, Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled))
@@ -99,13 +99,14 @@ public static class Engine_ShadowProxy
 			return null;
 		}
 		int surfaces = source.GetSurfaceCount();
-		if (surfaces < (always ? MinSkinnedSurfaces : MinRigidSurfaces) || surfaces > 64 ||
+		int minSurfaces = (always || allowSingleOpaque) ? MinSkinnedSurfaces : MinRigidSurfaces;
+		if (surfaces < minSurfaces || surfaces > 64 ||
 			(source.SurfaceGetFormat(0) & Mesh.ArrayFormat.FormatBones) != 0)
 		{
 			return null;
 		}
 
-		ArrayMesh? caster = MergedFor(source, null, UInt128.Zero, skinned: false, always: always);
+		ArrayMesh? caster = MergedFor(source, null, UInt128.Zero, skinned: false, always: always, allowSingleOpaque: allowSingleOpaque);
 		if (caster is not null)
 		{
 			merged = surfaces - (caster.GetSurfaceCount() - 1);
@@ -114,8 +115,67 @@ public static class Engine_ShadowProxy
 		return caster;
 	}
 
+	/// <summary>Static rigid proxies whose shadow reach is enforced natively via VisibilityRangeEnd, keyed by proxy ID.</summary>
+	private static readonly Dictionary<ulong, (MeshInstance3D Body, MeshInstance3D Proxy, float LongestAxis)> StaticNativeProxies = new();
+
 	/// <summary>For a level change, where the bodies go away.</summary>
-	public static void Forget() => Proxied.Clear();
+	public static void Forget()
+	{
+		Proxied.Clear();
+		StaticNativeProxies.Clear();
+	}
+
+	/// <summary>Re-stamps native shadow reach on all static rigid proxies after a <c>sun_shadow_reach_scale</c> change.</summary>
+	public static void RefreshStaticNativeShadowRanges()
+	{
+		float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
+		List<ulong>? stale = null;
+		foreach (KeyValuePair<ulong, (MeshInstance3D Body, MeshInstance3D Proxy, float LongestAxis)> kv in StaticNativeProxies)
+		{
+			(MeshInstance3D body, MeshInstance3D proxy, float longestAxis) = kv.Value;
+			if (!GodotObject.IsInstanceValid(body) || !GodotObject.IsInstanceValid(proxy))
+			{
+				(stale ??= new List<ulong>()).Add(kv.Key);
+				continue;
+			}
+
+			ApplyStaticNativeShadowRange(body, proxy, longestAxis, reachScale);
+		}
+
+		if (stale is not null)
+		{
+			for (int i = 0; i < stale.Count; i++)
+			{
+				StaticNativeProxies.Remove(stale[i]);
+			}
+		}
+	}
+
+	private static void ApplyStaticNativeShadowRange(MeshInstance3D body, MeshInstance3D proxy, float longestAxis, float reachScale)
+	{
+		(float end, float margin) = Refii.Lighting.Engine_ShadowReach.ComputeNativeShadowRange(
+			body.VisibilityRangeEnd, longestAxis, 0f, reachScale);
+		if (proxy.VisibilityRangeEnd != end)
+		{
+			proxy.VisibilityRangeEnd = end;
+		}
+
+		float appliedMargin = body.VisibilityRangeEnd > 0f && end == body.VisibilityRangeEnd
+			? body.VisibilityRangeEndMargin
+			: margin;
+		if (proxy.VisibilityRangeEndMargin != appliedMargin)
+		{
+			proxy.VisibilityRangeEndMargin = appliedMargin;
+		}
+
+		var fadeMode = body.VisibilityRangeEnd > 0f && end == body.VisibilityRangeEnd
+			? body.VisibilityRangeFadeMode
+			: GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+		if (proxy.VisibilityRangeFadeMode != fadeMode)
+		{
+			proxy.VisibilityRangeFadeMode = fadeMode;
+		}
+	}
 
 	/// <summary>Bodies casting through a proxy NOW; then merged meshes built and the surfaces they stand for, as run totals.</summary>
 	public static int Active;
@@ -129,7 +189,7 @@ public static class Engine_ShadowProxy
 	private static readonly StringName AlphaScissor = "alpha_scissor_on";
 
 	/// <summary>Per source mesh, per hidden-surface mask. Weak: a crowd shares meshes and they retire.</summary>
-	private static readonly ConditionalWeakTable<Mesh, Dictionary<(UInt128 Hidden, bool Always), ArrayMesh?>> Cache = new();
+	private static readonly ConditionalWeakTable<Mesh, Dictionary<(UInt128 Hidden, bool Always, bool AllowSingleOpaque), ArrayMesh?>> Cache = new();
 
 	private const string CasterShaderPath = "res://src/Engine/entities/shadow_caster.gdshader";
 	private const string SolidCasterShaderPath = "res://src/Engine/entities/shadow_caster_solid.gdshader";
@@ -532,13 +592,18 @@ public static class Engine_ShadowProxy
 
 		// The body's screen-size cull is the caster's too: a range is per instance, not inherited.
 		// For skinned proxies (NPCs, doors, chests, tables) whose body has no explicit draw cutoff,
-		// cap the shadow proxy at 75 m so distant entities do not render into the far sun cascade.
+		// scale the shadow proxy range from sun_shadow_reach_scale and sun_shadow_distance CVars.
+		float skinnedRange = skinned
+			? Refii.Lighting.Engine_ShadowReach.ComputeSkinnedShadowRange(
+				Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale(),
+				Refii.Lighting.Engine_LevelLighting.SunFarDepth)
+			: 0f;
 		proxy.VisibilityRangeEnd = body.VisibilityRangeEnd > 0f
 			? body.VisibilityRangeEnd
-			: (skinned ? 75f : 0f);
+			: skinnedRange;
 		proxy.VisibilityRangeEndMargin = body.VisibilityRangeEnd > 0f
 			? body.VisibilityRangeEndMargin
-			: (skinned ? 8f : 0f);
+			: (skinned && skinnedRange > 0f ? MathF.Min(8f, skinnedRange * 0.1f) : 0f);
 		proxy.VisibilityRangeFadeMode = body.VisibilityRangeEnd > 0f
 			? body.VisibilityRangeFadeMode
 			: GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
@@ -584,12 +649,19 @@ public static class Engine_ShadowProxy
 		body.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
 		Proxied.Add(bodyId);
 
-		// A static rigid prop's shadow is withdrawn by size and distance; a character and any
-		// moving attached follower (held/sheathed weapons) keep their own. A prop that rigs or
-		// follows later takes its proxy back, cast-only and visibility-synced as it was.
+		// A static rigid prop's shadow is withdrawn by size and distance via native Godot VisibilityRangeEnd;
+		// a character and any moving attached follower (held/sheathed weapons) keep their own. A prop that
+		// rigs or follows later takes its proxy back, cast-only and visibility-synced as it was.
 		if (UsesStaticShadowReach(skinned, follows))
 		{
-			Refii.Lighting.Engine_ShadowReach.Adopt(proxy);
+			Vector3 localSize = source!.GetAabb().Size;
+			Vector3 worldScale = body.GlobalTransform.Basis.Scale.Abs();
+			Vector3 scaledSize = localSize * worldScale;
+			float longestAxis = System.MathF.Max(scaledSize.X, System.MathF.Max(scaledSize.Y, scaledSize.Z));
+			ulong proxyId = proxy.GetInstanceId();
+			Refii.Lighting.Engine_ShadowReach.MarkNativeRangeGoverned(proxyId);
+			ApplyStaticNativeShadowRange(body, proxy, longestAxis, Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale());
+			StaticNativeProxies[proxyId] = (body, proxy, longestAxis);
 		}
 		else
 		{
@@ -597,7 +669,7 @@ public static class Engine_ShadowProxy
 			proxy.CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
 			if (beside)
 			{
-				proxy.Visible = body.IsVisibleInTree();
+				proxy.Visible = Engine_ShadowSkeletons.IsProxyVisible(body);
 			}
 		}
 	}
@@ -607,34 +679,51 @@ public static class Engine_ShadowProxy
 	/// attached child), not for its draw count. False keeps a rigid prop on its own shadow unless
 	/// two or more surfaces become one.
 	/// </param>
-	private static ArrayMesh? MergedFor(ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always)
+	/// <summary>Returns true when an already-warmed non-null caster can satisfy an <c>always</c> lookup.</summary>
+	public static bool CanReuseCachedCasterForAlways(bool always, bool hasNonNullSharedCaster) =>
+		always && hasNonNullSharedCaster;
+
+	private static ArrayMesh? MergedFor(
+		ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always, bool allowSingleOpaque = false)
 	{
-		Dictionary<(UInt128 Hidden, bool Always), ArrayMesh?> perMask = Cache.GetOrCreateValue(source);
+		Dictionary<(UInt128 Hidden, bool Always, bool AllowSingleOpaque), ArrayMesh?> perMask = Cache.GetOrCreateValue(source);
 		long from = System.Diagnostics.Stopwatch.GetTimestamp();
 		lock (perMask)
 		{
 			long locked = System.Diagnostics.Stopwatch.GetTimestamp();
 			_mergeWaitMs += (locked - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-			if (perMask.TryGetValue((hidden, always), out ArrayMesh? cached))
+			if (perMask.TryGetValue((hidden, always, allowSingleOpaque), out ArrayMesh? cached))
 			{
 				return cached;
+			}
+
+			ArrayMesh? shared = null;
+			if (always &&
+				((perMask.TryGetValue((hidden, false, false), out ArrayMesh? s0) && s0 is not null && (shared = s0) is not null) ||
+				 (perMask.TryGetValue((hidden, false, true), out ArrayMesh? s1) && s1 is not null && (shared = s1) is not null)) &&
+				CanReuseCachedCasterForAlways(always, shared is not null))
+			{
+				perMask[(hidden, always, allowSingleOpaque)] = shared;
+				return shared;
 			}
 		}
 
 		long buildFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-		ArrayMesh? built = Build(source, body, hidden, skinned, always);
+		ArrayMesh? built = allowSingleOpaque
+			? Build(source, body, hidden, skinned, always, allowSingleOpaque: true)
+			: Build(source, body, hidden, skinned, always);
 		_mergeBuildMs += (System.Diagnostics.Stopwatch.GetTimestamp() - buildFrom) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
 		long storeFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 		lock (perMask)
 		{
 			_mergeWaitMs += (System.Diagnostics.Stopwatch.GetTimestamp() - storeFrom) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-			if (perMask.TryGetValue((hidden, always), out ArrayMesh? raced))
+			if (perMask.TryGetValue((hidden, always, allowSingleOpaque), out ArrayMesh? raced))
 			{
 				return raced;
 			}
 
-			perMask[(hidden, always)] = built;
+			perMask[(hidden, always, allowSingleOpaque)] = built;
 			return built;
 		}
 	}
@@ -675,10 +764,10 @@ public static class Engine_ShadowProxy
 	}
 
 	/// <summary>The cast-only mesh, or null when a surface cannot be merged and the body must keep casting.</summary>
-	private static ArrayMesh? Build(ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always)
+	private static ArrayMesh? Build(ArrayMesh source, MeshInstance3D? body, UInt128 hidden, bool skinned, bool always, bool allowSingleOpaque = false)
 	{
 		int surfaceCount = source.GetSurfaceCount();
-		if (ShouldSkipUnrecordedMerge(surfaceCount, hidden, always))
+		if (ShouldSkipUnrecordedMerge(surfaceCount, hidden, always || allowSingleOpaque))
 		{
 			return null;
 		}
@@ -768,7 +857,7 @@ public static class Engine_ShadowProxy
 		// A cadence proxy is built from whatever is there: one merged surface, or the kept
 		// surfaces alone when the body's only surface is alpha-cut. A rigid prop's draw-saving
 		// twin needs two surfaces to become one, or the prop keeps its own shadow.
-		if (merged < 2 && !always)
+		if (merged < (allowSingleOpaque ? 1 : 2) && !always)
 		{
 			return null;
 		}

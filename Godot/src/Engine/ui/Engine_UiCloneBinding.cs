@@ -33,6 +33,15 @@ public sealed class Engine_UiCloneBinding
 
 		public required bool IsQuad { get; init; }
 
+		/// <summary>A text element: placed at its origin, its basis cancelling the guest chain above (<see cref="Engine_UiTextPlacement"/>).</summary>
+		public bool IsText { get; init; }
+
+		/// <summary>The guest basis last stated onto the node (<see cref="Engine_UiElementBasis"/>), read once at bind.</summary>
+		public Basis GuestBasis { get; set; } = Basis.Identity;
+
+		/// <summary>The signed scale last stated onto the node; only its signs are read (<see cref="Engine_UiBasisScale.WithAxis(Basis, int, float, Vector3)"/>).</summary>
+		public Vector3 GuestScale { get; set; } = Vector3.One;
+
 		/// <summary>
 		/// True for the root of a cloned unit, whose transform is the book's to set: it carries the
 		/// accumulated canvas transform of its authored parents, which are not in the clone, so
@@ -153,8 +162,21 @@ public sealed class Engine_UiCloneBinding
 	/// <summary>How many nodes are bound — the count worth reporting after a build.</summary>
 	public int Count => _bound.Count;
 
+	/// <summary>True when the most recent <see cref="Apply"/> or <see cref="Gate"/> modified any bound node or material.</summary>
+	public bool MutatedLastApply { get; private set; }
+
 	/// <summary>How many bound nodes the last <see cref="Apply"/> left drawing.</summary>
 	public int DrawnCount { get; private set; }
+
+	/// <summary>How many bound nodes carry a mesh, as the last <see cref="Apply"/> walked them.</summary>
+	public int MeshCount { get; private set; }
+
+	/// <summary>
+	/// How many of those meshes the last <see cref="Apply"/> left renderable: drawn, and above zero
+	/// opacity. A mesh at zero is culled (`Layers = 0`) and nothing else restores it, so a piece with
+	/// meshes and none of them lit is on no screen, whatever its node's `Visible` says.
+	/// </summary>
+	public int LitCount { get; private set; }
 
 	/// <summary>
 	/// The element ordinals of the bound nodes the last <see cref="Apply"/> left dark — a clone
@@ -272,6 +294,7 @@ public sealed class Engine_UiCloneBinding
 				Ordinal = element.Ordinal,
 				Source = element.Ordinal,
 				IsQuad = element.Quad is not null,
+				IsText = element.Type == BgfElementType.Text,
 				IsRoot = isRoot,
 				// WHAT THE NODE SHOWS NOW, not an assumption. A clone of art the builder parked
 				// (`slide_inactive`) arrives invisible; with Drawn defaulting to true, the first
@@ -282,6 +305,8 @@ public sealed class Engine_UiCloneBinding
 				ActiveLayers = authoredLayers,
 				Pivot = new Vector3(element.PivotX, element.PivotY,
 					Engine_UiSceneBuilder.ToGodotZ(element.PivotZ)),
+				GuestBasis = Engine_UiElementBasis.GuestBasisOf(spatial),
+				GuestScale = Engine_UiElementBasis.GuestScaleOf(spatial),
 			});
 			_firstByOrdinal.TryAdd(element.Ordinal, spatial);
 
@@ -495,17 +520,23 @@ public sealed class Engine_UiCloneBinding
 		}
 
 		_bound[slot].Open = open;
-		Show(_bound[slot]);
+		if (Show(_bound[slot]))
+		{
+			MutatedLastApply = true;
+		}
 	}
 
-	private static void Show(Bound bound)
+	private static bool Show(Bound bound)
 	{
 		bool draw = bound.Stated && bound.Open;
 		if (draw != bound.Drawn)
 		{
 			bound.Drawn = draw;
 			bound.Node.Visible = draw;
+			return true;
 		}
+
+		return false;
 	}
 
 	/// <summary>
@@ -576,7 +607,10 @@ public sealed class Engine_UiCloneBinding
 	public void Apply(Engine_UiElementResolve resolve, IReadOnlyList<uint>? textures,
 		IReadOnlyList<float?[]?>? transform = null)
 	{
+		MutatedLastApply = false;
 		DrawnCount = 0;
+		MeshCount = 0;
+		LitCount = 0;
 		_dark.Clear();
 		++AppliedCalls;
 		foreach (Bound bound in _bound)
@@ -587,17 +621,25 @@ public sealed class Engine_UiCloneBinding
 				continue;
 			}
 
+			if (bound.Mesh is not null)
+			{
+				++MeshCount;
+			}
+
 			// Keyed to nothing: the other player's widget has no such element.
 			if (bound.Source < 0)
 			{
 				bound.Stated = false;
-				Show(bound);
+				if (Show(bound)) MutatedLastApply = true;
 				continue;
 			}
 
 			++AppliedNodes;
 			long mark = Mark();
-			ApplyTransform(bound, resolve, transform);
+			if (ApplyTransform(bound, resolve, transform))
+			{
+				MutatedLastApply = true;
+			}
 			Lap(ref TicksTransform, ref mark);
 
 			bool stated = resolve.Drawn[bound.Source];
@@ -611,11 +653,15 @@ public sealed class Engine_UiCloneBinding
 			}
 
 			bound.Stated = stated;
-			Show(bound);
+			if (Show(bound)) MutatedLastApply = true;
 
 			Lap(ref TicksDraw, ref mark);
 
 			float alpha = resolve.Opacity[bound.Source];
+			if (stated && bound.Mesh is not null && alpha > 0.001f)
+			{
+				++LitCount;
+			}
 
 			// Cull zero-opacity MeshInstance3Ds from RendererSceneCull via `Layers = 0u` without
 			// touching `Node3D.Visible` (which would hide child subtrees). Prevents hidden UI pages
@@ -630,6 +676,7 @@ public sealed class Engine_UiCloneBinding
 				if (layerMesh.Layers != wantLayers)
 				{
 					layerMesh.Layers = wantLayers;
+					MutatedLastApply = true;
 				}
 			}
 
@@ -676,6 +723,7 @@ public sealed class Engine_UiCloneBinding
 					Engine_UiSceneBuilder.EnsureOwnedMaterial(painted) is { } fadeMat)
 				{
 					fadeMat.SetShaderParameter(OpacityName, alpha);
+					MutatedLastApply = true;
 				}
 				Engine_UiTheme.FadeInlineIcons(painted, alpha);
 			}
@@ -690,6 +738,7 @@ public sealed class Engine_UiCloneBinding
 					Engine_UiSceneBuilder.EnsureOwnedMaterial(painted) is { } picMat)
 				{
 					picMat.SetShaderParameter(DiffuseTexName, picture);
+					MutatedLastApply = true;
 				}
 			}
 
@@ -697,7 +746,10 @@ public sealed class Engine_UiCloneBinding
 		}
 
 		long masks = Mark();
-		RefreshMasks(resolve, transform);
+		if (RefreshMasks(resolve, transform))
+		{
+			MutatedLastApply = true;
+		}
 		Lap(ref TicksMasks, ref masks);
 	}
 
@@ -718,13 +770,14 @@ public sealed class Engine_UiCloneBinding
 	/// parents as <see cref="ApplyTransform"/> does. Mask elements travel with their page, so a
 	/// band painted once from the file's rest position clips against a spot the page has left.
 	/// </summary>
-	private void RefreshMasks(Engine_UiElementResolve resolve, IReadOnlyList<float?[]?>? transform)
+	private bool RefreshMasks(Engine_UiElementResolve resolve, IReadOnlyList<float?[]?>? transform)
 	{
 		if (_maskScreen is not { } screen)
 		{
-			return;
+			return false;
 		}
 
+		bool mutated = false;
 		foreach (Bound bound in _bound)
 		{
 			if (bound.Ordinal < 0 || bound.Ordinal >= screen.MaskByOrdinal.Length)
@@ -756,6 +809,7 @@ public sealed class Engine_UiCloneBinding
 			}
 
 			Paint(bound.Node, band);
+			mutated = true;
 		}
 
 		foreach ((int mask, Rect2 band) in _maskRects)
@@ -764,6 +818,7 @@ public sealed class Engine_UiCloneBinding
 		}
 
 		_maskRects.Clear();
+		return mutated;
 	}
 
 	/// <summary>The band each mask was last painted with, so a still mask is not repainted.</summary>
@@ -829,13 +884,13 @@ public sealed class Engine_UiCloneBinding
 	/// builds it), and scale goes through the basis COLUMNS because `Basis.Scale`
 	/// reports (0,0,0) on a singular basis and a read-modify-write flattens unmentioned axes.
 	/// </summary>
-	private static void ApplyTransform(Bound bound, Engine_UiElementResolve resolve,
+	private static bool ApplyTransform(Bound bound, Engine_UiElementResolve resolve,
 		IReadOnlyList<float?[]?>? transform)
 	{
 		int source = bound.Source;
 		if (bound.IsRoot || source < 0 || source >= resolve.SlidPosition.Length)
 		{
-			return;
+			return false;
 		}
 
 		Transform3D before = bound.Node.Transform;
@@ -907,21 +962,14 @@ public sealed class Engine_UiCloneBinding
 
 		// Scale through the basis columns, never `node.Scale`: `Basis.Scale` reports (0,0,0) on a
 		// singular basis and every `hud.bgf` meter bar is authored with a zero column. Each column
-		// keeps its direction (the rotation) and takes the new length; a zero column is rebuilt
-		// from the cross product of the other two to stay right-handed.
+		// keeps its direction (the rotation, over the sign last stated) and takes the new signed
+		// length; a zero column is rebuilt from the cross product of the other two to stay
+		// right-handed (Engine_UiBasisScale.WithAxis).
 		Basis basis = turned ?? before.Basis;
+		Vector3 previous = turned is null ? bound.GuestScale : Vector3.One;
 		for (int axis = 0; axis < 3; ++axis)
 		{
-			float length = axis == 0 ? scale.X : axis == 1 ? scale.Y : scale.Z;
-			Vector3 column = basis[axis];
-			if (column.LengthSquared() <= 0.000001f)
-			{
-				column = basis[(axis + 1) % 3].Cross(basis[(axis + 2) % 3]);
-			}
-
-			basis[axis] = column.LengthSquared() > 0.000001f
-				? column.Normalized() * length
-				: Axis(axis) * length;
+			basis = Engine_UiBasisScale.WithAxis(basis, axis, scale[axis], previous);
 		}
 
 		// A stated `rotation.z` (slot 6) REPLACES the element's turn: the basis is rebuilt as
@@ -933,22 +981,52 @@ public sealed class Engine_UiCloneBinding
 			basis = new Basis(Vector3.Back, rz).Scaled(scale);
 		}
 
-		var after = new Transform3D(basis, position - (basis * pivot));
-		if (after == before)
-		{
-			return;
-		}
-
 		// Every number is a raw guest word bit-cast out of an attribute slot; an unset or
 		// mid-write slot reads as NaN, and one NaN in a UI transform walks the render-list sort
 		// off the array. Keeping the previous transform costs one stale frame on one element.
-		if (!after.Origin.IsFinite() || !basis.X.IsFinite() ||
-			!basis.Y.IsFinite() || !basis.Z.IsFinite())
+		Vector3 origin = position - (basis * pivot);
+		if (!origin.IsFinite() || !basis.X.IsFinite() || !basis.Y.IsFinite() || !basis.Z.IsFinite())
 		{
-			return;
+			return false;
 		}
 
-		bound.Node.Transform = after;
+		bound.GuestScale = scale;
+
+		// A text's own basis reaches only its origin's pivot term; its node basis cancels the guest
+		// chain above it, with no host write left on it (a page's line fit is restated every frame).
+		if (bound.IsText)
+		{
+			var placed = new Transform3D(Engine_UiElementBasis.TextBasisOf(bound.Node), origin);
+			bool moved = placed != before;
+			if (moved)
+			{
+				bound.Node.Transform = placed;
+			}
+
+			if (basis != bound.GuestBasis)
+			{
+				bound.GuestBasis = basis;
+				Engine_UiElementBasis.Stamp(bound.Node, basis, scale);
+			}
+
+			return moved;
+		}
+
+		var after = new Transform3D(basis, origin);
+		bool changed = after != before;
+		if (changed)
+		{
+			bound.Node.Transform = after;
+		}
+
+		// The element's guest basis changed: the texts below re-cancel their chain.
+		if (basis != bound.GuestBasis)
+		{
+			bound.GuestBasis = basis;
+			Engine_UiElementBasis.Stated(bound.Node, basis, scale);
+		}
+
+		return changed;
 	}
 
 	/// <summary>Three consecutive animated channels (x, y, z) over a base, axis by axis.</summary>
@@ -963,11 +1041,4 @@ public sealed class Engine_UiCloneBinding
 			float.IsNaN(ay) ? value.Y : ay,
 			float.IsNaN(az) ? value.Z : az);
 	}
-
-	private static Vector3 Axis(int axis) => axis switch
-	{
-		0 => Vector3.Right,
-		1 => Vector3.Up,
-		_ => Vector3.Back,
-	};
 }

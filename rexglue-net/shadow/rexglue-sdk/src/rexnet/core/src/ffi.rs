@@ -243,6 +243,10 @@ pub const REXNET_EVENT_FRIEND_DELIVERED: u32 = 26;
 /// came. data = UTF-8 reason. The host should hear this: the invitee never
 /// saw the invite.
 pub const REXNET_EVENT_INVITE_FAILED: u32 = 27;
+/// REFII: `peer` asks to be invited to our session (an InviteMsg::Ask).
+/// virtual_ip = their title id. Answer with rexnet_send_invite (yes) or
+/// rexnet_invite_reply(.., false) (no).
+pub const REXNET_EVENT_JOIN_ASKED: u32 = 28;
 
 /// Rust-side view of the same numbering.
 #[repr(u32)]
@@ -276,6 +280,7 @@ pub enum RexNetEventKind {
     ShardLeft = REXNET_EVENT_SHARD_LEFT,
     FriendDelivered = REXNET_EVENT_FRIEND_DELIVERED,
     InviteFailed = REXNET_EVENT_INVITE_FAILED,
+    JoinAsked = REXNET_EVENT_JOIN_ASKED,
 }
 
 /// Return codes of the `-> int32_t` entry points: the call is non-blocking,
@@ -474,6 +479,11 @@ fn fill_event(out: &mut RexNetEvent, event: Event) {
             out.peer = RexNetPeerId::from_peer(&peer);
             out.virtual_ip = title_id; // repurposed: title id
             set_data(out, &session_id);
+        }
+        Event::JoinAsked { peer, title_id } => {
+            out.kind = RexNetEventKind::JoinAsked as u32;
+            out.peer = RexNetPeerId::from_peer(&peer);
+            out.virtual_ip = title_id; // repurposed: title id
         }
         Event::InviteReplied { peer, reply } => {
             out.kind = RexNetEventKind::InviteReplied as u32;
@@ -957,6 +967,22 @@ pub unsafe extern "C" fn rexnet_send_invite(
     with_handle(handle, |h| {
         if let Some(peer) = peer.as_ref().and_then(RexNetPeerId::to_peer) {
             let _ = h.cmd_tx.send(Command::SendInvite { peer });
+        }
+    });
+}
+
+/// # Safety
+/// `handle` from [`rexnet_init`]; `peer` valid. REFII: asks `peer` to invite
+/// us to their session; the answer arrives as an InviteReceived (yes) or an
+/// InviteReplied with reply 0 (no), and an undelivered ask as InviteFailed.
+#[no_mangle]
+pub unsafe extern "C" fn rexnet_ask_to_join(
+    handle: *mut RexNetHandle,
+    peer: *const RexNetPeerId,
+) {
+    with_handle(handle, |h| {
+        if let Some(peer) = peer.as_ref().and_then(RexNetPeerId::to_peer) {
+            let _ = h.cmd_tx.send(Command::AskToJoin { peer });
         }
     });
 }

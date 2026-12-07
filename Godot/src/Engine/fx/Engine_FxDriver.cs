@@ -43,6 +43,18 @@ public sealed partial class Engine_FxDriver : Node
         fx.SetProcess(!Present);
     }
 
+    internal static void EnforceFrozenVisibilityAll()
+    {
+        for (int i = Systems.Count - 1; i >= 0; i--)
+        {
+            FableFx fx = Systems[i];
+            if (GodotObject.IsInstanceValid(fx))
+            {
+                fx.EnforceFrozenVisibility();
+            }
+        }
+    }
+
     internal static void Unregister(FableFx fx) => Systems.Remove(fx);
 
     /// <summary>
@@ -110,7 +122,7 @@ public sealed partial class Engine_FxDriver : Node
 
         // The window's camera, resolved once for the whole list; every system shares it, and
         // each culls against it and every other view drawing the world (Engine_Views).
-        Camera3D? camera = GetViewport()?.GetCamera3D();
+        Camera3D? camera = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
         Vector3? cameraPos = null;
         Transform3D? cameraTransform = null;
         if (camera is not null && GodotObject.IsInstanceValid(camera))

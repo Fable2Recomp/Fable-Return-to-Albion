@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -41,6 +43,8 @@
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+std::atomic<uint32_t> g_player_store_gen{1u};
 
 constexpr size_t kMaxKeyLength = 128;
 /// A text value's bytes (REFII_MOD_PLAYER_TEXT_MAX): its base64 keeps an entry well inside a datagram.
@@ -69,7 +73,7 @@ struct Entry {
   std::string text;
 };
 
-using Entries = std::map<std::string, Entry>;
+using Entries = std::map<std::string, Entry, std::less<>>;
 
 struct Operation {
   uint32_t seq = 0;
@@ -227,25 +231,45 @@ std::string Number(float value) {
 }
 
 bool ParseFloat(std::string_view text, float& out) {
-  const std::string copy(text);
-  char* end = nullptr;
-  const float value = std::strtof(copy.c_str(), &end);
-  if (end == copy.c_str() || *end != '\0') {
+  if (text.empty()) {
     return false;
   }
-  out = value;
-  return true;
+  const char* const begin = text.data();
+  const char* const end = begin + text.size();
+  float value = 0.0f;
+  const auto [ptr, ec] = std::from_chars(begin, end, value);
+  if (ec == std::errc{} && ptr == end) {
+    out = value;
+    return true;
+  }
+  // Fallback for non-finite/legacy spellings that need null termination.
+  if (text.size() < 64) {
+    char buf[64];
+    std::memcpy(buf, begin, text.size());
+    buf[text.size()] = '\0';
+    char* parse_end = nullptr;
+    const float fval = std::strtof(buf, &parse_end);
+    if (parse_end != buf && *parse_end == '\0') {
+      out = fval;
+      return true;
+    }
+  }
+  return false;
 }
 
 bool ParseU32(std::string_view text, uint32_t& out) {
-  const std::string copy(text);
-  char* end = nullptr;
-  const unsigned long value = std::strtoul(copy.c_str(), &end, 10);
-  if (end == copy.c_str() || *end != '\0') {
+  if (text.empty()) {
     return false;
   }
-  out = static_cast<uint32_t>(value);
-  return true;
+  const char* const begin = text.data();
+  const char* const end = begin + text.size();
+  uint32_t value = 0u;
+  const auto [ptr, ec] = std::from_chars(begin, end, value, 10);
+  if (ec == std::errc{} && ptr == end) {
+    out = value;
+    return true;
+  }
+  return false;
 }
 
 std::vector<std::string_view> Split(std::string_view text, char separator) {
@@ -531,6 +555,7 @@ void TakeState(State& s, int index, std::string_view head, std::string_view body
   assembly = Assembly{};
   const Entries before = store.entries;
   Rebuild(store);
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   if (SavedDiffer(before, store.entries)) {
     refii_bridge_ui_data_changed();
   }
@@ -587,6 +612,7 @@ void TakeOperations(State& s, int index, std::string_view head, std::string_view
   }
   if (changed) {
     ++store.version;
+    g_player_store_gen.fetch_add(1u, std::memory_order_release);
   }
 }
 
@@ -632,7 +658,7 @@ extern "C" int32_t refii_bridge_player_get(int32_t player, const char* key, size
   }
   State& s = Tables();
   std::lock_guard lock(s.mutex);
-  const auto found = s.stores[index].entries.find(std::string(key, key_length));
+  const auto found = s.stores[index].entries.find(std::string_view(key, key_length));
   if (found == s.stores[index].entries.end() || found->second.is_text) {
     return 0;
   }
@@ -650,7 +676,7 @@ extern "C" int32_t refii_bridge_player_get_text(int32_t player, const char* key,
   }
   State& s = Tables();
   std::lock_guard lock(s.mutex);
-  const auto found = s.stores[index].entries.find(std::string(key, key_length));
+  const auto found = s.stores[index].entries.find(std::string_view(key, key_length));
   if (found == s.stores[index].entries.end() || !found->second.is_text) {
     return -1;
   }
@@ -666,38 +692,47 @@ extern "C" int32_t refii_bridge_player_get_text(int32_t player, const char* key,
 extern "C" void refii_bridge_player_write(int32_t player, const char* key, size_t key_length, float value,
                                           int32_t add, int32_t saved) {
   const int index = Index(player);
-  if (index < 0 || key == nullptr || !ValidKey(std::string_view(key, key_length)) || g_replica > 0) {
+  const std::string_view key_sv = key != nullptr ? std::string_view(key, key_length) : std::string_view{};
+  if (index < 0 || !ValidKey(key_sv) || g_replica > 0) {
     return;
   }
   State& s = Tables();
   std::lock_guard lock(s.mutex);
   Store& store = s.stores[index];
-  Operation op;
-  op.add = add != 0;
-  op.saved = saved != 0;
-  op.key = std::string(key, key_length);
-  op.value = value;
+  const bool is_add = add != 0;
+  const bool is_saved = saved != 0;
   if (Owns(s, index)) {
-    const auto found = store.entries.find(op.key);
-    if (!op.add && found != store.entries.end() && !found->second.is_text && found->second.value == value &&
-        found->second.saved == op.saved) {
+    const auto found = store.entries.find(key_sv);
+    if (!is_add && found != store.entries.end() && !found->second.is_text && found->second.value == value &&
+        found->second.saved == is_saved) {
       return;
     }
-    if (op.add && value == 0.0f) {
+    if (is_add && value == 0.0f) {
       return;
     }
+    Operation op;
+    op.add = is_add;
+    op.saved = is_saved;
+    op.key = std::string(key_sv);
+    op.value = value;
     Apply(store.entries, op);
     ++store.version;
-    if (op.saved) {
+    g_player_store_gen.fetch_add(1u, std::memory_order_release);
+    if (is_saved) {
       refii_bridge_ui_data_changed();
     }
     return;
   }
-  const bool saved_op = op.saved;
+  Operation op;
+  op.add = is_add;
+  op.saved = is_saved;
+  op.key = std::string(key_sv);
+  op.value = value;
   op.seq = ++s.op_seq;
   store.pending.push_back(std::move(op));
   Rebuild(store);
-  if (saved_op) {
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
+  if (is_saved) {
     refii_bridge_ui_data_changed();
   }
 }
@@ -705,35 +740,45 @@ extern "C" void refii_bridge_player_write(int32_t player, const char* key, size_
 extern "C" void refii_bridge_player_write_text(int32_t player, const char* key, size_t key_length, const char* text,
                                                size_t length, int32_t saved) {
   const int index = Index(player);
-  if (index < 0 || key == nullptr || !ValidKey(std::string_view(key, key_length)) || g_replica > 0) {
+  const std::string_view key_sv = key != nullptr ? std::string_view(key, key_length) : std::string_view{};
+  if (index < 0 || !ValidKey(key_sv) || g_replica > 0) {
     return;
   }
+  const std::string_view text_sv =
+      text != nullptr ? std::string_view(text, std::min(length, kMaxTextLength)) : std::string_view{};
   State& s = Tables();
   std::lock_guard lock(s.mutex);
   Store& store = s.stores[index];
-  Operation op;
-  op.is_text = true;
-  op.saved = saved != 0;
-  op.key = std::string(key, key_length);
-  op.str = text != nullptr ? std::string(text, std::min(length, kMaxTextLength)) : std::string();
+  const bool is_saved = saved != 0;
   if (Owns(s, index)) {
-    const auto found = store.entries.find(op.key);
-    if (found != store.entries.end() && found->second.is_text && found->second.text == op.str &&
-        found->second.saved == op.saved) {
+    const auto found = store.entries.find(key_sv);
+    if (found != store.entries.end() && found->second.is_text && found->second.text == text_sv &&
+        found->second.saved == is_saved) {
       return;
     }
+    Operation op;
+    op.is_text = true;
+    op.saved = is_saved;
+    op.key = std::string(key_sv);
+    op.str = std::string(text_sv);
     Apply(store.entries, op);
     ++store.version;
-    if (op.saved) {
+    g_player_store_gen.fetch_add(1u, std::memory_order_release);
+    if (is_saved) {
       refii_bridge_ui_data_changed();
     }
     return;
   }
-  const bool saved_op = op.saved;
+  Operation op;
+  op.is_text = true;
+  op.saved = is_saved;
+  op.key = std::string(key_sv);
+  op.str = std::string(text_sv);
   op.seq = ++s.op_seq;
   store.pending.push_back(std::move(op));
   Rebuild(store);
-  if (saved_op) {
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
+  if (is_saved) {
     refii_bridge_ui_data_changed();
   }
 }
@@ -765,14 +810,19 @@ extern "C" void refii_bridge_player_set_owned(uint32_t mask) {
       store.trusted = false;
     }
   }
-  REXLOG_INFO("Refii player state: this machine plays {}{}", (mask & 1u) != 0u ? "player one " : "",
-              (mask & 2u) != 0u ? "player two" : (mask == 0u ? "no player" : ""));
+  static constexpr const char* kPlays[] = {"no player", "player one", "player two", "both players"};
+  REXLOG_INFO("Refii player state: this machine plays {}", kPlays[mask]);
   s.owned = mask;
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   g_owned_mirror.store(mask, std::memory_order_release);
 }
 
 extern "C" uint32_t refii_bridge_player_owned(void) {
   return g_owned_mirror.load(std::memory_order_acquire);
+}
+
+extern "C" uint32_t refii_bridge_player_store_generation(void) {
+  return g_player_store_gen.load(std::memory_order_acquire);
 }
 
 extern "C" void refii_bridge_player_new_hero(int32_t player) {
@@ -790,6 +840,7 @@ extern "C" void refii_bridge_player_new_hero(int32_t player) {
   std::erase_if(entries, [](const auto& item) { return !item.second.saved; });
   if (entries.size() != before) {
     ++s.stores[index].version;
+    g_player_store_gen.fetch_add(1u, std::memory_order_release);
   }
 }
 
@@ -812,6 +863,7 @@ extern "C" void refii_bridge_player_clear(int32_t player, int32_t fresh) {
   }
   store.entries.clear();
   ++store.version;
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   REXLOG_INFO("Refii player state: player {}'s values cleared here ({})", player,
               fresh != 0 ? "a new hero" : "the player left");
 }
@@ -860,6 +912,7 @@ extern "C" void refii_bridge_player_load_saved(int32_t player, const char* save_
     store.entries[key] = entry;
   }
   ++store.version;
+  g_player_store_gen.fetch_add(1u, std::memory_order_release);
   store.trusted = true;
   store.loaded_from = save_name;
   store.blobs.clear();
@@ -969,6 +1022,11 @@ extern "C" int32_t refii_bridge_player_write_saved(int32_t player, const char* s
       std::error_code removed;
       fs::remove(item.path(), removed);
     }
+  }
+  // The other player's store no longer holds this save's values, if it was read from it.
+  Store& other = s.stores[1 - index];
+  if (other.loaded_from == save_name) {
+    other.loaded_from.clear();
   }
   REXLOG_INFO("Refii player state: player {} wrote {} saved value(s) and {} blob(s) into save '{}'", player, count,
               blobs.size(), save_name);

@@ -108,7 +108,8 @@ it goes one of two ways:
   as it was when raised. An event a deferred handler raises is deferred behind it; one drain runs
   at most 64 chunks and at most 32 wait at once (the rest are dropped and logged).
 
-`tick` and `spell_charge_level` are per-frame statements: never nested, never deferred.
+`tick` and `spell_charge_level` are statements of the moment (the tick every guest tick, the charge level
+as a held charge reaches each tier and at its release): never nested, never deferred.
 
 ### One file per concern
 
@@ -217,6 +218,7 @@ extends Node
 
 var host: Object
 var pending_health := 0
+var pending_player := 0
 
 func _ready() -> void:
 	host = Engine.get_singleton("RefiiHost")
@@ -229,11 +231,15 @@ func _on_hit(e: Dictionary) -> void:
 	print("%s took %.1f damage" % [who, e.damage])
 	if e.damage > host.setting("hitwatch.loud_above", 20.0):
 		host.run_lua("RefiiModSave.loud_hits = (RefiiModSave.loud_hits or 0) + 1")
-		pending_health = host.query("health", [e.victim])
+		# victim_player is 1 or 2 for a hero, 0 for anyone else. Never local_hero() here: in local
+		# co-op it follows whoever owns the menus, not the hero who was hit.
+		if e.victim_player != 0:
+			pending_player = e.victim_player
+			pending_health = host.query("health", [e.victim])
 
 func _on_reply(id: int, r: Dictionary) -> void:
 	if id == pending_health and r.ok and r.current < r.max * 0.25:
-		host.give_gold(host.local_hero(), 10)   # a consolation purse at a quarter health
+		host.give_gold(host.hero(pending_player), 10)   # a consolation purse at a quarter health
 ```
 
 ### Verdicts

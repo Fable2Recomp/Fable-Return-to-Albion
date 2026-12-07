@@ -385,7 +385,7 @@ public sealed class RegionRetirementTests
         AssertThat(collectMethod).Contains("ClearSharedCache()");
         AssertThat(collectMethod).Contains("WaitForPendingFinalizers()");
 
-        AssertThat(FileText("Godot/src/game/GameWorld.cs")).Contains("TryArmLohCompactionOnce()");
+        AssertThat(RepoSourceHelper.ReadGodotPartials("src/game", "GameWorld")).Contains("TryArmLohCompactionOnce()");
         AssertThat(FileText("Godot/src/Engine/Lighting/Engine_BakePolicy.cs")).Contains("TryArmLohCompactionOnce()");
     }
 

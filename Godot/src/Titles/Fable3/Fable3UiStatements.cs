@@ -23,8 +23,9 @@ public static class Fable3UiStatements
 
 	/// <summary>
 	/// THE TOPBOX QUEUE, by channel, in post order: a post pushes onto its channel
-	/// (`*(M+76)[channel]`), a removal erases the id wherever it is (sub_824B5680), a clear empties
-	/// every channel (sub_824B68D0). The message up is the back of the first non-empty channel
+	/// (`*(M+76)[channel]`), a removal erases the id wherever it is (sub_824B5680), a timed message
+	/// that ran out leaves alone (the countdown's free, TU3 sub_824D0200 / disc sub_824B5410), a clear
+	/// empties every channel (sub_824B68D0). The message up is the back of the first non-empty channel
 	/// (sub_82194270).
 	/// </summary>
 	public sealed class TopBoxQueue
@@ -46,6 +47,26 @@ public static class Fable3UiStatements
 			foreach (List<TopBoxMessage> channel in _channels.Values)
 			{
 				channel.RemoveAll(message => message.Id == id);
+			}
+		}
+
+		/// <summary>
+		/// The first message with this id and main tag, walking the channels in ascending order and
+		/// each from the back, as the countdown does (TU3 sub_82272338 → sub_82272408): exactly one,
+		/// since a channel refuses a second record with the same main tag (TU3 0x824D0F08..0x824D0F1C).
+		/// </summary>
+		public void Expire(uint id, uint mainTag)
+		{
+			foreach (List<TopBoxMessage> channel in _channels.Values)
+			{
+				for (int at = channel.Count - 1; at >= 0; --at)
+				{
+					if (channel[at].Id == id && channel[at].MainTag == mainTag)
+					{
+						channel.RemoveAt(at);
+						return;
+					}
+				}
 			}
 		}
 
@@ -88,6 +109,17 @@ public static class Fable3UiStatements
 	/// <summary>The last answer the TopBox got (1 A, 4 Y), or 0.</summary>
 	public static int TopBoxAnswer { get; private set; }
 
+	/// <summary>
+	/// `@TopBox.Held(button, held, heldRate, releasedRate)`: whether the guest holds the TopBox's A (0)
+	/// or Y (1) — the held argument its hold step is called with, on its edges — and the two rates its
+	/// load read (GUIValues.HeldButtonUpdateSpeed / .ReleasedButtonUpdateSpeed), fill per MILLISECOND:
+	/// the guest's hold step adds rate × dt with dt from the GUI clock in whole milliseconds
+	/// (topbox_answer.cpp, TU3 sub_82193B08 / disc sub_82193908 × 1000.0).
+	/// </summary>
+	public readonly record struct TopBoxHold(bool Held, float HeldRate, float ReleasedRate);
+
+	public static readonly TopBoxHold[] TopBoxHeld = new TopBoxHold[2];
+
 	/// <summary>The save menu: up, whether saving is allowed, its row (1 Save, 2 Save and Quit, 3 Quit, 4 Character Management).</summary>
 	public static bool SaveMenuOpen { get; private set; }
 
@@ -100,6 +132,19 @@ public static class Fable3UiStatements
 
 	/// <summary>The interaction list's cursor, count and last scroll (0 refresh, 1 down, 2 up).</summary>
 	public static (int Cursor, int Count, int Scroll) InteractionList { get; private set; }
+
+	/// <summary>
+	/// `@Interaction.ListUp(up)`: a list the guest is writing rows for (its row writer ran on it),
+	/// until its hide or its mode's set, clear or close (interaction_list_step.cpp).
+	/// </summary>
+	public static bool InteractionListUp { get; private set; }
+
+	/// <summary>
+	/// `@Interaction.Input(owned, mode)`: whether the interaction mode up is one whose pad is Godot's
+	/// (0 the NPC's, 13 the dog's — the guest's own pad no longer reaches its input,
+	/// interaction_mode_input.cpp), and the mode the set stated (-1 for none or a dedicated opener's).
+	/// </summary>
+	public static (bool Owned, int Mode) InteractionPad { get; private set; } = (false, -1);
 
 	/// <summary>The dye bar's colour, value and range as ShowDyingBar stated them.</summary>
 	public static (float R, float G, float B, float Value, float Min, float Max)? DyeBar { get; private set; }
@@ -158,6 +203,42 @@ public static class Fable3UiStatements
 		void Add(string name, System.Action<Engine_UiModel.GuiNativeCall> handler) => routes[name] = handler;
 
 		Add("@Hud.Root", call => Fable3Elements.StateHudRoot((int)call.Argument(0).Number, call.Argument(1).Text));
+		Add("@Player.Pad", call => Said(
+			() => Fable3ActingPlayer.StatePad((int)call.Argument(0).Number, (int)call.Argument(1).Number),
+			$"player {(int)call.Argument(0).Number} plays on guest pad {(int)call.Argument(1).Number}"));
+		Add("@GameMode.Ui", call =>
+		{
+			if (Fable3PointerStatements.StateUiMode(call.Argument(0).Boolean))
+			{
+				Said(null, "the UI mode is " + (call.Argument(0).Boolean ? "on top: the pad is the GUI's" : "off"));
+			}
+		});
+		Add("@GameMode.Gui", call =>
+		{
+			if (Fable3PointerStatements.StateGuiMode(call.Argument(0).Boolean))
+			{
+				Said(null, "the GUI's pause is " + (call.Argument(0).Boolean ? "on top: the pad is the GUI screen's" : "off"));
+			}
+		});
+		Add("@Box.Hold", call =>
+		{
+			if (call.Argument(1).Boolean)
+			{
+				Fable3OptionsState.Shown(Fable3Elements.Parse(call.Argument(0).Text));
+			}
+			else
+			{
+				Fable3OptionsState.Hidden(Fable3Elements.Parse(call.Argument(0).Text));
+			}
+
+			if (Fable3PointerStatements.StateBoxHold(Fable3Elements.Parse(call.Argument(0).Text), call.Argument(1).Boolean))
+			{
+				Said(null, $"box {call.Argument(0).Text} " + (call.Argument(1).Boolean ? "holds the heroes" : "let the heroes go"));
+			}
+		});
+
+		Add("@Target.By", call => Fable3Targeting.State(
+			Fable3Elements.Parse(call.Argument(0).Text), (int)call.Argument(1).Number, call.Argument(2).Boolean));
 
 		// The cut presentation Lua's inputs: the Parameters stagers and the chunks the C++ ran.
 		Add("@Lua.Param", Fable3LuaContracts.Param);
@@ -165,6 +246,9 @@ public static class Fable3UiStatements
 		Add("@Interaction.Button", call => Button(
 			Fable3Elements.DocumentOfKey(call.Argument(0).Text), call.Argument(1).Text,
 			call.Argument(2).Text, call.Argument(3).Text, call.Argument(4).Boolean));
+		Add("@Interaction.ListUp", call => ListUp(call.Argument(0).Boolean));
+		Add("@Interaction.Input", call => Said(() => InteractionPad = (call.Argument(0).Boolean, (int)call.Argument(1).Number),
+			$"interaction mode {(int)call.Argument(1).Number}: its pad is {(call.Argument(0).Boolean ? "Godot's" : "the guest's")}"));
 		Add("@Interaction.List", call =>
 			List((int)call.Argument(0).Number, (int)call.Argument(1).Number, (int)call.Argument(2).Number));
 		Add("@Interaction.DyeBar", call => Said(() => DyeBar = (call.Argument(0).Number, call.Argument(1).Number,
@@ -174,11 +258,18 @@ public static class Fable3UiStatements
 			$"side panel kind {(int)call.Argument(0).Number}"));
 
 		Add("@Hud.Lines", Lines);
+		Add("@Hud.Text", call => Fable3HudRegistry.StateText(Fable3Elements.Parse(call.Argument(0).Text), call.Argument(1).Text));
 		Add("@TopBox.Post", call => TopBoxPost(ParseMessage(call)));
 		Add("@TopBox.Remove", call => TopBoxRemove(Fable3Elements.Parse(call.Argument(0).Text)));
+		Add("@TopBox.Expire", call => TopBoxExpire(Fable3Elements.Parse(call.Argument(0).Text),
+			Fable3Elements.Parse(call.Argument(1).Text)));
 		Add("@TopBox.Clear", _ => TopBoxClear());
 		Add("@TopBox.Answer", call => Said(() => TopBoxAnswer = (int)call.Argument(0).Number,
 			$"TopBox answered {(int)call.Argument(0).Number}"));
+		Add("@TopBox.Held", call => Said(() => TopBoxHeld[call.Argument(0).Text == "y" ? 1 : 0] =
+			new TopBoxHold(call.Argument(1).Boolean, call.Argument(2).Number, call.Argument(3).Number),
+			$"TopBox {call.Argument(0).Text} {(call.Argument(1).Boolean ? "held" : "let go")} " +
+			$"(rates {call.Argument(2).Number} / {call.Argument(3).Number})"));
 
 		Add("@SaveMenu.Open", call => SaveMenuOpened(call.Argument(0).Boolean, (int)call.Argument(1).Number));
 		Add("@SaveMenu.Row", call => Said(() => SaveMenuRow = (int)call.Argument(0).Number, null));
@@ -213,7 +304,7 @@ public static class Fable3UiStatements
 		// The look-at alert's slide as sub_82B14CB8 chose it (0x82B14D30) or the HUD tick's hide 6
 		// (0x8226A730), on `LookAt.LookAt.LookAt` (hud.bgf #510).
 		Add("@Hud.LookAt", call => Said(() => Fable3Elements.StateSlide(Fable3Elements.HudDocument, "LookAt.LookAt.LookAt",
-			(int)call.Argument(0).Number), null));
+			(int)call.Argument(0).Number), $"look-at alert slide {(int)call.Argument(0).Number} (type {(int)call.Argument(1).Number})"));
 		Add("TurnJobMultiplierOff", call => Said(() => JobOff(call.Argument(0).Boolean),
 			$"job multiplier off ({(call.Argument(0).Boolean ? "success" : "gone")})"));
 
@@ -256,16 +347,34 @@ public static class Fable3UiStatements
 		Fable3Elements.StateSlide(Fable3Elements.HudDocument, JobRoot, success ? 4 : 5);
 	}
 
+	/// <summary>
+	/// The screen manager destroyed (`@Screens.Destroyed`, Fable3GuiNatives): its save menu +0x38 is
+	/// freed without its close sub_829B50A0, and the Options query box with the manager's boxes.
+	/// </summary>
+	public static void ScreensDestroyed()
+	{
+		SaveMenuOpen = false;
+		SaveMenuAllowed = false;
+		SaveMenuRow = 0;
+		OptionsQuery = null;
+		Fable3PointerStatements.ScreensDestroyed();
+		++Generation;
+		Log("[fable3-stated] save menu closed with its screen manager");
+	}
+
 	/// <summary>Forgets everything (a new session; the tests).</summary>
 	public static void Clear()
 	{
 		TopBox.Clear();
 		TopBoxAnswer = 0;
+		System.Array.Clear(TopBoxHeld);
 		SaveMenuOpen = false;
 		SaveMenuAllowed = false;
 		SaveMenuRow = 0;
 		OptionsQuery = null;
 		InteractionList = (0, 0, 0);
+		InteractionListUp = false;
+		InteractionPad = (false, -1);
 		DyeBar = null;
 		SidePanel = 0;
 		System.Array.Clear(Money);
@@ -274,6 +383,8 @@ public static class Fable3UiStatements
 		CrimeSeconds = 0;
 		CrimeShown = false;
 		Job = (0, string.Empty);
+		Fable3PointerStatements.Clear();
+		Fable3Targeting.Clear();
 		++Generation;
 	}
 
@@ -295,6 +406,7 @@ public static class Fable3UiStatements
 			element.Opacity = enabled ? 100f : 50f;
 			element.StatedOpacity = enabled ? 100f : 50f;
 			element.Visible = null;
+			element.MarkOpacity();
 		});
 		Fable3Elements.State(document, button + ".Title", element =>
 			element.Stated = new Fable3Elements.StatedText(label, null, null, "82961340"));
@@ -307,7 +419,17 @@ public static class Fable3UiStatements
 			});
 		}
 
-		Fable3Elements.State(document, button, element => element.Visible = true);
+		Fable3Elements.State(document, button, element =>
+		{
+			element.Visible = true;
+			element.MarkOpacity();
+		});
+		++Generation;
+	}
+
+	public static void ListUp(bool up)
+	{
+		InteractionListUp = up;
 		++Generation;
 	}
 
@@ -357,6 +479,12 @@ public static class Fable3UiStatements
 	{
 		TopBox.Remove(id);
 		ReportTopBox("removed " + id.ToString("X8", CultureInfo.InvariantCulture));
+	}
+
+	public static void TopBoxExpire(uint id, uint mainTag)
+	{
+		TopBox.Expire(id, mainTag);
+		ReportTopBox("expired " + id.ToString("X8", CultureInfo.InvariantCulture));
 	}
 
 	public static void TopBoxClear()

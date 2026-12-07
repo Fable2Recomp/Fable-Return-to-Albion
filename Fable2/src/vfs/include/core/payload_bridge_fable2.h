@@ -17,15 +17,6 @@ extern "C" {
 void refii_bridge_new_game_result(uint32_t success);
 void refii_bridge_new_game_generation(void);
 
-// Bink movie state. Wrappers: refii::vfs::NoteBink* in vfs_hooks_private.h.
-void refii_bridge_note_bink_movie_open(uint32_t player, uint8_t* base_for_open);
-void refii_bridge_note_bink_movie_closed(uint32_t player);
-void refii_bridge_note_bink_movie_rect(uint32_t player, int32_t left, int32_t top, int32_t right,
-                                       int32_t bottom);
-void refii_bridge_note_bink_video_requested(uint8_t* base, uint32_t data_guest);
-void refii_bridge_note_bink_sound(uint8_t* base, uint32_t player, uint32_t sound);
-void refii_bridge_note_bink_volume(uint32_t player, uint32_t track_id, float volume);
-
 /// The front end's subtitles setting as the guest last stated it: 1 on, 0 off, -1 unknown.
 void refii_bridge_front_end_note_subtitles(int32_t state);
 
@@ -34,26 +25,27 @@ void refii_bridge_front_end_note_subtitles(int32_t state);
 /// the host bridge, so it has to cross here rather than by C++ symbol.
 void refii_bridge_note_pause_tabs(uint32_t mask);
 
+/// Local co-op split screen IN EFFECT (the switch, local co-op, and player two's Player built
+/// with its own camera manager), stated by the pump each guest tick; read by the host bridge's
+/// RefiiHostGetCoopSession word [12].
+void refii_bridge_note_coop_split_in_effect(int32_t in_effect);
+
 /// The pause minimap's quest markers as the guest states them (hooks/gui_pause_hooks.cpp): the
 /// pass begins (the table empties), then one note per marker — `token` 0 Quest, 1 QuestExit,
 /// 2 QuestGiver (`Foreground.ReusableTokens.<name>`), and the world point it projects.
 void refii_bridge_pause_markers_begin(void);
 void refii_bridge_pause_marker_note(uint32_t token, float x, float y, float z);
 
-// The effect transforms the guest states, recorded per PSInstance. Wrappers:
-// refii::vfs::NoteFx* in vfs_hooks_private.h.
-//
-// The payload's two setter hooks write and the host bridge reads, so the table lives in
-// refii_vfs (src/core/stated_fx_state.cpp) and crosses here. Four lanes each because which
-// lane holds x depends on the recompiler's register layout; the host decides.
-void refii_bridge_note_fx_position(uint32_t instance, const float* lanes);
-void refii_bridge_note_fx_orientation(uint32_t instance, const uint32_t* lanes);
-
 // The targeting highlight colour the guest states. Wrappers: refii::vfs::NoteHighlight* in
 // vfs_hooks_private.h. Same direction of travel, same reason — the table is in refii_vfs
 // (src/core/target_highlight_state.cpp). RGBA packed big-endian, R in the top byte.
 void refii_bridge_note_highlight_colour(uint32_t component, uint32_t rgba);
-void refii_bridge_note_highlight_target(void);
+// Who targets each thing, as lhECTargeted_SetTargetedByPlayer leaves its two bytes (+0x21 player
+// one, +0x22 player two): mask bit 0 player one, bit 1 player two, 0 drops the thing. `interact`:
+// the targeted component raises the shared "Interact" icon (+0x27). The host copies them out as
+// (thing, mask) pairs (RefiiHostGetTargetedBy); `interact_only` keeps the icon raisers.
+void refii_bridge_note_targeted_by(uint32_t thing, uint32_t mask, int32_t interact);
+int32_t refii_bridge_targeted_by(uint32_t* out_pairs, int32_t capacity_pairs, int32_t interact_only);
 
 // Each renderable's stated appearance. Wrappers: refii::vfs::NoteAppearance / ForgetAppearance
 // in vfs_hooks_private.h; the table is in refii_vfs (src/core/entity_appearance_state.cpp).
@@ -73,31 +65,20 @@ enum {
 void refii_bridge_note_appearance(uint32_t component, const uint32_t* words);
 void refii_bridge_forget_appearance(uint32_t component);
 
-// Each character part's morph targets as the guest states them to `sub_82A48B90`: `pairs` is
-// `count` x {target model hash, weight float bits}; count 0 states the part unmorphed.
-// Wrapper: refii::vfs::NotePartMorph; table in src/core/part_morph_state.cpp.
+// Part morphs & texture layers live in unified src/runtime/src/core/stated_appearance.cpp
+// (`core/payload_bridge.h`). Constants below remain for existing hook arrays.
+
+// The dead creatures the guest leaves lying: `CECCreature_FinishDeath` ran on the CECCreature
+// (component 20) since its constructor. Wrappers: refii::vfs::NoteCreatureCorpse /
+// ForgetCreatureCorpse in vfs_hooks_private.h; table in src/core/creature_corpse_state.cpp.
+void refii_bridge_note_creature_corpse(uint32_t creature);
+void refii_bridge_forget_creature_corpse(uint32_t creature);
+int32_t refii_bridge_creature_left_corpse(uint32_t creature);
 enum {
   kPartMorphParts = 24,
-  // The guest bounds neither list (`sub_8220DE88` passes every layer it sorted; a part counts
-  // every target above 1e-4); these are capacities, and a clamp counts what it dropped.
   kPartMorphTargets = 16,
 };
-void refii_bridge_note_part_morph(uint32_t entity, uint32_t base_model, const uint32_t* pairs,
-                                  uint32_t count);
-// The entity left the world; its parts are dropped.
-void refii_bridge_forget_part_morphs(uint32_t entity);
 
-// Which of the hero's garments are dyed: the guest's own `sub_826CAFA8` per slot, sampled on
-// the GUI tick, ONE ENTRY PER ITEM INSTANCE — the dye is the instance's type-2 record, so two
-// copies of one record are dyed apart. kDyeStateWords words per item: 0 the item (guest
-// address, the instance), 1 its record hash, 2 flags (bit 0 slot 1 dyed, bit 1 slot 2 dyed,
-// bit 2 the item is worn). Worn items first, then the inventory in list order. Table in
-// src/core/dye_state.cpp.
-enum {
-  kDyeStateWords = 3,
-  kDyeStateItems = 160,
-};
-void refii_bridge_note_dye_states(const uint32_t* words, uint32_t count);
 
 // Each character's texture work as the guest states it. Wrappers: refii::vfs::BeginTextureLayers
 // / NoteTextureLayers; table in src/core/texture_layer_state.cpp. A layer is kTextureLayerWords
@@ -116,41 +97,20 @@ enum {
   kTextureLayersPerTexture = 16,
   kTextureLayerTextures = 40,
 };
-void refii_bridge_begin_texture_layers(uint32_t entity);
-// Publishes the statements since the begin as the entity's layers, in one step.
-void refii_bridge_end_texture_layers(uint32_t entity);
-// The entity left the world; its layers are dropped.
-void refii_bridge_forget_texture_layers(uint32_t entity);
-void refii_bridge_note_texture_layers(uint32_t entity, uint32_t original, uint32_t kind,
-                                      const uint32_t* layers, uint32_t count);
 
-// The decals the guest states (Fable2/src/vfs/src/hooks/decals.cpp, table in src/core/decal_state.cpp): a ring
-// of 50, the oldest replaced. kDecalWords words each: 0 serial (the host's), 1 owner render
-// twin or 0, 2 texture name hash, 3..6 position, 7..10 direction (float bits, guest world),
-// 11 / 12 half sizes, 13 life, 14 flag.
+// Decals are unified in src/runtime/src/core/stated_world.cpp (core/payload_bridge.h).
 enum {
-  kDecalWords = 15,
+  kDecalWords = 16,
 };
-void refii_bridge_note_decal(const uint32_t* words);
-void refii_bridge_clear_decals(void);
-void refii_bridge_drop_decals_of(uint32_t owner);
 
-// The FX mesh particle descriptors the guest's effects state (Fable2/src/vfs/src/hooks/fx_meshes.cpp, table in
-// src/core/fx_mesh_state.cpp): noted at `sub_82456D58`, dropped when their twin is destroyed.
-void refii_bridge_note_fx_mesh(uint32_t descriptor);
-void refii_bridge_drop_fx_mesh(uint32_t descriptor);
-uint32_t refii_bridge_fx_meshes(uint32_t* out, uint32_t capacity);
-// The ALPHA (model command 16) and TINT (model command 17) the guest states to one render twin,
-// taken where the command reaches the twin (`Render_ApplyCommandToHandle(handle, command)`, same
-// file); forgotten when the twin is destroyed. `alpha_bits` float bits; `tint` 4 lanes of float bits.
-void refii_bridge_note_twin_alpha(uint32_t handle, uint32_t alpha_bits);
-void refii_bridge_note_twin_tint(uint32_t handle, const uint32_t* tint);
-void refii_bridge_forget_twin(uint32_t handle);
+// FX mesh particle descriptors & twin tint/alpha state are unified in
+// src/runtime/src/core/stated_world.cpp (core/payload_bridge.h).
 
 // The layers the guest's own dye builder states for ONE inventory item INSTANCE, keyed by the
 // item's guest address (the instance its type-2 dye record hangs off) and written as a
 // character's composites are (kTextureLayerWords per layer); the menu previews a dyed garment
-// through them. Sampled on the GUI tick for every dyed item the hero wears or carries. Table in
+// through them. Built on the GUI tick for the one item the host asks for (the stated row's item,
+// refii_bridge_want_item_dye_layers; guest_tick_pump.cpp StateRowItemDyeLayers). Table in
 // src/core/item_dye_layer_state.cpp.
 enum {
   kItemDyeLayerItems = 64,
@@ -159,6 +119,9 @@ enum {
 void refii_bridge_set_item_dye_layers(const uint32_t* items, const uint32_t* offsets,
                                       const uint32_t* counts, uint32_t item_count,
                                       const uint32_t* words);
+// The item the host's preview asks the layers of (0 none), and the read of it on the guest's side.
+void refii_bridge_want_item_dye_layers(uint32_t item);
+uint32_t refii_bridge_wanted_item_dye_layers(void);
 
 // The pub-game seam. The host claims the guest's pub-game module and posts the fscommands
 // Godot's game issues; the pump replacement (Fable2/src/vfs/src/hooks/pubgame_pump.cpp, on the guest's render
@@ -168,6 +131,12 @@ int32_t refii_bridge_pubgame_claimed(void);
 int32_t refii_bridge_pubgame_take_command(uint32_t* kind, char* text, size_t text_capacity,
                                           double* numbers, int64_t* integers);
 void refii_bridge_pubgame_note_event(uint32_t bits);
+// The manager's state as its SetState stated it, and the session it stated beside it: the profile
+// (0 none), the game and variation, 18 words (gold, debt, then RefiiHostGetPubGameProfile's 14), the
+// profile's name in UTF-8 and the two-letter language.
+void refii_bridge_pubgame_stated_state(uint32_t state);
+void refii_bridge_pubgame_stated_session(uint32_t profile, const char* game, const char* variation,
+                                         const uint32_t* words, const char* name, const char* language);
 
 // Keyed form. The capture is ONE list, so without a key a template sourced `capture:Root`
 // takes whatever was spawned last, whoever spawned it — the front end's rows once appeared on
@@ -180,9 +149,32 @@ void refii_bridge_menu_spawn_row_labelled(const char* name, const char* parent, 
                                           int32_t event_type, int32_t rating,
                                           const char* label);
 
-void refii_bridge_guest_tick_pump_note_result(uint32_t addr, uint64_t r3,
-                                              const char* note, size_t length);
+// The row just spawned: its String3 icon (SpawnButton's r6), and, for an item row, the item the row
+// builder `sub_826CE230` was handed (hooks/item_rows_stated.cpp) or the item its ticket was filed
+// against — record, instance, count, category, viewed. `item_flags`: kMenuRowItem, kMenuRowViewed.
+void refii_bridge_menu_spawn_row_item(const char* icon, uint32_t item_flags, uint32_t record,
+                                      uint32_t item, uint32_t count, uint32_t category);
 
+// The mark `g_Menu:SetItemEmphasisByIndex()` states for the row just spawned (Float1, 0..3).
+void refii_bridge_menu_row_emphasis_last(int32_t level);
+
+// `g_Menu:SetItemEmphasis()` (`sub_823DFA98`: String1, Float1): the mark of the captured row so named.
+void refii_bridge_menu_row_emphasis_named(const char* name, int32_t level);
+
+// THE SPAWN SINK (state in src/core/guest_tick_pump_state.cpp), for the host's run of an online joiner's shop
+// (hooks/coop_shop_for_joiner.cpp): `begin` opens it on this thread — every refii_bridge_menu_spawn_* /
+// row_emphasis_* call above then goes into it, not into the capture; `end` closes it and makes its rows the
+// wire text of core/joiner_shop_statement.h (a statement holding only rows), returning that text's size; `read`
+// copies at most `capacity` bytes of it into `out` and returns how many. Not nested.
+void refii_bridge_menu_sink_begin(void);
+uint32_t refii_bridge_menu_sink_end(void);
+uint32_t refii_bridge_menu_sink_read(char* out, uint32_t capacity);
+
+enum {
+  kMenuRowItem = 1,    // the row stands for an inventory item
+  kMenuRowViewed = 2,  // that item's `+0x14` byte was set when the row was built
+  kMenuRowCounted = 4, // count / category / viewed are the row builder's (not only the ticket's)
+};
 // Menu capture settle bracket: `spawn_begin` marks the rows partial, `_settle` clears it.
 void refii_bridge_menu_settle(void);
 // The open GUI's owner: 1 when PLAYER TWO owns it (the guest's `sub_8236E400`), else 0. Set by the
@@ -283,18 +275,10 @@ int32_t refii_bridge_vfs_should_defer_loose_bank_container(const char* path, siz
 //
 void refii_bridge_publish_hero_derived(const void* sampled);
 void refii_bridge_hero_derived_snapshot(void* out);
-/// The hero's inventory as the pump last walked it on the guest thread (SampleHeroInventory):
-/// four words per record {recordId, count, category, viewed}. A publish whose records differ
-/// from the last bumps the UI data generation; the snapshot call returns the record count and
-/// copies as many whole records as fit.
-void refii_bridge_publish_hero_inventory(const uint32_t* words, uint32_t count);
-uint32_t refii_bridge_hero_inventory_snapshot(uint32_t* out, uint32_t word_capacity);
 /// The same walk with each record's ITEM INSTANCE: five words per record {recordId, count,
-/// category, viewed, item} — the item at `node+8`, the guest address the dye tables key on
-/// (kDyeStateWords, kItemDyeLayerWords). Publishing it also publishes the four-word snapshot
-/// above, in one step, so the two never disagree; an item address is meaningful only until the
-/// next publish. The snapshot call returns the record count and copies as many whole records as
-/// fit.
+/// category, viewed, item} — the item at `node+8`, the guest address the dye layers key on
+/// (kItemDyeLayerWords). The snapshot call returns the record count and
+/// copies as many whole records as fit.
 void refii_bridge_publish_hero_inventory_items(const uint32_t* words, uint32_t count);
 uint32_t refii_bridge_hero_inventory_items_snapshot(uint32_t* out, uint32_t word_capacity);
 /// Player 1's or 2's inventory as the pump last walked it (SamplePlayerInventories), whoever's menus
@@ -304,19 +288,21 @@ uint32_t refii_bridge_hero_inventory_items_snapshot(uint32_t* out, uint32_t word
 void refii_bridge_publish_player_inventory(int32_t player, const uint32_t* words, uint32_t count);
 uint32_t refii_bridge_player_inventory_snapshot(int32_t player, uint32_t* out, uint32_t word_capacity);
 void refii_bridge_publish_quests(const void* entries, uint32_t count);
-uint32_t refii_bridge_requested_world_map_region(void);
-void refii_bridge_publish_world_map_region(const void* region);
+
+/// 1 while a captured menu row stands for the inventory item `item` (its guest address), else 0
+/// (guest_tick_pump_state.cpp; refii::vfs::MenuRowsHoldItem).
+int32_t refii_bridge_menu_rows_hold_item(uint32_t item);
+
+/// The attribute `name` staged for the menu chunk about to run (gui_menu_chunks.cpp): 1 and its text
+/// (NUL-terminated, cut to `text_capacity`) and number, else 0. Either out may be null.
+int32_t refii_bridge_staged_menu_attribute(const char* name, char* text, uint32_t text_capacity, float* number);
 
 // The rest of the pump's sampled pages, on the same terms as the two above: the payload
 // samples on the guest thread and publishes, the host asks for the one row it is showing.
 // Each POD goes over as const void* because its definition is in hero_derived.h, which is
 // C++; the host casts it back. "sell" is int32_t rather than bool for the reason the
 // contract gives at the top of this file.
-void refii_bridge_publish_family(const void* members, uint32_t count);
-void refii_bridge_publish_real_estate(const void* estate);
-void refii_bridge_publish_furniture(const void* furniture);
 void refii_bridge_publish_coop_screen(const void* coop);
-void refii_bridge_publish_shop_front(const void* front);
 
 /// The highlighted row Godot's list states for an in-game screen (screen 0 clears): what the
 /// guest's `g_Menu:GetHighlightedMenuItemData()` reader `sub_826C1B50` answers with instead of
@@ -337,14 +323,44 @@ bool refii_bridge_menu_last_spawned_row_name(int32_t event_type, uint32_t id, ch
 /// `g_Menu:IsHighlightedItemAtRoot()` readers answer "at root" for depth 0 or none stated.
 void refii_bridge_set_list_fold_depth(uint32_t screen, uint32_t depth);
 uint32_t refii_bridge_list_fold_depth(uint32_t screen);
-/// The world map's property row: the UID the host wants sampled, and the page's numbers for it.
-uint64_t refii_bridge_requested_property_estate(void);
-void refii_bridge_publish_property_estate(uint64_t uid, const void* estate);
-uint32_t refii_bridge_requested_quest_travel(void);
-void refii_bridge_publish_quest_travel(const void* travel);
-uint32_t refii_bridge_requested_shop_price(int32_t* sell);
-void refii_bridge_publish_shop_price(const void* price);
-void refii_bridge_publish_clothing_mannequin(uint32_t entity);
+// EACH HERO'S OWNED PROPERTIES (src/core/property_list_state.cpp), as the guest's own calls state them
+// (hooks/src/property_list_hooks.cpp): keyed by the owner's CECPlayerProperties (hero component 69) and the
+// building's UID. A record's fields are "PlayerBuildingData"'s (the guest's serializer `sub_828CE118`
+// names them: +0/+4 BuildingID, +8 Name, +12 IsMaritalHome, +13 IsRentalProperty, +14 Dungeon, +15 IsHome,
+// +18 HasTenants, +19 HasWorkers, +28 Income, +44 CurrentValue, +48 BoughtFor).
+enum {
+  REFII_PROPERTY_MARITAL = 1u << 0,
+  REFII_PROPERTY_RENTED = 1u << 1,
+  REFII_PROPERTY_DUNGEON = 1u << 2,
+  REFII_PROPERTY_HOME = 1u << 3,
+  REFII_PROPERTY_TENANTS = 1u << 4,
+  REFII_PROPERTY_WORKERS = 1u << 5,
+};
+enum {
+  REFII_PROPERTY_FIELD_TENANTS = 0,
+  REFII_PROPERTY_FIELD_WORKERS = 1,
+  REFII_PROPERTY_FIELD_VALUE = 2,
+  REFII_PROPERTY_FIELD_INCOME = 3,
+};
+typedef struct RefiiStatedProperty {
+  uint64_t uid;
+  uint32_t flags;    // REFII_PROPERTY_*
+  int32_t income;    // +28
+  int32_t value;     // +44
+  int32_t bought;    // +48
+  char name[96];     // +8, the BuildingName tag
+} RefiiStatedProperty;
+/// Forgets every property of `props` (the loader empties the list, the component is destroyed).
+void refii_bridge_property_list_clear(uint32_t props);
+/// States one property of `props`, told by `record` (the guest's own record, 0 for none).
+void refii_bridge_property_list_put(uint32_t props, uint32_t record, const RefiiStatedProperty* property);
+void refii_bridge_property_list_remove(uint32_t props, uint64_t uid);
+/// Sets or clears one REFII_PROPERTY_* flag of `props`' property `uid`.
+void refii_bridge_property_list_flag(uint32_t props, uint64_t uid, uint32_t flag, int32_t on);
+/// One field (REFII_PROPERTY_FIELD_*) of the property `record` was told with.
+void refii_bridge_property_list_record_field(uint32_t record, int32_t field, int32_t value);
+/// `props`' properties in UID order, as many as fit; returns how many it holds.
+uint32_t refii_bridge_property_list_snapshot(uint32_t props, RefiiStatedProperty* out, uint32_t capacity);
 
 // What the guest TELLS a presentation's elements (refii_bridge_told_*) is shared state: its
 // entries are in core/payload_bridge.h, its queues in src/runtime/src/core/told_statements.cpp.
@@ -372,6 +388,15 @@ uint32_t refii_bridge_menu_last_spawn_ordinal(uint32_t presentation);
 /// in its current populate (`SpawnButton`, then the refresh statements), else "No Text Tag".
 /// Taken once; false when that statement has not run since.
 bool refii_bridge_menu_by_name_text_tag(uint32_t presentation, char* out, size_t capacity);
+
+// PLAYER TWO BROUGHT A HERO (src/core/hero_partners.cpp): a character from a save, standing in their
+// own hero's body, rather than the plain henchman. THE ONE STATEMENT every hero-only feature keys on
+// (the dog, the household, property, per-hero opinion, crime, deeds, progression, shops, the pause
+// book): the plain henchman gets none of them, as on the 360. Set by the pump's CoopHeroBody action
+// (the host's own pick locally; the joiner's `coop.hero=` online), cleared with the co-op session.
+// The payload's hooks read it as RefiiCoopGetOwnHero (guest_tick_pump.cpp).
+int32_t refii_bridge_two_is_hero(void);
+void refii_bridge_two_is_hero_set(int32_t on);
 
 // HERO IDENTITY AND PARTNERSHIPS (src/core/hero_partners.cpp), Fable 3's player-to-player marriage
 // and business partnership: a hero's id (48 bits, kept with its save; 0 not yet known), made once by
@@ -410,6 +435,8 @@ void refii_bridge_opinion_two_forget(uint32_t component);
 void refii_bridge_hero_slot_lend(uint32_t real_holder);
 void refii_bridge_hero_slot_return(void);
 uint32_t refii_bridge_hero_one_holder(const uint8_t* base, uint32_t players);
+// Hero one's real holder while the calling thread has the slot lent, else 0.
+uint32_t refii_bridge_hero_slot_lent_here(void);
 
 // PLAYER TWO'S SPLIT-SCREEN HUD (src/core/coop_hud_two.cpp): their targeted title and d-pad
 // icons, from the guest's own builders called for hero two (hooks/guest_tick_pump.cpp).
@@ -422,6 +449,46 @@ uint32_t refii_bridge_player_two_hud(uint32_t* target, char* out, uint32_t capac
 // - nonzero while player two's d-pad fill runs (the shared tutorial calls are skipped); the
 //   payload's own (the pump sets it, coop_hero_hooks.cpp reads it).
 int32_t refii_bridge_dpad_query_two(void);
+
+// Safe C-linkage queries for stated appearance & highlights in Fable 2 (P4.2 / P4.3).
+int32_t refii_bridge_fable2_stated_appearance_for(uint32_t component, uint32_t* out_words);
+uint32_t refii_bridge_fable2_stated_highlight_for(uint32_t component);
+void refii_bridge_fable2_clear_appearance_and_highlights(void);
+
+// THE LOADING SCREEN'S TEXT (src/core/loading_text_state.cpp), as the screen's own calls state it
+// (hooks/loading_screen_stated.cpp):
+// - made: a constructor ran — its manager, whether it draws the banner, its level name and its
+//   text (UTF-8, either may be empty); tips are on in every constructor.
+// - gone: the screen's destructor.
+// - overlay: the manager's set-text call; taken when that manager made the stated screen.
+// - tip: the tag the screen's tip draw resolved, with the index and count it selected from.
+// - spinner: one spinner draw.
+// - read: six words (tip index, tip count, tip tag, spinner frame = draws less one, tips,
+//   banner) and the level name then the overlay as two NUL-terminated strings; 0 with no screen.
+void refii_bridge_loading_text_made(uint32_t manager, uint32_t screen, int32_t banner, const char* level,
+                                    const char* overlay);
+void refii_bridge_loading_text_gone(uint32_t screen);
+int32_t refii_bridge_loading_text_overlay(uint32_t manager, const char* text);
+void refii_bridge_loading_text_tip(uint32_t screen, uint32_t key, uint32_t index, uint32_t count);
+void refii_bridge_loading_text_spinner(uint32_t screen);
+int32_t refii_bridge_loading_text_read(uint32_t* out_words, char* text, uint32_t capacity);
+
+// THE GAME LOOP'S CLOCK AND TICK (src/core/sim_clock_state.cpp, hooks/sim_clock_stated.cpp): loop+0x110
+// seconds at each of lhGameLoop_Tick's two stores, and loop+0xFC at lhEngine_FrameUpdate's increment.
+void refii_bridge_sim_clock_stated(double seconds);
+void refii_bridge_sim_tick_stated(uint32_t tick);
+
+// THE INSTALLED LANGUAGES' CODES (src/core/culture_state.cpp, hooks/language_current_stated.cpp): the
+// code the XLip getter wrote for row `index`. The current index is stated-value key 57.
+void refii_bridge_culture_code_stated(uint32_t index, const char* code);
+
+// THE ENVIRONMENT (src/core/environment_state.cpp): the clock after lhGameTimeManager_Update
+// (hooks/mod_events.cpp); after the theme compose (hooks/environment_stated.cpp) the four precipitation
+// floats and both theme lists as {name hash, weight bits, target bits} per entry.
+void refii_bridge_environment_time_stated(float fraction, int32_t day, int32_t frozen, int32_t moon_phase);
+void refii_bridge_environment_weather_stated(const float* values);
+void refii_bridge_environment_themes_stated(const uint32_t* stack, uint32_t stack_count, const uint32_t* blends,
+                                            uint32_t blend_count);
 
 #ifdef __cplusplus
 }  // extern "C"

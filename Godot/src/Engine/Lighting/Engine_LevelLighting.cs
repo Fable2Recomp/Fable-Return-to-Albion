@@ -20,6 +20,11 @@ public static class Engine_LevelLighting
 
 	private static float? _sunFarDepth;
 
+	private static float? _activeSunShadowDistance;
+
+	/// <summary>Active directional sun/moon shadow cascade max distance in metres (0 when directional shadows are disabled; reduced at night).</summary>
+	public static float ActiveSunShadowDistance => _activeSunShadowDistance ?? SunFarDepth;
+
 	/// <summary>The cascades' depth for building the light: the stated reach, or the default when it is off.</summary>
 	private static float CascadeDepth => SunFarDepth > 0f ? SunFarDepth : 200f;
 
@@ -75,6 +80,23 @@ public static class Engine_LevelLighting
 		float split3 = Mathf.Clamp(Mathf.Min(CascadeSplitFour3, distance * 0.8f) / distance, split2 + 0.05f, 0.95f);
 		return (split1, split2, split3);
 	}
+
+	/// <summary>Layer mask rendered/shadowed by the outdoor directional sun/moon light when light zones are active.</summary>
+	internal static uint OutdoorSunCullMask =>
+		~(Engine_LightZones.IndoorMask | Engine_LightZones.IndoorLampHostMask |
+		  Refii.Models.Engine_ClassicViews.IndoorViewLayers | Refii.Fx.Engine_ModernDecals.StaticDecalReceiverLayerMask);
+
+	/// <summary>Computes the sun directional light's ShadowCasterMask so indoor geometry is never rasterized into sun cascades.</summary>
+	internal static uint ResolveSunShadowCasterMask(bool lightZonesActive, bool hasSky) =>
+		Refii.Level.Engine_ReflectionLayer.CasterMask((lightZonesActive && hasSky) ? OutdoorSunCullMask : uint.MaxValue);
+
+	/// <summary>
+	/// Resolves whether directional shadow cascades blend across splits. Blending forces every
+	/// near caster into every cascade and doubles PCF overlap cost, so Balanced (&lt; 4096 atlas)
+	/// disables blending while keeping all cascades intact unless overridden.
+	/// </summary>
+	internal static bool ResolveBlendSplits(bool? blendOverride, int splits, int sunShadowMap) =>
+		blendOverride ?? (splits >= 4 && sunShadowMap >= 4096);
 
 	/// <summary>`sun_shadow_splits`: cascades by day, 2 or 4 (defaults to 4 on desktop, 2 on mobile).</summary>
 	public static int SunSplits => _sunSplits ??= ReadSunSplits();
@@ -172,6 +194,7 @@ public static class Engine_LevelLighting
 	public static void ReloadConfig()
 	{
 		_sunFarDepth = null;
+		_activeSunShadowDistance = null;
 		_sunSplits = null;
 		_sunScale = null;
 		_giHalfResolution = null;
@@ -259,11 +282,16 @@ public static class Engine_LevelLighting
 		// directional sun/moon light so sunlight never leaks through walls or roofs onto indoor
 		// geometry when sun shadows are disabled or beyond cascade depth.
 		uint desiredCullMask = (Engine_LightZones.Active && frame.HasSky)
-			? ~(Engine_LightZones.IndoorMask | Engine_LightZones.IndoorLampHostMask | Refii.Models.Engine_ClassicViews.IndoorViewLayers | Refii.Fx.Engine_ModernDecals.StaticDecalReceiverLayerMask)
+			? OutdoorSunCullMask
 			: uint.MaxValue;
 		if (light.LightCullMask != desiredCullMask)
 		{
 			light.LightCullMask = desiredCullMask;
+		}
+		uint desiredShadowMask = ResolveSunShadowCasterMask(Engine_LightZones.Active, frame.HasSky);
+		if (light.ShadowCasterMask != desiredShadowMask)
+		{
+			light.ShadowCasterMask = desiredShadowMask;
 		}
 
 		// CASCADES BY STRENGTH. The moon at energy 0.2 cast the same four cascades over the
@@ -278,9 +306,10 @@ public static class Engine_LevelLighting
 		var mode = splits <= 1 ? DirectionalLight3D.ShadowMode.Orthogonal
 			: splits == 2 ? DirectionalLight3D.ShadowMode.Parallel2Splits
 			: DirectionalLight3D.ShadowMode.Parallel4Splits;
-		bool blend = SunBlendOverride ?? (splits >= 4);
+		bool blend = ResolveBlendSplits(SunBlendOverride, splits, SunShadowMap);
 		if (light.DirectionalShadowBlendSplits != blend) light.DirectionalShadowBlendSplits = blend;
 		float distance = isNight ? Mathf.Min(NightFarDepth, CascadeDepth * 0.6f) : CascadeDepth;
+		_activeSunShadowDistance = shadows ? distance : 0f;
 		if (light.DirectionalShadowMode != mode) light.DirectionalShadowMode = mode;
 		if (light.DirectionalShadowMaxDistance != distance) light.DirectionalShadowMaxDistance = distance;
 		if (light.DirectionalShadowFadeStart != 0.85f) light.DirectionalShadowFadeStart = 0.85f;
@@ -318,12 +347,14 @@ public static class Engine_LevelLighting
 			? Basis.LookingAt(-toward, MathF.Abs(toward.Y) > 0.99f ? Vector3.Forward : Vector3.Up)
 			: SunBasis(frame.LightDirection);
 		var aimed = new Transform3D(basis, Vector3.Zero);
+		Vector3 travelWorld = -aimed.Basis.Z;
+		ActiveDirectionalLightTravelWorld = travelWorld.LengthSquared() > 1e-8f ? travelWorld.Normalized() : Vector3.Down;
 		bool inTree = light.IsInsideTree();
 		Transform3D currentTransform = inTree ? light.GlobalTransform : light.Transform;
 		// Smooth display-rate sun rotation driven by SunClockInterpolator (zero 0.085 deg step jumps;
 		// exact 1e-12 epsilon skips redundant server updates while the clock is frozen).
 		if ((currentTransform.Basis.Z - aimed.Basis.Z).LengthSquared() > 1e-12f ||
-		    (currentTransform.Basis.Y - aimed.Basis.Y).LengthSquared() > 1e-12f)
+			(currentTransform.Basis.Y - aimed.Basis.Y).LengthSquared() > 1e-12f)
 		{
 			Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.Light);
 			if (inTree) light.GlobalTransform = aimed;
@@ -336,6 +367,9 @@ public static class Engine_LevelLighting
 	private static float _reportedEnergy = float.NaN;
 	private static bool _reportedShadow;
 	private static float _reportedAmbient = float.NaN;
+
+	/// <summary>Normalized world-space travel vector of the active directional sun/moon light (points from sky toward ground).</summary>
+	public static Vector3 ActiveDirectionalLightTravelWorld { get; private set; } = Vector3.Down;
 
 	/// <summary>
 	/// Prints the directional light and the ambient floor whenever either moves materially.
@@ -359,7 +393,7 @@ public static class Engine_LevelLighting
 		_reportedAmbient = ambient;
 		_reportedShadow = effectiveShadows;
 		GD.Print(
-			$"[lighting] tod={frame.TimeOfDay:0.00}h sun=({frame.SunColour[0]:0.000}, " +
+			$"[lighting] tod={frame.TimeOfDay * 24f:0.00}h sun=({frame.SunColour[0]:0.000}, " +
 			$"{frame.SunColour[1]:0.000}, {frame.SunColour[2]:0.000}) energy={frame.SunEnergy:0.000} " +
 			$"shadow={effectiveShadows} dir=({frame.LightDirection[0]:0.00}, " +
 			$"{frame.LightDirection[1]:0.00}, {frame.LightDirection[2]:0.00})  " +
@@ -476,7 +510,9 @@ public static class Engine_LevelLighting
 	/// </remarks>
 	/// <param name="view">The view the chain draws (<see cref="Engine_PostFxEffect.View"/>): 0 the
 	/// window's or player one's, 1 player two's on split screen.</param>
-	public static Compositor? BuildCompositor(int view = 0)
+	/// <param name="splitCamera">Built for a split camera (GameSplitView): its per-view effects may hold their view's
+	/// slot while split; the window camera's may not (Refii.Core.Engine_Views.MayClaimViewSlot).</param>
+	public static Compositor? BuildCompositor(int view = 0, bool splitCamera = false)
 	{
 		if (RenderingServer.GetRenderingDevice() is null)
 		{
@@ -486,27 +522,35 @@ public static class Engine_LevelLighting
 
 		var effects = new Godot.Collections.Array<CompositorEffect>
 		{
-			new Refii.Fx.Engine_FxDepthCaptureEffect { View = view },
+			new Refii.Fx.Engine_FxDepthCaptureEffect { View = view, SplitCamera = splitCamera },
 		};
-		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+		if (Refii.Core.Engine_VisibilityOracle.Enabled)
 		{
-			effects.Add(new Engine_ScreenSpaceAoEffect { View = view });
+			effects.Add(new Engine_HiZPyramidEffect { View = view, SplitCamera = splitCamera });
+		}
+		if (!Refii.Core.Engine_RendererMode.ClassicActive &&
+			string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
+		{
+			effects.Add(new Engine_ScreenSpaceAoEffect { View = view, SplitCamera = splitCamera });
 		}
 		if (Refii.Models.Engine_ClassicMaterial.Active)
 		{
 			// The classic look's screen-space sun shadow mask, between the depth prepass and the
 			// opaque colour pass, as the title draws it.
-			effects.Add(new Refii.Models.Engine_ClassicScreenShadow());
+			effects.Add(new Refii.Models.Engine_ClassicScreenShadow { View = view });
 		}
 
 		if (Engine_PostFxParams.ChainRequested)
 		{
-			effects.Add(new Engine_PostFxEffect { View = view });
+			effects.Add(new Engine_PostFxEffect { View = view, SplitCamera = splitCamera });
 		}
 		else
 		{
 			GD.Print($"[lighting] {Engine_PostFxParams.ModeEnvironment}=off; the post-process chain is not attached");
 		}
+
+		// Disabled until a co-op view asks it to start the temporal history over (GameSplitView).
+		effects.Add(new Engine_TemporalHistoryEffect());
 
 		var compositor = new Compositor { CompositorEffects = effects };
 		GC.KeepAlive(effects);
@@ -545,6 +589,9 @@ public static class Engine_LevelLighting
 						break;
 					case Engine_ScreenSpaceAoEffect ssaoEffect:
 						ssaoEffect.ReleaseNow(releaseStaticFallbacks);
+						break;
+					case Engine_HiZPyramidEffect hizEffect:
+						hizEffect.ReleaseNow(releaseStaticFallbacks);
 						break;
 					case Refii.Models.Engine_ClassicScreenShadow classicShadow:
 						classicShadow.ReleaseNow(releaseStaticFallbacks);
@@ -910,14 +957,15 @@ public static class Engine_LevelLighting
 				out volEmissionEnergy);
 		}
 
-		bool hasMistVolumes = (Refii.Level.Engine_ModernMist.Instance?.Drawn ?? 0) > 0;
+		bool hasMistVolumes = unified && Refii.Level.Engine_ModernMist.HasActiveVolumes;
+		bool fogEnabled = ResolveVolumetricFogEnabled(unified, volBaseDensity, hasMistVolumes);
 		if (volBaseDensity > 1e-5f)
 		{
 			float fogStart = Refii.Level.Engine_SkyEnvironment.LastAtmosphereState is { HasFog: true } fs
 				? MathF.Max(fs.ScatteringMisc[0], 0.0f)
 				: 0.0f;
 			float startAtten = 1.0f / (1.0f + fogStart * 0.045f);
-			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = true; Engine_EnvironmentWrites.Touch(); }
+			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != volBaseDensity) environment.VolumetricFogDensity = volBaseDensity;
 			if (environment.VolumetricFogAlbedo != volAlbedo) environment.VolumetricFogAlbedo = volAlbedo;
 			if (environment.VolumetricFogEmission != volEmission) environment.VolumetricFogEmission = volEmission;
@@ -928,7 +976,7 @@ public static class Engine_LevelLighting
 		}
 		else if (activeVolumetric)
 		{
-			if (environment.VolumetricFogEnabled != hasMistVolumes) { environment.VolumetricFogEnabled = hasMistVolumes; Engine_EnvironmentWrites.Touch(); }
+			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
 			if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
 			ConfigureFogMedium(environment, interior);
@@ -936,8 +984,13 @@ public static class Engine_LevelLighting
 		}
 		else
 		{
-			if (environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = false; Engine_EnvironmentWrites.Touch(); }
+			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
 			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
+			if (hasMistVolumes)
+			{
+				if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
+				ConfigureFogMedium(environment, interior);
+			}
 			Engine_VolumetricLightShafts.SetMedium(0.0f, Colors.Black, 0.65f);
 		}
 
@@ -945,13 +998,17 @@ public static class Engine_LevelLighting
 		Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
 	}
 
+	internal static bool ResolveVolumetricFogEnabled(bool unified, float volBaseDensity, bool hasMistVolumes) =>
+		unified && (volBaseDensity > 1e-5f || hasMistVolumes);
+
+	public const float VolumetricFogEndMetres = 128.0f;
+
 	/// <summary>
 	/// The fixed part of the volumetric medium, common to both lit branches. Each property is
 	/// written only when it differs: Godot's setters carry no equality check.
 	/// </summary>
 	private static void ConfigureFogMedium(Godot.Environment environment, bool interior)
 	{
-		const float VolumetricFogEndMetres = 128.0f;
 		float ambientInject = interior ? 0.15f : 0.20f;
 		float giInject = interior ? 0.85f : 0.30f;
 		float skyAffect = interior ? 1.0f : 0.45f;

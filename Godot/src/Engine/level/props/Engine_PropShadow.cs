@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Godot;
@@ -34,7 +35,7 @@ public static class Engine_PropShadow
 
 	private static readonly ConditionalWeakTable<MultiMesh, MultiMesh> Twins = new();
 
-	private static readonly List<(MultiMeshInstance3D Batch, MultiMeshInstance3D Twin)> Pairs = new();
+	private static readonly List<(MultiMeshInstance3D Batch, MultiMeshInstance3D Twin, float LongestAxis, float BatchSpread)> Pairs = new();
 
 	private static bool _enabled = true;
 
@@ -52,7 +53,7 @@ public static class Engine_PropShadow
 			_enabled = value;
 			for (int i = Pairs.Count - 1; i >= 0; i--)
 			{
-				(MultiMeshInstance3D batch, MultiMeshInstance3D twin) = Pairs[i];
+				(MultiMeshInstance3D batch, MultiMeshInstance3D twin, _, _) = Pairs[i];
 				if (!GodotObject.IsInstanceValid(batch) || !GodotObject.IsInstanceValid(twin))
 				{
 					Pairs.RemoveAt(i);
@@ -65,24 +66,55 @@ public static class Engine_PropShadow
 	}
 
 	/// <summary>For a level change, where the batches go away.</summary>
-	public static void Forget() => Pairs.Clear();
+	public static void Forget()
+	{
+		Pairs.Clear();
+		Deferred.Clear();
+		Stated.Clear();
+		StatedColors.Clear();
+	}
 
 	/// <summary>
 	/// Each level batch's instance transforms, as the region build wrote them and every later
 	/// write through <see cref="SetInstanceTransform"/> changed them.
 	/// </summary>
 	/// <remarks>
-	/// Reading `MultiMesh.Buffer` back is a render-thread sync: with Godot's separate render
-	/// thread the getter waits until that thread has drained its whole queue, which while a
-	/// region pages in holds the workers' texture uploads. The build already has the transforms,
-	/// so it records them here and nothing reads the buffer back.
+	/// Keyed by native <see cref="GodotObject.GetInstanceId"/> in a <see cref="ConcurrentDictionary{TKey, TValue}"/>
+	/// cleared by <see cref="Forget"/> rather than <see cref="ConditionalWeakTable{TKey, TValue}"/>:
+	/// <see cref="MultiMesh"/> is a <see cref="RefCounted"/> resource whose C# wrapper can be
+	/// collected by Gen0/Gen2 GC while the native MultiMesh stays alive, which previously evicted
+	/// cached transforms and caused 8,994 main-thread <c>MultimeshTransform</c> server syncs.
 	/// </remarks>
-	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MultiMesh, Transform3D[]> Stated = new();
-	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MultiMesh, Color[]> StatedColors = new();
+	private static readonly ConcurrentDictionary<ulong, Transform3D[]> Stated = new();
+	private static readonly ConcurrentDictionary<ulong, Color[]> StatedColors = new();
+
+	/// <summary>Records a batch's instance transforms by native instance ID (pure-managed friendly).</summary>
+	internal static void RecordBuiltById(ulong instanceId, Transform3D[] transforms)
+	{
+		if (instanceId != 0UL && transforms is not null)
+		{
+			Stated[instanceId] = transforms;
+		}
+	}
+
+	/// <summary>Retrieves a batch's recorded transforms by native instance ID without touching native wrappers.</summary>
+	internal static bool TryGetStatedTransformsById(ulong instanceId, int expectedCount, out Transform3D[]? transforms)
+	{
+		if (instanceId != 0UL &&
+			Stated.TryGetValue(instanceId, out Transform3D[]? found) &&
+			found.Length == expectedCount)
+		{
+			transforms = found;
+			return true;
+		}
+
+		transforms = null;
+		return false;
+	}
 
 	/// <summary>Records a batch's instance transforms as built. Any thread.</summary>
 	public static void RecordBuilt(MultiMesh batch, Transform3D[] transforms) =>
-		Stated.AddOrUpdate(batch, transforms);
+		RecordBuiltById(batch.GetInstanceId(), transforms);
 
 	/// <summary>Records a batch's per-instance colours from its packed upload buffer so readers avoid server syncs.</summary>
 	public static void RecordBuiltColors(MultiMesh batch, float[] slots, int stride, int count)
@@ -99,14 +131,14 @@ public static class Engine_PropShadow
 			colors[i] = new Color(slots[baseIdx], slots[baseIdx + 1], slots[baseIdx + 2], slots[baseIdx + 3]);
 		}
 
-		StatedColors.AddOrUpdate(batch, colors);
+		StatedColors[batch.GetInstanceId()] = colors;
 	}
 
 	/// <summary>Returns instance <paramref name="index"/>'s colour from C# when recorded, avoiding a server sync.</summary>
 	public static Color InstanceColor(MultiMesh batch, int index)
 	{
 		if ((uint)index < (uint)batch.InstanceCount &&
-			StatedColors.TryGetValue(batch, out Color[]? colors) &&
+			StatedColors.TryGetValue(batch.GetInstanceId(), out Color[]? colors) &&
 			(uint)index < (uint)colors.Length)
 		{
 			return colors[index];
@@ -116,14 +148,52 @@ public static class Engine_PropShadow
 	}
 
 	/// <summary>Whether the build recorded this batch at all (whatever its count now).</summary>
-	public static bool HasRecord(MultiMesh batch) => Stated.TryGetValue(batch, out _);
+	public static bool HasRecord(MultiMesh batch) => Stated.ContainsKey(batch.GetInstanceId());
 
 	/// <summary>The batch's instance transforms without a readback, or null for a batch built elsewhere.</summary>
 	public static Transform3D[]? StatedTransforms(MultiMesh batch) =>
-		Stated.TryGetValue(batch, out Transform3D[]? transforms) &&
-		transforms.Length == batch.InstanceCount
+		TryGetStatedTransformsById(batch.GetInstanceId(), batch.InstanceCount, out Transform3D[]? transforms)
 			? transforms
 			: null;
+
+	/// <summary>
+	/// Returns cached transforms if recorded, otherwise performs at most one bulk buffer readback
+	/// per batch and caches the decoded transforms so callers never issue per-instance server syncs.
+	/// </summary>
+	public static Transform3D[]? EnsureStatedTransforms(MultiMesh batch)
+	{
+		int count = batch.InstanceCount;
+		if (count <= 0)
+		{
+			return System.Array.Empty<Transform3D>();
+		}
+
+		if (TryGetStatedTransformsById(batch.GetInstanceId(), count, out Transform3D[]? cached))
+		{
+			return cached;
+		}
+
+		float[] buffer = Refii.Core.Engine_ServerSyncs.Buffer(batch);
+		int stride = count > 0 ? buffer.Length / count : 0;
+		if (stride < 12)
+		{
+			return null;
+		}
+
+		var parsed = new Transform3D[count];
+		for (int i = 0; i < count; i++)
+		{
+			int at = i * stride;
+			var basis = new Basis(
+				new Vector3(buffer[at], buffer[at + 4], buffer[at + 8]),
+				new Vector3(buffer[at + 1], buffer[at + 5], buffer[at + 9]),
+				new Vector3(buffer[at + 2], buffer[at + 6], buffer[at + 10]));
+			parsed[i] = new Transform3D(basis, new Vector3(buffer[at + 3], buffer[at + 7], buffer[at + 11]));
+		}
+
+		RecordBuilt(batch, parsed);
+		return parsed;
+	}
 
 	/// <summary>Gives a batch whose mesh has just arrived its cast-only twin. Main thread.</summary>
 	public static void Attach(MultiMeshInstance3D batch, ArrayMesh mesh)
@@ -133,7 +203,7 @@ public static class Engine_PropShadow
 				Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled) ||
 			batch.CastShadow == GeometryInstance3D.ShadowCastingSetting.Off ||
 			batch.Multimesh is not { } source || batch.HasNode(NodeName) ||
-			Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out int merged) is not { } caster)
+			Refii.Entities.Engine_ShadowProxy.MergedCaster(mesh, out int merged, allowSingleOpaque: true) is not { } caster)
 		{
 			return;
 		}
@@ -184,20 +254,69 @@ public static class Engine_PropShadow
 			CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly,
 			GIMode = GeometryInstance3D.GIModeEnum.Disabled,
 			Layers = batch.Layers,
-			VisibilityRangeEnd = batch.VisibilityRangeEnd,
-			VisibilityRangeEndMargin = batch.VisibilityRangeEndMargin,
-			VisibilityRangeFadeMode = batch.VisibilityRangeFadeMode,
 		};
+		Vector3 itemSize = mesh.GetAabb().Size;
+		float longestAxis = System.MathF.Max(itemSize.X, System.MathF.Max(itemSize.Y, itemSize.Z));
+		float batchSpread = batch.HasMeta(Engine_PropStreamer.BatchSpreadMeta)
+			? batch.GetMeta(Engine_PropStreamer.BatchSpreadMeta).AsSingle()
+			: source.CustomAabb.Size.Length() * 0.5f;
+		ApplyTwinNativeShadowRange(batch, twin, longestAxis, batchSpread);
 		batch.AddChild(twin);
 		Refii.Entities.Engine_ShadowTwinDither.Register(twin);
 		// And the batch's dither band: the shadow fades with the copy, not at the cell's cut.
 		Engine_PropFade.Copy(batch, twin);
 
 		Twins.AddOrUpdate(source, shadow);
-		Pairs.Add((batch, twin));
+		Pairs.Add((batch, twin, longestAxis, batchSpread));
 		++Batches;
 		SurfacesMerged += merged;
 		Hand(batch, twin, toTwin: _enabled);
+	}
+
+	private static void ApplyTwinNativeShadowRange(
+		MultiMeshInstance3D batch, MultiMeshInstance3D twin, float longestAxis, float batchSpread)
+	{
+		float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
+		(float end, float margin) = Refii.Lighting.Engine_ShadowReach.ComputeNativeShadowRange(
+			batch.VisibilityRangeEnd, longestAxis, batchSpread, reachScale);
+		if (twin.VisibilityRangeEnd != end)
+		{
+			twin.VisibilityRangeEnd = end;
+		}
+
+		float appliedMargin = batch.VisibilityRangeEnd > 0f && end == batch.VisibilityRangeEnd
+			? batch.VisibilityRangeEndMargin
+			: margin;
+		if (twin.VisibilityRangeEndMargin != appliedMargin)
+		{
+			twin.VisibilityRangeEndMargin = appliedMargin;
+		}
+
+		var fadeMode = batch.VisibilityRangeEnd > 0f && end == batch.VisibilityRangeEnd
+			? batch.VisibilityRangeFadeMode
+			: GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+		if (twin.VisibilityRangeFadeMode != fadeMode)
+		{
+			twin.VisibilityRangeFadeMode = fadeMode;
+		}
+
+		Refii.Lighting.Engine_ShadowReach.MarkNativeRangeGoverned(twin.GetInstanceId());
+	}
+
+	/// <summary>Re-stamps native <c>VisibilityRangeEnd</c> on all batch shadow twins after a CVar scale change.</summary>
+	public static void RefreshNativeShadowRanges()
+	{
+		for (int i = Pairs.Count - 1; i >= 0; i--)
+		{
+			(MultiMeshInstance3D batch, MultiMeshInstance3D twin, float longestAxis, float batchSpread) = Pairs[i];
+			if (!GodotObject.IsInstanceValid(batch) || !GodotObject.IsInstanceValid(twin))
+			{
+				Pairs.RemoveAt(i);
+				continue;
+			}
+
+			ApplyTwinNativeShadowRange(batch, twin, longestAxis, batchSpread);
+		}
 	}
 
 	/// <summary>Who casts: the twin, with the batch out of the reach policy's hands, or the reverse.</summary>
@@ -212,7 +331,10 @@ public static class Engine_PropShadow
 			? GeometryInstance3D.ShadowCastingSetting.ShadowsOnly
 			: GeometryInstance3D.ShadowCastingSetting.Off;
 		twin.Visible = toTwin;
-		Refii.Lighting.Engine_ShadowReach.Adopt(toTwin ? twin : batch);
+		if (!toTwin)
+		{
+			Refii.Lighting.Engine_ShadowReach.Adopt(batch);
+		}
 	}
 
 	/// <summary>
@@ -231,7 +353,7 @@ public static class Engine_PropShadow
 	/// </remarks>
 	public static void SetInstanceTransform(MultiMesh batch, int instance, Transform3D transform)
 	{
-		Transform3D[]? stated = Stated.TryGetValue(batch, out Transform3D[]? recorded) &&
+		Transform3D[]? stated = Stated.TryGetValue(batch.GetInstanceId(), out Transform3D[]? recorded) &&
 			instance >= 0 && instance < recorded.Length
 			? recorded
 			: null;
@@ -327,7 +449,7 @@ public static class Engine_PropShadow
 		foreach ((MultiMesh batch, int instance) in Deferred)
 		{
 			if (Twins.TryGetValue(batch, out MultiMesh? shadow) && instance < shadow.InstanceCount &&
-				Stated.TryGetValue(batch, out Transform3D[]? stated) && instance < stated.Length)
+				Stated.TryGetValue(batch.GetInstanceId(), out Transform3D[]? stated) && instance < stated.Length)
 			{
 				Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.ShadowTwin);
 				shadow.SetInstanceTransform(instance, stated[instance]);
@@ -351,7 +473,11 @@ public static class Engine_PropShadow
 	/// One Transform3D in MultiMesh buffer order: three rows of the basis, each followed by that
 	/// row's origin component — the layout `Engine_PropStreamer` reads the buffer back in.
 	/// </summary>
-	public static void WriteSlot(float[] buffer, int at, Transform3D t)
+	public static void WriteSlot(float[] buffer, int at, Transform3D t) =>
+		WriteSlot(System.MemoryExtensions.AsSpan(buffer), at, t);
+
+	/// <inheritdoc cref="WriteSlot(float[], int, Transform3D)"/>
+	public static void WriteSlot(System.Span<float> buffer, int at, Transform3D t)
 	{
 		buffer[at] = t.Basis.Column0.X;
 		buffer[at + 1] = t.Basis.Column1.X;

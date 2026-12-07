@@ -5,6 +5,7 @@ import os
 import struct
 import zlib
 
+from ..chainfile import running
 from ..registry import tool
 
 
@@ -25,13 +26,18 @@ def fnv1a(text):
 
 
 def _find_babel(culture):
+    """The running title's book.babel (each title has its own: assets/<Title>/game/data), or None."""
+    title, _build = running()
     roots = [os.environ.get("REFII_GAME_DATA", "")]
     tree = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__)))))
-    # The installed package is where game data really lives; build dirs are usually empty.
-    roots += sorted(glob.glob(os.path.join(tree, "out", "package", "*", "assets", "game", "data")),
-                    key=os.path.getmtime, reverse=True)
-    roots += glob.glob(os.path.join(tree, "out", "build", "*", "bin", "assets", "game", "data"))
+    if title:
+        # The installed package is where game data really lives; build dirs are usually empty.
+        roots += sorted(glob.glob(os.path.join(tree, "out", "package", "*", "assets", title,
+                                               "game", "data")),
+                        key=os.path.getmtime, reverse=True)
+        roots += glob.glob(os.path.join(tree, "out", "build", "*", "bin", "assets", title,
+                                        "game", "data"))
     for root in roots:
         if not root:
             continue
@@ -83,7 +89,8 @@ def _babel_get(path, key):
 
 @tool(
     "refii_name",
-    "FNV hashes both ways, offline against the local game data. Give `name` for its FNV-1 "
+    "FNV hashes both ways, offline against the local game data of the title the game "
+    "handshake names (each title has its own Babel). Give `name` for its FNV-1 "
     "and FNV-1a (Babel keys are FNV-1 case-sensitive; audio ids FNV-1 of the UPPERCASED "
     "name) plus the Babel string when the tag exists. Give `hash` (hex) for the Babel "
     "string behind it, and — with `wordlist`, a file of candidate names — the reverse "

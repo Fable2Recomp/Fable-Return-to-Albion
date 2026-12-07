@@ -12,6 +12,10 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <utility>
+#include <vector>
+
+#include <rex/logging.h>
 
 #include "core/payload_bridge.h"
 
@@ -25,8 +29,12 @@ struct StatedLevel {
 };
 
 /// A title stands few level managers at once (Fable 3: one per game component, two components).
+/// A slot is held from the up to the down: the guest makes a new manager for every game and unloads
+/// its level before the manager dies (Fable 3 TU3 sub_8235B170 0x8235B19C / disc sub_82352CD0
+/// 0x82352CFC, ahead of the manager's delete), so a slot kept past the down would fill the table.
 constexpr uint32_t kManagers = 8u;
 StatedLevel g_levels[kManagers];
+std::atomic<bool> g_levels_full_told{false};
 
 // --- Effects, by the handle the guest keys them on. ----------------------------------------
 
@@ -50,9 +58,6 @@ struct StatedEffect {
   float scale = 1.0f;
   /// Particle flushes stated since the create (REFII_STATED_FX_FLUSHES at row [21]).
   uint32_t flushes = 0u;
-  /// The last point list a spline setter stated, x y z each (REFII_STATED_FX_SPLINE).
-  uint32_t spline_count = 0u;
-  float spline[REFII_STATED_FX_SPLINE_POINTS * 3u]{};
 };
 
 /// Sized above the live effect population: one slot per effect instance, not per particle.
@@ -170,12 +175,22 @@ std::atomic<uint32_t> g_fx_mesh_ceiling{0};
 extern "C" {
 
 void refii_bridge_level_stated(uint32_t manager, int32_t up) {
+  if (up == 0) {
+    refii_bridge_lighting_clear();
+    refii_bridge_morph_clear();
+  }
   if (manager == 0u) {
     return;
   }
   for (StatedLevel& slot : g_levels) {
     if (slot.manager.load(std::memory_order_acquire) == manager) {
-      slot.up.store(up != 0 ? 1 : 0, std::memory_order_release);
+      if (up != 0) {
+        slot.up.store(1, std::memory_order_release);
+      } else {
+        // Down: the slot is free for the next manager.
+        slot.up.store(0, std::memory_order_release);
+        slot.manager.store(0u, std::memory_order_release);
+      }
       return;
     }
   }
@@ -188,6 +203,11 @@ void refii_bridge_level_stated(uint32_t manager, int32_t up) {
       slot.up.store(1, std::memory_order_release);
       return;
     }
+  }
+  if (!g_levels_full_told.exchange(true, std::memory_order_relaxed)) {
+    REXLOG_WARN("Refii stated world: level manager {:08X} stated up with all {} level slots held; its level "
+                "never reads as up",
+                manager, kManagers);
   }
 }
 
@@ -204,6 +224,10 @@ int32_t refii_bridge_level_is_up(uint32_t manager) {
 }
 
 void refii_bridge_fx_created(uint32_t handle, uint32_t name_hash) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_create(handle, name_hash, 0u, 0u, 0u);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = ClaimEffect(handle); slot != nullptr) {
     slot->name_hash = name_hash;
@@ -219,13 +243,16 @@ void refii_bridge_fx_created(uint32_t handle, uint32_t name_hash) {
     }
     slot->scale = 1.0f;
     slot->flushes = 0u;
-    slot->spline_count = 0u;
     slot->flags &= ~(REFII_STATED_FX_SPLINE | REFII_STATED_FX_SATURATION);
     Stamp(*slot);
   }
 }
 
 void refii_bridge_fx_started(uint32_t handle) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_create(handle, 0u, 0u, 0u, REFII_FX_EVENT_FLAG_STARTED);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = ClaimEffect(handle); slot != nullptr) {
     slot->flags |= REFII_STATED_FX_STARTED;
@@ -234,6 +261,10 @@ void refii_bridge_fx_started(uint32_t handle) {
 }
 
 void refii_bridge_fx_scene(uint32_t handle, uint32_t scene) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_scene(handle, scene);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = ClaimEffect(handle); slot != nullptr) {
     slot->scene = scene;
@@ -243,6 +274,11 @@ void refii_bridge_fx_scene(uint32_t handle, uint32_t scene) {
 
 void refii_bridge_fx_position(uint32_t handle, const float* lanes) {
   if (lanes == nullptr) {
+    return;
+  }
+  if (refii_bridge_is_classic_renderer() == 0) {
+    const float xyz[3] = {lanes[3], lanes[2], lanes[1]};
+    refii_bridge_fx_ev_transform_xyz(handle, xyz, nullptr, REFII_FX_EVENT_FLAG_HAS_POS);
     return;
   }
   std::lock_guard<std::mutex> lock(g_fx_lock);
@@ -257,6 +293,15 @@ void refii_bridge_fx_orientation(uint32_t handle, const float* lanes) {
   if (lanes == nullptr) {
     return;
   }
+  if (refii_bridge_is_classic_renderer() == 0) {
+    const float quat[4] = {lanes[3], lanes[2], lanes[1], lanes[0]};
+    const bool id = quat[0] == 0.0f && quat[1] == 0.0f && quat[2] == 0.0f &&
+                    (quat[3] == 1.0f || quat[3] == -1.0f);
+    refii_bridge_fx_ev_transform_xyz(
+        handle, nullptr, quat,
+        REFII_FX_EVENT_FLAG_HAS_ORIENT | (id ? REFII_FX_EVENT_FLAG_IDENTITY_ROT : 0u));
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = ClaimEffect(handle); slot != nullptr) {
     std::memcpy(slot->orientation, lanes, sizeof(slot->orientation));
@@ -266,6 +311,10 @@ void refii_bridge_fx_orientation(uint32_t handle, const float* lanes) {
 }
 
 void refii_bridge_fx_killed(uint32_t handle) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_kill(handle);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     // Cleared, not flagged: the guest erases the handle once the kill has run, and a slot kept
@@ -276,6 +325,10 @@ void refii_bridge_fx_killed(uint32_t handle) {
 }
 
 void refii_bridge_fx_fade(uint32_t handle, float seconds) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_fade(handle, seconds);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   // Found, not claimed: a fade ends an effect a create already stated.
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
@@ -287,6 +340,10 @@ void refii_bridge_fx_fade(uint32_t handle, float seconds) {
 }
 
 void refii_bridge_fx_colour(uint32_t handle, float red, float green, float blue) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_color(handle, red, green, blue);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     slot->colour[0] = red;
@@ -297,6 +354,10 @@ void refii_bridge_fx_colour(uint32_t handle, float red, float green, float blue)
 }
 
 void refii_bridge_fx_alpha(uint32_t handle, float alpha) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_alpha(handle, alpha);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     slot->colour[3] = alpha;
@@ -305,6 +366,10 @@ void refii_bridge_fx_alpha(uint32_t handle, float alpha) {
 }
 
 void refii_bridge_fx_scale(uint32_t handle, float scale) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_scale(handle, scale);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     slot->scale = scale;
@@ -316,33 +381,22 @@ void refii_bridge_fx_spline(uint32_t handle, const float* points, uint32_t count
   if (points == nullptr || count < 2u) {
     return;
   }
-  if (count > REFII_STATED_FX_SPLINE_POINTS) {
-    count = REFII_STATED_FX_SPLINE_POINTS;
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_spline(handle, points, count, 0u);
+    return;
   }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
-    std::memcpy(slot->spline, points, count * 3u * sizeof(float));
-    slot->spline_count = count;
     slot->flags |= REFII_STATED_FX_SPLINE;
     Stamp(*slot);
   }
 }
 
-uint32_t refii_bridge_fx_spline_read(uint32_t handle, float* out, uint32_t max_points) {
-  if (out == nullptr || max_points == 0u) {
-    return 0u;
-  }
-  std::lock_guard<std::mutex> lock(g_fx_lock);
-  const StatedEffect* slot = FindEffect(handle);
-  if (slot == nullptr || slot->spline_count == 0u) {
-    return 0u;
-  }
-  const uint32_t count = slot->spline_count < max_points ? slot->spline_count : max_points;
-  std::memcpy(out, slot->spline, count * 3u * sizeof(float));
-  return count;
-}
-
 void refii_bridge_fx_flush(uint32_t handle) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_flush(handle);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     ++slot->flushes;
@@ -351,6 +405,10 @@ void refii_bridge_fx_flush(uint32_t handle) {
 }
 
 void refii_bridge_fx_saturation_mask(uint32_t handle) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_saturation_mask(handle);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
     slot->flags |= REFII_STATED_FX_SATURATION;
@@ -359,6 +417,10 @@ void refii_bridge_fx_saturation_mask(uint32_t handle) {
 }
 
 void refii_bridge_fx_scene_killed(uint32_t scene) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_scene_kill(scene);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   // An erase can move a later slot of the scene back onto an index already passed, so the
   // sweep repeats until a pass finds none.
@@ -375,6 +437,10 @@ void refii_bridge_fx_scene_killed(uint32_t scene) {
 }
 
 void refii_bridge_fx_owner(uint32_t handle, uint32_t owner, uint32_t attached) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    refii_bridge_fx_ev_attach(handle, owner, attached, 0u);
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_fx_lock);
   // Found, not claimed: an owner is stated for an effect its create already stated.
   if (StatedEffect* slot = FindEffect(handle); slot != nullptr) {
@@ -561,6 +627,263 @@ uint32_t refii_bridge_world_decals_read(uint32_t* out, uint32_t capacity, uint32
     ++count;
   }
   return count;
+}
+
+void refii_bridge_world_decals_meta(uint32_t* out_serial, uint32_t* out_owned_count) {
+  std::lock_guard<std::mutex> lock(g_decal_lock);
+  if (out_serial != nullptr) {
+    *out_serial = g_decal_serial;
+  }
+  if (out_owned_count != nullptr) {
+    uint32_t owned = 0u;
+    for (const StatedDecal& decal : g_decals) {
+      if (decal.live && decal.words[1] != 0u) {
+        ++owned;
+      }
+    }
+    *out_owned_count = owned;
+  }
+}
+
+void refii_bridge_world_clear(void) {
+  refii_bridge_fx_ev_clear();
+  refii_bridge_drunk_clear();
+  refii_bridge_world_twin_entities_clear();
+  {
+    std::lock_guard<std::mutex> lock(g_fx_lock);
+    for (StatedEffect& slot : g_fx) {
+      slot = StatedEffect{};
+    }
+    g_fx_sequence.store(0u, std::memory_order_relaxed);
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_decal_lock);
+    for (StatedDecal& decal : g_decals) {
+      decal = StatedDecal{};
+    }
+    g_decal_next = 0u;
+    ++g_decal_serial;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_quad_lock);
+    for (StatedQuad& quad : g_quads) {
+      quad = StatedQuad{};
+    }
+  }
+  const uint32_t ceiling = g_fx_mesh_ceiling.exchange(0u, std::memory_order_acq_rel);
+  for (uint32_t id = 0u; id < ceiling && id < REFII_WORLD_FX_MESH_IDS; ++id) {
+    g_fx_meshes[id].store(0u, std::memory_order_relaxed);
+  }
+  refii_bridge_clear_fx_meshes();
+}
+
+namespace {
+
+constexpr size_t kMaxStatedFxDescriptors = 1024u;
+std::mutex g_stated_fx_mesh_lock;
+std::vector<std::pair<uint32_t, uint64_t>> g_stated_fx_descriptors;
+std::atomic<uint32_t> g_stated_fx_descriptor_count{0u};
+std::atomic<uint64_t> g_stated_fx_number{1u};
+
+uint64_t NextStatedFxNumber() {
+  return g_stated_fx_number.fetch_add(1u, std::memory_order_relaxed) + 1u;
+}
+
+constexpr uint32_t kFxTwinEmpty = 0u;
+constexpr uint32_t kFxTwinGone = 1u;
+constexpr uint32_t kFxTwinSlots = 32768u;
+constexpr uint32_t kFxTwinProbes = 64u;
+
+struct StatedFxTwin {
+  std::atomic<uint32_t> key{kFxTwinEmpty};
+  std::atomic<uint32_t> alpha{0u};
+  std::atomic<uint64_t> alpha_number{0u};
+  std::atomic<uint32_t> tint[4] = {};
+  std::atomic<uint64_t> tint_number{0u};
+};
+
+StatedFxTwin g_fx_twins[kFxTwinSlots];
+
+uint32_t FxTwinSlotFor(uint32_t key) {
+  return ((key * 2654435761u) >> 15) & (kFxTwinSlots - 1u);
+}
+
+StatedFxTwin* FindFxTwin(uint32_t key) {
+  const uint32_t start = FxTwinSlotFor(key);
+  for (uint32_t probe = 0u; probe < kFxTwinProbes; ++probe) {
+    StatedFxTwin& slot = g_fx_twins[(start + probe) & (kFxTwinSlots - 1u)];
+    const uint32_t held = slot.key.load(std::memory_order_acquire);
+    if (held == key) {
+      return &slot;
+    }
+    if (held == kFxTwinEmpty) {
+      return nullptr;
+    }
+  }
+  return nullptr;
+}
+
+StatedFxTwin* ClaimFxTwin(uint32_t key) {
+  if (StatedFxTwin* found = FindFxTwin(key); found != nullptr) {
+    return found;
+  }
+  const uint32_t start = FxTwinSlotFor(key);
+  for (uint32_t probe = 0u; probe < kFxTwinProbes; ++probe) {
+    StatedFxTwin& slot = g_fx_twins[(start + probe) & (kFxTwinSlots - 1u)];
+    uint32_t held = slot.key.load(std::memory_order_relaxed);
+    if (held == key) {
+      return &slot;
+    }
+    if ((held == kFxTwinEmpty || held == kFxTwinGone) &&
+        slot.key.compare_exchange_strong(held, key, std::memory_order_acq_rel)) {
+      slot.alpha_number.store(0u, std::memory_order_relaxed);
+      slot.tint_number.store(0u, std::memory_order_relaxed);
+      return &slot;
+    }
+  }
+  return nullptr;
+}
+
+uint32_t FxTwinKeyOf(uint32_t handle) { return handle + 2u; }
+bool IsFxTwinHandle(uint32_t handle) { return handle < 0x80000000u; }
+
+}  // namespace
+
+void refii_bridge_note_fx_mesh(uint32_t descriptor) {
+  if (descriptor == 0u) {
+    return;
+  }
+  const uint64_t number = NextStatedFxNumber();
+  std::lock_guard<std::mutex> guard(g_stated_fx_mesh_lock);
+  for (auto& [known, noted] : g_stated_fx_descriptors) {
+    if (known == descriptor) {
+      noted = number;
+      return;
+    }
+  }
+  if (g_stated_fx_descriptors.size() >= kMaxStatedFxDescriptors) {
+    g_stated_fx_descriptors.erase(g_stated_fx_descriptors.begin());
+  }
+  g_stated_fx_descriptors.emplace_back(descriptor, number);
+  g_stated_fx_descriptor_count.store(static_cast<uint32_t>(g_stated_fx_descriptors.size()),
+                                     std::memory_order_relaxed);
+}
+
+void refii_bridge_drop_fx_mesh(uint32_t descriptor) {
+  if (g_stated_fx_descriptor_count.load(std::memory_order_relaxed) == 0u) {
+    return;
+  }
+  std::lock_guard<std::mutex> guard(g_stated_fx_mesh_lock);
+  for (size_t i = 0; i < g_stated_fx_descriptors.size(); ++i) {
+    if (g_stated_fx_descriptors[i].first == descriptor) {
+      g_stated_fx_descriptors.erase(g_stated_fx_descriptors.begin() + static_cast<std::ptrdiff_t>(i));
+      g_stated_fx_descriptor_count.store(static_cast<uint32_t>(g_stated_fx_descriptors.size()),
+                                         std::memory_order_relaxed);
+      return;
+    }
+  }
+}
+
+uint32_t refii_bridge_fx_meshes(uint32_t* out, uint32_t capacity) {
+  if (g_stated_fx_descriptor_count.load(std::memory_order_relaxed) == 0u) {
+    return 0u;
+  }
+  std::lock_guard<std::mutex> guard(g_stated_fx_mesh_lock);
+  uint32_t count = 0u;
+  for (const auto& [descriptor, number] : g_stated_fx_descriptors) {
+    if (out == nullptr || count >= capacity) {
+      break;
+    }
+    out[count++] = descriptor;
+  }
+  return count;
+}
+
+uint32_t refii_bridge_fx_mesh_count(void) {
+  return g_stated_fx_descriptor_count.load(std::memory_order_relaxed);
+}
+
+uint32_t refii_bridge_fx_meshes_with_since(uint32_t* out_descriptors, uint64_t* out_since,
+                                          uint32_t capacity) {
+  if (g_stated_fx_descriptor_count.load(std::memory_order_relaxed) == 0u ||
+      out_descriptors == nullptr || out_since == nullptr || capacity == 0u) {
+    return 0u;
+  }
+  std::lock_guard<std::mutex> guard(g_stated_fx_mesh_lock);
+  uint32_t count = 0u;
+  for (const auto& [descriptor, number] : g_stated_fx_descriptors) {
+    if (count >= capacity) {
+      break;
+    }
+    out_descriptors[count] = descriptor;
+    out_since[count] = number;
+    ++count;
+  }
+  return count;
+}
+
+void refii_bridge_fx_mesh_look_since(uint64_t since, uint32_t handle, float* out) {
+  for (uint32_t i = 0u; i < 5u; ++i) {
+    out[i] = 1.0f;
+  }
+  const StatedFxTwin* twin = IsFxTwinHandle(handle) ? FindFxTwin(FxTwinKeyOf(handle)) : nullptr;
+  if (twin == nullptr) {
+    return;
+  }
+  if (twin->tint_number.load(std::memory_order_acquire) > since) {
+    for (uint32_t lane = 0u; lane < 4u; ++lane) {
+      const uint32_t bits = twin->tint[lane].load(std::memory_order_relaxed);
+      std::memcpy(out + lane, &bits, sizeof(float));
+    }
+  }
+  if (twin->alpha_number.load(std::memory_order_acquire) > since) {
+    const uint32_t bits = twin->alpha.load(std::memory_order_relaxed);
+    std::memcpy(out + 4, &bits, sizeof(float));
+  }
+}
+
+void refii_bridge_note_twin_alpha(uint32_t handle, uint32_t alpha_bits) {
+  if (!IsFxTwinHandle(handle)) {
+    return;
+  }
+  if (StatedFxTwin* twin = ClaimFxTwin(FxTwinKeyOf(handle)); twin != nullptr) {
+    twin->alpha.store(alpha_bits, std::memory_order_relaxed);
+    twin->alpha_number.store(NextStatedFxNumber(), std::memory_order_release);
+  }
+}
+
+void refii_bridge_note_twin_tint(uint32_t handle, const uint32_t* tint) {
+  if (tint == nullptr || !IsFxTwinHandle(handle)) {
+    return;
+  }
+  if (StatedFxTwin* twin = ClaimFxTwin(FxTwinKeyOf(handle)); twin != nullptr) {
+    for (uint32_t lane = 0u; lane < 4u; ++lane) {
+      twin->tint[lane].store(tint[lane], std::memory_order_relaxed);
+    }
+    twin->tint_number.store(NextStatedFxNumber(), std::memory_order_release);
+  }
+}
+
+void refii_bridge_forget_twin(uint32_t handle) {
+  if (!IsFxTwinHandle(handle)) {
+    return;
+  }
+  if (StatedFxTwin* twin = FindFxTwin(FxTwinKeyOf(handle)); twin != nullptr) {
+    twin->key.store(kFxTwinGone, std::memory_order_release);
+  }
+}
+
+void refii_bridge_clear_fx_meshes(void) {
+  {
+    std::lock_guard<std::mutex> guard(g_stated_fx_mesh_lock);
+    g_stated_fx_descriptors.clear();
+    g_stated_fx_descriptor_count.store(0u, std::memory_order_relaxed);
+  }
+  for (StatedFxTwin& slot : g_fx_twins) {
+    slot.key.store(kFxTwinEmpty, std::memory_order_relaxed);
+    slot.alpha_number.store(0u, std::memory_order_relaxed);
+    slot.tint_number.store(0u, std::memory_order_relaxed);
+  }
 }
 
 }  // extern "C"

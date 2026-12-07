@@ -129,12 +129,26 @@ public partial class GameWindow : Node
 		Engine.MaxFps = fps;
 	}
 
+	/// <summary>
+	/// The window's ground while the game is up: what shows where neither a world nor any screen is drawn. Both
+	/// guests hand over between their screens with nothing stated for a frame or more: Fable 3's Startup closes
+	/// the splash (`sub_82534198` sets F+0x264, TU3 0x823197F4 / disc 0x82312E90), waits for F's own teardown
+	/// (F+0x265, TU3 0x823197FC / disc 0x82312E98), ends (S+0x44 = 1, TU3 0x82319A24 / disc 0x82313094) and only
+	/// then builds the game component (TU3 0x82319A9C / disc 0x82313108) whose activation creates the kind-1
+	/// loading screen (`CGUIGameComponent_p_vf1` `bl sub_8230C120` TU3 0x82534A70 / disc `bl sub_82307750`
+	/// 0x8250F130), which then rises from cover 0. Black, as that loading screen's own cover-0 frames are drawn
+	/// (Engine_UiLoadingArt.BackdropAlpha); never Godot's project grey, which is no guest's colour.
+	/// </summary>
+	public static readonly Color Ground = Colors.Black;
+
 	public override void _Ready()
 	{
 		_current = this;
+		RenderingServer.SetDefaultClearColor(Ground);
 		_windowFocused = GetWindow()?.HasFocus() ?? true;
 		ProcessPriority = -100;
 		Refii.Launcher.Core.CrashReporting.Install();
+		Engine_TitleGame.EnsureInstalled();
 
 		if (PlatformHost is { StartupFailure.Length: > 0 } failedHost)
 		{
@@ -160,36 +174,8 @@ public partial class GameWindow : Node
 		{
 			DisplayServer.WindowSetTitle(Engine_Title.Active.RemakeName, Main);
 			Engine_TitleIcon.Apply();
-			DisplayServer.WindowSetSize(settings.Size, Main);
-
-			// Centre on the configured monitor; an out-of-range index falls back to the primary.
-			int monitor = settings.Monitor < DisplayServer.GetScreenCount() ? settings.Monitor : 0;
-			Vector2I screen = DisplayServer.ScreenGetSize(monitor);
-			Vector2I effectiveUiSize = settings.Fullscreen && screen.X > 0 && screen.Y > 0 ? screen : settings.Size;
-			Refii.Textures.Engine_TexSemantic.UpdateUiMaxEdgeForResolution(effectiveUiSize.X, effectiveUiSize.Y);
-			DisplayServer.WindowSetPosition(
-				((screen - settings.Size) / 2) + DisplayServer.ScreenGetPosition(monitor), Main);
-
-			if (settings.Fullscreen)
-			{
-				DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen, Main);
-			}
-			else
-			{
-				// The shell came up minimised so the launcher's blank scene never flashed; the
-				// game's window has to undo that.
-				DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed, Main);
-			}
-
+			Vector2I screen = ApplyWindowShape(root, settings);
 			DisplayServer.WindowMoveToForeground(Main);
-
-			root.ContentScaleMode = Window.ContentScaleModeEnum.Disabled;
-			root.ContentScaleAspect = Window.ContentScaleAspectEnum.Ignore;
-			root.ContentScaleSize = settings.Size;
-			root.Size = settings.Size;
-
-			DisplayServer.WindowSetFlag(
-				DisplayServer.WindowFlags.Borderless, settings.Borderless, Main);
 			initialWindowSize = settings.Fullscreen && screen.Y > settings.Size.Y ? screen : root.Size;
 		}
 		else
@@ -230,8 +216,6 @@ public partial class GameWindow : Node
 			}
 		};
 		Engine_RefiiConfig.OnConfigChanged += _onConfigChanged;
-		_onAfterGuestFrameSampled = KickEntityWalkAtFrameStart;
-		Refii.Core.Engine_FrameStartNode.AfterGuestFrameSampled += _onAfterGuestFrameSampled;
 
 		// Godot renders this window; the guest never draws into it.
 		IGamePlatformHost? platform = PlatformHost;
@@ -254,7 +238,6 @@ public partial class GameWindow : Node
 		// its output, so this must be up for the whole life of the session.
 		AddChild(new GameAudio { Name = "GameAudio" });
 
-		Refii.Entities.Engine_EntityPropLevers.ApplyBatching();
 		_video = new GameVideo { Name = "GameVideo" };
 
 		if (useStartup)
@@ -511,6 +494,8 @@ public partial class GameWindow : Node
 
 	private bool _triedAdaptive;
 
+	private uint _frontEndCheckGuestFrame;
+
 	public override void _Process(double delta)
 	{
 		using var _framePhase = Refii.Core.Engine_FramePhases.Measure("gamewindow");
@@ -529,18 +514,13 @@ public partial class GameWindow : Node
 		{
 			HostBridge.SampleGuestFrame();
 		}
-		if (_onAfterGuestFrameSampled is null && GameEntities.Current is not null &&
-			(Refii.Core.Engine_GuestFrame.Changed || GameEntities.FeedEveryFrame))
-		{
-			HostEntityWalk.Kick();
-		}
 		if (PlatformHost?.UseStartupOverlay == true && _session is { IsGuestInitialized: true })
 		{
 			if (!_uiAttached && _startup is not { HoldsFrontEnd: true })
 			{
 				AttachTitleUi();
 			}
-			if (_world is null && HostBridge.IsInGame)
+			if (_world is null && GetCachedInGame())
 			{
 				AddChild(_world = new GameWorld { Name = "GameWorld" });
 			}
@@ -559,12 +539,19 @@ public partial class GameWindow : Node
 			return;
 		}
 
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		if (guestFrame != 0u && guestFrame == _frontEndCheckGuestFrame)
+		{
+			return;
+		}
+		_frontEndCheckGuestFrame = guestFrame;
+
 		bool useStartup = PlatformHost?.UseStartupOverlay == true;
 		Engine_UiModel.FrontEndScreen screen = Engine_UiModel.FrontEndScreen.None;
 		bool canPressA = false;
 		bool found = useStartup && HostBridge.TryGetFrontEnd(
-			out screen, out _, out canPressA, out _, out _, out _);
-		bool guiUp = HostBridge.FrontEndGuiIsUp;
+			out screen, out _, out canPressA, out _);
+		bool guiUp = GetCachedFrontEndGuiUp();
 
 		if (_ui.IsRevealed)
 		{
@@ -639,6 +626,33 @@ public partial class GameWindow : Node
 			: $"[game-shot] could not write {path}");
 	}
 
+	private uint _cachedSessionFlagsFrame;
+	private bool _cachedInGame;
+	private bool _cachedFrontEndGuiUp;
+
+	private void RefreshSessionFlagsIfNeeded()
+	{
+		uint frame = Refii.Core.Engine_GuestFrame.Frame;
+		if (frame == 0u || frame != _cachedSessionFlagsFrame)
+		{
+			_cachedInGame = HostBridge.IsInGame;
+			_cachedFrontEndGuiUp = HostBridge.FrontEndGuiIsUp;
+			_cachedSessionFlagsFrame = frame;
+		}
+	}
+
+	private bool GetCachedInGame()
+	{
+		RefreshSessionFlagsIfNeeded();
+		return _cachedInGame;
+	}
+
+	private bool GetCachedFrontEndGuiUp()
+	{
+		RefreshSessionFlagsIfNeeded();
+		return _cachedFrontEndGuiUp;
+	}
+
 	private string? _shotDirectory;
 
 	private int _shotEvery = 600;
@@ -656,17 +670,16 @@ public partial class GameWindow : Node
 			return;
 		}
 
-		bool inGame = HostBridge.IsInGame;
+		bool inGame = GetCachedInGame();
 		if (inGame != _wasInGame)
 		{
 			_wasInGame = inGame;
+			_loadTraceSettled = false;
 			GD.Print($"[guest-game] byte_83496A5E={(inGame ? 1 : 0)} — the guest says it is " +
 				$"{(inGame ? "IN GAME" : "out of the game")}");
 		}
 
-		// Not gated on the in-game flag: it is set at 0x82311648, after the level change is
-		// queued at 0x823115D0, so gating on it would hide the fence during the wait.
-		if (HostBridge.GetRenderFence() is not { } fence)
+		if (_loadTraceSettled)
 		{
 			return;
 		}
@@ -677,13 +690,22 @@ public partial class GameWindow : Node
 			return;
 		}
 
+		// Not gated on the in-game flag: it is set at 0x82311648, after the level change is
+		// queued at 0x823115D0, so gating on it would hide the fence during the wait.
+		if (HostBridge.GetRenderFence() is not { } fence)
+		{
+			return;
+		}
+
 		// Change-gated on a signature that quantises the values which legitimately jitter
 		// (the fence's submitted counter), so only a real state change re-reports.
-		string loadingKey = HostBridge.GetLoadingScreen() is { } ls
+		var loading = HostBridge.GetLoadingScreen();
+		string loadingKey = loading is { } ls
 			? $"{ls.Manager:X8}/{ls.Screen:X8}/{ls.Fade:F1}/{ls.Requested}/{ls.Done}"
 			: "none";
+		var streams = HostBridge.GetSceneStreams();
 		string ringKey = string.Empty;
-		foreach (HostBridge.SceneStream s in HostBridge.GetSceneStreams())
+		foreach (HostBridge.SceneStream s in streams)
 		{
 			ringKey += $"{s.WriteCursor:X}:{s.ReaderConsumed:X};";
 		}
@@ -694,6 +716,10 @@ public partial class GameWindow : Node
 		// not re-log every 60 frames.
 		HostBridge.GameLoopPacer pacer = HostBridge.GetGameLoopPacer();
 		bool steadyInGame = inGame && !fence.BlocksLevelLoad && !fence.Busy && loadingKey == "none";
+		if (steadyInGame && (!pacer.Known || !pacer.WorldGate || pacer.GuiRegisteredPlayers > 0) && HostBridge.WorldIsReady())
+		{
+			_loadTraceSettled = true;
+		}
 		string fenceProgress = steadyInGame ? "steady" : $"{fence.Submitted:F1}";
 		string simProgress = steadyInGame ? "steady" : $"{(int)pacer.SimTime}";
 		string signature = $"{fence.Busy}/{fence.BlocksLevelLoad}/{fenceProgress}|{loadingKey}|{ringKey}|" +
@@ -715,21 +741,21 @@ public partial class GameWindow : Node
 
 		// The loading screen's take-down handshake: the game thread's one unbounded wait sits
 		// on this, and only the render thread's fade tick releases it.
-		if (HostBridge.GetLoadingScreen() is { } loading)
+		if (loading is { } lsValue)
 		{
 			// `obj != 0` only means a loading screen is wanted; the art names which one.
 			string art = HostBridge.GetLoadingScreenArt() is { } picked
 				? $" type={picked.Type} art='{picked.Name}' body=0x{picked.Body:X8}"
 				: " art=UNREADABLE";
 
-			GD.Print($"[guest-loadscreen] mgr=0x{loading.Manager:X8} obj=0x{loading.Screen:X8} " +
-				$"fade={loading.Fade} requested={loading.Requested} done={loading.Done}" +
+			GD.Print($"[guest-loadscreen] mgr=0x{lsValue.Manager:X8} obj=0x{lsValue.Screen:X8} " +
+				$"fade={lsValue.Fade} requested={lsValue.Requested} done={lsValue.Done}" +
 				$"{art} worldReady={HostBridge.WorldIsReady()}");
 		}
 
 		// `WouldBlock` is sub_8222ABE0's own condition for the 4-byte reserve it makes twice
 		// per message.
-		foreach (HostBridge.SceneStream stream in HostBridge.GetSceneStreams())
+		foreach (HostBridge.SceneStream stream in streams)
 		{
 			GD.Print($"[guest-ring] obj=0x{stream.Object:X8} cap=0x{stream.Capacity:X} " +
 				$"write=0x{stream.WriteCursor:X} consumed=0x{stream.WriteConsumed:X} " +
@@ -761,9 +787,10 @@ public partial class GameWindow : Node
 			// GUI it counts players on is the one `dword_83496B08` names — which by then is the
 			// front end's, freshly constructed with no players. Registering one there is not a
 			// thing the guest ever does; `byte_83496A5E` is the guest's own statement that the
-			// in-game GUI exists.
-			if (pacer.WorldGate && HostBridge.IsInGame && pacer.GuiRegisteredPlayers == 0 &&
-				pacer.GuiUpdateEnabled != 0)
+			// in-game GUI exists. Also wait until level load has finished before registering.
+			if (ShouldRequestPlayerRegistration(
+				pacer.WorldGate, HostBridge.IsInGame, loading is not null, fence.BlocksLevelLoad,
+				pacer.GuiRegisteredPlayers, pacer.GuiUpdateEnabled))
 			{
 				GD.Print("[guest-pacer] the in-game GUI reports 0 registered players — asking the " +
 					"guest to register the first one (sub_82371860)");
@@ -777,87 +804,60 @@ public partial class GameWindow : Node
 			$"gameMode=0x{markers.GameMode:X8} frontEndMode=0x{markers.FrontEndMode:X8}");
 	}
 
+	internal static bool ShouldRequestPlayerRegistration(
+		bool worldGate,
+		bool isInGame,
+		bool hasLoadingScreen,
+		bool blocksLevelLoad,
+		uint registeredPlayers,
+		uint guiUpdateEnabled) =>
+		worldGate && isInGame && !hasLoadingScreen && !blocksLevelLoad &&
+		registeredPlayers == 0 && guiUpdateEnabled != 0;
+
 	private bool _wasInGame;
+	private bool _loadTraceSettled;
 	private int _fenceTicks;
 	private string _lastLoadTrace = string.Empty;
 
+	private ulong _traceFrontEndGuestFrame = ulong.MaxValue;
+
 	private void TraceFrontEnd()
 	{
-		TraceLevelLoad();
-
-		if (HostBridge.TryGetAbiVersion() is null ||
-			!HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen,
-				out uint state, out bool canPressA, out uint cursor,
-				out int sceneSlide, out _))
+		if (HostBridge.TryGetAbiVersion() is null)
 		{
 			return;
 		}
 
-		// Called every frame: a widget changing state does not show up in the screen-level
-		// fields below, and FollowGuest is a no-op when the live slide table has not moved.
-		_ui?.FollowGuest(screen, sceneSlide);
+		ulong gf = Refii.Core.Engine_GuestFrame.Frame;
+		if (!Refii.Core.Engine_GuestFrame.Changed && gf == _traceFrontEndGuestFrame)
+		{
+			return;
+		}
 
-		var now = (screen, state, canPressA, cursor);
+		_traceFrontEndGuestFrame = gf;
+		TraceLevelLoad();
+
+		bool up = HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen,
+			out uint state, out bool canPressA, out uint cursor);
+
+		// Every frame, up or not: with the front end gone the screen is None and FollowGuest takes
+		// the built front end down.
+		_ui?.FollowGuest(screen);
+
+		var now = (up, screen, state, canPressA, cursor);
 		if (now == _lastFrontEnd)
 		{
 			return;
 		}
 
 		_lastFrontEnd = now;
-
-		// dword_83496B08 is written by two constructions through the same base (0x8237132C):
-		// the front-end GUI, and a base-only instance from Game_InitDatabases whose
-		// +180/+184/+188 are not screen pointers. The vtable is what tells them apart.
-		string where = string.Empty;
-		if (screen == Engine_UiModel.FrontEndScreen.None &&
-			HostBridge.GetFrontEndRaw() is { } words)
-		{
-			where = $" gui=0x{words[0]:X8} guiVtable=0x{words[9]:X8}" +
-				$" active=0x{words[1]:X8} activeVtable=0x{words[8]:X8}";
-
-			// Say which of the two it is, or every later reader has to know this trap.
-			where += HostBridge.FrontEndGuiIsUp
-				? " (front-end GUI, no screen active)"
-				: " (NOT the front-end GUI — the game has taken it over)";
-		}
-
-		// No slide: the root's +43/+42 of a headless presentation are never written.
-		GD.Print($"[guest-ui] {screen} state={state}" +
-			(screen == Engine_UiModel.FrontEndScreen.Title ? $" canPressA={canPressA}" : $" cursor={cursor}") +
-			where);
-
-		ReportFrontEndInit();
+		GD.Print(!up
+			? "[guest-ui] no front end"
+			: $"[guest-ui] {screen} state={state}" +
+				(screen == Engine_UiModel.FrontEndScreen.Title ? $" canPressA={canPressA}" : $" cursor={cursor}"));
 	}
 
-	/// <summary>
-	/// Says which of the front end's failure modes is in play, on change: never activated,
-	/// activated into a gated-off tick, or ticking with nothing to draw. `InitRan` and
-	/// `TickGatePasses` separate them; see <see cref="HostBridge.FrontEndInit"/> for the bases.
-	/// </summary>
-	private void ReportFrontEndInit()
-	{
-		if (HostBridge.TryGetFrontEndInit() is not { } init)
-		{
-			return;
-		}
-
-		var now = (init.InitRan, init.TickGatePasses, init.Presentation != 0u, init.Stamped);
-		if (now == _lastFrontEndInit)
-		{
-			return;
-		}
-
-		_lastFrontEndInit = now;
-		GD.Print($"[guest-ui] front end: Init {(init.InitRan ? "RAN" : "NEVER RAN")}, " +
-			$"tick gate {(init.TickGatePasses ? "passes" : "BLOCKS the whole front-end frame")} " +
-			$"(logo {init.LogoReady}, button {init.ButtonReady}), " +
-			$"presentation 0x{init.Presentation:X8}, " +
-			$"input stamp {(init.Stamped ? "written" : "never — this is the CONSTRUCTED state")}");
-	}
-
-	private (bool, bool, bool, bool) _lastFrontEndInit = (true, true, true, true);
-
-	private (Engine_UiModel.FrontEndScreen, uint, bool, uint) _lastFrontEnd;
+	private (bool, Engine_UiModel.FrontEndScreen, uint, bool, uint) _lastFrontEnd;
 
 	private static readonly System.Collections.Generic.HashSet<string> RelevantWindowConfigKeys =
 		new(System.StringComparer.OrdinalIgnoreCase)
@@ -874,6 +874,7 @@ public partial class GameWindow : Node
 			"vsync",
 			"vsync_mode",
 			"max_fps",
+			"unfocused_max_fps",
 			"draw_latency_ticks",
 			"mesh_lod_pixels",
 			GameWindowSettings.SunShadowMapKey,
@@ -905,15 +906,6 @@ public partial class GameWindow : Node
 	private GameWindowSettings _windowSettings;
 	private System.Action? _onRootSizeChanged;
 	private System.Action<string, string>? _onConfigChanged;
-	private System.Action? _onAfterGuestFrameSampled;
-
-	private static void KickEntityWalkAtFrameStart()
-	{
-		if (GameEntities.Current is not null && (Refii.Core.Engine_GuestFrame.Changed || GameEntities.FeedEveryFrame))
-		{
-			HostEntityWalk.Kick();
-		}
-	}
 
 	/// <summary>
 	/// Resolves the desired <see cref="DisplayServer.VSyncMode"/> from <paramref name="settings"/>
@@ -939,7 +931,6 @@ public partial class GameWindow : Node
 	{
 		System.Collections.Generic.IReadOnlyDictionary<string, string> config = Engine_RefiiConfig.Read(out _);
 		Refii.Core.Engine_TickClock.Pin = settings.DrawLatencyTicks;
-		GameEntities.ApplySkipIndexHolds();
 		GameEntities.ApplyPoseFullRateRadius();
 		Refii.Physics.Engine_ClothLand.Apply(config);
 		if (_idlePower is not null && IsInstanceValid(_idlePower))
@@ -1102,28 +1093,116 @@ public partial class GameWindow : Node
 		}
 	}
 
-	internal const int UnfocusedMaxFps = 30;
+	internal const int UnfocusedMaxFps = 0;
 
 	public static int ResolveEffectiveMaxFps(int configuredMaxFps, bool focused, bool loadCoverHeld) =>
-		ResolveEffectiveMaxFps(configuredMaxFps, focused, loadCoverHeld, idleMenuCapped: false);
+		ResolveEffectiveMaxFps(configuredMaxFps, focused, loadCoverHeld, idleMenuCapped: false, unfocusedMaxFps: UnfocusedMaxFps);
 
 	public static int ResolveEffectiveMaxFps(
 		int configuredMaxFps,
 		bool focused,
 		bool loadCoverHeld,
-		bool idleMenuCapped)
+		bool idleMenuCapped,
+		int unfocusedMaxFps = 0)
 	{
-		int cap = focused || loadCoverHeld
+		int cap = focused || loadCoverHeld || unfocusedMaxFps <= 0
 			? configuredMaxFps
-			: (configuredMaxFps > 0 ? System.Math.Min(configuredMaxFps, UnfocusedMaxFps) : UnfocusedMaxFps);
+			: (configuredMaxFps > 0 ? System.Math.Min(configuredMaxFps, unfocusedMaxFps) : unfocusedMaxFps);
 		return loadCoverHeld ? cap : GameIdlePower.Capped(idleMenuCapped, cap);
+	}
+
+	/// <summary>
+	/// THE WINDOW'S SHAPE from the config: its size, centred on the configured monitor (an
+	/// out-of-range index falls back to the primary), fullscreen or windowed, the root viewport drawn
+	/// 1:1 at the size, the borderless flag. The opening and the in-game Display rows
+	/// (<see cref="ApplyDisplaySettings"/>) both shape it here. Answers the monitor's size.
+	/// </summary>
+	private static Vector2I ApplyWindowShape(Window root, GameWindowSettings settings)
+	{
+		const int Main = (int)DisplayServer.MainWindowId;
+		DisplayServer.WindowSetSize(settings.Size, Main);
+
+		// Centre on the configured monitor; an out-of-range index falls back to the primary.
+		int monitor = settings.Monitor < DisplayServer.GetScreenCount() ? settings.Monitor : 0;
+		Vector2I screen = DisplayServer.ScreenGetSize(monitor);
+		Vector2I effectiveUiSize = settings.Fullscreen && screen.X > 0 && screen.Y > 0 ? screen : settings.Size;
+		Refii.Textures.Engine_TexSemantic.UpdateUiMaxEdgeForResolution(effectiveUiSize.X, effectiveUiSize.Y);
+		DisplayServer.WindowSetPosition(
+			((screen - settings.Size) / 2) + DisplayServer.ScreenGetPosition(monitor), Main);
+
+		if (settings.Fullscreen)
+		{
+			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen, Main);
+		}
+		else
+		{
+			// The shell came up minimised so the launcher's blank scene never flashed; the
+			// game's window has to undo that.
+			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed, Main);
+		}
+
+		// AND THE ROOT VIEWPORT DRAWS 1:1, which a child Window gave us for free and the main
+		// window does not.
+		//
+		// `project.godot` sets the base viewport to 1280x760 with `stretch/mode=canvas_items`
+		// — sized for the LAUNCHER, whose chrome needs the extra forty pixels. The game asks
+		// for 1280x720, so the moment it draws into the root instead of its own window that
+		// mismatch is stretched across the frame and everything sits low. Disabling the stretch
+		// makes the viewport match the window exactly, which is what the child window did.
+		// THE BASE SIZE HAS TO MOVE TOO, not just the scale mode.
+		//
+		// `project.godot` sets the base viewport to 1280x760 for the LAUNCHER's chrome. Turning
+		// the stretch off was not enough on its own: the root viewport kept reporting 760 while
+		// the OS window was 720, so the frame was composed 40 rows taller than the window and
+		// everything sat low with the bottom cropped. The run said so plainly — the UI logged
+		// `window=(1280, 760)` against a 720-tall window.
+		//
+		// Set through the root WINDOW rather than DisplayServer: the node's `Size` moves the
+		// viewport and the OS window together, where `DisplayServer.WindowSetSize` moves only
+		// the latter and leaves the viewport on the project's base.
+		root.ContentScaleMode = Window.ContentScaleModeEnum.Disabled;
+		root.ContentScaleAspect = Window.ContentScaleAspectEnum.Ignore;
+		root.ContentScaleSize = settings.Size;
+		root.Size = settings.Size;
+
+		DisplayServer.WindowSetFlag(
+			DisplayServer.WindowFlags.Borderless, settings.Borderless, Main);
+		return screen;
+	}
+
+	/// <summary>
+	/// The Display rows' commit in game (<see cref="Refii.Ui.Engine_UiDisplayOptions"/>): the config
+	/// the launcher's own model just wrote, taken by the open window at once — its shape, then the
+	/// frame cap, vsync and the 3D scale for the new size — as the opening took it.
+	/// </summary>
+	public static void ApplyDisplaySettings()
+	{
+		if (_current is not { } window || !IsInstanceValid(window) || !window.IsInsideTree() ||
+			window.GetTree()?.Root is not { } root || !IsInstanceValid(root))
+		{
+			return;
+		}
+
+		GameWindowSettings settings = GameWindowSettings.Load();
+		GD.Print($"[game] window from the Display rows: {settings}");
+		window._windowSettings = settings;
+		if (window.PlatformHost?.ManagesNativeWindow != true)
+		{
+			ApplyWindowShape(root, settings);
+		}
+
+		Viewport view = window.GetViewport();
+		if (IsInstanceValid(view))
+		{
+			window.ApplyViewportQualityAndVsync(root, view, settings, root.Size, scheduleMailboxSettle: true);
+		}
 	}
 
 	private void UpdateEffectiveMaxFps()
 	{
 		bool focused = PlatformHost?.ManagesNativeWindow == true || _windowFocused;
 		bool loadCoverHeld = GameWorld.CoverHeld || !Refii.Models.Engine_ShaderWarmup.Done;
-		int want = ResolveEffectiveMaxFps(_windowSettings.MaxFps, focused, loadCoverHeld, GameIdlePower.MenuCapped);
+		int want = ResolveEffectiveMaxFps(_windowSettings.MaxFps, focused, loadCoverHeld, GameIdlePower.MenuCapped, _windowSettings.UnfocusedMaxFps);
 		SetMaxFps(want);
 	}
 
@@ -1158,11 +1237,8 @@ public partial class GameWindow : Node
 
 	public override void _ExitTree()
 	{
-		if (_onAfterGuestFrameSampled is not null)
-		{
-			Refii.Core.Engine_FrameStartNode.AfterGuestFrameSampled -= _onAfterGuestFrameSampled;
-			_onAfterGuestFrameSampled = null;
-		}
+		RenderingServer.SetDefaultClearColor(
+			ProjectSettings.GetSetting("rendering/environment/defaults/default_clear_color").AsColor());
 		if (_onConfigChanged is not null)
 		{
 			Engine_RefiiConfig.OnConfigChanged -= _onConfigChanged;

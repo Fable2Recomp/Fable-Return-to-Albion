@@ -228,6 +228,17 @@ public sealed partial class Engine_HudModPieces : Node3D
 
 	private Engine_UiValueSources.Context? _sources;
 
+	/// <summary>
+	/// The owning view mirrors player one's layout (Engine_HudLayout.MirrorsSeat: player two's half of a
+	/// side-by-side split): a free piece held to a side is reflected across the half's centre line, so it
+	/// ends as far from the right edge as it starts from the left — a bar's outer end at the edge, filling
+	/// toward the middle. A piece that follows a shipped one follows it where it was moved, and beside one
+	/// the mirror turned over (a readout, the spells column) it keeps to the same side of it, its offset
+	/// taken from the other edge (Engine_HudLayout.FollowTurned). Pictures and text are not turned over; a
+	/// ROW held to one side is reflected too, so its order runs the other way.
+	/// </summary>
+	public bool Mirrored { get; set; }
+
 	/// <summary>The owning view is drawn for player two: every piece in it reads player two's values.</summary>
 	public bool ForPlayerTwo
 	{
@@ -623,6 +634,8 @@ public sealed partial class Engine_HudModPieces : Node3D
 
 			size *= scale;
 			Vector2 corner;
+			bool followsTurned = false;
+			Rect2 followedRect = default;
 			if (piece.Follow.Length != 0)
 			{
 				// Beneath the followed element's drawn rect (canvas space, +Y up): its bottom-left
@@ -640,6 +653,14 @@ public sealed partial class Engine_HudModPieces : Node3D
 
 				corner = new Vector2(followed.Position.X + piece.Offset.X * scale,
 					followed.Position.Y - piece.Offset.Y * scale);
+
+				// Beside a piece a mirrored half turned over, the offset is taken from its other side.
+				followsTurned = Mirrored && built.FollowRoot is { } root && root.Transform.Basis.Determinant() < 0f;
+				followedRect = followed;
+				if (followsTurned && built.Label is null)
+				{
+					corner.X = Engine_HudLayout.FollowTurned(followed.Position.X, followed.Size.X, piece.Offset.X * scale, size.X);
+				}
 			}
 			else
 			{
@@ -665,12 +686,28 @@ public sealed partial class Engine_HudModPieces : Node3D
 				grown = scale * moved.Scale;
 			}
 
+			bool reflect = Mirrored && piece.Follow.Length == 0 && Engine_HudLayout.SideAnchored(piece.Anchor);
+			if (reflect && built.Label is null)
+			{
+				corner.X = Engine_HudLayout.Reflect(corner.X, size.X);
+			}
+
 			if (built.Label is { } label)
 			{
 				if (!DrawText(built, label))
 				{
 					Hide(built);
 					continue;
+				}
+
+				if (reflect)
+				{
+					corner.X = Engine_HudLayout.Reflect(corner.X, label.Mesh is { } text ? text.GetAabb().Size.X * grown : 0f);
+				}
+				else if (followsTurned)
+				{
+					corner.X = Engine_HudLayout.FollowTurned(followedRect.Position.X, followedRect.Size.X, piece.Offset.X * scale,
+						label.Mesh is { } text ? text.GetAabb().Size.X * grown : 0f);
 				}
 
 				label.Scale = new Vector3(grown, grown, 1f);
@@ -963,10 +1000,10 @@ public sealed partial class Engine_HudModPieces : Node3D
 				byte[]? bytes = Refii.Textures.Engine_BnkTextureLoader.ReadBytes(virtualPath) ??
 					Refii.Mods.ModEntries.ReadEnabledBytes(virtualPath);
 				var image = new Image();
-				if (bytes is not null && image.LoadPngFromBuffer(bytes) == Error.Ok)
+				if (bytes is not null && image.LoadPngFromBuffer(bytes) == Error.Ok && !image.IsEmpty())
 				{
 					image.GenerateMipmaps();
-					texture = ImageTexture.CreateFromImage(image);
+					texture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
 				}
 			}
 			else

@@ -567,35 +567,6 @@ public static class Engine_TexPrebuild
 	}
 
 	private static readonly object Gate = new();
-	private static WeakReference<BnkFileSystem>? _cachedEnumBanks;
-	private static List<Item>? _cachedEnumItems;
-	private static List<OrmItem>? _cachedEnumOrms;
-
-	private static List<Item> GetOrEnumerate(BnkFileSystem banks, out List<OrmItem> orm)
-	{
-		lock (Gate)
-		{
-			if (_cachedEnumBanks is not null &&
-				_cachedEnumBanks.TryGetTarget(out BnkFileSystem? target) &&
-				ReferenceEquals(target, banks) &&
-				_cachedEnumItems is not null &&
-				_cachedEnumOrms is not null)
-			{
-				orm = _cachedEnumOrms;
-				return _cachedEnumItems;
-			}
-		}
-
-		List<Item> items = Enumerate(banks, out orm);
-		lock (Gate)
-		{
-			_cachedEnumBanks = new WeakReference<BnkFileSystem>(banks);
-			_cachedEnumItems = items;
-			_cachedEnumOrms = orm;
-		}
-
-		return items;
-	}
 
 	private static Progress Snapshot(int done, int total, int built, int failed, string current)
 	{

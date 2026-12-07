@@ -189,6 +189,8 @@ public partial class GameSession : Node
 	public override void _Ready()
 	{
 		Current = this;
+		Refii.Core.Engine_RendererMode.Latch();
+		Refii.Core.Engine_TitleGame.EnsureInstalled();
 
 		// Frame lifecycle boundaries: FrameStart (priority int.MinValue) samples GPU passes,
 		// clocks, and advances FramePhases.FrameIndex; FrameEnd (priority int.MaxValue) marks frame end.
@@ -351,6 +353,9 @@ public partial class GameSession : Node
 			return;
 		}
 
+		Refii.Core.Engine_RendererMode.Latch();
+		HostBridge.SetRendererMode(Refii.Core.Engine_RendererMode.ClassicActive);
+
 		// Synchronous (loads the XEX, runs guest init) and on the main thread: SDL requires it.
 		GD.Print("[game] initialising guest...");
 		HostBridge.ProbeResult init = ExtraGuestArgs.Length > 0
@@ -429,6 +434,9 @@ public partial class GameSession : Node
 				throw new InvalidOperationException(
 					$"Host bridge ABI {abi?.ToString() ?? "unavailable"}, expected {HostBridge.ExpectedAbiVersion}");
 			}
+
+			Refii.Core.Engine_RendererMode.Latch();
+			HostBridge.SetRendererMode(Refii.Core.Engine_RendererMode.ClassicActive);
 
 			Engine_TickClock.HostOwnsClock = false;
 			Engine_TickClock.UseStatedClock = true;
@@ -548,19 +556,65 @@ public partial class GameSession : Node
 	}
 
 	private double _classicStatusTimer;
+	private int _p2ConfigGen = -1;
+	private float _lastViewportAspect = -1f;
+	private bool _weaponHookAttempted;
+
+	private void SyncNativeVisibilityConeAndKeepAnimatedInView()
+	{
+		if (!Refii.Host.HostBridge.IsGuestUp)
+		{
+			return;
+		}
+		if (!_weaponHookAttempted)
+		{
+			_weaponHookAttempted = true;
+			if (Refii.Core.Engine_TitleGame.Active.HasWeaponAugmentHook)
+			{
+				Refii.Host.HostBridge.InstallWeaponAugmentHook();
+			}
+		}
+
+		Vector2 vpSize = GetViewport()?.GetVisibleRect().Size ?? Vector2.Zero;
+		if (vpSize.Y > 0f && vpSize.X > 0f)
+		{
+			float aspect = vpSize.X / vpSize.Y;
+			if (Mathf.Abs(aspect - _lastViewportAspect) > 0.005f)
+			{
+				_lastViewportAspect = aspect;
+				Refii.Host.HostBridge.SetViewportAspect(aspect);
+			}
+		}
+
+		int gen = Refii.Core.Engine_Switches.Generation;
+		if (gen != _p2ConfigGen)
+		{
+			_p2ConfigGen = gen;
+			System.Collections.Generic.IReadOnlyDictionary<string, string> cfg =
+				Refii.Core.Engine_RefiiConfig.Read(out _);
+			bool keepInView = Refii.Core.Engine_RefiiConfig.Bool(
+				cfg, "f2_keep_animated_in_view", false);
+			Refii.Host.HostBridge.SetKeepAnimatedInView(keepInView);
+		}
+	}
 
 	private void session_processBody(double delta)
 	{
 		GameCrashContext.Tick(this, delta);
+		SyncNativeVisibilityConeAndKeepAnimatedInView();
 
 		// The mods' settings, abilities and errors, and their godot/*.gd scripts under this node.
 		Refii.Mods.ModFrame.Pump(this, Refii.Host.HostBridge.IsGuestUp, _driving);
 
-		// The views drawn this frame (split screen's two cameras), for the feeds that follow a camera.
-		Refii.Models.Engine_ClassicViews.Begin(GetViewport()?.GetCamera3D());
+		// A system message box the guest waits on (XamShowMessageBoxUI), asked of the player.
+		Refii.Ui.Engine_UiSystemBoxes.Pump(Refii.Host.HostBridge.IsGuestUp);
 
-		// The modern renderer's decals: the guest's stated ring as Godot decals.
-		if (!Refii.Models.Engine_ClassicMaterial.Active && Refii.Host.HostBridge.IsGuestUp)
+		// Canonical primary view respecting Freeze View (refii-culling / Engine_Views.Primary).
+		Camera3D? primaryCamera = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D());
+		Refii.Models.Engine_ClassicViews.Begin(primaryCamera);
+
+		// The modern renderer's state: decals, VFS mist, light zones/toggles, host sky overlays, roofs, and FX.
+		if (!Refii.Core.Engine_RendererMode.ClassicActive && Refii.Host.HostBridge.IsGuestUp)
 		{
 			using (Refii.Core.Engine_FramePhases.Measure("session.modern"))
 			{
@@ -570,33 +624,26 @@ public partial class GameSession : Node
 				Refii.Lighting.Engine_LightZones.Pump();
 				if (guestFrame)
 				{
-					// The guest's live theme block: its texture slots give the modern dome its overlays.
-					Refii.Models.Engine_ClassicTheme.Pump();
+					Refii.Lighting.Engine_LevelLights.PumpRuntimeLightStates();
 					Refii.Level.Engine_SkyOverlay.Pump();
 				}
-				if (GetViewport()?.GetCamera3D() is { } modernEye)
+				if (primaryCamera is { } modernEye)
 				{
 					// The roofs around every view's eye: a drop under any of them is dry in either view.
 					Refii.Level.Engine_RoofCut.Pump(modernEye.GlobalPosition,
 						Refii.Models.Engine_ClassicViews.Count > 1 ? (Vector3?)Refii.Models.Engine_ClassicViews.Eye(1) : null);
-					if (guestFrame)
+					if (Refii.Level.Engine_DynamicSky.Enabled)
 					{
-						Refii.Level.Engine_SnowPushes.Pump();
+						Refii.Level.Engine_SnowPushes.Pump(
+							Refii.Core.Engine_DrawAdvance.Seconds(delta), drainEvents: guestFrame);
 					}
-					// The guest's FX mesh twins, drawn on the modern materials; FableFx's simulated copies stand down.
-					if (Refii.Fx.Engine_FxMeshTwins.Instance is null)
-					{
-						AddChild(new Refii.Fx.Engine_FxMeshTwins());
-					}
-					Refii.Fx.Engine_FxMeshTwins.Instance?.Pump(modernEye);
-					Refii.Fx.FableFx.GuestMeshTwins = Refii.Fx.Engine_FxMeshTwins.FeedLive;
 					// SEPARATION OF CONCERNS BETWEEN MODERN AND CLASSIC PARTICLE SYSTEMS:
-					// - Modern mode (!Engine_ClassicMaterial.Active) uses FableFx + Engine_FxSystem exclusively
+					// - Modern mode (!ClassicActive) uses FableFx + Engine_FxSystem exclusively
 					//   across the entire 0..200m range (simulated at 30 Hz with GPU sub-step interpolation and
-					//   unclamped linear HDR colours).
-					// - Classic mode (Engine_ClassicMaterial.Active) uses Engine_ClassicParticles exclusively,
-					//   pumped below via Engine_ClassicPath.Pump.
-					// Keeping the two runtime systems separate by renderer mode avoids split-brain 50m handoffs
+					//   unclamped linear HDR colours), including mesh particles directly via FableFx.
+					// - Classic mode (ClassicActive) uses Engine_ClassicParticles + Engine_FxMeshTwins,
+					//   pumped via Engine_ClassicPath.Pump.
+					// Keeping the two runtime systems separate by launch-locked renderer mode prevents cross-pipeline bleed
 					// while sharing pure static math/table helpers on Engine_FxSystem.
 					Refii.Models.Engine_ModernFur.Pump(modernEye);
 					if (guestFrame)
@@ -614,10 +661,9 @@ public partial class GameSession : Node
 		}
 
 		// The classic renderer's frame constants: registered once, pushed when they changed.
-		if (Refii.Models.Engine_ClassicMaterial.Active)
+		if (Refii.Core.Engine_RendererMode.ClassicActive)
 		{
-			Camera3D? camera = GetViewport()?.GetCamera3D();
-			Refii.Models.Engine_ClassicPath.Pump(this, camera, GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920f, 1080f));
+			Refii.Models.Engine_ClassicPath.Pump(this, primaryCamera, GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920f, 1080f));
 
 			// The path's liveness, every ten seconds: which feeds ran and what they drew.
 			_classicStatusTimer += delta;
@@ -834,15 +880,13 @@ public partial class GameSession : Node
 		//
 		// `guestTick` (`game+0xFC`, incremented once per game tick at 0x821C9044 with no gate) is
 		// used for counter-pair drift monitoring and stall detection (`GuestStalled`).
-		uint guestTick = HostBridge.SimClock() is { } clock ? clock.Tick : 0u;
+		uint guestTick = HostBridge.LastSampledSimClock is { } clock ? clock.Tick : 0u;
 
 		// `dword_83319650` is gated (`821d46e8` branches past its own increment) and has a
 		// second increment path (`823d9904`); `guestTick` is the ungated once-per-game-tick
-		// counter. Both are read in the same instant here, so their drift is observed exactly.
+		// counter. Engine_FramePhases already sampled LastSampledSimClock at frame start.
 		if (guestTick != 0u)
 		{
-			Refii.Core.Engine_TickClock.ObserveCounterPair(HostBridge.SimTick, guestTick);
-
 			// The draw point's terms are the display's: `sub_82388380` sizes its draw time from
 			// the refresh rate and present interval (`XGetVideoMode`), never a measured frame
 			// time. Re-read once a second, because the window can move to another screen — not
@@ -876,10 +920,6 @@ public partial class GameSession : Node
 		{
 			HostBridge.AdvanceTimeBase((uint)steps);
 			_granted += steps;
-		}
-		else
-		{
-			HostBridge.EndTimeBaseReadWindow();
 		}
 
 		// The same accumulator is the draw clock: `_guestPacer.Phase` is how far this frame
@@ -1020,18 +1060,16 @@ public partial class GameSession : Node
 	}
 
 	/// <summary>
-	/// Logs the guest camera when it moves. The snapshot at 0x8331A230 is a pull cache refreshed
-	/// by sub_82211598 when dword_83319650 (sim generation) moves, via sub_821DD3B0 ->
-	/// sub_82265F90 whose memo at cameraManager+0xD0 is KeTickCount-stamped (at most once per ms).
-	/// Preferred source is the camera manager's pushed block:
-	/// cameraManager+0xE0 position, +0xF0 up, +0x100 forward, +0x110 fov, +0x114 bool, written by
-	/// sub_821B8FD8 once per sim tick from sub_8233B6B0. Manager pointer: Game = *(0x83496AB8+12),
-	/// binary-search the 12-byte entries between *(Game+0x9C)+8 and +12 for key 1 (key 2 when
-	/// *(Game+0x8C)+0x34 and +0x36 say an online joiner), then *(entry+4), then *(view+4).
+	/// Logs the drawn camera when it moves: the block rebuilt from the guest's camera statements for
+	/// the manager this machine draws (Refii.Camera.Engine_CameraFeed).
 	/// </summary>
 	private void TraceCamera()
 	{
-		if (HostBridge.GetCamera() is not { } camera)
+		if (_cameraReports >= 20)
+		{
+			return;
+		}
+		if (Refii.Camera.Engine_CameraFeed.AsGuestCamera(Refii.Camera.Engine_CameraFeed.Drawn?.Live) is not { } camera)
 		{
 			return;
 		}

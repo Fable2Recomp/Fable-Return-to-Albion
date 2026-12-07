@@ -2,6 +2,8 @@ namespace Refii.Titles.Fable3;
 
 using System.Runtime.CompilerServices;
 using Refii.Core;
+using Refii.Host;
+using Refii.Ui;
 
 /// <summary>
 /// Fable 3 to the shell: its native screens, which its hooks state on the host-only bus.
@@ -12,6 +14,8 @@ public sealed class Fable3Title : Engine_TitleGame
 	internal static void RegisterTitle() => Register(new Fable3Title());
 
 	public override Engine_Title Title => Engine_Title.Fable3;
+
+	protected override void Install() => Refii.Host.HostBridge.SetTitleLegacyBridge(null);
 
 	/// <summary>
 	/// Measured 2026-11-09 (Mistpeak camp, the guest's own cloth publish): the guest simulated and
@@ -26,8 +30,44 @@ public sealed class Fable3Title : Engine_TitleGame
 	/// <summary>Online, as the game answers it (Network.IsInLiveGame, stated by the payload each tick).</summary>
 	public override bool PeerJoined => Refii.Host.HostBridge.PlayerOwned() is 1u or 2u;
 
+	/// <summary>
+	/// A couch game with player two: the session's shared-screen mode with a key-2 Player, stated by the
+	/// payload each camera tick (Fable3/src/hooks/src/coop_camera_hooks.cpp), both players played here.
+	/// </summary>
+	public override bool LocalCoop =>
+		Refii.Host.HostBridge.Stated(Refii.Host.HostBridge.StatedValue.CoopLocalPartner) == 1u &&
+		Refii.Host.HostBridge.PlayerOwned() == 3u;
+
+	private int _coopSplitStated = -1;
+
+	/// <summary>Posts <c>CoopSplitScreen:&lt;0|1&gt;</c> to the payload when it changes (coop_camera_hooks.cpp).</summary>
+	public override void StateCoopSplit(bool split)
+	{
+		int want = split && LocalCoop ? 1 : 0;
+		if (want == _coopSplitStated)
+		{
+			return;
+		}
+
+		_coopSplitStated = want;
+		Refii.Host.HostBridge.PostFrontEndAction("CoopSplitScreen:" + want);
+		Godot.GD.Print($"[coop-camera] couch screen stated to the game: {(want == 1 ? "split" : "shared")}");
+	}
+
+	/// <summary>
+	/// The Sanctuary is one screen: the game's one current component is the GUI's for both local players
+	/// (<see cref="Fable3GuiWorld.InSanctuary"/>), so the split view draws the window's view of it whole, as
+	/// the Sanctuary's own menus are drawn. So is a scripted shot on player one's camera
+	/// (<see cref="Refii.Camera.Engine_CutsceneShot"/>): a cinematic's camera animation
+	/// (Cinematic.StartCinematic with CAMERA_NO_UPDATE) or a placed SIMPLE shot.
+	/// </summary>
+	public override bool OneScreen =>
+		Fable3GuiWorld.InSanctuary || Refii.Camera.Engine_CutsceneShot.Holds(Refii.Host.HostBridge.IsInGame);
+
 	/// <summary>Fable3Boxes presents the host's questions and notices and a mod's menu box in Fable 3's own box look.</summary>
 	public override bool PresentsHostBoxes => true;
+
+	public override int TargetedBy(uint entity) => Fable3Targeting.TargetedBy(entity);
 
 	/// <summary>Whose menu a host menu or box is: this machine's player, 2 on an online joiner, else 1.</summary>
 	public override int MenuPlayer => Refii.Host.HostBridge.PlayerOwned() == 2u ? 2 : 1;
@@ -139,8 +179,14 @@ public sealed class Fable3Title : Engine_TitleGame
 	public override (string Named, string Release)? PackedShaderBanks =>
 		("shaders/shaders.sbk", "shaders/shadersrelease.sbk");
 
-	/// <summary>Fable 3's helper calls for mods' Lua (<see cref="Fable3CoreLua"/>), run before any mod's.</summary>
-	public override void OnAssetsMounted(Refii.Bnk.BnkFileSystem mounted) => Fable3CoreLua.Attach(mounted);
+	/// <summary>Fable 3's helper calls for mods' Lua (<see cref="Fable3CoreLua"/>), run before any mod's,
+	/// and the save room's paging layer (<see cref="Fable3SaveRoomPaging"/>).</summary>
+	public override void OnAssetsMounted(Refii.Bnk.BnkFileSystem mounted)
+	{
+		Fable3CoreLua.Attach(mounted);
+		try { Fable3SaveRoomPaging.Attach(mounted); }
+		catch (System.Exception exception) { Godot.GD.PushError("[save-room] " + exception.Message); }
+	}
 
 	private Fable3Splash? _splash;
 
@@ -149,10 +195,11 @@ public sealed class Fable3Title : Engine_TitleGame
 
 	public override Godot.Node CreateUi()
 	{
-		Fable3UiSource.Install();
+		LiveHostUiSource.Install();
+		Engine_BabelBookWatcher.OnBookLoaded = static s => Refii.Game.GameWhereabouts.Strings = s;
 
 		var layer = new Godot.CanvasLayer { Name = "Fable3Ui", Layer = 5 };
-		layer.AddChild(new Fable3Strings { Name = "Strings" });
+		layer.AddChild(new Engine_BabelBookWatcher { Name = "Strings" });
 		// The map table the guest presents in place of the world, under every UI surface.
 		layer.AddChild(new Fable3MapTable { Name = "MapTable" });
 		// The HUD on the shared view, under every other surface as the guest's HUD layer is; its
@@ -169,51 +216,71 @@ public sealed class Fable3Title : Engine_TitleGame
 		var statedScreen = new Fable3StatedScreen { Name = "StatedScreen" };
 		_statedScreen = statedScreen;
 		layer.AddChild(statedScreen);
+		// Under the boxes and every host surface after them: a system box the guest waits on at its splash is answerable.
+		_splash = new Fable3Splash { Name = "Splash" };
+		layer.AddChild(_splash);
 		layer.AddChild(new Fable3Boxes(natives) { Name = "Boxes" });
 		// The console's keyboard, over every screen that asks for it.
 		layer.AddChild(new Fable3Keyboard { Name = "Keyboard" });
+		// The joining player's choice of the save their hero comes from, over everything the guest drew
+		// before its join began to wait on it.
+		layer.AddChild(new Fable3HeroSavePicker { Name = "HeroSavePicker" });
+		// Another player's card, wherever the guest shows one (XamShowGamerCardUIForXUID).
+		layer.AddChild(new Fable3GamerCard { Name = "GamerCard" });
+		// The guide's player pages the friends channel asks for (XamShowGameInviteUI, XamShowCommunitySessionsUI,
+		// XamShowPartyUI): invite a friend, join a game or accept an invitation, through RexNet.
+		layer.AddChild(new Fable3PlayerPages { Name = "PlayerPages" });
+		// The host's achievements page, over the Options (its host row) and the card it is opened from.
+		layer.AddChild(new Fable3AchievementsPage { Name = "AchievementsPage" });
+		// Asks to join, invitations and friend requests, answered (Back on a network toast, or the Settings hub).
+		layer.AddChild(new Fable3Invitations { Name = "Invitations" });
 		// Over the HUD, as Fable 2's toast stands above every presentation.
-		layer.AddChild(new Fable3Achievements { Name = "Achievements" });
+		Engine_UiNetworkSource.AnswerKey = "REFII_MP_TOAST_ANSWER_F3";
+		Engine_UiNetworkSource.TitleTellsInvites = true;
+		layer.AddChild(new Refii.Game.GameAchievementOverlay
+		{
+			Name = "Achievements",
+			CanvasLogTag = "fable3-canvas",
+			EnableNetworkToasts = true,
+			StringsProvider = static () => Engine_BabelBookWatcher.Current,
+			ThemeFactory = static culture => new Engine_UiTheme
+			{
+				Fonts = Fable3Fonts.For(culture),
+				Strings = Engine_BabelBookWatcher.Current,
+				Textures = Fable3Art.Load,
+			},
+		});
 		// A mod's notices, as the game's own TopBox messages.
-		layer.AddChild(new Fable3Notices { Name = "Notices" });
+		layer.AddChild(new Engine_UiNoticeDriver { Name = "Notices" });
 		// Refii's own co-op channel: the players' values, the relayed events and the route (partner messages).
-		layer.AddChild(new Fable3CoopChannel { Name = "CoopChannel" });
-		_splash = new Fable3Splash { Name = "Splash" };
-		layer.AddChild(_splash);
-		layer.AddChild(new Fable3Culture { Name = "Culture" });
+		layer.AddChild(new Refii.Game.GameCoopChannelPump { Name = "CoopChannel" });
+		layer.AddChild(new Refii.Text.Engine_GameCultureWatcher { Name = "Culture", LogTag = "fable3-culture" });
+		// The interaction list in the PC arrangement, Godot's own drawing of the guest's stated rows.
+		layer.AddChild(new Fable3InteractionList { Name = "InteractionList" });
+		// The shop's page beside it, from the shop's stated state and panel texts.
+		layer.AddChild(new Fable3ShopPage { Name = "ShopPage" });
 		// After every screen has read the pointer: its leftovers are the pad's.
 		layer.AddChild(new Fable3PointerLeftovers { Name = "PointerLeftovers" });
+		// The PC's lite pause: the host's own, with its notice.
+		layer.AddChild(new Fable3LitePause { Name = "LitePause" });
+		// The menu pointer's picture: the game's own cursor.
+		layer.AddChild(new Fable3MenuCursor { Name = "MenuCursor" });
 
 		var loading = new Godot.CanvasLayer { Name = "Fable3Loading", Layer = LoadingLayer };
-		loading.AddChild(new Fable3LoadingScreen { Name = "LoadingScreen" });
+		loading.AddChild(new Fable3LoadingScreen { Name = "LoadingScreen", OutOfTheStill = new[] { layer, loading } });
 		layer.AddChild(loading);
 		return layer;
 	}
 
-	public override Refii.Text.Engine_BabelDatabase? Strings => Fable3Strings.Current;
+	public override Refii.Text.Engine_BabelDatabase? Strings => Engine_BabelBookWatcher.Current;
 
 	public override Refii.Game.GameTitleInput Input => Fable3Input.Instance;
 
 	public override Refii.Ui.Engine_UiKeyGlyphs.GlyphArt? GlyphArtFor(string path) => Fable3Glyphs.ArtFor(path);
 
-	/// <summary>Player one's dog, as the game binds it to its hero (RefiiHostGetHeroDogs: EntityManager+0xB8 / +0xC0, set by sub_82399CB8, read by sub_821E8250).</summary>
-	public override uint CompanionEntityAddress
-	{
-		get
-		{
-			try
-			{
-				return RefiiHostGetHeroDogs(out uint one, out _) == 0u ? 0u : one;
-			}
-			catch (System.EntryPointNotFoundException)
-			{
-				return 0u;
-			}
-		}
-	}
-
-	[System.Runtime.InteropServices.DllImport(Refii.Host.HostBridge.Library)]
-	private static extern uint RefiiHostGetHeroDogs(out uint one, out uint two);
+	/// <summary>Player one's dog, as the game binds it to its hero (Fable3Bridge.GetHeroDogs: EntityManager+0xB8 / +0xC0, set by sub_82399CB8, read by sub_821E8250).</summary>
+	public override uint CompanionEntityAddress =>
+		Fable3Bridge.GetHeroDogs(out uint one, out _) == 0u ? 0u : one;
 
 	/// <summary>
 	/// What each game button does, for the Controls page's remap rows: the shipped scheme the guest
@@ -256,9 +323,20 @@ public sealed class Fable3Title : Engine_TitleGame
 	public override System.Collections.Generic.Dictionary<string, object?>? DebugRequest(
 		string op, System.Text.Json.JsonElement request)
 	{
-		if (op != "f3ui")
+		switch (op)
 		{
-			return null;
+			case "frontend":
+				return DebugFrontEnd();
+			case "rows":
+				return DebugRows();
+			case "screen":
+				return DebugScreen();
+			case "prompts":
+				return DebugPrompts();
+			case "f3ui":
+				break;
+			default:
+				return null;
 		}
 
 		string match = request.TryGetProperty("match", out System.Text.Json.JsonElement m) ? m.GetString() ?? string.Empty : string.Empty;
@@ -276,14 +354,157 @@ public sealed class Fable3Title : Engine_TitleGame
 		return new System.Collections.Generic.Dictionary<string, object?> { ["ok"] = true, ["documents"] = documents };
 	}
 
-	public override System.Collections.Generic.IReadOnlyList<string> DebugOps => new[] { "f3ui" };
+	public override System.Collections.Generic.IReadOnlyList<string> DebugOps => new[] { "f3ui", "prompts", "screen" };
+
+	/// <summary>
+	/// `screen`: the front box-manager screen as the hooks stated it (`@Box.Show screen:…`,
+	/// <see cref="Fable3ScreenBoxes"/>) — Options and the other screens are boxes, not GUI pause modes.
+	/// </summary>
+	private static System.Collections.Generic.Dictionary<string, object?> DebugScreen() => new()
+	{
+		["ok"] = true,
+		["box"] = Fable3ScreenBoxes.ScreenKind,
+		["address"] = $"{Fable3ScreenBoxes.ScreenBox:X8}",
+		["showing"] = Fable3ScreenBoxes.Showing,
+	};
+
+	/// <summary>
+	/// `prompts`: the emotion choices drawn at the last refresh (RefiiHostGetFable3EmotionChoices) —
+	/// the labelled prompts (Interact, Hold Hands, …) are these records, not world-icon titles.
+	/// </summary>
+	private static System.Collections.Generic.Dictionary<string, object?> DebugPrompts()
+	{
+		var choices = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object?>>();
+		foreach (Fable3WorldIcons.EmotionChoice choice in Fable3WorldIcons.ChoicesDrawn)
+		{
+			choices.Add(new System.Collections.Generic.Dictionary<string, object?>
+			{
+				["text"] = choice.Text,
+				["name"] = choice.Name,
+				["record"] = choice.RecordName,
+				["action"] = choice.Action,
+				["entity"] = $"{choice.Entity:X8}",
+				["icon"] = $"{choice.Icon:X8}",
+				["iconType"] = choice.IconType,
+				["owner"] = $"{choice.Player:X}",
+				["holdable"] = choice.Holdable,
+				["held"] = choice.Held,
+				["ringOn"] = choice.RingOn,
+				["progress"] = choice.Progress,
+				["complete"] = choice.Complete,
+				["drawn"] = choice.Drawn,
+			});
+		}
+
+		return new System.Collections.Generic.Dictionary<string, object?> { ["ok"] = true, ["choices"] = choices };
+	}
+
+	/// <summary>
+	/// The front end for the debug channel: Fable 3's is the "Press START" splash, as the guest states it
+	/// (<see cref="Fable3Splash"/>, bus kind 1007). START is taken while the prompt pulses (state 2).
+	/// </summary>
+	private static System.Collections.Generic.Dictionary<string, object?> DebugFrontEnd() => new()
+	{
+		["up"] = Fable3Splash.Showing,
+		["screen"] = Fable3Splash.Showing ? "Splash" : "None",
+		["state"] = Fable3Splash.StatedState,
+		["canPressA"] = Fable3Splash.Showing && Fable3Splash.StatedState == 2,
+		["press"] = "start",
+	};
+
+	/// <summary>The rows of every list screen up now, as each composed its page (<see cref="Fable3ListScreen.OpenScreens"/>).</summary>
+	private static System.Collections.Generic.Dictionary<string, object?> DebugRows()
+	{
+		var screens = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object?>>();
+		var rows = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object?>>();
+		foreach (Fable3ListScreen screen in Fable3ListScreen.OpenScreens())
+		{
+			Fable3ScreenPage page = screen.ShownPage;
+			screens.Add(new System.Collections.Generic.Dictionary<string, object?>
+			{
+				["screen"] = screen.Name.ToString(),
+				["title"] = page.Title,
+				["selected"] = page.Selected,
+				["tab"] = page.Tab,
+				["query"] = page.Query?.Text,
+			});
+			for (int i = 0; i < page.Rows.Count; ++i)
+			{
+				Fable3ScreenPage.Row row = page.Rows[i];
+				rows.Add(new System.Collections.Generic.Dictionary<string, object?>
+				{
+					["screen"] = screen.Name.ToString(),
+					["index"] = i,
+					["name"] = row.Name,
+					["label"] = row.Line,
+					["ghosted"] = row.Ghosted,
+					["selected"] = i == page.Selected,
+				});
+			}
+		}
+
+		return new System.Collections.Generic.Dictionary<string, object?> { ["screens"] = screens, ["rows"] = rows };
+	}
+
+	/// <summary>
+	/// The row `name` pressed as a player's pick on the list screen up now that holds it (its name, else its
+	/// line, case-insensitive): that screen's own pointer path walks the guest's cursor there and presses A
+	/// (<see cref="Fable3PointerSteps"/>; Options and the save menu reach the row natively). Never the guest's
+	/// MenuEvent, which Fable 3's pump drops.
+	/// </summary>
+	public override System.Collections.Generic.Dictionary<string, object?>? DebugMenuEvent(string name, int type, uint id)
+	{
+		var seen = new System.Collections.Generic.List<string>();
+		foreach (bool byLine in new[] { false, true })
+		{
+			foreach (Fable3ListScreen screen in Fable3ListScreen.OpenScreens())
+			{
+				System.Collections.Generic.IReadOnlyList<Fable3ScreenPage.Row> rows = screen.ShownPage.Rows;
+				for (int i = 0; i < rows.Count; ++i)
+				{
+					string key = byLine ? rows[i].Line : rows[i].Name;
+					if (!byLine)
+					{
+						seen.Add(rows[i].Name);
+					}
+
+					if (string.Equals(key, name, System.StringComparison.OrdinalIgnoreCase))
+					{
+						screen.Pick(i);
+						return new System.Collections.Generic.Dictionary<string, object?>
+						{
+							["result"] = "queued",
+							["screen"] = screen.Name.ToString(),
+							["row"] = rows[i].Name,
+							["index"] = i,
+							["ghosted"] = rows[i].Ghosted,
+						};
+					}
+				}
+			}
+		}
+
+		return new System.Collections.Generic.Dictionary<string, object?>
+		{
+			["ok"] = false,
+			["error"] = seen.Count == 0 ? "no Fable 3 list screen is up" : $"no row named '{name}' on the screens up",
+			["rows"] = seen,
+		};
+	}
 
 	private static readonly Fable3Rig Rigs = new();
 
 	public override Refii.Animations.Engine_TitleRig Rig => Rigs;
 
+	public override bool TraceModellessRemainder => true;
+
+	public override byte MorphComponentId => 20;
+
 	/// <summary>The `hud.bgf` widgets Fable 3's own surfaces draw rather than the shared HUD view (<see cref="Fable3Hud.Owned"/>).</summary>
 	public override System.Collections.Generic.IReadOnlyCollection<string> HudOwnedSubtrees => Fable3Hud.Owned;
+
+	/// <summary>`hud.bgf`'s seat rules: whose each widget is on a split couch screen (<see cref="Fable3HudLayout"/>).</summary>
+	public override Refii.Ui.Engine_HudTitleLayout HudLayout => Fable3HudLayout.Instance;
 
 	/// <summary>
 	/// Fable 3 rolls no weather. Precipitation is four floats of the evaluated theme block

@@ -391,10 +391,6 @@ public static class Engine_ClassicTerrain
         var mesh = new ArrayMesh();
         Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, arrays, null, null,
             (Mesh.ArrayFormat)((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift));
-        if (Engine_BuildingOccluders.Enabled)
-        {
-            Engine_BuildingOccluders.RecordTerrainShape(mesh, positions, indices, null);
-        }
         return mesh;
     }
 

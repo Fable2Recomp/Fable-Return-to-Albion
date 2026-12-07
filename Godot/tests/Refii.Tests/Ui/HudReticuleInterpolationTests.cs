@@ -10,6 +10,9 @@ using Refii.Ui;
 [TestSuite]
 public class HudReticuleInterpolationTests
 {
+	private static readonly Engine_HudSprite.Set NoSprites =
+		new(1u, 0u, new Engine_HudSprite.Pass(0u, Vector2.Zero, new Vector2(1280f, 720f), Array.Empty<Engine_HudSprite>()), null);
+
 	[TestCase]
 	public void ReticuleAnchorTimelineAdvancesSmoothlyBetweenTicks()
 	{
@@ -67,7 +70,7 @@ public class HudReticuleInterpolationTests
 
 		var p1 = new Vector3(1f, 2f, 3f);
 		tracker.Observe(
-			new Engine_HudReticule.Aim(p1, 0f, Colors.White, 1u, 0, Tick: 10u, MouseSequence: 5u),
+			new Engine_HudReticule.Aim(p1, NoSprites, Tick: 10u, MouseSequence: 5u),
 			turnsWithView: true,
 			hostAiming: false,
 			currentMouseSequence: 5u);
@@ -79,7 +82,7 @@ public class HudReticuleInterpolationTests
 		// Mismatched mouse sequence while !hostAiming must not poison the coherent anchor.
 		var pStale = new Vector3(5f, 6f, 7f);
 		tracker.Observe(
-			new Engine_HudReticule.Aim(pStale, 0f, Colors.White, 1u, 0, Tick: 11u, MouseSequence: 4u),
+			new Engine_HudReticule.Aim(pStale, NoSprites, Tick: 11u, MouseSequence: 4u),
 			turnsWithView: true,
 			hostAiming: false,
 			currentMouseSequence: 5u);
@@ -90,7 +93,7 @@ public class HudReticuleInterpolationTests
 		// Large teleport snaps cleanly.
 		var pFar = new Vector3(20f, 2f, 3f);
 		tracker.Observe(
-			new Engine_HudReticule.Aim(pFar, 0f, Colors.White, 1u, 0, Tick: 12u, MouseSequence: 5u),
+			new Engine_HudReticule.Aim(pFar, NoSprites, Tick: 12u, MouseSequence: 5u),
 			turnsWithView: true,
 			hostAiming: false,
 			currentMouseSequence: 5u);
@@ -102,26 +105,23 @@ public class HudReticuleInterpolationTests
 	}
 
 	[TestCase]
-	public void TestPetalTransformScalesBeforeRotatingWithZeroShear()
+	public void TestSpriteQuadScalesBeforeRotatingWithZeroShear()
 	{
-		const float k = 2.25f;
-		const float s = 1.5f;
+		const float halfWidth = 2.25f * 1.5f;
+		const float halfHeight = 1.5f;
 		const float scale = 1.0f;
-		Transform3D t = Engine_HudReticule.PetalTransform(
-			new Vector2(10f, 20f),
-			new Vector2(4f, 0f),
-			MathF.PI * 0.25f,
-			k,
-			s,
-			scale);
+		var sprite = new Engine_HudSprite(0, 4f - halfWidth, -halfHeight, 4f + halfWidth, halfHeight,
+			MathF.PI * 0.25f, Colors.White, 0u);
+		Transform3D t = sprite.Quad(new Vector2(10f, 20f), scale);
 
 		Vector3 c0 = t.Basis.Column0;
 		Vector3 c1 = t.Basis.Column1;
 		Vector3 c2 = t.Basis.Column2;
 
 		AssertThat(MathF.Abs(c0.Dot(c1)) < 1e-5f).IsTrue();
-		AssertThat(MathF.Abs(c0.Length() - (2f * k * s * scale)) < 1e-4f).IsTrue();
-		AssertThat(MathF.Abs(c1.Length() - (2f * s * scale)) < 1e-4f).IsTrue();
+		AssertThat(MathF.Abs(c0.Length() - (2f * halfWidth * scale)) < 1e-4f).IsTrue();
+		AssertThat(MathF.Abs(c1.Length() - (2f * halfHeight * scale)) < 1e-4f).IsTrue();
 		AssertThat(c2).IsEqualApprox(Vector3.Back, new Vector3(1e-5f, 1e-5f, 1e-5f));
+		AssertThat(t.Origin).IsEqualApprox(new Vector3(14f, 20f, 0f), new Vector3(1e-5f, 1e-5f, 1e-5f));
 	}
 }

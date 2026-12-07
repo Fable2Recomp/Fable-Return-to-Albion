@@ -91,6 +91,27 @@ public sealed class Engine_UiTextureCache
 		return true;
 	}
 
+	/// <summary>Non-blocking check for whether <paramref name="relativePath"/> is already resolved in memory.</summary>
+	public bool IsCached(string relativePath)
+	{
+		if (relativePath.Length == 0)
+		{
+			return false;
+		}
+
+		int currentMountGen = Refii.Assets.Engine_GameAssets.Instance is { IsMounted: true } mounted
+			? mounted.MountGeneration
+			: 0;
+		if (currentMountGen != _mountGeneration)
+		{
+			return false;
+		}
+
+		string virtualPath = relativePath.Replace('\\', '/');
+		return _resolved.TryGetValue(virtualPath, out Texture2D? cached) &&
+			(cached is null || GodotObject.IsInstanceValid(cached));
+	}
+
 	/// <summary>
 	/// Resolves a path such as <c>art\gui\frames\frames_04.tex</c>, or null when the
 	/// asset is missing or its codec is not supported; the reason lands in
@@ -121,7 +142,7 @@ public sealed class Engine_UiTextureCache
 		{
 			if (cached is null || GodotObject.IsInstanceValid(cached))
 			{
-				return cached;
+				return Engine_UiKeyGlyphs.ForSurface(cached);
 			}
 
 			_resolved.Remove(virtualPath);
@@ -163,9 +184,10 @@ public sealed class Engine_UiTextureCache
 
 		++Loaded;
 
-		// A controller button's art becomes the keycap proxy the device switch redraws.
+		// A controller button's art becomes the keycap proxy the device switch redraws; the cache keeps
+		// the shared proxy, and a player-two surface is handed player two's twin (Engine_UiKeyGlyphs.ForSurface).
 		Texture2D wrapped = Engine_UiKeyGlyphs.Wrap(virtualPath, texture);
 		_resolved[virtualPath] = wrapped;
-		return wrapped;
+		return Engine_UiKeyGlyphs.ForSurface(wrapped);
 	}
 }

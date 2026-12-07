@@ -1223,15 +1223,24 @@ public static partial class Engine_SwfAssets
         }
 
         ImageTexture texture;
+        bool uploaded = false;
         try
         {
             texture = Refii.Textures.Engine_TextureUpload.CreateTexture(image);
+            uploaded = true;
         }
         finally
         {
             if (upload is not null && !ReferenceEquals(upload, bitmap!.Enhanced))
             {
-                upload.Dispose();
+                if (uploaded)
+                {
+                    Refii.Textures.Engine_TextureUpload.RetireTransientImage(upload);
+                }
+                else
+                {
+                    upload.Dispose();
+                }
             }
         }
 

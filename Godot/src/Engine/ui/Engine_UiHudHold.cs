@@ -196,15 +196,19 @@ public sealed class Engine_UiHudHold : IReadOnlyList<float?[]?>
 
 	/// <summary>
 	/// Folds the hold into one resolve pass: the owners' slides, with each slide's entries released,
-	/// and every trunk element faded by stated opacity alone raised to its authored opacity.
+	/// and every trunk element faded below its authored opacity raised to it (<see cref="Lifted"/>).
+	/// <paramref name="played"/> is the stand's played and told values (Engine_UiSlidePlayback's
+	/// layout, NaN where none): where the stated channel is empty — Fable 2's HUD clears it and the
+	/// guest's told writes, the readout's timed fade among them, arrive through the stand — the fade
+	/// is read there, as the resolve reads it over the slid value (Engine_UiElementResolve.Apply).
 	/// </summary>
-	public void Apply(int[] slides, bool[] active, float?[] opacity)
+	public void Apply(int[] slides, bool[] active, float?[] opacity, float[]? played = null)
 	{
 		foreach ((int ordinal, float authored) in _faded)
 		{
-			if (ordinal < opacity.Length && opacity[ordinal] is float stated && stated < authored)
+			if (ordinal < opacity.Length && Lifted(opacity[ordinal], PlayedOpacity(played, ordinal), authored) is float lifted)
 			{
-				opacity[ordinal] = authored;
+				opacity[ordinal] = lifted;
 			}
 		}
 
@@ -224,6 +228,25 @@ public sealed class Engine_UiHudHold : IReadOnlyList<float?[]?>
 			slides[owner] = slide;
 			Engine_UiElementResolve.ReleaseSlideEntries(_screen.Document, own[slide - 1], active, opacity);
 		}
+	}
+
+	/// <summary>
+	/// The opacity, in percent, a held trunk element is stated at: its <paramref name="authored"/> opacity
+	/// when what it would draw at otherwise — the <paramref name="stated"/> value, else the
+	/// <paramref name="played"/> one — is below it; null where neither is (nothing is written, and what
+	/// stands stands).
+	/// </summary>
+	public static float? Lifted(float? stated, float played, float authored)
+	{
+		float? now = stated ?? (float.IsNaN(played) ? null : played);
+		return now is float value && value < authored ? authored : null;
+	}
+
+	/// <summary>An element's played opacity in <paramref name="played"/>, or NaN.</summary>
+	private static float PlayedOpacity(float[]? played, int ordinal)
+	{
+		int at = (ordinal * Engine_UiSlidePlayback.Channels) + (int)Engine_UiSlidePlayback.Channel.Opacity;
+		return played is not null && ordinal >= 0 && at < played.Length ? played[at] : float.NaN;
 	}
 
 	/// <summary>The live transforms with the forced slides' scale rows nulled, so the slide's commands apply.</summary>

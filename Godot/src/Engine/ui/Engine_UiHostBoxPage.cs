@@ -6,9 +6,9 @@ namespace Refii.Ui;
 /// THE HOST PAGE BOOK — a host question asked on a page (<see cref="Engine_UiHostBoxes.AskPage"/>):
 /// the same list book the multiplayer and Active Mods screens stand on
 /// (<see cref="Engine_UiListBookScreen"/> over <c>logbookscreen</c>), its rows Continue and Back,
-/// its page the question's title and body in the book's scroll region. For a body whose
-/// length is not ours to bound — the mods a save was made with — which the dialog's fixed text
-/// box would run off; a page declares its scroll region and clips to <c>Mask</c>.
+/// its page the question's title and body on the template page, the body scrolled in its window.
+/// For a body whose length is not ours to bound — the mods a save was made with — which the
+/// dialog's fixed text box would run off.
 /// </summary>
 /// <remarks>
 /// The rows are commands: A on Continue is the question's yes, A on Back or B anywhere its no,
@@ -27,8 +27,8 @@ public static class Engine_UiHostBoxPage
 
 	public const string CancelCommand = "HostBox:cancel";
 
-	private const string Title = "ExpressionsPage.Title";
-	private const string Description = "ExpressionsPage.Contents.Description";
+	private const string Title = Engine_UiPageLayout.TitleRole;
+	private const string Description = Engine_UiPageLayout.BodyRole;
 
 	private static readonly Dictionary<string, string> NoValues = new();
 
@@ -46,8 +46,4 @@ public static class Engine_UiHostBoxPage
 			[Description] = body,
 		};
 	}
-
-	/// <summary>Our page on, every other subject page off — the borrowed page's own switch map.</summary>
-	public static IReadOnlyDictionary<string, bool> Active(Engine_UiExpandableMenu.Item? row) =>
-		Engine_UiMultiplayerPage.Active(row);
 }

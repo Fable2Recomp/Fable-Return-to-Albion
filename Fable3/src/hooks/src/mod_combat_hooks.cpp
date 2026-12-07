@@ -781,6 +781,7 @@ REX_EXTERN(__imp__rex_CECSpellManager_LaunchSlot);
 REX_EXTERN(__imp__rex_CECSpellManager_OnSpellLaunched);
 REX_EXTERN(__imp__rex_CPlayer_SetLookAtButtonDown);
 REX_EXTERN(rex_Player_HasPlayerMode);
+REX_EXTERN(rex_CECTargeting_SetForceLock);
 
 namespace {
 
@@ -813,6 +814,10 @@ const refii::guest::Addr kForcedSlot{0x832DE958u};
 /// 0x8242F910: scope 2 writes `c[49]`, and GetOverrideCameraMode answers it while LT is held).
 constexpr uint32_t kPlayerForeground = 0x36u;
 constexpr uint32_t kPlayerLookAtCamera = 0xC4u;
+/// The normal scope's camera override, beside it (SetOverrideCameraMode: scope 1 `stw r30, 0xC0(r31)`
+/// TU3 0x8242F94C / disc 0x82411CCC; scope 2 `stw r30, 0xC4(r31)` 0x8242F958 / 0x82411CD8). The
+/// component's save writes the two as OverrideCameraModeNormal / OverrideCameraModeLookAt.
+constexpr uint32_t kPlayerNormalCamera = 0xC0u;
 /// The targeting component's force-lock byte (SetForceTargetLock 0x82A8FC60: `*(u8*)(c+20) = on`).
 constexpr uint32_t kTargetingForce = 0x14u;
 /// PLAYER_MODE_TARGET_LOCK: the targeting pass adds and clears it from the force byte.
@@ -882,6 +887,15 @@ bool LockHeld(const PPCContext& ctx, uint8_t* base, int32_t player) {
   return Live(base, hero) && HasPlayerMode(ctx, base, Component(base, hero, kPlayerComponent), kTargetLockMode);
 }
 
+/// The targeting component's force-lock setter (r3 the component, r4 on): `stb r4,0x14(r3)` / `blr`,
+/// TU3 sub_82A8FC60 / disc sub_82A4EE48.
+void SetForceLock(const PPCContext& ctx, uint8_t* base, uint32_t targeting, bool on) {
+  PPCContext work = Frame(ctx);
+  work.r3.u32 = targeting;
+  work.r4.u64 = on ? 1u : 0u;
+  rex_CECTargeting_SetForceLock(work, base);
+}
+
 bool g_full = false;
 std::array<int32_t, 3> g_kinds{};
 std::array<bool, 3> g_locked{};
@@ -889,6 +903,14 @@ std::array<bool, 3> g_locked{};
 }  // namespace
 
 namespace refii::fable3::modlua {
+
+void RestoreCameraModes(uint8_t* base, uint32_t hero, uint32_t normal, uint32_t look_at) {
+  const uint32_t component = Live(base, hero) ? Component(base, hero, kPlayerComponent) : 0u;
+  if (component != 0u) {
+    StoreU32(base, component + kPlayerNormalCamera, normal);
+    StoreU32(base, component + kPlayerLookAtCamera, look_at);
+  }
+}
 
 void NoteCameraHeld(int32_t player, int32_t bits) {
   if (player == 1 || player == 2) {
@@ -928,16 +950,16 @@ bool LockTarget(const PPCContext& ctx, uint8_t* base, int32_t player, uint32_t t
       return false;
     }
   }
-  base[targeting + kTargetingForce] = 1u;
+  SetForceLock(ctx, base, targeting, true);
   return true;
 }
 
-bool ReleaseLock(uint8_t* base, int32_t player) {
+bool ReleaseLock(const PPCContext& ctx, uint8_t* base, int32_t player) {
   const uint32_t targeting = TargetingOf(base, player);
   if (targeting == 0u) {
     return false;
   }
-  base[targeting + kTargetingForce] = 0u;
+  SetForceLock(ctx, base, targeting, false);
   return true;
 }
 
@@ -2007,6 +2029,24 @@ REX_EXTERN(rex_CECSpellManager_SetSpellSlot) {
   if (slot >= 0 && slot <= 4 && Plausible(manager)) {
     modlua::NoteLendPick(base, manager, slot);
   }
+}
+
+// The spell manager's state: SetState (r3 the manager, r4 the state, f1 the time) stores r4 at +0x80 as it
+// enters (`stw r4,0x80(r3)` TU3 0x82633030 / disc 0x8260A9F4); the init (r3 the manager) stores 0
+// (`stw r30,0x80(r3)` TU3 0x826305D8 / disc 0x826080B0, r30 = 0). No other function writes it. Both
+// stores come before anything the call does, so the state is noted first (a SetState nested inside
+// lands after it).
+REX_EXTERN(__imp__rex_CECSpellManager_SetState);
+REX_EXTERN(__imp__rex_CECSpellManager_Init);
+
+REX_EXTERN(rex_CECSpellManager_SetState) {
+  modlua::NoteSpellState(ctx.r3.u32, ctx.r4.u32);
+  __imp__rex_CECSpellManager_SetState(ctx, base);
+}
+
+REX_EXTERN(rex_CECSpellManager_Init) {
+  modlua::NoteSpellState(ctx.r3.u32, 0u);
+  __imp__rex_CECSpellManager_Init(ctx, base);
 }
 
 // The vortex's update, CECVortex_vf18 (r3 the component: `mr r31,r3` 0x82A70B3C): its two passes

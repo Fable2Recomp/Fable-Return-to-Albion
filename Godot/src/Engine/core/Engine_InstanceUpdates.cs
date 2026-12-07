@@ -26,10 +26,8 @@ public static class Engine_InstanceUpdates
 		EntityTransform,
 		/// <summary>A live entity's custom bounds restated from its bone cloud.</summary>
 		EntityExtent,
-		/// <summary>A married static twin driven to its entity's place (Engine_StaticTwins).</summary>
-		TwinDriven,
-		/// <summary>An entity batch slot written (Engine_EntityBatches).</summary>
-		BatchSlot,
+		/// <summary>A static world placement synced by host registry (Engine_StaticWorldRegistry).</summary>
+		StaticWorld,
 		/// <summary>A prop batch's bounds grown or its twin re-bounded (props).</summary>
 		PropBounds,
 		/// <summary>A shadow proxy or prop shadow twin synced.</summary>

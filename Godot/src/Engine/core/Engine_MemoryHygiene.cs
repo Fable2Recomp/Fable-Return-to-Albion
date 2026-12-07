@@ -28,10 +28,29 @@ public static class Engine_MemoryHygiene
 	/// back once and is logged.
 	/// </remarks>
 	/// <param name="region">The loaded region's root.</param>
-	internal static bool ShouldForgetStaticMesh(Mesh mesh) =>
-		mesh is not ArrayMesh am ||
-		(am.GetBlendShapeCount() == 0 &&
-		 (am.GetSurfaceCount() == 0 || !Refii.Models.Engine_MdlSurfaceArrays.Skinned(am, 0)));
+	internal static bool ShouldForgetStaticMesh(Mesh mesh)
+	{
+		if (mesh is not ArrayMesh am)
+		{
+			return true;
+		}
+
+		if (am.GetBlendShapeCount() > 0 || Refii.Models.Engine_MdlRig.TryFrom(am) is not null)
+		{
+			return false;
+		}
+
+		int surfaces = am.GetSurfaceCount();
+		for (int s = 0; s < surfaces; s++)
+		{
+			if (Refii.Models.Engine_MdlSurfaceArrays.Skinned(am, s))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
 
 	public static void ForgetMeshCopies(Node region)
 	{
@@ -72,13 +91,22 @@ public static class Engine_MemoryHygiene
 	}
 
 	/// <summary>
-	/// A character's cloth part, through the prop cache without retaining its CPU arrays:
-	/// cloth only reads metadata (source vertex map, rig) and surface sizes/materials.
+	/// Whether a resolved cloth source part's CPU surface arrays may be discarded after metadata capture.
+	/// High-RAM systems and skinned/rigged meshes keep their CPU arrays so disarticulation and variant
+	/// builders never stall on GPU readbacks.
+	/// </summary>
+	public static bool ShouldForgetClothPart(bool lowMemoryWanted, MemoryTier effectiveTier, bool isStaticUnrigged) =>
+		lowMemoryWanted && effectiveTier != MemoryTier.High && isStaticUnrigged;
+
+	/// <summary>
+	/// A character's cloth part, through the prop cache without retaining its CPU arrays on
+	/// low/medium-RAM systems when unrigged: cloth only reads metadata and surface sizes/materials.
 	/// </summary>
 	public static ArrayMesh? ResolveClothPart(string path)
 	{
 		ArrayMesh? part = Refii.Level.Engine_PropStreamer.Resolve(path);
-		if (part is { } resolved && Engine_MemoryTier.Wanted())
+		if (part is { } resolved &&
+			ShouldForgetClothPart(Engine_MemoryTier.Wanted(), Engine_MemoryTier.EffectiveTier, ShouldForgetStaticMesh(resolved)))
 		{
 			Refii.Models.Engine_MdlSurfaceArrays.Forget(resolved);
 		}

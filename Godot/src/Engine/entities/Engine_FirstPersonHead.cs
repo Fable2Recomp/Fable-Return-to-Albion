@@ -41,6 +41,9 @@ public partial class Engine_FirstPersonHead : SkeletonModifier3D
 	private int _bone = -1;
 	private int _player;
 	private Engine_HiddenPartModifier? _parts;
+	private static readonly System.Collections.Generic.Dictionary<Skeleton3D, Engine_FirstPersonHead> BySkeleton = new();
+	private static NodePath? _nodeNamePath;
+	private static NodePath NodeNamePath => _nodeNamePath ??= new NodePath(NodeName);
 
 	/// <summary>
 	/// Gives <paramref name="skeleton"/> a head hider unless it has one, and states whose hero it is
@@ -49,7 +52,17 @@ public partial class Engine_FirstPersonHead : SkeletonModifier3D
 	/// </summary>
 	public static bool Ensure(Skeleton3D skeleton, int player)
 	{
-		if (skeleton.GetNodeOrNull<Engine_FirstPersonHead>(NodeName) is { } hider)
+		if (!BySkeleton.TryGetValue(skeleton, out Engine_FirstPersonHead? hider) ||
+			!GodotObject.IsInstanceValid(hider))
+		{
+			hider = skeleton.GetNodeOrNull<Engine_FirstPersonHead>(NodeNamePath);
+			if (hider is not null)
+			{
+				BySkeleton[skeleton] = hider;
+			}
+		}
+
+		if (hider is not null)
 		{
 			hider._player = player;
 			hider._parts = Engine_HiddenPartModifier.Ensure(skeleton);
@@ -74,8 +87,19 @@ public partial class Engine_FirstPersonHead : SkeletonModifier3D
 
 		var made = new Engine_FirstPersonHead { Name = NodeName, _bone = bone, _player = player };
 		skeleton.AddChild(made);
+		BySkeleton[skeleton] = made;
 		made._parts = Engine_HiddenPartModifier.Ensure(skeleton);
 		return true;
+	}
+
+	public override void _ExitTree()
+	{
+		if (GetParent() is Skeleton3D skeleton &&
+			BySkeleton.TryGetValue(skeleton, out Engine_FirstPersonHead? current) &&
+			ReferenceEquals(current, this))
+		{
+			BySkeleton.Remove(skeleton);
+		}
 	}
 
 	public override void _ProcessModificationWithDelta(double delta)

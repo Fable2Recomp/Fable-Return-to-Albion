@@ -38,8 +38,11 @@
 // those are written in place as the game's own glue does, after the room check lua_setfield makes
 // (`top + 16 > stack_last` -> luaD_growstack(L+4, L, 2), 0x822a6278). Numbers are float32.
 
+#include "../../vfs/include/core/fable3_entity_walk.h"
 #include "mod_lua.h"
 #include "mod_seam.h"
+
+#include "joiner_store.h"
 
 #include <algorithm>
 #include <array>
@@ -54,15 +57,18 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <rex/logging.h>
 #include <rex/ppc.h>
 
 #include "core/host_asset_reader.h"
+#include "core/camera_views.h"
 #include "core/mod_values.h"
 #include "core/payload_bridge.h"
 #include "core/refii_mod_bus.h"
+#include "core/achievement_statement.h"
 #include "core/refii_mod_requests.h"
 #include "core/rex_payload_bridge.h"
 #include "../../vfs/include/fable3_guest_build.h"
@@ -105,6 +111,9 @@ REX_EXTERN(__imp__rex_lhEntityManager_Add);
 REX_EXTERN(rex_TopBoxMsg_Ctor);
 REX_EXTERN(rex_TopBoxMsg_Dtor);
 REX_EXTERN(rex_TopBox_Post);
+namespace refii::fable3 {
+bool TopBoxPostQueued();  // topbox_hooks.cpp
+}
 REX_EXTERN(rex_LHString_FromWide);
 REX_EXTERN(rex_LHString_Copy);
 REX_EXTERN(rex_LHString_Dtor);
@@ -141,6 +150,8 @@ constexpr const char* kInitKey = "refii/mod_init.lua";
 /// Fable 3's helper calls (Godot/src/Titles/Fable3/Fable3CoreLua.cs), run before any mod's chunk.
 constexpr const char* kCoreKey = "refii/core_init.lua";
 constexpr const char* kCameraKey = "refii/mod_camera.lua";
+/// The save chain's outermost level (Godot/src/Titles/Fable3/Fable3SaveCompatLua.cs), run after every other.
+constexpr const char* kCoreTailKey = "refii/core_tail.lua";
 
 /// The event kinds this runtime raises (Fable2/src/vfs/include/core/refii_mod_events.h).
 constexpr int32_t kEventTick = 0;
@@ -158,6 +169,11 @@ constexpr int32_t kEventModNotice = 89;
 constexpr int32_t kEventModMenuBox = 90;
 constexpr int32_t kEventAttackModeChanged = 105;
 constexpr int32_t kEventCameraChanged = 112;
+constexpr int32_t kEventCameraCut = 164;
+constexpr int32_t kEventCameraBlend = 165;
+constexpr int32_t kEventCameraScreenChanged = 166;
+constexpr int32_t kEventCameraZoomChanged = 167;
+constexpr int32_t kEventCameraTick = 168;
 /// The kind the host's query replies arrive under (REFII_MOD_HOST_REPLY_KIND).
 constexpr int32_t kHostReplyKind = 1000;
 
@@ -524,13 +540,53 @@ REFII_F3_NATIVE(NativeHostReply) {
 }
 
 /// _player_load_saved(p, package): player p's saved mod values read from the package the guest names
-/// (GetCurrentMainSaveGameName / GetCurrentHenchmanSaveGameName), as Fable 2's load hooks read them.
+/// (GetCurrentMainSaveGameName / GetCurrentHenchmanSaveGameName), as Fable 2's load hooks read them; only
+/// into a store this machine plays as the guest numbers it (LuaLoadFills, joiner_store.h).
 REFII_F3_NATIVE(NativePlayerLoadSaved) {
   const std::string package = lua.String(2, 256u);
   const int32_t player = static_cast<int32_t>(lua.Number(1));
-  if (!package.empty() && (player == 1 || player == 2)) {
+  if (!package.empty() && refii::fable3::LuaLoadFills(refii_bridge_player_owned(), player)) {
     refii_bridge_player_load_saved(player, package.c_str());
   }
+}
+
+/// THE SAVE'S SIDECAR for script state (Engine_SaveSidecarLua: every key of ours a save's Lua table would
+/// carry): player one's store blob `key`, refii_blob_<key>.bin beside the save, written with the save's
+/// other files after the package write (mod_events_hooks.cpp RaiseSaveWritten) and read at
+/// lhLuaScriptSystem_LoadScriptSave's entry, before the unpersist (rex_lhLuaScriptSystem_LoadScriptSave).
+///   _lua_state_put(key, text)         the text, under 1 MiB (empty: none)
+///   _lua_state_get(key, offset) -> s  up to kLuaStatePiece bytes of it from `offset` ("" past its end)
+constexpr size_t kLuaStateMax = 1u << 20;
+constexpr size_t kLuaStatePiece = 0x10000u;
+
+REFII_F3_NATIVE(NativeLuaStatePut) {
+  const std::string key = lua.String(1, 96u);
+  const std::string text = lua.String(2, kLuaStateMax);
+  if (key.empty() || text.size() >= kLuaStateMax) {
+    REXLOG_WARN("Refii save sidecar: '{}' not kept ({} bytes, 1 MiB at most)", key, text.size());
+    return;
+  }
+  refii_bridge_player_blob_set(1, key.c_str(), text.empty() ? nullptr : reinterpret_cast<const uint8_t*>(text.data()),
+                               static_cast<uint32_t>(text.size()));
+}
+
+REFII_F3_NATIVE(NativeLuaStateGet) {
+  const std::string key = lua.String(1, 96u);
+  const double at = lua.Number(2);
+  const int32_t size = key.empty() ? -1 : refii_bridge_player_blob_get(1, key.c_str(), nullptr, 0u);
+  if (size <= 0 || !(at >= 0.0) || at >= static_cast<double>(size)) {
+    lua.PushString("");
+    g_results = 1;
+    return;
+  }
+  const size_t offset = static_cast<size_t>(at);
+  std::vector<uint8_t> bytes(static_cast<size_t>(size));
+  refii_bridge_player_blob_get(1, key.c_str(), bytes.data(), static_cast<uint32_t>(bytes.size()));
+  const size_t count = std::min<size_t>(kLuaStatePiece, bytes.size() - offset);
+  std::string piece(reinterpret_cast<const char*>(bytes.data()) + offset, count);
+  piece.erase(std::find(piece.begin(), piece.end(), '\0'), piece.end());
+  lua.PushString(piece);
+  g_results = 1;
 }
 
 int32_t IntArgument(GuestLua& lua, int32_t index);
@@ -1174,7 +1230,7 @@ REFII_F3_NATIVE(NativeLockedTarget) {
 /// Refii.release_lock(p): the force byte released; the game drops its lock mode.
 REFII_F3_NATIVE(NativeReleaseLock) {
   const int32_t player = PlayerArgument(lua, 1, 1);
-  lua.PushBoolean(player != 0 && refii::fable3::modlua::ReleaseLock(lua.base, player));
+  lua.PushBoolean(player != 0 && refii::fable3::modlua::ReleaseLock(lua.ctx, lua.base, player));
   g_results = 1;
 }
 
@@ -1253,6 +1309,42 @@ REFII_F3_NATIVE(NativePlayerValueText) {
   } else {
     lua.PushNil();
   }
+  g_results = 1;
+}
+
+/// ACHIEVEMENTS PER CHARACTER, as the machine that plays the hero states them (core/achievement_statement.h):
+/// the statement in player p's store, the same text Godot's RefiiHost twins read, so both surfaces answer
+/// alike — and on both co-op machines, the partner's hero included.
+refii::achievements::Statement AchievementStatement(int32_t player) {
+  char text[257];
+  constexpr size_t kKey = sizeof(refii::achievements::kStatementKey) - 1u;
+  if ((player != 1 && player != 2) ||
+      refii_bridge_player_get_text(player, refii::achievements::kStatementKey, kKey, text, sizeof(text)) <= 0) {
+    return {};
+  }
+  return refii::achievements::ParseStatement(text);
+}
+
+/// Refii.achievement_unlocked(p, id): whether the hero player p plays has unlocked achievement id.
+REFII_F3_NATIVE(NativeAchievementUnlocked) {
+  const refii::achievements::Statement statement = AchievementStatement(PlayerArgument(lua, 1, 0));
+  const double id = lua.Type(2) == kTypeNumber ? lua.Number(2) : 0.0;
+  lua.PushBoolean(statement.valid && id >= 1.0 && id <= 255.0 &&
+                  refii::achievements::Holds(statement.hero, static_cast<uint32_t>(id)));
+  g_results = 1;
+}
+
+/// Refii.achievements(p): the ids the hero player p plays has unlocked, ascending, "id,id,…" ("" for none).
+REFII_F3_NATIVE(NativeAchievements) {
+  const refii::achievements::Statement statement = AchievementStatement(PlayerArgument(lua, 1, 0));
+  lua.PushString(statement.valid ? refii::achievements::IdList(statement.hero) : std::string());
+  g_results = 1;
+}
+
+/// Refii.character_id(p): the character id of the hero player p plays, "" before the game bound one.
+REFII_F3_NATIVE(NativeCharacterId) {
+  const refii::achievements::Statement statement = AchievementStatement(PlayerArgument(lua, 1, 0));
+  lua.PushString(statement.valid ? statement.character : std::string());
   g_results = 1;
 }
 
@@ -1566,9 +1658,18 @@ struct ChargeLend {
 };
 std::array<ChargeLend, 2> g_lend{};
 
+/// Each spell manager's state as NoteSpellState last stated it; one never stated holds its init's 0.
+std::mutex g_spell_state_mutex;
+std::unordered_map<uint32_t, uint32_t> g_spell_state;
+
+uint32_t SpellState(uint32_t manager) {
+  std::lock_guard<std::mutex> lock(g_spell_state_mutex);
+  const auto it = g_spell_state.find(manager);
+  return it != g_spell_state.end() ? it->second : 0u;
+}
+
 constexpr uint32_t kSpellManagerComponent = 14u;
 constexpr uint32_t kSlotTable = 0x163u;
-constexpr uint32_t kManagerState = 0x80u;
 constexpr float kLendIdleSeconds = 1.0f;
 constexpr float kLendMaxSeconds = 30.0f;
 
@@ -1604,7 +1705,7 @@ void PumpChargeLend(const PPCContext& ctx, uint8_t* base) {
     if (lend.released) {
       lend.since_release += kStepSeconds;
     }
-    const uint32_t state = Word(base, lend.manager + kManagerState);
+    const uint32_t state = SpellState(lend.manager);
     const bool due = lend.age >= kLendMaxSeconds || (lend.ended && !lend.ended_released) ||
                      (lend.ended && lend.ended_released && (state == 6u || state == 0u)) ||
                      (lend.released && !lend.ended && lend.since_release >= kLendIdleSeconds);
@@ -1747,6 +1848,179 @@ REFII_F3_NATIVE(NativeCameraStated) {
     std::snprintf(fields, sizeof(fields), "player=%d,mode=%d,previous=%d,hero=%u", player, mode, previous,
                   refii_bridge_mod_handle(hero));
     refii::fable3::modlua::QueueEvent(kEventCameraChanged, fields);
+  }
+}
+
+/// Refii._camera_zoom_stated(hero, set, level, combat, string_length, cage_radius, max_cage_radius, height,
+/// focal_offset, fov, max_coop_distance): the core chunk's statement after each
+/// SACCamera:CalculateActiveZoomLevel; camera_zoom_changed when the set or the combat blend (weight
+/// above 0) differs from what was last raised for the player.
+std::array<std::string, 3> g_zoom_set{};
+std::array<int32_t, 3> g_zoom_combat{-1, -1, -1};
+
+REFII_F3_NATIVE(NativeCameraZoomStated) {
+  const int32_t player = refii::fable3::modlua::PlayerOf(lua.base, EntityArgument(lua, 1));
+  if (player != 1 && player != 2) {
+    return;
+  }
+  const std::string set = lua.String(2, 63u);
+  double values[8];
+  for (int32_t i = 0; i < 8; ++i) {
+    values[i] = lua.Type(4 + i) == kTypeNumber ? lua.Number(4 + i) : 0.0;
+  }
+  const int32_t combat = values[0] > 0.0 ? 1 : 0;
+  const size_t at = static_cast<size_t>(player);
+  if (g_zoom_combat[at] == combat && g_zoom_set[at] == set) {
+    return;
+  }
+  const std::string previous = g_zoom_combat[at] < 0 ? std::string() : g_zoom_set[at];
+  g_zoom_set[at] = set;
+  g_zoom_combat[at] = combat;
+  char numbers[320];
+  std::snprintf(numbers, sizeof(numbers),
+                ",level=%d,combat=%.9g,string_length=%.9g,cage_radius=%.9g,max_cage_radius=%.9g,height=%.9g,"
+                "focal_offset=%.9g,fov=%.9g,max_coop_distance=%.9g",
+                lua.Type(3) == kTypeNumber ? static_cast<int32_t>(lua.Number(3)) : 0, values[0], values[1], values[2],
+                values[3], values[4], values[5], values[6], values[7]);
+  refii::fable3::modlua::QueueEvent(kEventCameraZoomChanged,
+                                    "player=" + std::to_string(player) + ",set='" +
+                                        refii::fable3::modlua::Quoted(set) + "',previous_set='" +
+                                        refii::fable3::modlua::Quoted(previous) + "'" + numbers);
+}
+
+/// Refii._camera_read(what, p [, x, y [, z]]): the camera's read calls (refii_mod_requests.h), flat for the
+/// preamble's Refii.camera_* — 1 pose (12 numbers), 2 stated (11), 3 view (4), 4 screen (mode, split),
+/// 5 ray (6), 6 project (7); nil where there is none. Fable 2's NativeCameraRead.
+REFII_F3_NATIVE(NativeCameraRead) {
+  const int32_t what = lua.Type(1) == kTypeNumber ? static_cast<int32_t>(lua.Number(1)) : 0;
+  const int32_t player = lua.Type(2) == kTypeNumber ? static_cast<int32_t>(lua.Number(2)) : 0;
+  float out[12] = {};
+  int32_t count = 0;
+  if (what == 1 && refii_mod_camera_pose(player, out) != 0) {
+    count = 12;
+  } else if (what == 2 && refii_mod_camera_stated(player, out) != 0) {
+    count = 11;
+  } else if (what == 3 && refii_mod_camera_view(player, out) != 0) {
+    count = 4;
+  } else if (what == 4) {
+    int32_t split = 0;
+    out[0] = static_cast<float>(refii_mod_camera_screen_mode(&split));
+    out[1] = static_cast<float>(split);
+    count = 2;
+  } else if (what == 5) {
+    const float x = lua.Type(3) == kTypeNumber ? static_cast<float>(lua.Number(3)) : 0.5f;
+    const float y = lua.Type(4) == kTypeNumber ? static_cast<float>(lua.Number(4)) : 0.5f;
+    if (refii_mod_camera_ray(player, x, y, out) != 0) {
+      count = 6;
+    }
+  } else if (what == 6 && lua.Type(3) == kTypeNumber && lua.Type(4) == kTypeNumber && lua.Type(5) == kTypeNumber) {
+    if (refii_mod_camera_project(player, static_cast<float>(lua.Number(3)), static_cast<float>(lua.Number(4)),
+                                 static_cast<float>(lua.Number(5)), out) != 0) {
+      count = 7;
+    }
+  }
+  if (count == 0) {
+    lua.PushNil();
+    g_results = 1;
+    return;
+  }
+  for (int32_t i = 0; i < count; ++i) {
+    lua.PushNumber(out[i]);
+  }
+  g_results = count;
+}
+
+/// Refii._camera_offset_stated(p, on, right, up, back, yaw, pitch, roll, fov): the display offset the
+/// camera store resolved for player p, for the shell's drawn frame only.
+REFII_F3_NATIVE(NativeCameraOffsetStated) {
+  float seven[7];
+  for (int32_t i = 0; i < 7; ++i) {
+    seven[i] = lua.Type(3 + i) == kTypeNumber ? static_cast<float>(lua.Number(3 + i)) : 0.0f;
+  }
+  refii_bridge_camera_offset_set(lua.Type(1) == kTypeNumber ? static_cast<int32_t>(lua.Number(1)) : 0, seven,
+                                 lua.Boolean(2) ? 1 : 0);
+}
+
+extern "C" int32_t RefiiF3CoopSplitScreen(void);
+
+/// Refii._coop_split() -> whether each couch player has their own camera now (coop_camera_hooks.cpp): the
+/// core chunk's own-camera rules and Refii.split_screen.
+REFII_F3_NATIVE(NativeCoopSplit) {
+  lua.PushBoolean(RefiiF3CoopSplitScreen() != 0);
+  g_results = 1;
+}
+
+extern "C" int32_t RefiiF3PartnerCameraUpdating(void);
+extern "C" void RefiiF3PlayerIconsFromCamera(int32_t on);
+extern "C" int32_t RefiiF3PartnerCameraGeneration(void);
+extern "C" void RefiiF3PartnerScreen(int32_t on);
+
+/// Refii._partner_camera_update() -> true while player two's camera manager updates in a couch game, its
+/// selection and its mode's frame update both (coop_camera_hooks.cpp RefiiF3PartnerCameraUpdating).
+REFII_F3_NATIVE(NativePartnerCameraUpdate) {
+  lua.PushBoolean(RefiiF3PartnerCameraUpdating() != 0);
+  g_results = 1;
+}
+
+/// Refii._partner_screen(on): "the" camera answers player two's view until turned off (nests), as on Fable 2
+/// (coop_camera_hooks.cpp RefiiF3PartnerScreen): the camera mod API's camera_shake for player two.
+REFII_F3_NATIVE(NativePartnerScreen) {
+  RefiiF3PartnerScreen(lua.Boolean(1) ? 1 : 0);
+  g_results = 0;
+}
+
+/// Refii._partner_player_icons(on): player two's camera's GUI.SetShouldDrawPlayerIcons, stated for player two's
+/// half (stated value 25: 1 off, 2 on; Fable3CoreLua.cs's wrap) instead of the one HUD's.
+REFII_F3_NATIVE(NativePartnerPlayerIcons) {
+  refii_bridge_stated_value(25u, lua.Boolean(1) ? 2u : 1u);
+  g_results = 0;
+}
+
+/// Refii._partner_camera_alphas(e1, a1, e2, a2, ...): player two's camera's fade book, stated whole at the end of
+/// each of its fade-ups by Fable3CoreLua.cs's wrap (its SetCameraAlpha calls write no guest field); no arguments
+/// empties it. Each entity is a game Entity userdata or a handle (EntityArgument); one that resolves to nothing
+/// is left out. Read by the shell for player two's half (core/payload_bridge.h).
+REFII_F3_NATIVE(NativePartnerCameraAlphas) {
+  constexpr int32_t kMaxPairs = 512;
+  uint32_t entities[kMaxPairs];
+  float alphas[kMaxPairs];
+  uint32_t count = 0u;
+  const int32_t top = lua.Top();
+  for (int32_t index = 1; index + 1 <= top && count < static_cast<uint32_t>(kMaxPairs); index += 2) {
+    const uint32_t entity = EntityArgument(lua, index);
+    if (entity == 0u) {
+      continue;
+    }
+    const double alpha = lua.Number(index + 1);
+    entities[count] = entity;
+    alphas[count] = static_cast<float>(alpha < 0.0 ? 0.0 : alpha > 1.0 ? 1.0 : alpha);
+    ++count;
+  }
+  refii_bridge_partner_camera_alphas_set(entities, alphas, count);
+  g_results = 0;
+}
+
+/// Refii._camera_player_icons(on): true around a camera's own GUI.SetShouldDrawPlayerIcons (SACCamera:Activate /
+/// :Deactivate, Fable3CoreLua.cs's wrap), so the native's send to the session's partner is skipped: a camera's
+/// switch is its own machine's (coop_player_icons.cpp RefiiF3PlayerIconsStayHere).
+REFII_F3_NATIVE(NativeCameraPlayerIcons) {
+  RefiiF3PlayerIconsFromCamera(lua.Boolean(1) ? 1 : 0);
+  g_results = 0;
+}
+
+/// Refii._partner_camera_manager() -> which camera manager player two's is: a small number moved on at each
+/// new one (coop_camera_hooks.cpp RefiiF3PartnerCameraGeneration), float32-exact.
+REFII_F3_NATIVE(NativePartnerCameraManager) {
+  lua.PushNumber(static_cast<double>(RefiiF3PartnerCameraGeneration()));
+  g_results = 1;
+}
+
+/// Refii._coop_tether_stated(distance, separation): the core camera chunk's statement each camera tick of the
+/// co-op leash — the distance its camera last stated to Debug.SetLimitCharacterDistance and the heroes'
+/// head-to-head separation, as the leash sub_8279C050 (disc sub_82765928) measures it — for hybrid's split.
+REFII_F3_NATIVE(NativeCoopTetherStated) {
+  if (lua.Type(1) == kTypeNumber && lua.Type(2) == kTypeNumber) {
+    refii_bridge_coop_tether_stated(static_cast<float>(lua.Number(1)), static_cast<float>(lua.Number(2)));
   }
 }
 
@@ -2429,8 +2703,18 @@ REFII_F3_NATIVE(NativeCameraHeld) {
   }
 }
 
+/// Refii._camera_native_restore(hero, normal, look_at): the Player component's two override-camera
+/// words stored back (Fable3CoreLua's Refii._camera_apply, after each SetCameraOverride of the hold).
+REFII_F3_NATIVE(NativeCameraNativeRestore) {
+  const uint32_t hero = EntityArgument(lua, 1);
+  if (hero != 0u && lua.Type(2) == kTypeNumber && lua.Type(3) == kTypeNumber) {
+    refii::fable3::modlua::RestoreCameraModes(lua.base, hero, static_cast<uint32_t>(static_cast<int32_t>(lua.Number(2))),
+                                              static_cast<uint32_t>(static_cast<int32_t>(lua.Number(3))));
+  }
+}
+
 /// Refii._view_fov() -> degrees: the horizontal 4:3 FOV of the camera this machine renders with, as the
-/// guest states it to View_SetRenderCamera (Fable 2's fov: the live block's +0x30); 0 before the first.
+/// shell states its rebuild back (the block's +0x30); 0 before the first.
 REFII_F3_NATIVE(NativeViewFov) {
   lua.PushNumber(static_cast<double>(refii::fable3::view::StatedFovRadians()) * 57.29577951308232);
   g_results = 1;
@@ -2482,6 +2766,8 @@ Native g_natives[] = {
     {"_view_fov", &NativeViewFov, 0u},
     {"_query_reply", &NativeHostReply, 0u},
     {"_player_load_saved", &NativePlayerLoadSaved, 0u},
+    {"_lua_state_put", &NativeLuaStatePut, 0u},
+    {"_lua_state_get", &NativeLuaStateGet, 0u},
     {"_expression", &NativeExpression, 0u},
     {"locomotion", &NativeLocomotion, 0u},
     {"_set_locomotion", &NativeSetLocomotion, 0u},
@@ -2499,6 +2785,7 @@ Native g_natives[] = {
     {"morph_set", &NativeMorphSet, 0u},
     {"wheel_switches_target", &NativeWheelSwitchesTarget, 0u},
     {"_camera_held", &NativeCameraHeld, 0u},
+    {"_camera_native_restore", &NativeCameraNativeRestore, 0u},
     {"_error", &NativeError, 0u},
     {"publish", &NativePublish, 0u},
     {"value", &NativeValue, 0u},
@@ -2548,6 +2835,9 @@ Native g_natives[] = {
     {"creature_tier", &NativeCreatureTier, 0u},
     {"event_replica", &NativeEventReplica, 0u},
     {"player_here", &NativePlayerHere, 0u},
+    {"achievement_unlocked", &NativeAchievementUnlocked, 0u},
+    {"achievements", &NativeAchievements, 0u},
+    {"character_id", &NativeCharacterId, 0u},
     {"player_value", &NativePlayerValue, 0u},
     {"player_set", &NativePlayerSet, 0u},
     {"player_save", &NativePlayerSave, 0u},
@@ -2576,6 +2866,17 @@ Native g_natives[] = {
     {"hide_part", &NativeHidePart, 0u},
     {"_camera_stated", &NativeCameraStated, 0u},
     {"camera_mode", &NativeCameraMode, 0u},
+    {"_camera_zoom_stated", &NativeCameraZoomStated, 0u},
+    {"_camera_read", &NativeCameraRead, 0u},
+    {"_camera_offset_stated", &NativeCameraOffsetStated, 0u},
+    {"_coop_tether_stated", &NativeCoopTetherStated, 0u},
+    {"_coop_split", &NativeCoopSplit, 0u},
+    {"_partner_camera_update", &NativePartnerCameraUpdate, 0u},
+    {"_partner_camera_manager", &NativePartnerCameraManager, 0u},
+    {"_partner_screen", &NativePartnerScreen, 0u},
+    {"_partner_player_icons", &NativePartnerPlayerIcons, 0u},
+    {"_partner_camera_alphas", &NativePartnerCameraAlphas, 0u},
+    {"_camera_player_icons", &NativeCameraPlayerIcons, 0u},
 };
 
 /// A guest function inside the game module, for the thunk pool: lhLua_RunScriptBuffer.
@@ -2826,7 +3127,7 @@ bool PostTopBoxNotice(PPCContext& ctx, uint8_t* base, std::string_view text, flo
     w.r6.u32 = kTopBoxLocalTarget;
   }
   rex_TopBox_Post(w, base);
-  const bool posted = (w.r3.u32 & 0xFFu) != 0u;
+  const bool posted = refii::fable3::TopBoxPostQueued();
 
   // The queue keeps its own copy; ours goes: the wide text's string, the message (frees +8, +12).
   w = frame;
@@ -2977,6 +3278,8 @@ constexpr std::pair<const char*, int32_t> kRaisedNames[] = {
     {"chapter_progress", 152}, {"scar_added", 153}, {"scar_removed", 154}, {"age_changed", 155}, {"hero_stage", 156},
     {"clothing_worn", 157}, {"clothing_removed", 158}, {"clothing_dyed", 159}, {"village_wealth", 162},
     {"partnership", 84}, {"morph_changed", 115},
+    {"camera_cut", 164}, {"camera_blend", 165}, {"camera_screen_changed", 166}, {"camera_zoom_changed", 167},
+    {"camera_tick", 168},
 };
 
 void NameRaisedKinds() {
@@ -3039,6 +3342,46 @@ bool Raise(GuestLua& lua, int32_t kind, const std::string& fields) {
     refii::mods::PostEvent(kind, fields);
   }
   return cancelled;
+}
+
+/// THE CAMERA EVENTS from the statements and the shell's views (refii_mod_events.h 164..168), raised at
+/// the step, outside every camera update — Fable 2's DispatchCameraEvents.
+int32_t g_camera_screen_raised = -1;
+bool g_camera_split_raised = false;
+
+void RaiseCameraEvents(GuestLua& lua) {
+  namespace cam = refii::camera;
+  std::array<uint32_t, 32u * cam::kEventWords> words{};
+  const uint32_t taken = refii_bridge_camera_events_take(words.data(), 32u);
+  for (uint32_t i = 0; i < taken; ++i) {
+    const uint32_t* w = &words[i * cam::kEventWords];
+    float b[11];
+    std::memcpy(b, &w[3], sizeof(b));
+    char fields[400];
+    if (w[0] == cam::kEventCut) {
+      std::snprintf(fields, sizeof(fields), "player=%u", w[1]);
+      Raise(lua, kEventCameraCut, fields);
+    } else if (w[0] == cam::kEventBlend) {
+      std::snprintf(fields, sizeof(fields), "player=%u,ticks=%u", w[1], w[2]);
+      Raise(lua, kEventCameraBlend, fields);
+    } else if (w[0] == cam::kEventTick) {
+      std::snprintf(fields, sizeof(fields),
+                    "player=%u,x=%.9g,y=%.9g,z=%.9g,fx=%.9g,fy=%.9g,fz=%.9g,ux=%.9g,uy=%.9g,uz=%.9g,fov=%.9g,cut=%s", w[1],
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9] * 57.29577951308232, b[10] != 0.0f ? "true" : "false");
+      Raise(lua, kEventCameraTick, fields);
+    }
+  }
+
+  int32_t split = 0;
+  const int32_t mode = refii_bridge_camera_screen_read(&split);
+  if (mode >= 0 && (mode != g_camera_screen_raised || (split != 0) != g_camera_split_raised)) {
+    char fields[96];
+    std::snprintf(fields, sizeof(fields), "mode=%d,split=%s,previous=%d,reason=%d", mode, split != 0 ? "true" : "false",
+                  g_camera_screen_raised, mode == g_camera_screen_raised && mode == cam::kScreenHybrid ? 1 : 0);
+    g_camera_screen_raised = mode;
+    g_camera_split_raised = split != 0;
+    Raise(lua, kEventCameraScreenChanged, fields);
+  }
 }
 
 void Reply(const std::string& id, bool ok, const std::string& fields) {
@@ -3310,11 +3653,10 @@ void OnLuaReady(PPCContext& ctx, uint8_t* base, uint32_t state, bool save_loaded
   char fields[32];
   std::snprintf(fields, sizeof(fields), "generation=%u", generation);
   if (save_loaded) {
-    // The players' saved mod values, from the packages the guest states it loaded, before any mod hears
-    // save_loaded (Fable 2 reads them in its LoadFromDevice / LoadCoopHero hooks).
+    // Player two's saved mod values, from the package the guest states it loaded, before any mod hears
+    // save_loaded (Fable 2 reads them in its LoadCoopHero hook); player one's were read before the unpersist
+    // (rex_lhLuaScriptSystem_LoadScriptSave).
     lua.Run("if Refii and Refii._player_load_saved then "
-            "local m = GetCurrentMainSaveGameName and GetCurrentMainSaveGameName() "
-            "if type(m) == 'string' and m ~= '' then Refii._player_load_saved(1, m) end "
             "local h = GetCurrentHenchmanSaveGameName and GetCurrentHenchmanSaveGameName() "
             "if type(h) == 'string' and h ~= '' then Refii._player_load_saved(2, h) end end",
             "=refii/load_saved", nullptr);
@@ -3564,6 +3906,17 @@ int32_t PlayerOf(const uint8_t* base, uint32_t entity) {
 
 std::string Quoted(std::string_view text) { return LuaQuoted(text); }
 
+void AfterScriptSave(PPCContext& ctx, uint8_t* base) {
+  const uint32_t state = g_state.load(std::memory_order_relaxed);
+  if (state == 0u) {
+    return;
+  }
+  PPCContext frame = Frame(ctx, kNativeFrame);
+  GuestLua lua(frame, base, state);
+  lua.Run("if RefiiSaveCompat and RefiiSaveCompat.Saved then RefiiSaveCompat.Saved() end", "=refii/save_written",
+          nullptr);
+}
+
 bool Run(PPCContext& ctx, uint8_t* base, std::string_view chunk, const char* name, std::string* error) {
   const uint32_t state = g_state.load(std::memory_order_relaxed);
   if (state == 0u) {
@@ -3592,6 +3945,11 @@ void NoteLendChargeEnd(int32_t player, bool released) {
     lend.ended = true;
     lend.ended_released = released;
   }
+}
+
+void NoteSpellState(uint32_t manager, uint32_t state) {
+  std::lock_guard<std::mutex> lock(g_spell_state_mutex);
+  g_spell_state[manager] = state;
 }
 
 void NoteLendPick(const uint8_t* base, uint32_t manager, int32_t slot) {
@@ -3691,6 +4049,8 @@ void Tick(PPCContext& ctx, uint8_t* base) {
     RunCommand(lua, line);
   }
 
+  RaiseCameraEvents(lua);
+
   char fields[48];
   std::snprintf(fields, sizeof(fields), "seconds=%.9g", static_cast<double>(kStepSeconds));
   Raise(lua, kEventTick, fields);
@@ -3722,11 +4082,32 @@ REX_EXTERN(rex_lhLuaScriptSystem_LoadStartupScripts) {
   RunComposed(work, base, state, kCoreKey);
   RunComposed(work, base, state, kInitKey);
   RunComposed(work, base, state, kCameraKey);
+  RunComposed(work, base, state, kCoreTailKey);
   OnLuaReady(work, base, state, false);
 }
 
+/// A save read into the VM. BEFORE it (the Lua section is unpersisted inside, sub_82320690 at the end of
+/// TU3 0x82320140 / disc 0x82319248): player one's store from the package the guest is loading, its sidecar
+/// blob among it — the name is the manager's +0, stored by the load from device before it reads (TU3
+/// sub_822FB3E0 `bl sub_82228298` 0x822FB404 / disc sub_822F7A80 0x822F7AA4) and read back by
+/// GetCurrentMainSaveGameName (TU3 0x822F7D38 / disc 0x822F44C8) — and RefiiSaveCompat.BeforeLoad
+/// (Fable3SaveCompatLua). After it: the ready event.
 REX_EXTERN(rex_lhLuaScriptSystem_LoadScriptSave) {
   const PPCContext entry = ctx;
+  {
+    const uint32_t system = ctx.r3.u32;
+    const uint32_t state = Plausible(system) ? LoadU32(base, system) : 0u;
+    if (state != 0u && state == g_state.load(std::memory_order_relaxed)) {
+      PPCContext work = entry;
+      PPCContext frame = Frame(work, kNativeFrame);
+      GuestLua lua(frame, base, state);
+      lua.Run("if Refii and Refii._player_load_saved then "
+              "local m = GetCurrentMainSaveGameName and GetCurrentMainSaveGameName() "
+              "if type(m) == 'string' and m ~= '' then Refii._player_load_saved(1, m) end end "
+              "if RefiiSaveCompat and RefiiSaveCompat.BeforeLoad then RefiiSaveCompat.BeforeLoad() end",
+              "=refii/before_load", nullptr);
+    }
+  }
   __imp__rex_lhLuaScriptSystem_LoadScriptSave(ctx, base);
   const uint32_t system = entry.r3.u32;
   const uint32_t state = Plausible(system) ? LoadU32(base, system) : 0u;
@@ -3792,6 +4173,7 @@ REX_EXTERN(rex_lhEntityManager_Add) {
   __imp__rex_lhEntityManager_Add(ctx, base);
   if (Plausible(manager) && Plausible(entity) && LoadU32(base, manager + 0xCu) != before) {
     QueueEdge(kEventEntitySpawned, entity);
+    refii::fable3::walk::NotifyEntityAdded(entity);
   }
 }
 
@@ -3801,10 +4183,13 @@ REX_EXTERN(rex_lhEntity_Destroy) {
   const uint32_t entity = ctx.r3.u32;
   if (Plausible(entity)) {
     QueueEdge(kEventEntityRemoved, entity);
+    refii_bridge_appearance_forget(entity);
   }
   __imp__rex_lhEntity_Destroy(ctx, base);
   if (Plausible(entity)) {
     refii_bridge_mod_handle_forget(entity);
+    refii_bridge_entities_notify_destroyed(entity);
+    refii::fable3::walk::NotifyEntityDestroyed(entity);
   }
 }
 
@@ -3823,9 +4208,20 @@ extern "C" int32_t refii_mod_run_game_lua(PPCContext* ctx, uint8_t* base, const 
 /// Changes every time the game VM is rebuilt (a new session, a load): the mods' runtime generation.
 extern "C" uint32_t refii_mod_lua_generation(void) { return g_generation.load(std::memory_order_relaxed); }
 
+namespace refii::fable3::binding {
+void SavesListing(uint32_t lr);
+void SavesListed(uint32_t user, uint32_t names);
+}  // namespace refii::fable3::binding
+
+// r3 the user, r5 the save-name vector it fills (begin +4, end +8). The drop-in join's list is also the
+// joining player's choice, and player one's continue lists no save of the couch partner's
+// (character_binding_hooks.cpp).
 REX_EXTERN(rex_SaveGame_EnumerateNames) {
+  const uint32_t user = ctx.r3.u32;
   const uint32_t names = ctx.r5.u32;
+  refii::fable3::binding::SavesListing(static_cast<uint32_t>(ctx.lr));
   __imp__rex_SaveGame_EnumerateNames(ctx, base);
+  refii::fable3::binding::SavesListed(user, names);
   if (Plausible(names)) {
     const uint32_t begin = Word(base, names + 4u);
     const uint32_t end = Word(base, names + 8u);

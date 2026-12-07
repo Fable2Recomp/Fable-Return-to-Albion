@@ -78,6 +78,13 @@ public static class Engine_SkyEnvironment
         }
 
         float timeOfDay = sky.SourceTimeOfDay >= 0f ? sky.SourceTimeOfDay : 0.5f;
+        if (!Engine.IsEditorHint() &&
+            Refii.Host.HostBridge.IsInGame &&
+            Refii.Host.HostBridge.TimeOfDay() is { } guestClock &&
+            float.IsFinite(guestClock.Fraction))
+        {
+            timeOfDay = guestClock.Fraction - MathF.Floor(guestClock.Fraction);
+        }
         string? forcedTod = System.Environment.GetEnvironmentVariable("REFII_FORCE_TOD");
         if (forcedTod is not null &&
             float.TryParse(
@@ -187,7 +194,7 @@ public static class Engine_SkyEnvironment
             BoundDomeLuts.AddOrUpdate(material, lut);
         }
 
-        if (Engine_SkyGlobals.Publish(material, state.BetaRayleigh, state.BetaMie)) return;
+        if (Engine_SkyGlobals.Publish(material, state.BetaRayleigh, state.BetaMie, Engine_SkyFrame.ToDome(frame.SunDirection))) return;
         material.SetShaderParameter(BetaRayleighName, new Vector3(
             state.BetaRayleigh[0], state.BetaRayleigh[1], state.BetaRayleigh[2]));
         material.SetShaderParameter(BetaMieName, new Vector3(

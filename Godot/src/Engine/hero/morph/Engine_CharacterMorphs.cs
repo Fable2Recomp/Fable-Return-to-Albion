@@ -5,21 +5,14 @@ using System.Globalization;
 namespace Refii.Hero;
 
 /// <summary>
-/// Murgo's Mirror's look, in its three forms: a settings SLOT (this machine's players: slot 1
-/// <c>character_morphs</c> / <c>character_morph_&lt;input&gt;</c> for the player pad 0 plays, slot 2
-/// <c>character_morphs2</c> / <c>character_morph2_&lt;input&gt;</c> for local co-op's player two — the
-/// <c>padmap_</c> / <c>padmap2_</c> shape), the player STORE's <c>character_morphs.*</c> set (each guest
-/// player's look, owned by the machine that plays the hero and the same on both co-op machines), and
-/// the weights and judged inputs published per guest player for the morph hook
+/// Murgo's Mirror's look, in its two forms: the player STORE's <c>character_morphs.*</c> set (each
+/// guest player's look, saved with that player's hero beside its save, owned by the machine that
+/// plays the hero and the same on both co-op machines; a store without it is the game's own look),
+/// and the weights and judged inputs published per guest player for the morph hook
 /// (<c>refii.character_morphs.p&lt;N&gt;.*</c>, character_morph_hooks.cpp).
 /// </summary>
 public static class Engine_CharacterMorphs
 {
-    public const string AutomaticKey = "character_morphs";
-    public const string SecondAutomaticKey = "character_morphs2";
-    private const string InputPrefix = "character_morph_";
-    private const string SecondInputPrefix = "character_morph2_";
-
     /// <summary>The store's look keys (refii_mod_appearance's): <c>character_morphs.automatic</c> and one per input.</summary>
     public const string StorePrefix = "character_morphs.";
     public const string StoreAutomaticKey = StorePrefix + "automatic";
@@ -51,45 +44,14 @@ public static class Engine_CharacterMorphs
 
     private static string Name(HeroMorphInput input) => input.ToString().ToLowerInvariant();
 
-    /// <summary>The per-frame keys, by input and made once: the look is compared every frame, on a standing world too.</summary>
-    private static readonly string[] Keys = KeysWith(InputPrefix);
-    private static readonly string[] SecondKeys = KeysWith(SecondInputPrefix);
-    private static readonly string[] StoreKeys = KeysWith(StorePrefix);
+    /// <summary>The store's keys, by input and made once: the look is compared every frame, on a standing world too.</summary>
+    private static readonly string[] StoreKeys = StoreKeysByInput();
 
-    private static string[] KeysWith(string prefix)
+    private static string[] StoreKeysByInput()
     {
         var keys = new string[(int)HeroMorphInput.Age + 1];
-        for (int i = 0; i < keys.Length; i++) keys[i] = prefix + Name((HeroMorphInput)i);
+        for (int i = 0; i < keys.Length; i++) keys[i] = StorePrefix + Name((HeroMorphInput)i);
         return keys;
-    }
-
-    /// <summary>Slot 1's setting for an input; every slot-shaped reader and writer takes slot 1's keys.</summary>
-    public static string Key(HeroMorphInput input) => Keys[(int)input];
-
-    public static string Key(HeroMorphInput input, int slot) => (slot == 2 ? SecondKeys : Keys)[(int)input];
-
-    public static string AutomaticKeyOf(int slot) => slot == 2 ? SecondAutomaticKey : AutomaticKey;
-
-    /// <summary>Slot 1's key <paramref name="key"/> as slot <paramref name="slot"/> stores it.</summary>
-    public static string SlotKey(string key, int slot)
-    {
-        if (slot != 2) return key;
-        if (key == AutomaticKey) return SecondAutomaticKey;
-        int input = Array.IndexOf(Keys, key);
-        if (input >= 0) return SecondKeys[input];
-        return key.StartsWith(InputPrefix, StringComparison.Ordinal) ? SecondInputPrefix + key[InputPrefix.Length..] : key;
-    }
-
-    /// <summary>A reader of slot <paramref name="slot"/>'s settings that answers slot 1's keys.</summary>
-    public static Func<string, string> ForSlot(Func<string, string> read, int slot) =>
-        slot == 2 ? key => read(SlotKey(key, 2)) : read;
-
-    /// <summary>Slot-1-keyed values (<see cref="Values"/>) as slot <paramref name="slot"/> stores them.</summary>
-    public static Dictionary<string, string> ForSlot(IReadOnlyDictionary<string, string> values, int slot)
-    {
-        var slotted = new Dictionary<string, string>(values.Count);
-        foreach (var (key, value) in values) slotted[SlotKey(key, slot)] = value;
-        return slotted;
     }
 
     public static string StoreKey(HeroMorphInput input) => StoreKeys[(int)input];
@@ -99,27 +61,21 @@ public static class Engine_CharacterMorphs
 
     public static string BridgeKey(HeroMorphInput input, int player) => BridgePrefix(player) + Name(input);
 
-    public static bool Automatic(Func<string, string> read) =>
-        read(AutomaticKey).Trim().Trim('"').ToLowerInvariant() is not ("false" or "0" or "off");
+    /// <summary>True when a look is the game's own: no look, or one whose mode is automatic.</summary>
+    public static bool Automatic(IReadOnlyDictionary<string, float>? look) =>
+        look is null || !look.TryGetValue(StoreAutomaticKey, out float mode) || mode != 0;
 
-    public static float ManualTan(Func<string, string> read) => Automatic(read) ? 0.5f : Read(read).Tan;
-
-    public static HeroMorphStats Read(Func<string, string> read)
+    /// <summary>The inputs a look states, each clamped to its slider; an input it lacks, or holds as no number, is the default.</summary>
+    public static HeroMorphStats Stats(IReadOnlyDictionary<string, float>? look)
     {
         var stats = new HeroMorphStats();
-        ReadInto(stats, read);
-        return stats;
-    }
-
-    /// <summary><see cref="Read"/> over stats that hold the defaults.</summary>
-    private static void ReadInto(HeroMorphStats stats, Func<string, string> read)
-    {
+        if (look is null) return stats;
         foreach (var slider in Sliders)
         {
-            if (float.TryParse(read(Key(slider.Input)).Trim().Trim('"'), NumberStyles.Float,
-                CultureInfo.InvariantCulture, out float value) && float.IsFinite(value))
+            if (look.TryGetValue(StoreKey(slider.Input), out float value) && float.IsFinite(value))
                 Engine_HeroMorphSliders.Set(stats, slider, value);
         }
+        return stats;
     }
 
     public static int Steps(HeroMorphSlider slider) =>
@@ -132,35 +88,20 @@ public static class Engine_CharacterMorphs
         Math.Clamp(slider.Minimum + Math.Clamp(index, 0, Steps(slider) - 1) * slider.Step,
             slider.Minimum, slider.Maximum);
 
-    public static Dictionary<string, string> Values(Func<int, int> index)
+    /// <summary>The look the Mirror's rows state: row 0 the mode (non-zero automatic), then each slider's step.</summary>
+    public static Dictionary<string, float> Look(Func<int, int> index)
     {
-        var values = new Dictionary<string, string> { [AutomaticKey] = index(0) != 0 ? "true" : "false" };
-        for (int i = 0; i < Sliders.Length; i++)
-            values[Key(Sliders[i].Input)] = Value(Sliders[i], index(i + 1)).ToString("0.##", CultureInfo.InvariantCulture);
-        return values;
-    }
-
-    /// <summary>The look slot-1-keyed settings state, as the store holds it: the mode (1 automatic) and every input.</summary>
-    public static Dictionary<string, float> StoreValues(Func<string, string> read) =>
-        StoreValues(read, new Dictionary<string, float>(Sliders.Length + 1));
-
-    /// <summary><see cref="StoreValues(Func{string, string})"/> into a kept dictionary, replacing what it held; returns it.</summary>
-    public static Dictionary<string, float> StoreValues(Func<string, string> read, Dictionary<string, float> look)
-    {
-        HeroMorphStats stats = _readStats ??= new HeroMorphStats();
-        foreach (var slider in Sliders) stats[slider.Input] = DefaultStats[slider.Input];
-        ReadInto(stats, read);
-        look.Clear();
-        look[StoreAutomaticKey] = Automatic(read) ? 1 : 0;
-        foreach (var slider in Sliders) look[StoreKey(slider.Input)] = stats[slider.Input];
+        var look = new Dictionary<string, float>(Sliders.Length + 1) { [StoreAutomaticKey] = index(0) != 0 ? 1 : 0 };
+        for (int i = 0; i < Sliders.Length; i++) look[StoreKey(Sliders[i].Input)] = Value(Sliders[i], index(i + 1));
         return look;
     }
 
-    private static readonly HeroMorphStats DefaultStats = new();
-
-    /// <summary>The stats a kept <see cref="StoreValues(Func{string, string}, Dictionary{string, float})"/> reads through; never handed out.</summary>
-    [ThreadStatic]
-    private static HeroMorphStats? _readStats;
+    /// <summary>
+    /// True when the Mirror's Apply of <paramref name="look"/> has something to write over the
+    /// <paramref name="stored"/> look: a store without a look stays without one while the look is automatic.
+    /// </summary>
+    public static bool States(IReadOnlyDictionary<string, float>? stored, IReadOnlyDictionary<string, float> look) =>
+        stored is null ? !Automatic(look) : !SameLook(stored, look);
 
     /// <summary>The look the store holds for a player, or null while it lacks any key (a store just emptied).</summary>
     public static Dictionary<string, float>? StoredLook(Func<string, float?> get)
@@ -183,25 +124,7 @@ public static class Engine_CharacterMorphs
         return true;
     }
 
-    /// <summary>
-    /// A stored look as slot <paramref name="slot"/>'s settings, each value exact (<c>R</c>) so the
-    /// settings read back as the same look.
-    /// </summary>
-    public static Dictionary<string, string> SettingsOf(IReadOnlyDictionary<string, float> look, int slot)
-    {
-        var settings = new Dictionary<string, string>
-        {
-            [AutomaticKeyOf(slot)] = look.TryGetValue(StoreAutomaticKey, out float automatic) && automatic == 0 ? "false" : "true",
-        };
-        foreach (var slider in Sliders)
-        {
-            if (look.TryGetValue(StoreKey(slider.Input), out float value))
-                settings[Key(slider.Input, slot)] = value.ToString("R", CultureInfo.InvariantCulture);
-        }
-        return settings;
-    }
-
-    /// <summary>The guest command that states a slot's look for <paramref name="player"/> (mod_commands.cpp <c>appearance_state</c>).</summary>
+    /// <summary>The guest command that states <paramref name="player"/>'s look into the store (mod_commands.cpp <c>appearance_state</c>).</summary>
     public static string StateCommand(int player, IReadOnlyDictionary<string, float> look)
     {
         static string Number(float value) => value.ToString("R", CultureInfo.InvariantCulture);
@@ -252,17 +175,8 @@ public static class Engine_CharacterMorphs
     /// </summary>
     public static void Publish(IReadOnlyDictionary<string, float>? look, Action<string, float> set, int player, int generation)
     {
-        var stats = new HeroMorphStats();
-        bool automatic = true;
-        if (look is not null)
-        {
-            automatic = !look.TryGetValue(StoreAutomaticKey, out float mode) || mode != 0;
-            foreach (var slider in Sliders)
-            {
-                if (look.TryGetValue(StoreKey(slider.Input), out float value) && float.IsFinite(value))
-                    Engine_HeroMorphSliders.Set(stats, slider, value);
-            }
-        }
+        HeroMorphStats stats = Stats(look);
+        bool automatic = Automatic(look);
         string prefix = BridgePrefix(player);
         for (uint type = 2; type <= 18; type++)
             set(prefix + type.ToString(CultureInfo.InvariantCulture), Engine_HeroMorphState.Weight(stats, type));

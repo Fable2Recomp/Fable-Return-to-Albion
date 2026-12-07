@@ -7,6 +7,7 @@ SKATE_INPUT_FLIP,Финт
 SKATE_INPUT_GRAB,Захват
 SKATE_INPUT_NO_LOCK,"Захват цели, отключён на скейтборде"
 SKATE_TOUCH_TOGGLE,Скейт
+SKATE_BOARD_TAKEN,Скейтборд сейчас у другого игрока.
 SKATE_TOUCH_HOP,Прыжок
 SKATE_TOUCH_FLOURISH,Финт
 SKATE_TOUCH_GRAB,Захват

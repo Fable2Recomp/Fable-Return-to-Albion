@@ -22,6 +22,12 @@ public partial class GameUi
 	/// <summary>The host book screen standing over the pause book, or null.</summary>
 	private Engine_UiHostScreen? _hostScreen;
 
+	/// <summary>
+	/// The standing host screen was opened from the world with no list under it (another player's
+	/// achievements from their card): it stands while no guest box is up, and B closes it back to play.
+	/// </summary>
+	private bool _hostScreenStandalone;
+
 	/// <summary>Registers this UI's verbs, openers and row conditions. Once, at ready.</summary>
 	private void RegisterCommands()
 	{
@@ -40,14 +46,15 @@ public partial class GameUi
 			return Engine_UiCommandResult.From(accepted, "the bridge refused it: not on the pause root, or a modal is pending");
 		});
 
-		// Through the pump, because the guest's event method must run on ITS tick thread. The guest
-		// answers with its own query box (23/24/25), which the mirror draws and the guest's own input
-		// answers — the mask lifts the frame the modal id goes non-zero, so the box's A press is
-		// never held back.
-		Engine_UiCommands.Register(Fable2UiVerbs.PauseSaving, (_, context) =>
+		// Through the pump, on the guest's tick thread, with the acting player: the ported root answers
+		// the row as its handler did (gui_screen_stub_pause_root.cpp DispatchPauseSaving) — the guest's own confirm
+		// box (23/24/25), drawn by the mirror and answered through QueryAnswer, or the quit when nothing
+		// is held.
+		Engine_UiCommands.Register(Fable2UiVerbs.PauseSaving, (row, context) =>
 		{
-			HostBridge.PostFrontEndAction(context.Command);
-			GD.Print($"[game-ui] pause saving event '{context.Command}' ('{context.Row}') posted to the guest tick pump");
+			string lever = Fable2PortedScreens.Saving(Engine_UiSource.Current.ActingPlayer, row);
+			HostBridge.PostFrontEndAction(lever);
+			GD.Print($"[game-ui] pause saving row '{context.Row}' posted '{lever}' to the guest tick pump");
 			return Engine_UiCommandResult.Done;
 		});
 
@@ -57,9 +64,19 @@ public partial class GameUi
 		{
 			_quitToDesktopPending = true;
 			_quitToDesktopWindow = QuitToDesktopWindowSeconds;
-			HostBridge.PostFrontEndAction(Engine_PauseMenu.SavingCommandPrefix + saving);
-			GD.Print($"[game-ui] pause entry '{context.Row}' posted '{Engine_PauseMenu.SavingCommandPrefix}{saving}' " +
+			string lever = Fable2PortedScreens.Saving(Engine_UiSource.Current.ActingPlayer, saving);
+			HostBridge.PostFrontEndAction(lever);
+			GD.Print($"[game-ui] pause entry '{context.Row}' posted '{lever}' " +
 				"and armed the quit to the desktop; the app ends when the guest reaches the front end");
+			return Engine_UiCommandResult.Done;
+		});
+
+		// Player two's Quit: the guest's own henchman arm opens its box (26 / 27) for the acting player.
+		Engine_UiCommands.Register(Fable2UiVerbs.PauseHenchmanQuit, (_, context) =>
+		{
+			string lever = Fable2PortedScreens.HenchmanQuit(Engine_UiSource.Current.ActingPlayer);
+			HostBridge.PostFrontEndAction(lever);
+			GD.Print($"[game-ui] pause row '{context.Row}' posted '{lever}' to the guest tick pump");
 			return Engine_UiCommandResult.Done;
 		});
 
@@ -84,15 +101,19 @@ public partial class GameUi
 
 		Engine_UiCommands.Register(Fable2UiVerbs.PauseOwned, Engine_UiHostScreens.Open);
 
-		// THE MINIGAME TALLY'S A: Godot's rows snap by the handler's own rule, and the press goes on
-		// to `lhGuiMinigameCompletedScreen_HandleAction` (code 6, TU1 0x823CDC08 / disc 0x8258CB40),
-		// whose rows snap with Godot's and which closes once none moved (0x823CDC98 / 0x8258CBD0):
-		// its close lifts the `handler+40` latch and exits the screen (`sub_823CDF10` / `sub_8258CE48`).
+		// THE MINIGAME TALLY'S A: the first press snaps Godot's count-ups (the handler's own rule,
+		// 0x823CDC34..0x823CDC44); a press with every row settled closes — code 6 to the ported
+		// `lhGuiMinigameCompletedScreen_HandleAction` (TU1 0x823CDC08 / disc 0x8258CB40), which runs
+		// the close `sub_823CDF10` / `sub_8258CE48` (the `handler+40` latch, ExitScreen).
 		Engine_UiCommands.Register(Fable2UiVerbs.MiniGameConfirm, (_, _) =>
 		{
 			bool snapped = _widgets.ConfirmMiniGame();
-			HostBridge.ScreenAction(Engine_UiScreenInput.Dismiss);
-			GD.Print($"[minigame] A: {(snapped ? "rows snapped" : "rows settled")}; the press goes to the tally's handler");
+			if (!snapped)
+			{
+				HostBridge.ScreenAction(Engine_UiScreenInput.Dismiss);
+			}
+
+			GD.Print($"[minigame] A: {(snapped ? "rows snapped" : "rows settled — the tally closes")}");
 			return Engine_UiCommandResult.Done;
 		});
 
@@ -120,26 +141,9 @@ public partial class GameUi
 		Engine_UiRowConditions.Register(Engine_UiRowConditions.CoopOnline, () => CoopSession.PeerStanding && !CoopSession.LocalCoop);
 		Engine_UiRowConditions.Register(Engine_UiRowConditions.CoopClient, () => CoopSession.IsClient);
 		Engine_UiRowConditions.Register(Engine_UiRowConditions.InGame, () => HostBridge.IsInGame);
+		Engine_UiRowConditions.Register(Engine_UiRowConditions.PlayerTwoHero, () => Fable2PageProviders.CoopOwnHero);
 		Engine_UiRowConditions.Register(Engine_UiRowConditions.HasGold,
 			() => HostBridge.GetHeroVitals() is { Known: true, Gold: > 0 });
-
-		// SCREEN 28'S OWN STATE. `sub_82998300` spawns the estate screen's command rows (Buy,
-		// Sell, Rent Out, Evict…) off the resolved building record, and this build never sees
-		// them: the host draws screen 28's list, the guest's population lands in its own
-		// presentation, so the rows are AUTHORED in the templates (Engine_UiGameTemplates) and
-		// each states the fact its own branch of the guest's decision tree tests against the
-		// cached _estateSnapshot sampled once per list pass.
-		Engine_UiRowConditions.Register(Engine_UiRowConditions.EstateKnown, () => _estateSnapshot.Known);
-		Engine_UiRowConditions.Register(Engine_UiRowConditions.EstateOwned,
-			() => _estateSnapshot is { Known: true, Owned: true });
-		Engine_UiRowConditions.Register(Engine_UiRowConditions.EstateVacant,
-			() => _estateSnapshot is { Known: true, HasTenant: false });
-		Engine_UiRowConditions.Register(Engine_UiRowConditions.EstateTenanted,
-			() => _estateSnapshot is { Known: true, HasTenant: true });
-		Engine_UiRowConditions.Register(Engine_UiRowConditions.EstateBusiness,
-			() => _estateSnapshot.Known && _estateSnapshot.IsBusiness);
-		Engine_UiRowConditions.Register(Engine_UiRowConditions.EstateHome,
-			() => _estateSnapshot.Known && !_estateSnapshot.IsBusiness);
 	}
 
 	/// <summary>
@@ -181,6 +185,28 @@ public partial class GameUi
 		}
 
 		return Engine_UiCommandResult.From(up, "its art is not read yet; the next press opens it");
+	}
+
+	/// <summary>
+	/// Another player's whole achievements list on screen 1013, read-only, from their card in the world
+	/// (<see cref="DriveGamerCard"/>): <paramref name="peer"/> their RexNet peer id ("" the co-op partner).
+	/// The screen stands on its own over play, for the player whose card it is, until B.
+	/// </summary>
+	private void OpenAchievementsOf(string peer, string name, int player)
+	{
+		if (!Engine_UiAchievementPage.ViewPeer(peer, name))
+		{
+			_coopNotices.Tell(Refii.Text.Engine_OwnWords.Say("REFII_ACH_NONE_SHARED"));
+			return;
+		}
+
+		bool menusUp = HostBridge.GetPauseState() is { ModalUp: false } state &&
+			state.ScreenId != (uint)Engine_UiModel.InGameScreen.None;
+		Engine_UiCommandResult opened = OpenHostScreen(Engine_UiAchievementPage.ScreenId, player,
+			new Engine_UiCommandContext(Engine_UiCommandList.HostList, Engine_UiAchievementPage.MenuName, string.Empty, player));
+		_hostScreenStandalone = opened.Outcome == Engine_UiCommandOutcome.Done && !menusUp;
+		GD.Print($"[coop-notice] {name}'s achievements on screen 1013 for player {player}: {opened.Outcome}" +
+			(_hostScreenStandalone ? ", standing over play" : string.Empty));
 	}
 
 	/// <summary>
@@ -244,6 +270,7 @@ public partial class GameUi
 	{
 		if (_hostScreen is not { IsOpen: true } screen)
 		{
+			_hostScreenStandalone = false;
 			return false;
 		}
 
@@ -254,7 +281,7 @@ public partial class GameUi
 		bool menusUp = pause is { ModalUp: false } state &&
 			state.ScreenId != (uint)Engine_UiModel.InGameScreen.None;
 		bool standing = HostBridge.IsInGame && IsRevealed &&
-			(menusUp || (_hostMenuView is not null && pause is not { ModalUp: true }));
+			(menusUp || ((_hostMenuView is not null || _hostScreenStandalone) && pause is not { ModalUp: true }));
 		if (!standing)
 		{
 			screen.Close();

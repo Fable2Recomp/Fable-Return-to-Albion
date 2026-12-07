@@ -245,20 +245,33 @@ public static class Engine_EhfPages
         {
             return null;
         }
-        using Image image = CreatePageImage(page);
+        Image image = CreatePageImage(page);
+        if (image.IsEmpty())
+        {
+            image.Dispose();
+            return null;
+        }
         ShaderMaterial? material = Engine_ClassicVista.PageMaterial(Refii.Textures.Engine_TextureUpload.CreateTexture(image));
+        Refii.Textures.Engine_TextureUpload.RetireTransientImage(image);
         material?.SetMeta(Engine_ClassicVista.GridMeta, new Vector3(heights.OriginX, heights.OriginZ, heights.Spacing));
         return material;
     }
 
     private static ShaderMaterial PageMaterial(EhfAtlasImage page, GhfHeights heights)
     {
-        using Image image = CreatePageImage(page);
+        Image image = CreatePageImage(page);
         float chunk = 32f * heights.Spacing;
         Shader? pageShader = Engine_TerrainSplatMaterial.PageShader();
-        ImageTexture? pageAlbedo = !image.IsEmpty()
-            ? Refii.Textures.Engine_TextureUpload.CreateTexture(image)
-            : null;
+        ImageTexture? pageAlbedo = null;
+        if (!image.IsEmpty())
+        {
+            pageAlbedo = Refii.Textures.Engine_TextureUpload.CreateTexture(image);
+            Refii.Textures.Engine_TextureUpload.RetireTransientImage(image);
+        }
+        else
+        {
+            image.Dispose();
+        }
         var material = new ShaderMaterial
         {
             Shader = pageShader,

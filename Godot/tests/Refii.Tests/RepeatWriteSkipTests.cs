@@ -34,15 +34,15 @@ public sealed class RepeatWriteSkipTests
     [TestCase]
     public void AMeshInsideTheFrustumKeepsTheLayerAwake()
     {
-        AssertThat(Engine_DisplacementMeshes.BoxTouchesFrustum(Unit, Transform3D.Identity, Cube())).IsTrue();
-        AssertThat(Engine_DisplacementMeshes.BoxTouchesFrustum(Unit, new Transform3D(Basis.Identity, new Vector3(3, -4, 5)), Cube())).IsTrue();
+        AssertThat(Refii.Core.Engine_VisibilityOracle.IsAabbInView(Unit, Transform3D.Identity, Cube(), Engine_DisplacementMeshes.FrustumSlack)).IsTrue();
+        AssertThat(Refii.Core.Engine_VisibilityOracle.IsAabbInView(Unit, new Transform3D(Basis.Identity, new Vector3(3, -4, 5)), Cube(), Engine_DisplacementMeshes.FrustumSlack)).IsTrue();
     }
 
     [TestCase]
     public void AMeshStraddlingAPlaneKeepsTheLayerAwake()
     {
         var onEdge = new Transform3D(Basis.Identity, new Vector3(10f, 0, 0));
-        AssertThat(Engine_DisplacementMeshes.BoxTouchesFrustum(Unit, onEdge, Cube())).IsTrue();
+        AssertThat(Refii.Core.Engine_VisibilityOracle.IsAabbInView(Unit, onEdge, Cube(), Engine_DisplacementMeshes.FrustumSlack)).IsTrue();
     }
 
     [TestCase]
@@ -51,7 +51,7 @@ public sealed class RepeatWriteSkipTests
         float gone = 10f + Engine_DisplacementMeshes.FrustumSlack + 1f;
         foreach (Vector3 at in new[] { new Vector3(gone, 0, 0), new Vector3(0, -gone, 0), new Vector3(0, 0, gone) })
         {
-            AssertThat(Engine_DisplacementMeshes.BoxTouchesFrustum(Unit, new Transform3D(Basis.Identity, at), Cube())).IsFalse();
+            AssertThat(Refii.Core.Engine_VisibilityOracle.IsAabbInView(Unit, new Transform3D(Basis.Identity, at), Cube(), Engine_DisplacementMeshes.FrustumSlack)).IsFalse();
         }
     }
 
@@ -59,7 +59,7 @@ public sealed class RepeatWriteSkipTests
     public void TheSlackKeepsAMeshJustOutsideAwake()
     {
         var justOut = new Transform3D(Basis.Identity, new Vector3(10.5f + 0.5f * Engine_DisplacementMeshes.FrustumSlack, 0, 0));
-        AssertThat(Engine_DisplacementMeshes.BoxTouchesFrustum(Unit, justOut, Cube())).IsTrue();
+        AssertThat(Refii.Core.Engine_VisibilityOracle.IsAabbInView(Unit, justOut, Cube(), Engine_DisplacementMeshes.FrustumSlack)).IsTrue();
     }
 
     [TestCase]
@@ -69,9 +69,9 @@ public sealed class RepeatWriteSkipTests
         var longBox = new Aabb(new Vector3(-0.5f, -0.5f, -8f), new Vector3(1f, 1f, 16f));
         var at = new Vector3(8f, 0f, 0f);
         var turned = new Transform3D(new Basis(Vector3.Up, Mathf.Pi / 2f), at);
-        AssertThat(Engine_DisplacementMeshes.BoxTouchesFrustum(longBox, turned, Cube())).IsTrue();
+        AssertThat(Refii.Core.Engine_VisibilityOracle.IsAabbInView(longBox, turned, Cube(), Engine_DisplacementMeshes.FrustumSlack)).IsTrue();
         var far = new Vector3(30f, 0f, 0f);
-        AssertThat(Engine_DisplacementMeshes.BoxTouchesFrustum(longBox, new Transform3D(Basis.Identity.Scaled(new Vector3(2, 2, 2)), far), Cube())).IsFalse();
+        AssertThat(Refii.Core.Engine_VisibilityOracle.IsAabbInView(longBox, new Transform3D(Basis.Identity.Scaled(new Vector3(2, 2, 2)), far), Cube(), Engine_DisplacementMeshes.FrustumSlack)).IsFalse();
     }
 
     [TestCase]

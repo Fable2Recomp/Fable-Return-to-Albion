@@ -16,6 +16,8 @@
 // the box's address and its identity (`box+4`, the name `RemoveDisplayBox` matches). The host
 // draws the box from its live `messageboxmulti` presentation and answers the stated address.
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <initializer_list>
 #include <cstdio>
@@ -33,7 +35,16 @@ std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle);
 }  // namespace refii::vfs
 
 PPC_EXTERN_FUNC(__imp__rex_lhGuiNumericAdjuster_Render);
+PPC_EXTERN_FUNC(rex_lhWideString_Dtor);
+extern "C" uint8_t* RefiiGuestBase(void);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiGamerCard_SetName);
+
+namespace refii::vfs {
+// gui_stated_screens.cpp: a menu box opened, for the question that latches the modal on it.
+void StatedMenuBoxOpened();
+// gui_stated_screens.cpp: brackets a box opener; the screen setter inside it states nothing.
+void StatedScreenBoxOpening(int32_t delta);
+}  // namespace refii::vfs
 
 namespace {
 
@@ -114,15 +125,35 @@ void StateModal(uint32_t kind, uint32_t id, const std::string& text,
 // `sub_82337C68`): it acts only while `gui28+40 == 1` (0x8236fa90), sets the mode and id, pushes
 // screen 19 (query) or 3 (message) and writes the text; it releases the text on the way out, so
 // the text is read before the call. Stated only when the box opened.
+//
+// THE SCREEN UP IS UNCHANGED ACROSS THE CALL. The opener saves the screen id (`lwz r26,4(r11)`
+// on `*(GUI+56)`, 0x8236fab4 / disc 0x82337cb0), calls the setter (`li r4,0x13` / `li r4,3`,
+// 0x8236fabc / 0x8236fb50; disc `li r4,0x12` 0x82337cb8, `li r4,3` 0x82337d4c), which files the
+// box's presentation beside the one up (`sub_823DC9D8`) and writes the id, then writes the saved
+// id back (`stw r26,4(r10)` 0x8236fc90 / disc 0x82337e8c). The box stands over the screen, which
+// stays up, so the setter's statement inside the call is held back.
 REX_EXTERN(rex_lhGuiManager_OpenModal) {
     const uint32_t owner = ctx.r3.u32;
     const uint32_t text = ctx.r4.u32;
     const uint32_t kind = ctx.r5.u32;
     const uint32_t id = ctx.r6.u32;
+    // The host's run of the shop for an online joiner's hero two (coop_shop_for_joiner.cpp): the box is the
+    // joiner's, stated to it and not opened here; the text is released as the opener releases it on its way out
+    // (`mr r3,r27` / `bl LHString_CCharString_CCharString_0`, 0x8236FC94 / 0x8236FC98; disc 0x82337E90 / 0x82337E94).
+    if (refii::vfs::JoinerShopRunning()) {
+        refii::vfs::JoinerShopModal(kind, id, refii::vfs::ReadStatedWideLhString(base, text));
+        PPCContext drop = ctx;
+        drop.r3.u64 = text;
+        rex_lhWideString_Dtor(drop, base);
+        return;
+    }
     const bool opens = refii::vfs::LoadGuestU32(base, owner + 40u) == 1u;
     const std::string said = opens ? refii::vfs::ReadStatedWideLhString(base, text) : std::string();
+    refii::vfs::StatedScreenBoxOpening(1);
     __imp__rex_lhGuiManager_OpenModal(ctx, base);
+    refii::vfs::StatedScreenBoxOpening(-1);
     if (opens && refii::vfs::LoadGuestU32(base, owner + 40u) == kind) {
+        refii_bridge_stated_modal(kind, id);
         StateModal(kind, id, said);
     }
 }
@@ -143,12 +174,42 @@ REX_EXTERN(rex_lhGuiManager_OpenNumericAdjuster) {
     const int32_t flags = static_cast<int32_t>(ctx.r10.u32);
     const bool opens = refii::vfs::LoadGuestU32(base, owner + 40u) == 1u;
     const std::string said = opens ? refii::vfs::ReadStatedWideLhString(base, text) : std::string();
+    // As the modal opener: the screen id saved before the setter (`lwz r21,4(r10)` 0x8236fcfc,
+    // disc 0x82337ef4) is written back (`stw r21,4(r5)` 0x8236fd64, disc 0x82337f5c).
+    refii::vfs::StatedScreenBoxOpening(1);
     __imp__rex_lhGuiManager_OpenNumericAdjuster(ctx, base);
+    refii::vfs::StatedScreenBoxOpening(-1);
     if (opens && refii::vfs::LoadGuestU32(base, owner + 40u) == 5u) {
+        refii_bridge_stated_modal(5u, id);
         StateModal(5u, id, said, {value, minimum, maximum, step, flags},
                    refii::vfs::LoadGuestU32(base, owner + 0x40u));
     }
 }
+
+namespace {
+
+/// `@Adjuster.Render <widget> value min max step flags`: the widget's value as its writer hands it,
+/// beside the limits +0x20 / +0x24, the base step +0x28 and the flags +0x1C its opener stored.
+void StateAdjuster(uint8_t* base, uint32_t widget, int32_t value) {
+    refii::vfs::GuiNativeCall call;
+    call.name = "@Adjuster.Render";
+    const auto add = [&call](std::string text) {
+        refii::vfs::GuiNativeArgument argument;
+        argument.kind = refii::vfs::GuiNativeArgument::Kind::kString;
+        argument.text = std::move(text);
+        call.arguments.push_back(std::move(argument));
+    };
+    char hex[9];
+    std::snprintf(hex, sizeof hex, "%08X", widget);
+    add(hex);
+    add(std::to_string(value));
+    for (const uint32_t at : {0x20u, 0x24u, 0x28u, 0x1Cu}) {
+        add(std::to_string(static_cast<int32_t>(refii::vfs::LoadGuestU32(base, widget + at))));
+    }
+    refii::vfs::PostGuiNativeCall(std::move(call));
+}
+
+}  // namespace
 
 // The adjuster widget's render `sub_826B8BB0(widget)` (disc `sub_8240CA98`), r3 the widget: the one
 // writer of its value text, called by the router's opener (0x8236fde8, 0x8236fe00, 0x8236fe08 / disc
@@ -160,22 +221,51 @@ REX_EXTERN(rex_lhGuiManager_OpenNumericAdjuster) {
 // +0xC while max - value >= step. Stated `@Adjuster.Render <widget> value min max step flags`.
 REX_EXTERN(rex_lhGuiNumericAdjuster_Render) {
     const uint32_t widget = ctx.r3.u32;
-    refii::vfs::GuiNativeCall call;
-    call.name = "@Adjuster.Render";
-    const auto add = [&call](std::string value) {
-        refii::vfs::GuiNativeArgument argument;
-        argument.kind = refii::vfs::GuiNativeArgument::Kind::kString;
-        argument.text = std::move(value);
-        call.arguments.push_back(std::move(argument));
-    };
-    char hex[9];
-    std::snprintf(hex, sizeof hex, "%08X", widget);
-    add(hex);
-    for (const uint32_t at : {0x2Cu, 0x20u, 0x24u, 0x28u, 0x1Cu}) {
-        add(std::to_string(static_cast<int32_t>(refii::vfs::LoadGuestU32(base, widget + at))));
-    }
-    refii::vfs::PostGuiNativeCall(std::move(call));
+    StateAdjuster(base, widget, static_cast<int32_t>(refii::vfs::LoadGuestU32(base, widget + 0x2Cu)));
     __imp__rex_lhGuiNumericAdjuster_Render(ctx, base);
+}
+
+// The adjuster widget's hold acceleration `sub_822CF9A0(widget)` (disc `sub_822D0120`), run every GUI
+// tick on the modal's widget `*(QM+0x40)` (`lhGuiManager_TickUpdate` 0x8229ADE8 / 0x8229A9A8) and on
+// the display adjuster's (box+24, 0x823CF698 / 0x823BDCD8). With the widget open (+0), the hold armed
+// (+0x39), a direction still held (`*sub_822CFC78(widget+0x44)`, 0x822CF9D8) and the hold clock run
+// out (`sub_828C3748(widget+0x38)` 0x822CFA04), it multiplies the current step +0x30 by ten
+// (0x822CFA14..0x822CFA34) and writes the value rounded up to that step's next multiple, `value -
+// value % step + step` (0x822CFA30..0x822CFA48), with no test against the limits and no render: `stw
+// r3, 0x2C(r31)` at 0x822CFA4C / disc 0x822D01CC. Both steps (`sub_826B8CF0` / `sub_826B8DD0`) and the
+// real-estate commit (0x826B29CC..0x826B2A08) keep the value inside min +0x20 .. max +0x24; this store
+// is the one writer that does not — the profit box's -60..100 became 200, shown after the next step as
+// +180 / +140 (GitHub #57). At that store, r3 the value about to be written and r31 the widget: a value
+// inside the limits the opener stated goes through as the guest computed it; one outside them is held
+// at the maximum while the held code `*(widget+0x44)` is the increment (28 → `sub_826B8CF0`, the
+// widget's input `sub_826B8EB0` jump table 0x826B8EF4; disc `sub_8240CBD8`, `sub_8240CD98` 0x8240CDDC),
+// and left where it stands while it is the decrement (29 → `sub_826B8DD0` / disc `sub_8240CCB8`): the rounding is upward whatever is held, so a held Down past the
+// maximum would otherwise jump to it every time the hold clock runs out. The decrement then shrinks
+// the grown step to fit (0x826B8E30..0x826B8E4C) and goes on down. The value is stated as a render
+// states it, since the guest renders nothing here.
+void RefiiNumericAdjusterHeldValue(PPCRegister& r3, PPCRegister& r31) {
+    uint8_t* base = RefiiGuestBase();
+    const uint32_t widget = r31.u32;
+    if (base == nullptr || widget < 0x10000u) {
+        return;
+    }
+    const int32_t minimum = static_cast<int32_t>(refii::vfs::LoadGuestU32(base, widget + 0x20u));
+    const int32_t maximum = static_cast<int32_t>(refii::vfs::LoadGuestU32(base, widget + 0x24u));
+    const int32_t asked = static_cast<int32_t>(r3.u32);
+    const int32_t standing = static_cast<int32_t>(refii::vfs::LoadGuestU32(base, widget + 0x2Cu));
+    const bool decrementing = refii::vfs::LoadGuestU32(base, widget + 0x44u) == 29u;
+    int32_t held = asked;
+    if (minimum <= maximum && (asked < minimum || asked > maximum)) {
+        held = std::clamp(decrementing ? standing : asked, minimum, maximum);
+    }
+    r3.u64 = static_cast<uint32_t>(held);
+    StateAdjuster(base, widget, held);
+    static std::atomic<uint32_t> said{0};
+    if (held != asked && said.fetch_add(1, std::memory_order_relaxed) < 16u) {
+        REXLOG_INFO("Refii numeric adjuster: the hold acceleration asked for {} on widget 0x{:08X} — held at {} "
+                    "(limits {}..{}, {})",
+                    asked, widget, held, minimum, maximum, decrementing ? "decrement held" : "increment held");
+    }
 }
 
 // MessageBox::Open — stated after the guest's own Open, so the presentation exists and the open
@@ -379,6 +469,54 @@ REX_EXTERN(rex_lhAcceptHoldBox_Close) {
     StateDisplay(base, "@DisplayBox.Close", box, kAcceptHoldKind);
 }
 
+// A BOX DESTROYED WHILE OPEN. The queues hold their boxes by counted pointer, whose deleter
+// (`sub_82529238`) runs the class's slot 0. The queue's tick releases its current box only once its
+// slot 5 answers 0, after a Close; the owner's teardown (`sub_82373458` 0x82373588 / 0x823735a0,
+// inlined on disc at `sub_82335218` 0x823353bc / 0x823353d4) releases both queues' current boxes
+// with no Close. Slot 0 is `sub_823CF618` for query, adjuster, intermission, acceptance and button
+// (disc `sub_828422C0`), `sub_823CFB70` for the quest box (disc `sub_823BE1B0`) and `sub_8299E400`
+// for the hold-to-accept card (disc `sub_82841B80`); each states `@DisplayBox.Close` for a box whose
+// open byte still stands.
+namespace {
+
+constexpr refii::guest::Addr kQueryBoxVtable{0x820AE688u};
+constexpr refii::guest::Addr kAdjusterBoxVtable{0x820AE6A8u};
+constexpr refii::guest::Addr kIntermissionBoxVtable{0x820EBFA8u};
+constexpr refii::guest::Addr kButtonBoxVtable{0x820028F4u};
+
+void StateDestroyedOpen(uint8_t* base, uint32_t box, uint32_t kind) {
+    if (refii::vfs::LoadGuestU8(base, box + kBoxOpen) != 0u) {
+        StateDisplay(base, "@DisplayBox.Close", box, kind);
+    }
+}
+
+}  // namespace
+
+REX_EXTERN(rex_lhInfoBox_Dtor) {
+    const uint32_t box = ctx.r3.u32;
+    const uint32_t vtable = refii::vfs::LoadGuestU32(base, box);
+    const uint32_t kind = vtable == static_cast<uint32_t>(kQueryBoxVtable)          ? kQueryKind
+                          : vtable == static_cast<uint32_t>(kAdjusterBoxVtable)     ? kAdjusterKind
+                          : vtable == static_cast<uint32_t>(kIntermissionBoxVtable) ? 5u
+                          : vtable == static_cast<uint32_t>(kAcceptanceBoxVtable)   ? 6u
+                          : vtable == static_cast<uint32_t>(kButtonBoxVtable)       ? 7u
+                                                                                    : 0xFFFFFFFFu;
+    if (kind != 0xFFFFFFFFu) {
+        StateDestroyedOpen(base, box, kind);
+    }
+    __imp__rex_lhInfoBox_Dtor(ctx, base);
+}
+
+REX_EXTERN(rex_lhQuestInfoBox_Dtor) {
+    StateDestroyedOpen(base, ctx.r3.u32, kQuestKind);
+    __imp__rex_lhQuestInfoBox_Dtor(ctx, base);
+}
+
+REX_EXTERN(rex_lhAcceptHoldBox_Dtor) {
+    StateDestroyedOpen(base, ctx.r3.u32, kAcceptHoldKind);
+    __imp__rex_lhAcceptHoldBox_Dtor(ctx, base);
+}
+
 // ---------------------------------------------------------------------------------------------
 // THE MENU BOX, the controller `*(guiOwner+56)` (a plain struct): +0 selected, +8 presentation,
 // +12 open, +13 cancelled, +14 cancelable, +20/+24 the option vector (8-byte `{item*, ref*}`; an
@@ -432,10 +570,30 @@ void StateMenuBoxOpen(uint8_t* base, uint32_t box) {
 
 }  // namespace
 
+// The menu box's cursor `sub_823DBB48(box, index)` (disc `sub_8240BD78`): `*box = index`, -1 for
+// none. Stated `@MenuBox.Select <box> <index>`.
+REX_EXTERN(rex_lhMenuBox_SetSelection) {
+    const uint32_t box = ctx.r3.u32;
+    const int32_t index = static_cast<int32_t>(ctx.r4.u32);
+    __imp__rex_lhMenuBox_SetSelection(ctx, base);
+    refii::vfs::GuiNativeCall call;
+    call.name = "@MenuBox.Select";
+    char hex[9];
+    std::snprintf(hex, sizeof hex, "%08X", box);
+    for (std::string value : {std::string(hex), std::to_string(index)}) {
+        refii::vfs::GuiNativeArgument argument;
+        argument.kind = refii::vfs::GuiNativeArgument::Kind::kString;
+        argument.text = std::move(value);
+        call.arguments.push_back(std::move(argument));
+    }
+    refii::vfs::PostGuiNativeCall(std::move(call));
+}
+
 REX_EXTERN(rex_lhMenuBox_Populate) {
     const uint32_t box = ctx.r3.u32;
     __imp__rex_lhMenuBox_Populate(ctx, base);
     if ((ctx.r3.u32 & 0xFFu) != 0u) {
+        refii::vfs::StatedMenuBoxOpened();
         StateMenuBoxOpen(base, box);
     }
 }

@@ -54,7 +54,7 @@ public partial class Engine_ClassicScreenShadow : CompositorEffect
             {
                 var image = Image.CreateEmpty(16, 16, false, Image.Format.L8);
                 image.Fill(Colors.White);
-                _white = ImageTexture.CreateFromImage(image);
+                _white = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
             }
             return _white;
         }
@@ -234,7 +234,10 @@ public partial class Engine_ClassicScreenShadow : CompositorEffect
         {
             return;
         }
-        if (renderData.GetRenderSceneBuffers() is not RenderSceneBuffersRD buffers ||
+        // Released here, on the render thread: a wrapper left to the GC holds a freed viewport's buffers
+        // until the finalizer thread destroys them, where RenderingDevice.free_rid is refused.
+        using RenderSceneBuffers? sceneBuffers = renderData.GetRenderSceneBuffers();
+        if (sceneBuffers is not RenderSceneBuffersRD buffers ||
             renderData.GetRenderSceneData() is not RenderSceneDataRD scene)
         {
             return;

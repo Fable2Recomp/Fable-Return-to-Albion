@@ -15,7 +15,8 @@ namespace Refii.Ui;
 /// One of each on screen at a time, the rest QUEUED in order: a question raised while another is
 /// up is asked when that one is answered, and a notice told under a notice follows it. Nothing
 /// is answered -1 on another's account; -1 is only a withdrawal. An answer is the button's
-/// index: 0 for A (the question's accept, the notice's dismiss), 1 for B.
+/// index: 0 for A (the question's accept, the notice's dismiss), 1 for B, 2 for X (a question
+/// asked with a third caption: the guest's three-button system box, Engine_UiSystemBoxes).
 /// </remarks>
 public static class Engine_UiHostBoxes
 {
@@ -28,6 +29,9 @@ public static class Engine_UiHostBoxes
 	/// <summary>The question's B caption, or null for the box's authored one.</summary>
 	public static string? CancelCaption { get; private set; }
 
+	/// <summary>The question's X caption (answer 2), or null for a question of two answers.</summary>
+	public static string? ThirdCaption { get; private set; }
+
 	/// <summary>
 	/// The question's page title when it is asked ON A PAGE (<see cref="AskPage"/>) — a body of
 	/// unbounded length, drawn in the host page book's scroll region rather than the dialog's
@@ -38,6 +42,24 @@ public static class Engine_UiHostBoxes
 	/// <summary>The notice up, or null.</summary>
 	public static string? Notice { get; private set; }
 
+	/// <summary>
+	/// A box's words as its raiser stated them: its <paramref name="Title"/> (empty for none) and its
+	/// <paramref name="Text"/>. <see cref="Question"/> and <see cref="Notice"/> are the two joined
+	/// (<see cref="Joined"/>); a title that draws its box's title apart reads them here.
+	/// </summary>
+	public readonly record struct Said(string Title, string Text);
+
+	/// <summary>The question up's title and text, apart; empty when none is up.</summary>
+	public static Said QuestionSaid { get; private set; } = new(string.Empty, string.Empty);
+
+	/// <summary>The notice up's title and text, apart; empty when none is up.</summary>
+	public static Said NoticeSaid { get; private set; } = new(string.Empty, string.Empty);
+
+	private static readonly Said Unsaid = new(string.Empty, string.Empty);
+
+	/// <summary>A box's one body: the title above the text, a blank line between; either alone stands alone.</summary>
+	public static string Joined(string title, string text) => Engine_UiModRequest.Body(title, text);
+
 	private static Action<int>? _onQuestion;
 	private static Action<int>? _onNotice;
 
@@ -45,9 +67,10 @@ public static class Engine_UiHostBoxes
 	private static string _key = string.Empty;
 
 	private readonly record struct PendingQuestion(
-		string Body, string? Title, Action<int>? Answered, string? Accept, string? Cancel, string Key);
+		string Body, string? Title, Action<int>? Answered, string? Accept, string? Cancel, string Key,
+		string? Third = null, Said? Parts = null);
 
-	private readonly record struct PendingNotice(string Body, Action<int>? Dismissed);
+	private readonly record struct PendingNotice(string Body, Action<int>? Dismissed, Said? Parts = null);
 
 	private static readonly System.Collections.Generic.List<PendingQuestion> _questions = new();
 
@@ -56,9 +79,11 @@ public static class Engine_UiHostBoxes
 	private static void Show(PendingQuestion next)
 	{
 		Question = next.Body;
+		QuestionSaid = next.Parts ?? new Said(string.Empty, next.Body);
 		PageTitle = next.Title;
 		AcceptCaption = next.Accept;
 		CancelCaption = next.Cancel;
+		ThirdCaption = next.Third;
 		_onQuestion = next.Answered;
 		_key = next.Key;
 		Godot.GD.Print($"[host-box] asked: {next.Body}");
@@ -67,6 +92,7 @@ public static class Engine_UiHostBoxes
 	private static void Show(PendingNotice next)
 	{
 		Notice = next.Body;
+		NoticeSaid = next.Parts ?? new Said(string.Empty, next.Body);
 		_onNotice = next.Dismissed;
 		Godot.GD.Print($"[host-box] told: {next.Body}");
 	}
@@ -96,6 +122,12 @@ public static class Engine_UiHostBoxes
 	public static void Ask(string body, Action<int>? answered, string? accept, string? cancel, string key = "") =>
 		Ask(new PendingQuestion(body, null, answered, accept, cancel, key));
 
+	/// <summary>
+	/// Asks <paramref name="body"/> with three answers: A (0), B (1) and X (2), each with its caption.
+	/// </summary>
+	public static void Ask(string body, Action<int>? answered, string accept, string cancel, string third, string key) =>
+		Ask(new PendingQuestion(body, null, answered, accept, cancel, key, third));
+
 	private static void Ask(PendingQuestion question)
 	{
 		if (!Refii.Core.Engine_TitleGame.Active.PresentsHostBoxes)
@@ -114,6 +146,15 @@ public static class Engine_UiHostBoxes
 
 		Show(question);
 	}
+
+	/// <summary>
+	/// Asks <paramref name="text"/> under its <paramref name="title"/>, with the captions given (null keeps
+	/// the box's own; <paramref name="third"/> null for a question of two answers): <see cref="Question"/>
+	/// is the two joined, <see cref="QuestionSaid"/> the two apart. Otherwise as <see cref="Ask(string, Action{int}?, string?, string?, string)"/>.
+	/// </summary>
+	public static void AskHeaded(string title, string text, Action<int>? answered, string? accept, string? cancel, string? third,
+		string key) =>
+		Ask(new PendingQuestion(Joined(title, text), null, answered, accept, cancel, key, third, new Said(title, text)));
 
 	/// <summary>
 	/// Asks <paramref name="body"/> on a PAGE: <paramref name="title"/> as the page's heading and
@@ -152,9 +193,11 @@ public static class Engine_UiHostBoxes
 		}
 
 		Question = null;
+		QuestionSaid = Unsaid;
 		PageTitle = null;
 		AcceptCaption = null;
 		CancelCaption = null;
+		ThirdCaption = null;
 		_onQuestion = null;
 		_key = string.Empty;
 		Godot.GD.Print($"[host-box] withdrawn: {key}");
@@ -186,8 +229,20 @@ public static class Engine_UiHostBoxes
 	/// Shows <paramref name="body"/> until it is dismissed; <paramref name="dismissed"/> gets 0 on
 	/// the dismiss. Told under a notice already up, it waits its turn.
 	/// </summary>
-	public static void Tell(string body, Action<int>? dismissed)
+	public static void Tell(string body, Action<int>? dismissed) => Tell(new PendingNotice(body, dismissed));
+
+	/// <summary>
+	/// Shows <paramref name="text"/> under its <paramref name="title"/> until it is dismissed:
+	/// <see cref="Notice"/> is the two joined, <see cref="NoticeSaid"/> the two apart. Otherwise as
+	/// <see cref="Tell(string, Action{int}?)"/>.
+	/// </summary>
+	public static void TellHeaded(string title, string text, Action<int>? dismissed) =>
+		Tell(new PendingNotice(Joined(title, text), dismissed, new Said(title, text)));
+
+	private static void Tell(PendingNotice notice)
 	{
+		string body = notice.Body;
+		Action<int>? dismissed = notice.Dismissed;
 		if (!Refii.Core.Engine_TitleGame.Active.PresentsHostBoxes)
 		{
 			Engine_UiNotices.Post(0u, Engine_UiModBoxes.Resolve(0), string.Empty, body, 0f, done: _ => dismissed?.Invoke(0));
@@ -196,25 +251,38 @@ public static class Engine_UiHostBoxes
 
 		if (Notice is not null)
 		{
-			_notices.Add(new PendingNotice(body, dismissed));
+			_notices.Add(notice);
 			Godot.GD.Print($"[host-box] queued behind the notice up: {body}");
 			return;
 		}
 
-		Show(new PendingNotice(body, dismissed));
+		Show(notice);
 	}
 
 	/// <summary>The question's answer: A (<paramref name="yes"/>) or B. Closes it either way.</summary>
-	public static void Answer(bool yes)
+	public static void Answer(bool yes) => Answer(yes ? 0 : 1);
+
+	/// <summary>
+	/// The question's answer by index: 0 A, 1 B, 2 X (only while <see cref="ThirdCaption"/> is set;
+	/// otherwise refused). Closes it.
+	/// </summary>
+	public static void Answer(int answer)
 	{
+		if (Question is null || answer is < 0 or > 2 || answer == 2 && ThirdCaption is null)
+		{
+			return;
+		}
+
 		Action<int>? answered = _onQuestion;
 		Question = null;
+		QuestionSaid = Unsaid;
 		PageTitle = null;
 		AcceptCaption = null;
 		CancelCaption = null;
+		ThirdCaption = null;
 		_onQuestion = null;
 		_key = string.Empty;
-		answered?.Invoke(yes ? 0 : 1);
+		answered?.Invoke(answer);
 		Next();
 	}
 
@@ -222,6 +290,7 @@ public static class Engine_UiHostBoxes
 	{
 		Action<int>? dismissed = _onNotice;
 		Notice = null;
+		NoticeSaid = Unsaid;
 		_onNotice = null;
 		dismissed?.Invoke(0);
 		Next();

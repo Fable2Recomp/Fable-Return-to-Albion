@@ -174,12 +174,6 @@ public static class Fable2UiTemplates
 		};
 
 	/// <summary>
-	/// The gift screen's gold row event — `sub_82430468` spawns it with 7 in both the packed
-	/// Float1/Float2 slot and the event type, and `sub_826C45C8` branches on the type alone.
-	/// </summary>
-	private const int GiftGoldEventType = 7;
-
-	/// <summary>
 	/// One shop group row — `sub_82994218` states this icon for all six
 	/// (`dword_8349D040`). Children come from the capture; see the call site.
 	/// </summary>
@@ -195,10 +189,17 @@ public static class Fable2UiTemplates
 		// sell are reached through the screen's own dispatcher, which takes a ticket rather than
 		// anything an identity names.
 		Source = Fable2MenuSources.ShopSource + ":" + name,
+
+		// The header's count is the guest's: its sale handler restates the caption itself
+		// (TU1 sub_826AFCF0 `bl sub_829949F8` 0x826AFEC4, disc 0x825943E4) while the sold row
+		// stays listed until the next rebuild, so a count of our rows would be one high.
+		Counted = false,
 	};
 
-	/// <summary>One weapons-screen category row, its half of the category from the data areas.</summary>
-	private static Engine_UiMenuEntry WeaponCategory(string name, string tag, string half) => new()
+	/// <summary>One weapons-screen category row: the rows the guest spawned under it (`sub_826CEB60` files a weapon
+	/// under "Melee" or "Ranged" by its `WeaponType`), their A the equip, the caption the guest's header
+	/// (`sub_829B1890`, 0x829B1900 / 0x829B195C).</summary>
+	private static Engine_UiMenuEntry WeaponCategory(string name, string tag) => new()
 	{
 		Name = name,
 		Tag = tag,
@@ -206,11 +207,19 @@ public static class Fable2UiTemplates
 		// `dword_8349D930` again — the shared category icon.
 		Icon = @"Art\GUI\WheelIcons\icon_world_map.tga",
 		EventType = (int)Engine_UiMenuConstants.EventType.Submenu,
-		Source = Engine_UiInventorySource.WeaponsSource + ":" + half,
+		Source = $"{Engine_UiItemRows.SourceName}:equip:{name}",
+		Counted = false,
 	};
 
-	/// <summary>One world-map category row — a submenu, its children from the named source.</summary>
-	private static Engine_UiMenuEntry WorldMapCategory(string name, string tag, string source) =>
+	/// <summary>
+	/// One of the world map's five guest categories — a submenu whose children are the rows the
+	/// guest's population spawned under it (`capture:&lt;name&gt;`), with the guest's own (type, id)
+	/// and its own caption: `sub_826CF098` spawns the header with the count of its list and the
+	/// unviewed mark appended (" (", the count, ")" and `&lt;exclamation.img&gt;`, 0x826CF0D8..0x826CF134),
+	/// so the template counts nothing (<see cref="Engine_UiMenuEntry.Counted"/> false) and the header
+	/// takes that caption from the same population.
+	/// </summary>
+	private static Engine_UiMenuEntry WorldMapCategory(string name, string tag) =>
 		new()
 		{
 			Name = name,
@@ -219,7 +228,8 @@ public static class Fable2UiTemplates
 			// `dword_8349D354` — every world-map child row states this icon.
 			Icon = @"Art\GUI\WheelIcons\icon_logbook.tga",
 			EventType = (int)Engine_UiMenuConstants.EventType.Submenu,
-			Source = source,
+			Source = "capture:" + name,
+			Counted = false,
 		};
 
 	/// <summary>The entry, with its caption's `" (N)"` suppressed — see `Engine_UiMenuEntry.Counted`.</summary>
@@ -237,15 +247,12 @@ public static class Fable2UiTemplates
 	/// </summary>
 	private const string CategoryTag = "GUI_SCREEN_INVENTORY_CATEGORIES_";
 
-	private static Engine_UiMenuEntry ItemCategory(string name, string tag, params int[] categories) =>
-		ItemCategory(name, tag, string.Empty, categories);
-
 	/// <summary>
-	/// One category row whose children are the data areas, and what activating one of them DOES.
-	/// The operation rides on the source because it needs each row's own record hash.
+	/// One category row of an item book: the rows the guest spawned under it, with the row's A stamped on as
+	/// <paramref name="operation"/> (empty: the rows commit as themselves), and the guest's own header caption
+	/// (`sub_826CF098`: the count and the new mark; `sub_826CF020` for the Outfits: none).
 	/// </summary>
-	private static Engine_UiMenuEntry ItemCategory(
-		string name, string tag, string operation, params int[] categories) =>
+	private static Engine_UiMenuEntry ItemCategory(string name, string tag, string operation) =>
 		new()
 		{
 			Name = name,
@@ -254,9 +261,8 @@ public static class Fable2UiTemplates
 			// `dword_8349D930` — every one of the nine states the same icon.
 			Icon = @"Art\GUI\WheelIcons\icon_world_map.tga",
 			EventType = (int)Engine_UiMenuConstants.EventType.Submenu,
-			Source = Engine_UiInventorySource.SourceName + ":" +
-				(operation.Length == 0 ? string.Empty : operation + ":") +
-				string.Join(",", categories),
+			Source = $"{Engine_UiItemRows.SourceName}:{operation}:{name}",
+			Counted = false,
 		};
 
 	/// <summary>
@@ -290,62 +296,39 @@ public static class Fable2UiTemplates
 		// TEMPLATE RECORD rather than a special case in the list builder, so any other row on any
 		// other guest menu can be dropped the same way — and put back, from
 		// `user://ui/templates.json`, without a rebuild.
-		// THE AUGMENT LIST IS THE HELD AUGMENT'S TARGETS. Its table authors no rows: every row is
-		// a carried item with a free augment slot (`Engine_UiInventorySource.AugmentTargets`), and
-		// the screen takes the title the guest's own mode gives it (`sub_826D1800` case 83).
-		if (menus.TryGetValue(Engine_UiAugmentFlow.MenuScript, out Engine_UiMenuTemplate? augments))
+		// THE AUGMENT AND REMOVER TARGETS: the items book's own lists (`sub_829B0BF0` / `sub_829B10A8`, entered by
+		// the augment's and the remover's own events 83 / 310), both under the script 'AugmentMenu'
+		// (`dword_8349D92C`, 0x829B0C58 / 0x829B1110) whose shipped table authors Ranged, Melee and Accessories;
+		// the guest files each target under its own category (`sub_826CEB60`). The tab strip's title is the
+		// guest's (`sub_826B81C0` "GUI_SCREEN_TITLE_AUGMENT" / "GUI_SCREEN_AUGMENT_REMOVAL_TITLE").
+		// THE DYE TARGETS: the clothing book in dye mode (`sub_829B2168`, the script 'DyeMenu' `dword_8349D928`,
+		// 0x829B2228), its seven shipped categories, and the `Dye Hero Hair` category it spawns itself under
+		// Root with the worn hair, beard and moustache (0x829B26B8 .. 0x829B2988).
+		foreach (string targets in new[] { "AugmentMenu", "DyeMenu" })
 		{
-			augments.Title = "GUI_SCREEN_TITLE_AUGMENT";
-			augments.Source = $"{Engine_UiInventorySource.SourceName}:{Engine_UiInventorySource.AugmentOperation}";
-		}
-
-		// The remover's list, the same way (`sub_826D1800` case 310 retitles the screen).
-		if (menus.TryGetValue(Engine_UiAugmentFlow.RemoveMenuScript, out Engine_UiMenuTemplate? strips))
-		{
-			strips.Title = "GUI_SCREEN_AUGMENT_REMOVAL_TITLE";
-			strips.Source = $"{Engine_UiInventorySource.SourceName}:{Engine_UiInventorySource.AugmentRemoveOperation}";
-		}
-
-		// THE DYE LIST'S CHILDREN ARE THE HERO'S CLOTHES. The population table authors the seven
-		// category rows; `sub_829B2168` fills them from the inventory (categories 17..24, worn or
-		// not) and adds `Dye Hero Hair` with the hair, beard and moustache that are on.
-		if (menus.TryGetValue(Engine_UiDyeFlow.MenuScript, out Engine_UiMenuTemplate? dyes))
-		{
-			foreach (Engine_UiMenuEntry entry in dyes.Entries)
+			if (!menus.TryGetValue(targets, out Engine_UiMenuTemplate? list))
 			{
-				int category = entry.Name switch
-				{
-					"Hats" => Engine_UiInventorySource.Category.Hats,
-					"Coats" => Engine_UiInventorySource.Category.Coats,
-					"Shirts" => Engine_UiInventorySource.Category.Shirts,
-					"Gloves" => Engine_UiInventorySource.Category.Gloves,
-					"Pants" => Engine_UiInventorySource.Category.Pants,
-					"Shoes" => Engine_UiInventorySource.Category.Shoes,
-					"Accessories" => Engine_UiInventorySource.Category.Accessories,
-					_ => 0,
-				};
-
-				if (category != 0)
-				{
-					// Masks and the dog's collar share the row, as on the clothing screen.
-					entry.Source = $"{Engine_UiInventorySource.SourceName}:dye:{category}" +
-						(category == Engine_UiInventorySource.Category.Accessories
-							? $",{Engine_UiInventorySource.Category.Dog}"
-							: string.Empty);
-				}
+				continue;
 			}
 
-			dyes.Entries.Add(new Engine_UiMenuEntry
+			foreach (Engine_UiMenuEntry entry in list.Entries)
 			{
-				Name = "Dye Hero Hair",
-				Tag = CategoryTag + "DYE_HERO_HAIR",
-				Icon = @"Art\GUI\WheelIcons\icon_world_map.tga",
-				EventType = (int)Engine_UiMenuConstants.EventType.Submenu,
-				Source = $"{Engine_UiInventorySource.SourceName}:dye:" +
-					$"{Engine_UiInventorySource.Category.Hair}," +
-					$"{Engine_UiInventorySource.Category.Beard}," +
-					$"{Engine_UiInventorySource.Category.Moustache}",
-			});
+				entry.Source = $"{Engine_UiItemRows.SourceName}::{entry.Name}";
+				entry.Counted = false;
+			}
+
+			if (targets == "DyeMenu")
+			{
+				list.Entries.Add(new Engine_UiMenuEntry
+				{
+					Name = "Dye Hero Hair",
+					Tag = CategoryTag + "DYE_HERO_HAIR",
+					Icon = @"Art\GUI\WheelIcons\icon_world_map.tga",
+					EventType = (int)Engine_UiMenuConstants.EventType.Submenu,
+					Source = $"{Engine_UiItemRows.SourceName}::Dye Hero Hair",
+					Counted = false,
+				});
+			}
 		}
 
 		if (menus.TryGetValue("OptionsMenu", out Engine_UiMenuTemplate? options) &&
@@ -366,7 +349,7 @@ public static class Fable2UiTemplates
 					new Engine_UiMenuEntry
 					{
 						Name = "DynamicSkyAndWeather",
-						Tag = "Dynamic Sky and Weather",
+						Tag = "REFII_F2_DYNAMIC_SKY",
 						Icon = gamma.Icon,
 						HostOnly = true,
 						Counted = false,
@@ -382,7 +365,7 @@ public static class Fable2UiTemplates
 			options.Entries.Insert(videoIndex + 1, new Engine_UiMenuEntry
 			{
 				Name = "ModSettings",
-				Tag = "Mods",
+				Tag = "REFII_MODS",
 				Icon = gamma.Icon,
 				HostOnly = true,
 				Counted = false,
@@ -391,7 +374,7 @@ public static class Fable2UiTemplates
 		}
 
 		// CONTROLS: the game's own Controls page folded with the game's rumble switch
-		// (Engine_UiVibrationOptions — the guest's byte, which shipped with no page behind it)
+		// (Engine_UiVibrationOptions — the guest's switch, which shipped with no page behind it)
 		// and the one host Controls page (Engine_UiControlsPage): glyph style and pack, the
 		// controller remap, every keyboard and mouse binding and every mod's actions. The guest's
 		// row keeps its name and event, so the fold's first child is the page it always was.
@@ -412,7 +395,7 @@ public static class Fable2UiTemplates
 					new Engine_UiMenuEntry
 					{
 						Name = Engine_UiVibrationOptions.PageName,
-						Tag = Engine_UiVibrationOptions.PageTitle,
+						Tag = Engine_UiVibrationOptions.TitleKey,
 						Icon = controls.Icon,
 						HostOnly = true,
 						Counted = false,
@@ -421,7 +404,7 @@ public static class Fable2UiTemplates
 					new Engine_UiMenuEntry
 					{
 						Name = Engine_UiControlsPage.PageName,
-						Tag = Engine_UiControlsPage.PageTitle,
+						Tag = Engine_UiControlsPage.TitleKey,
 						Icon = controls.Icon,
 						HostOnly = true,
 						Counted = false,
@@ -429,6 +412,28 @@ public static class Fable2UiTemplates
 					},
 				},
 			};
+		}
+
+		// THE FOUR GUEST PAGES open as Godot's page level: the ported options handler takes no page
+		// input, so each page row names its page (Engine_UiOptionsPending) — Game 70, Controls 71,
+		// Video 72, Audio 73, the event types the handler's '$' arm turned into a page (`data - 70`,
+		// TU1 0x826DA404).
+		if (options is not null)
+		{
+			void NamePages(System.Collections.Generic.List<Engine_UiMenuEntry> entries)
+			{
+				foreach (Engine_UiMenuEntry entry in entries)
+				{
+					if (entry.EventType is >= 70 and <= 73 && Engine_UiOptionsPending.IsGuestPage(entry.Name))
+					{
+						entry.Command = Fable2UiVerbs.OptionsPageAction + entry.Name;
+					}
+
+					NamePages(entry.Children);
+				}
+			}
+
+			NamePages(options.Entries);
 		}
 
 		if (menus.TryGetValue("LogbookMenu", out Engine_UiMenuTemplate? logbook))
@@ -452,6 +457,11 @@ public static class Fable2UiTemplates
 		// patches this one record and reaches both players.
 		const string hero = "!" + Engine_UiRowConditions.PlayerTwo;
 		const string playerTwo = Engine_UiRowConditions.PlayerTwo;
+
+		// A HERO'S PAGES ARE A HERO'S. Player two's Map, Items, Weapons, Clothing and Logbook stand only
+		// while player two brought a hero (`player-two-hero`); the plain henchman's book is the 360's
+		// henchman list (`sub_8298EDE0`): Abilities, Options and HenchmanQuit.
+		const string playerTwoHero = playerTwo + ", " + Engine_UiRowConditions.PlayerTwoHero;
 		menus["pause-root"] = new Engine_UiMenuTemplate
 		{
 			Name = "pause-root",
@@ -473,9 +483,11 @@ public static class Fable2UiTemplates
 					// title counterparts, so the guest's confirmation box and its save
 					// sequencing run either way — see Engine_PauseMenu.QuitCommandPrefix.
 					//
-					// The four quit labels are LITERALS: the text bank has tags for "Save and
-					// Quit" and "Quit and Don't Save" but none naming a destination.
-					// GUI_SCREEN_PAUSE_SAVE_AND_CONTINUE keeps its tag, that row is unchanged.
+					// THE CONSOLE'S PAIR IS THE GAME'S OWN TEXT: its quit goes to the title, and the
+					// bank says it as "Save and Quit" (`GUI_SCREEN_PAUSE_SAVE_AND_QUIT`) and "Quit and
+					// Don't Save" (`GUI_SCREEN_PAUSE_QUIT_DONT_SAVE`), in every language it ships. The
+					// two desktop rows are the PC's additions, which the bank has no words for: our
+					// own (Refii.Text.Engine_OwnWords), said in the language in force.
 					Children =
 					{
 						new Engine_UiMenuEntry
@@ -487,25 +499,25 @@ public static class Fable2UiTemplates
 						new Engine_UiMenuEntry
 						{
 							Name = "SaveAndQuit",
-							Tag = "Save and Quit to Title",
+							Tag = "GUI_SCREEN_PAUSE_SAVE_AND_QUIT",
 							Command = $"{Engine_PauseMenu.SavingCommandPrefix}1",
 						},
 						new Engine_UiMenuEntry
 						{
 							Name = "SaveAndQuitToDesktop", HostOnly = true,
-							Tag = "Save and Quit to Desktop",
+							Tag = "REFII_F2_SAVE_QUIT_DESKTOP",
 							Command = $"{Engine_PauseMenu.QuitCommandPrefix}1",
 						},
 						new Engine_UiMenuEntry
 						{
 							Name = "QuitDontSave",
-							Tag = "Quit to Title and Don't Save",
+							Tag = "GUI_SCREEN_PAUSE_QUIT_DONT_SAVE",
 							Command = $"{Engine_PauseMenu.SavingCommandPrefix}2",
 						},
 						new Engine_UiMenuEntry
 						{
 							Name = "QuitToDesktopDontSave", HostOnly = true,
-							Tag = "Quit to Desktop and Don't Save",
+							Tag = "REFII_F2_QUIT_DESKTOP_NO_SAVE",
 							Command = $"{Engine_PauseMenu.QuitCommandPrefix}2",
 						},
 					},
@@ -516,17 +528,17 @@ public static class Fable2UiTemplates
 				// `HostTab`): the guest's capture on that machine is the henchman list, and the
 				// stated-label pass would hand these rows its captions by ordinal.
 				Tab("Map", "GUI_SCREEN_PAUSE_WORLD_MAP", Engine_PauseMenu.TabMap, hero),
-				HostTab("Map", "GUI_SCREEN_PAUSE_WORLD_MAP", Engine_PauseMenu.TabMap, playerTwo),
+				HostTab("Map", "GUI_SCREEN_PAUSE_WORLD_MAP", Engine_PauseMenu.TabMap, playerTwoHero),
 				Tab("Abilities", "GUI_SCREEN_PAUSE_ABILITIES", Engine_PauseMenu.TabAbilities, hero),
 				HostTab("Abilities", "GUI_SCREEN_PAUSE_ABILITIES", Engine_PauseMenu.TabAbilities, playerTwo),
 				Tab("Items", "GUI_SCREEN_PAUSE_ITEMS", Engine_PauseMenu.TabItems, hero),
-				HostTab("Items", "GUI_SCREEN_PAUSE_ITEMS", Engine_PauseMenu.TabItems, playerTwo),
+				HostTab("Items", "GUI_SCREEN_PAUSE_ITEMS", Engine_PauseMenu.TabItems, playerTwoHero),
 				Tab("Weapons", "GUI_SCREEN_PAUSE_WEAPONS", Engine_PauseMenu.TabWeapons, hero),
-				HostTab("Weapons", "GUI_SCREEN_PAUSE_WEAPONS", Engine_PauseMenu.TabWeapons, playerTwo),
+				HostTab("Weapons", "GUI_SCREEN_PAUSE_WEAPONS", Engine_PauseMenu.TabWeapons, playerTwoHero),
 				Tab("Clothing", "GUI_SCREEN_PAUSE_CLOTHING", Engine_PauseMenu.TabClothing, hero),
-				HostTab("Clothing", "GUI_SCREEN_PAUSE_CLOTHING", Engine_PauseMenu.TabClothing, playerTwo),
+				HostTab("Clothing", "GUI_SCREEN_PAUSE_CLOTHING", Engine_PauseMenu.TabClothing, playerTwoHero),
 				Tab("Logbook", "GUI_SCREEN_PAUSE_LOGBOOK", Engine_PauseMenu.TabLogbook, hero),
-				HostTab("Logbook", "GUI_SCREEN_PAUSE_LOGBOOK", Engine_PauseMenu.TabLogbook, playerTwo),
+				HostTab("Logbook", "GUI_SCREEN_PAUSE_LOGBOOK", Engine_PauseMenu.TabLogbook, playerTwoHero),
 
 				// ACHIEVEMENTS — a host tab, sitting between Logbook and Options because THIS
 				// LIST IS THE ORDER. `HostOnly` keeps the entry out of the label join against the
@@ -534,18 +546,18 @@ public static class Fable2UiTemplates
 				// for it, so the guest's own rows still join by NAME wherever they end up.
 				//
 				// Its command OPENS A SCREEN (Engine_UiHostScreens) — `sub_826B89E0`'s switch has
-				// no case to select — which is what lets it sit anywhere at all. The tag is a
-				// LITERAL: the shipped text bank has no achievements string.
+				// no case to select — which is what lets it sit anywhere at all. The tag is OUR
+				// OWN key (Refii.Text.Engine_OwnWords): the shipped text bank has no achievements string.
 				new Engine_UiMenuEntry
 				{
-					Name = "Achievements", Tag = "Achievements", HostOnly = true,
+					Name = "Achievements", Tag = "REFII_ACHIEVEMENTS", HostOnly = true,
 					Command = Engine_UiHostScreens.OpenCommand(Engine_UiAchievementPage.ScreenId),
 				},
 
 				// The multiplayer book, on the same verb.
 				new Engine_UiMenuEntry
 				{
-					Name = "Multiplayer", Tag = "Multiplayer", HostOnly = true,
+					Name = "Multiplayer", Tag = "REFII_MULTIPLAYER", HostOnly = true,
 					Command = Engine_UiHostScreens.OpenCommand(Engine_UiMultiplayerPage.ScreenId),
 				},
 
@@ -553,53 +565,38 @@ public static class Fable2UiTemplates
 
 				// FABLE 3'S KICK, the online host's (the guest's own root adds "Kick" only when
 				// game+0x11C == 1 and the henchman exists, `sub_8298DF98`). Offered by GameUi only
-				// while an online partner stands; the child is the confirmation, worded as Fable 3's
-				// GUI_SCREEN_PAUSE_CONFIRM_KICK_HENCHMAN.
+				// while an online partner stands. The row is the game's own text key for it
+				// (`GUI_NET_PAUSED_KICK_CLIENT`, TU1 0x8230CD68, disc 0x823331A8). The child is the
+				// confirmation, ours, after Fable 3's GUI_SCREEN_PAUSE_CONFIRM_KICK_HENCHMAN; what it
+				// says of the kicked player is what the guest does: a kicked joiner's own hero is
+				// saved on the way out, as on a leave or a drop (their kick handler runs the
+				// lost-connection handler first, TU1 0x8233E848, which writes the hero package when
+				// they hold a save, 0x8232DEC0; disc 0x823212B8, 0x82310898).
 				new Engine_UiMenuEntry
 				{
-					Name = Engine_PauseMenu.KickRow, Tag = "Kick", HostOnly = true, When = hero,
+					Name = Engine_PauseMenu.KickRow, Tag = "GUI_NET_PAUSED_KICK_CLIENT", HostOnly = true, When = hero,
 					Children =
 					{
 						new Engine_UiMenuEntry
 						{
 							Name = "KickConfirm", HostOnly = true,
-							Tag = "Kick the other Hero out of your game (they lose unsaved progress)",
+							Tag = "REFII_F2_KICK_CONFIRM",
 							Command = $"{Engine_PauseMenu.CoopCommandPrefix}kick",
 						},
 					},
 				},
 
-				// LEAVING, as Fable 3's "Leave": player two leaves the game, the partner plays on.
-				// `PauseCoop:leave` runs the guest's own drop-out answer (`sub_826A6E70`): an online
-				// joiner's HeroSave is written on the way out; local player two's is written when
-				// they loaded one (box 27), else their earnings go to player one (box 26). The
-				// "don't save" pair below quits this machine's whole game. Saving stays the host's —
-				// the world is theirs; player two's HeroSave is written by the guest on leave and
-				// autosave.
+				// PLAYER TWO'S WAY OUT, the original's one row: `sub_8298EDE0` spawns "HenchmanQuit"
+				// (`GUI_SCREEN_PAUSE_HENCHMAN_QUIT`, 0x8298F1E0 / disc 0x82843984) for a local and an
+				// online player two alike, and no quit to the title or the desktop — on a local machine
+				// either would end player one's game too. Its A runs the guest's own henchman arm
+				// (`PauseHenchmanQuit`, `sub_826A6610`): box 27 with a save held, box 26 (their
+				// experience and gold go to the hero) without, each with the guest's own numbers; the
+				// yes is the guest's drop-out answer `sub_826A6E70`.
 				new Engine_UiMenuEntry
 				{
-					Name = "HenchmanQuit", Tag = "Leave or Quit", HostOnly = true, When = playerTwo,
-					Children =
-					{
-						new Engine_UiMenuEntry
-						{
-							Name = "LeaveGame", HostOnly = true,
-							Tag = "Leave this co-op game (your Hero is saved)",
-							Command = $"{Engine_PauseMenu.CoopCommandPrefix}leave",
-						},
-						new Engine_UiMenuEntry
-						{
-							Name = "QuitDontSave",
-							Tag = "Quit to Title",
-							Command = $"{Engine_PauseMenu.SavingCommandPrefix}2",
-						},
-						new Engine_UiMenuEntry
-						{
-							Name = "QuitToDesktopDontSave", HostOnly = true,
-							Tag = "Quit to Desktop",
-							Command = $"{Engine_PauseMenu.QuitCommandPrefix}2",
-						},
-					},
+					Name = "HenchmanQuit", Tag = "GUI_SCREEN_PAUSE_HENCHMAN_QUIT", HostOnly = true, When = playerTwo,
+					Command = Engine_PauseMenu.HenchmanQuitCommand,
 				},
 			},
 		};
@@ -667,57 +664,73 @@ public static class Fable2UiTemplates
 			},
 		};
 
-		// THE WORLD MAP'S FIVE CATEGORY ROWS — `sub_829A2F40`'s spawn order, with the internal
-		// names it files children under (`dword_8349D340..350`): Regions, Quests, Jobs, Sales,
-		// Family. Note the key is `Family` while the tag reads 'Families'.
+		// THE WORLD MAP'S FIVE CATEGORY ROWS — `sub_829A2F40`'s spawn order (0x829A30A0 ..
+		// 0x829A3220), each `sub_826CF098(list, name, tag, icon, counts)`, with the names its rows are
+		// filed under (TU1 `dword_8349D340..350`, disc `0x8349D2B4..2C4`: Regions, Quests, Jobs, Sales,
+		// Family). Note the key is `Family` while the tag reads 'Families'.
 		//
-		// All five now read the data areas — see Engine_UiQuestSource. Quests and Jobs are ONE
-		// list split by the definition's GDB `Type`; Sales, Regions and Family have their own.
+		// THEIR ROWS ARE THE GUEST'S POPULATION, spawned by the same function: regions
+		// `sub_829A3A30` (type 41, id index + 999), quests `sub_829A3BA0` (42, the ordinal in
+		// `lhWorldMap_BuildQuestList`), jobs `sub_829A3E98` (43, `BuildJobList`), sales
+		// `sub_829A40C0` (44, `BuildSalesList`), family `sub_829A42C8` (45, `BuildFamilyList`). A row
+		// commits as itself — `MenuEvent` with that (type, id) to the screen's own OnMenuEvent
+		// `sub_826C6110` — and its page is its own fill's statement (Engine_UiWorldMapPage). The
+		// trail marks `sub_829A3260` state each row's emphasis by its spawned name.
 		menus["WorldMapMenu"] = new Engine_UiMenuTemplate
 		{
 			Name = "WorldMapMenu",
 			Entries =
 			{
-				WorldMapCategory("Quests", "GUI_SCREEN_WORLD_MAP_QUESTS",
-					Engine_UiQuestSource.QuestsSource),
-				WorldMapCategory("Jobs", "GUI_SCREEN_WORLD_MAP_JOBS",
-					Engine_UiQuestSource.JobsSource),
+				WorldMapCategory("Quests", "GUI_SCREEN_WORLD_MAP_QUESTS"),
+				WorldMapCategory("Jobs", "GUI_SCREEN_WORLD_MAP_JOBS"),
+				WorldMapCategory("Sales", "GUI_SCREEN_WORLD_MAP_SALES"),
+				WorldMapCategory("Family", "GUI_SCREEN_WORLD_MAP_FAMILY"),
+				WorldMapCategory("Regions", "GUI_SCREEN_WORLD_MAP_REGIONS"),
 
-				// No source named: `SourceChildlessSubmenus` gives each of these
-				// `capture:<name>`, which is where their rows come from today.
-				WorldMapCategory("Sales", "GUI_SCREEN_WORLD_MAP_SALES",
-					Engine_UiQuestSource.SalesSource),
-				WorldMapCategory("Family", "GUI_SCREEN_WORLD_MAP_FAMILY",
-					Engine_UiQuestSource.FamilySource),
-				WorldMapCategory("Regions", "GUI_SCREEN_WORLD_MAP_REGIONS",
-					Engine_UiQuestSource.RegionsSource),
-
-				// The player's properties with Fable 3's condition and repair (no shipped tag).
-				WorldMapCategory("Properties", "Properties", Engine_UiPropertySource.SourceName),
+				// OUR OWN CATEGORY, not the guest's: the player's properties with Fable 3's condition
+				// and repair (no shipped tag). Counted by us; no guest row or page stands behind it.
+				new Engine_UiMenuEntry
+				{
+					Name = "Properties",
+					Tag = "REFII_F2_MAP_PROPERTIES",
+					Icon = @"Art\GUI\WheelIcons\icon_logbook.tga",
+					EventType = (int)Engine_UiMenuConstants.EventType.Submenu,
+					Source = Engine_UiPropertySource.SourceName,
+				},
 			},
 		};
 
-		// THE TWO FURNITURE CONDITIONAL LISTS (screens 26 and 27) STAY UNBOUND.
-		// (Real estate, screen 28, now authors its command rows under `RealEstateMenu` below,
-		// gated by host-side `estate.*` row conditions from `Fable2Bridge.GetRealEstate()`.)
+		// THE THREE CONDITIONAL LISTS — real estate and the two furniture screens.
 		//
-		// Each furniture list names no population script and spawns rows that depend on whether
-		// the target has component 68 (upgrade) or 239 (replace) (`sub_8299D5B0`).
+		// Each names no population script and each spawns rows that depend on state we do not
+		// read: `sub_82998300` walks a decision tree over the property record and emits only the
+		// applicable actions, and `sub_8299D5B0` branches on whether the target has component 68
+		// (upgrade) or 239 (replace). Authoring their rows would show actions the game has
+		// disabled, so the rows come from the capture — but the MENU is a template record now,
+		// so a row can be dropped, renamed or reordered from `templates.json` exactly as on
+		// every other screen, and all of them go through one assembly path.
+		// REAL ESTATE AND THE TWO FURNITURE LISTS STAY UNBOUND, and that is a retraction.
 		//
-		// Binding them to templates sourced `capture:Root` bled: the spawn capture is ONE GLOBAL
-		// LIST (`Engine_UiSource.GetMenuRows` returns the last population with a generation and
-		// `Engine_UiModel.MenuRow` carries no presentation) — so `capture:Root` handed back
-		// whatever was spawned under `Root` most recently, including front-end rows.
+		// I bound all three to templates sourced `capture:Root`, and it bled: the real-estate
+		// screen came up showing `New Game`, `Continue`, `Downloadable Content`, `Language` and
+		// `Subtitles` above its own two rows. The spawn capture is ONE GLOBAL LIST —
+		// `Engine_UiSource.GetMenuRows` returns the last population with a generation and
+		// `Engine_UiModel.MenuRow` carries no presentation — so `capture:Root` hands back
+		// whatever was spawned under `Root` most recently, and the front end's rows were still
+		// in it.
 		//
 		// That is harmless for a screen whose parent names are its own (the shop's `BuyItems`,
-		// the weapons screen's `Melee`) and fatal for one asking for the bare root. The two
-		// furniture screens ask for the root, so they keep the per-presentation model path they
-		// had — which was working — until the capture is keyed by presentation.
+		// the weapons screen's `Melee`) and fatal for one asking for the bare root. These three
+		// ask for the root, so they keep the per-presentation model path they had — which was
+		// working — until the capture is keyed by presentation.
 		//
-		// Those rows carry event type 0 and `sub_826B65F0` handles only 140/141, so an identity
-		// push does nothing. Upgrade furniture commits by the screen's `RowAction` (the level, to
-		// `sub_826B6A18`'s transaction); decoration through the stated highlight and its A
-		// (`sub_826B7550`).
+		// The furniture rows carry event type 0 and `sub_826B65F0` handles only 140/141, so an
+		// identity push does nothing. All three commit by the screen's `RowAction`: upgrade
+		// furniture the level (to `sub_826B6A18`'s transaction), decoration the row's ticket (to
+		// the guest's own mount `sub_826B7550`), real estate the row's event, 110..120 (to the
+		// handler's own OnMenuEvent). A real-estate row is KEYED by that event too
+		// (`Engine_UiMenuConstants.RealEstateRowName`): its stated name is the localised label cut
+		// to bytes.
 
 		// THE SHOP'S SIX GROUPS — `sub_82994218`'s own spawn order, each a counted header
 		// through `sub_826CF098` and each emitted only when its own count is non-zero (the guest
@@ -763,51 +776,23 @@ public static class Fable2UiTemplates
 			Entries =
 			{
 				// `sub_829B1890` spawns both through `sub_826CF098`, so both carry a count.
-				WeaponCategory("Melee", CategoryTag + "MELEE_WEAPONS", "melee"),
-				WeaponCategory("Ranged", CategoryTag + "RANGED_WEAPONS", "ranged"),
+				WeaponCategory("Melee", CategoryTag + "MELEE_WEAPONS"),
+				WeaponCategory("Ranged", CategoryTag + "RANGED_WEAPONS"),
 			},
 		};
 
-		// THE GIFT SCREEN IS THE INVENTORY, GROUPED, FILTERED BY `CanBeGift`.
-		//
-		// It has no population script of its own — screen 15 is built natively by `sub_82430468`,
-		// which is why this template names the rows rather than adopting a table. That builder
-		// walks 27 category slots and emits a header only where the count is non-zero
-		// (`sub_826CF098`), which is exactly what a null category list plus grouping does here.
-		//
-		// The filter is `sub_8242FB28`: `CanBeGift` off the item's own `GiftComponent`, category
-		// 25 rejected outright, and a worn or wielded item rejected when the stack holds only
-		// one. All three are gift rules and live behind the `gift` operation — see
-		// `Engine_UiInventorySource.Listable` for what happened when they were applied globally.
-		//
-		// THE GOLD ROW IS THE GUEST'S OWN, and it needs nothing of ours. `sub_82430468` appends
-		// it after the categories with `sub_826CE848(a1, "GUI_SCREEN_GIFT_GOLD", icon_gold_coin,
-		// "Root", 7, 7, lua, 0)` — an event type of 7 and no item behind it. Pressing it lands in
-		// `sub_826C45C8`, which latches the type at `guiMgr+84` and, because it is 7, opens the
-		// amount picker (`sub_8236FCA8` with `min(gold, 10)`) instead of the yes/no box; the
-		// answer is then spent by `sub_826C5258` -> `sub_8242E578`. All of that is the guest's,
-		// so the row is authored here and committed by its event type alone. The id it carries
-		// is never read on this path — only `*(msg + 4)`, the type, decides.
+		// THE GIFT SCREEN'S ROWS ARE THE GUEST'S. `lhGuiGiftGoldScreen_PopulateMenu` (0x82430468 / disc
+		// 0x823A45F8) spawns a category header only for a group it lists (`sub_826CF098` 0x82430778, the name
+		// and caption from `sub_82430B58`), each item that passes `sub_8242FB28`'s gift rules and the
+		// `VisibleInGUI` veto under it (`sub_826CE230` 0x82430960; on TU1 the ring rule `sub_824303E8`
+		// 0x82430888, which the disc build has not), and the Gold row on the root while the purse holds any
+		// (`sub_826CE848(…, "GUI_SCREEN_GIFT_GOLD", icon_gold_coin, "Root", 7, 7, …)` 0x82430AD0). The source
+		// takes them in that order, grouped under the guest's own headers. An item row's A is the gift lever;
+		// the Gold row commits as itself (its type 7 opens the amount picker, `sub_826C45C8`).
 		menus["GiftGivingMenu"] = new Engine_UiMenuTemplate
 		{
 			Name = "GiftGivingMenu",
-
-			// No categories named: every one, and the headers follow the data.
-			Source = Engine_UiInventorySource.SourceName + ":gift:",
-			Entries =
-			{
-				new Engine_UiMenuEntry
-				{
-					Name = "Gold",
-					Tag = "GUI_SCREEN_GIFT_GOLD",
-					Icon = @"Art\GUI\WheelIcons\icon_gold_coin.tga",
-					EventType = GiftGoldEventType,
-
-					// Spawned only while the giver has gold: `*(money + 12) > 0` (`ble` at
-					// 0x82430A80, disc 0x823A4BFC) — with none the amount picker has no range.
-					When = Engine_UiRowConditions.HasGold,
-				},
-			},
+			Source = $"{Engine_UiItemRows.SourceName}:gift:",
 		};
 
 		foreach (string itemScript in new[] { "ItemsMenu" })
@@ -817,25 +802,18 @@ public static class Fable2UiTemplates
 				Name = itemScript,
 				Entries =
 				{
-					ItemCategory("KeyItems", CategoryTag + "TOOLS", "use",
-						Engine_UiInventorySource.Category.KeyItemsFold),
-					ItemCategory("Books", CategoryTag + "BOOKS", "use",
-						Engine_UiInventorySource.Category.Books),
-					ItemCategory("Food and Drink", CategoryTag + "FOOD", "use",
-						Engine_UiInventorySource.Category.Food),
-					ItemCategory("Potions", CategoryTag + "POTIONS", "use",
-						Engine_UiInventorySource.Category.Potions),
-					ItemCategory("Gifts", CategoryTag + "GIFTS", "use",
-						Engine_UiInventorySource.Category.Gifts),
-					ItemCategory("Trophies", CategoryTag + "TROPHIES", "use",
-						Engine_UiInventorySource.Category.Trophies),
-					// An augment is CHOSEN, not used: the press holds it and the screen lists its targets.
-					ItemCategory("Augmentations", CategoryTag + "AUGMENTATIONS", Engine_UiInventorySource.AugmentSelectOperation,
-						Engine_UiInventorySource.Category.Augmentations),
-					ItemCategory("Dyes", CategoryTag + "DYES", "dyeselect",
-						Engine_UiInventorySource.Category.Dyes),
-					ItemCategory("Furniture", CategoryTag + "FURNITURE", "use",
-						Engine_UiInventorySource.Category.Furniture),
+					ItemCategory("KeyItems", CategoryTag + "TOOLS", "use"),
+					ItemCategory("Books", CategoryTag + "BOOKS", "use"),
+					ItemCategory("Food and Drink", CategoryTag + "FOOD", "use"),
+					ItemCategory("Potions", CategoryTag + "POTIONS", "use"),
+					ItemCategory("Gifts", CategoryTag + "GIFTS", "use"),
+					ItemCategory("Trophies", CategoryTag + "TROPHIES", "use"),
+
+					// An augment, a remover and a dye commit as themselves: their own events 83 / 310 / 80
+					// (`sub_826CEEF0`) open the guest's target lists.
+					ItemCategory("Augmentations", CategoryTag + "AUGMENTATIONS", string.Empty),
+					ItemCategory("Dyes", CategoryTag + "DYES", string.Empty),
+					ItemCategory("Furniture", CategoryTag + "FURNITURE", "use"),
 				},
 			};
 		}
@@ -857,26 +835,17 @@ public static class Fable2UiTemplates
 			{
 				// `sub_829B2D58` spawns this header through `sub_826CF020`, which takes no count
 				// — the only one of the eight that does.
-				Uncounted(ItemCategory("Suits", CategoryTag + "SUITS", "wear",
-					Engine_UiInventorySource.Category.Suits)),
-				ItemCategory("Hats", CategoryTag + "HATS", "wear",
-					Engine_UiInventorySource.Category.Hats),
-				ItemCategory("Coats", CategoryTag + "COATS", "wear",
-					Engine_UiInventorySource.Category.Coats),
-				ItemCategory("Shirts", CategoryTag + "SHIRTS", "wear",
-					Engine_UiInventorySource.Category.Shirts),
-				ItemCategory("Gloves", CategoryTag + "GLOVES", "wear",
-					Engine_UiInventorySource.Category.Gloves),
-				ItemCategory("Pants", CategoryTag + "PANTS", "wear",
-					Engine_UiInventorySource.Category.Pants),
-				ItemCategory("Shoes", CategoryTag + "SHOES", "wear",
-					Engine_UiInventorySource.Category.Shoes),
+				Uncounted(ItemCategory("Suits", CategoryTag + "SUITS", "wear")),
+				ItemCategory("Hats", CategoryTag + "HATS", "wear"),
+				ItemCategory("Coats", CategoryTag + "COATS", "wear"),
+				ItemCategory("Shirts", CategoryTag + "SHIRTS", "wear"),
+				ItemCategory("Gloves", CategoryTag + "GLOVES", "wear"),
+				ItemCategory("Pants", CategoryTag + "PANTS", "wear"),
+				ItemCategory("Shoes", CategoryTag + "SHOES", "wear"),
 
 				// Internal name `Accessories`, Babel tag `..._MASKS` — the two disagree and the
-				// tag is the one that draws.
-				ItemCategory("Accessories", CategoryTag + "MASKS", "wear",
-					Engine_UiInventorySource.Category.Accessories,
-					Engine_UiInventorySource.Category.Dog),
+				// tag is the one that draws. The dog's items are filed here too (`sub_826CEB60`).
+				ItemCategory("Accessories", CategoryTag + "MASKS", "wear"),
 			},
 		};
 
@@ -903,17 +872,17 @@ public static class Fable2UiTemplates
 			{
 				new Engine_UiMenuEntry
 				{
-					Name = "Hosting", Tag = "My game", HostOnly = true,
+					Name = "Hosting", Tag = "REFII_F2_MP_MY_GAME", HostOnly = true,
 					Source = Engine_UiNetworkSource.HostingSource,
 				},
 				new Engine_UiMenuEntry
 				{
-					Name = "AddFriend", Tag = "Add a friend (paste code)", HostOnly = true,
+					Name = "AddFriend", Tag = "REFII_F2_MP_ADD_FRIEND", HostOnly = true,
 					Command = $"{Engine_UiNetworkSource.CommandPrefix}paste",
 				},
 				new Engine_UiMenuEntry
 				{
-					Name = "MyCode", Tag = "My friend code", HostOnly = true,
+					Name = "MyCode", Tag = "REFII_F2_MP_MY_CODE", HostOnly = true,
 					Command = $"{Engine_UiNetworkSource.CommandPrefix}code",
 				},
 			},
@@ -922,11 +891,11 @@ public static class Fable2UiTemplates
 		// EACH SUBJECT IS A FOLD, the same shape as `My game`: its rows are its children, so an
 		// empty one still opens onto a row that says so. The right page shows whatever the
 		// cursor is on — the list is the subject, the page is the detail.
-		foreach ((string source, string title) in Engine_UiNetworkSource.Pages)
+		foreach ((string source, string title, string tag) in Engine_UiNetworkSource.Pages)
 		{
 			multiplayer.Entries.Add(new Engine_UiMenuEntry
 			{
-				Name = title, Tag = title, HostOnly = true, Source = source,
+				Name = title, Tag = tag, HostOnly = true, Source = source,
 			});
 		}
 
@@ -937,7 +906,7 @@ public static class Fable2UiTemplates
 		menus[Engine_UiMultiplayerPage.ModsMenuName] = new Engine_UiMenuTemplate
 		{
 			Name = Engine_UiMultiplayerPage.ModsMenuName,
-			Title = "Active Mods",
+			Title = "REFII_ACTIVE_MODS",
 			Source = Engine_UiNetworkSource.ModsSource,
 		};
 
@@ -949,12 +918,12 @@ public static class Fable2UiTemplates
 			{
 				new Engine_UiMenuEntry
 				{
-					Name = "Continue", Tag = "Continue", HostOnly = true,
+					Name = "Continue", Tag = "REFII_CONTINUE", HostOnly = true,
 					Command = Engine_UiHostBoxPage.AcceptCommand,
 				},
 				new Engine_UiMenuEntry
 				{
-					Name = "Back", Tag = "Back", HostOnly = true,
+					Name = "Back", Tag = "REFII_BACK", HostOnly = true,
 					Command = Engine_UiHostBoxPage.CancelCommand,
 				},
 			},
@@ -970,7 +939,7 @@ public static class Fable2UiTemplates
 				new Engine_UiMenuEntry
 				{
 					Name = Engine_UiAchievementPage.FolderRowName,
-					Tag = "Achievements",
+					Tag = "REFII_ACHIEVEMENTS",
 					EventType = Engine_UiAchievementPage.EventType,
 					HostOnly = true,
 				},
@@ -1008,7 +977,7 @@ public static class Fable2UiTemplates
 						// left page and the highlighted one's description on its right.
 						new Engine_UiMenuEntry
 						{
-							Name = "Mods", Tag = "Active Mods", HostOnly = true,
+							Name = "Mods", Tag = "REFII_ACTIVE_MODS", HostOnly = true,
 							Command = $"{Engine_UiNetworkSource.CommandPrefix}mods",
 						},
 					},
@@ -1018,7 +987,7 @@ public static class Fable2UiTemplates
 				// and a fold has nowhere to put them. See Engine_UiMultiplayerScreen.
 				new Engine_UiMenuEntry
 				{
-					Name = "Multiplayer", Tag = "Multiplayer", HostOnly = true,
+					Name = "Multiplayer", Tag = "REFII_MULTIPLAYER", HostOnly = true,
 					Command = $"{Engine_UiNetworkSource.CommandPrefix}book",
 				},
 				new Engine_UiMenuEntry { Name = "Language", Tag = "GUI_SCREEN_FRONT_END_LANGUAGE" },
@@ -1033,59 +1002,13 @@ public static class Fable2UiTemplates
 				},
 
 				// THE WAY OUT. A console front end had none, so there is no guest dispatch to
-				// reach and no shipped tag to localise against — host-only, literal label, for
+				// reach and no shipped tag to localise against — host-only, our own key, for
 				// the same reasons as `Achievements`. Last because this list IS the order.
 				new Engine_UiMenuEntry
 				{
-					Name = "QuitToDesktop", Tag = "Quit to Desktop", HostOnly = true,
+					Name = "QuitToDesktop", Tag = "REFII_QUIT_TO_DESKTOP", HostOnly = true,
 					Command = Engine_FrontEndMenu.QuitToDesktopCommand,
 				},
-			},
-		};
-
-		// 28 REAL ESTATE — THE COMMAND LIST THE GUEST NEVER HANDS US. `sub_82998300` spawns these
-		// rows off the resolved building record when the screen opens, and the host draws screen
-		// 28's list itself (the guest's population lands in its own presentation, which this
-		// build does not draw), so with no rows authored the left column came up empty and the
-		// property could not be bought at all. The rows are therefore AUTHORED, and the identity
-		// each one commits — `(name, eventType, 0)` — is the pair the guest's own handler
-		// switches on: 111 opens its "buy for N gold?" box (which the host draws and answers
-		// through the modal router), 110 its sell box. Both were measured on a live screen.
-		//
-		// THE CONDITIONS ARE THE GUEST'S OWN BRANCHES, run host-side (Engine_UiRowConditions,
-		// registered in GameUiCommands): the guest emits only the action that applies, so a row
-		// shown out of state would offer a verb the game has disabled. `Buy` is gated on
-		// `estate.known` so it does not flash before the building resolves.
-		//
-		// THE TAGS ARE BABEL KEYS (`GUI_SCREEN_REAL_ESTATE_*`): the text bank holds each row's
-		// localized label under these tags, so Babel translates them for every disc pressing.
-		static Engine_UiMenuEntry RealEstateAction(string tag, Engine_UiMenuConstants.EventType eventType, string when) => new()
-		{
-			Name = tag,
-			Tag = tag,
-			EventType = (int)eventType,
-			When = when,
-		};
-
-		menus["RealEstateMenu"] = new Engine_UiMenuTemplate
-		{
-			Name = "RealEstateMenu",
-			Entries =
-			{
-				RealEstateAction("GUI_SCREEN_REAL_ESTATE_BUY", Engine_UiMenuConstants.EventType.RealEstateBuy,
-					$"{Engine_UiRowConditions.EstateKnown},!{Engine_UiRowConditions.EstateOwned}"),
-				RealEstateAction("GUI_SCREEN_REAL_ESTATE_SELL", Engine_UiMenuConstants.EventType.RealEstateSell,
-					Engine_UiRowConditions.EstateOwned),
-				RealEstateAction("GUI_SCREEN_REAL_ESTATE_RENT_OUT", Engine_UiMenuConstants.EventType.RealEstateRentOut,
-					$"{Engine_UiRowConditions.EstateOwned},{Engine_UiRowConditions.EstateHome},{Engine_UiRowConditions.EstateVacant}"),
-				RealEstateAction("GUI_SCREEN_REAL_ESTATE_EVICT_TENNANT", Engine_UiMenuConstants.EventType.RealEstateEvictTennant,
-					$"{Engine_UiRowConditions.EstateOwned},{Engine_UiRowConditions.EstateTenanted}"),
-				RealEstateAction("GUI_SCREEN_REAL_ESTATE_ADJUST_RENT", Engine_UiMenuConstants.EventType.RealEstateAdjustRent,
-					$"{Engine_UiRowConditions.EstateOwned},{Engine_UiRowConditions.EstateTenanted}"),
-				RealEstateAction("GUI_SCREEN_REAL_ESTATE_ADJUST_PROFITS", Engine_UiMenuConstants.EventType.RealEstateAdjustProfits,
-					$"{Engine_UiRowConditions.EstateOwned},{Engine_UiRowConditions.EstateBusiness}"),
-				RealEstateAction("GUI_SCREEN_REAL_ESTATE_SET_BUDGET", Engine_UiMenuConstants.EventType.RealEstateAdjustBudget,
-					$"{Engine_UiRowConditions.EstateOwned},{Engine_UiRowConditions.EstateHome},{Engine_UiRowConditions.EstateVacant}"),
 			},
 		};
 
@@ -1151,8 +1074,8 @@ public static class Fable2UiTemplates
 			ChromeUnits = { "Foreground" },
 
 			// Godot owns the row list and its cursor; the chrome rides the guest's stated position
-			// for `ExpandableMenu`. The assignment blade reads the guest's C++ widget at
-			// screen14+200 (RefiiHostGetSpellBlade) and is drawn on the book's own clone.
+			// for `ExpandableMenu`. The assignment blade follows the guest's C++ widget at
+			// screen14+200 as its methods state it (`@Spell.Widget`) and is drawn on the book's own clone.
 			OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight" },
 			PageRootUnit = "Pages", BackdropUnit = "background_red",
 
@@ -1181,18 +1104,23 @@ public static class Fable2UiTemplates
 				// clothing (`sub_829B7328`), gift (`sub_829A9E08`) and decoration
 				// (`sub_8299CEA8`). Upgrade furniture (26) has no mask: the guest registers
 				// nothing there.
-				// Decoration chooses in the input handler's 36 arm from the guest's highlight
-				// (`sub_826B7550`); the item books act by stated command, and so does upgrade
-				// furniture: a row is a level and the verb runs `sub_826B6A18`'s transaction on it.
-				CommitsByHighlight = id is 27,
-				RowAction = id == Engine_UiFurniturePage.ScreenId ? Engine_UiFurniturePage.UpgradeAction : string.Empty,
+				// The item books act by stated command, and so do the two furniture screens: an
+				// upgrade row is a level and the verb runs `sub_826B6A18`'s transaction on it; a
+				// decoration row is the guest's ticket for a trophy and the verb runs the guest's
+				// own mount `sub_826B7550` on it.
+				RowAction = id switch
+				{
+					Engine_UiFurniturePage.ScreenId => Engine_UiFurniturePage.UpgradeAction,
+					27 => Fable2UiVerbs.DecorationMountAction,
+					_ => string.Empty,
+				},
 
 				// DECORATION'S Y REMOVES what the slot holds: the input handler's code 39 arm
 				// (`sub_826B7770` case 13, 0x826B78C4..0x826B7908; disc `sub_8259CA10`
 				// 0x8259CB64..0x8259CBA8) takes no highlight — `sub_8243ED88(*(screen+0x58))`
-				// (disc `sub_825A91F8`), then ExitScreen. The list's Y is Godot's, so the lever
-				// is posted as the guest's own code.
-				FlipAction = id == 27 ? Engine_UiScreenActions.ScreenUnlearn : string.Empty,
+				// (disc `sub_825A91F8`), then ExitScreen. The list's Y is Godot's, posted as the
+				// screen's own lever.
+				FlipAction = id == 27 ? Fable2UiVerbs.DecorationTakeDownAction : string.Empty,
 				ScrollContent = id == 26 ? string.Empty : "Foreground.Book.Pages.Page2.Contents.ItemDescription",
 				ScrollMask = id == 26 ? string.Empty : "Mask",
 				ScrollBar = id == 26 ? string.Empty : "Foreground.Book.Pages.Page2.Contents.Scrollbar",
@@ -1405,7 +1333,7 @@ public static class Fable2UiTemplates
 
 		AddScreen(screens, new Engine_UiScreenTemplate
 		{
-			ScreenId = 18, Name = "options", OwnsList = true, CommitsByHighlight = true,
+			ScreenId = 18, Name = "options", OwnsList = true,
 			// Four pages; the stack is authored on the leaf already.
 			Pages = { "Foreground.Book.Pages.Page1", "Foreground.Book.Pages.Page2", "Foreground.Book.Pages.Page3", "Foreground.Book.Pages.Page4" },
 			Provider = Fable2PageProviders.Options,
@@ -1413,14 +1341,27 @@ public static class Fable2UiTemplates
 			Presentation = "optionsscreen",
 			ChromeUnits = { "Foreground" },
 
-			// Godot owns the row list and its cursor; the rest of the assembly is guest art,
-			// riding in on the guest's stated position for `ExpandableMenu`.
-			OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight" },
+			// Godot owns the row list and its cursor, and the options template draws every page's
+			// heading, rows and prompts (Fable2OptionsPageLayout): their authored copies are not
+			// cloned. The leaves' paper and the Video leaf's calibration image stay the book's; the
+			// rest of the assembly is guest art, riding in on the guest's stated position for
+			// `ExpandableMenu`.
+			OwnedElsewhere =
+			{
+				"ExpandableMenu.Buttons", "MenuHighlight",
+				"Page1.Contents.OptionName", "Page1.Contents.Buttons", "Page1.Contents.Options",
+				"Page2.Contents.OptionName", "Page2.Contents.Buttons", "Page2.Contents.InvertAim",
+				"Page2.Contents.pickbox1",
+				"Page3.Contents.OptionName", "Page3.Contents.Buttons", "Page3.Contents.Gamma",
+				"Page3.Contents.slider1",
+				"Page4.Contents.OptionName", "Page4.Contents.Buttons", "Page4.Contents.Sounds",
+				"Page4.Contents.slider1", "Page4.Contents.Music", "Page4.Contents.slider2",
+				"Page4.Contents.Voice", "Page4.Contents.slider3", "Page4.Contents.Speakers",
+				"Page4.Contents.pickbox1",
+			},
 			PageRootUnit = "Pages", BackdropUnit = "background_purple",
 			// The stack is authored at x 405 — off the leaf — like the logbook's.
 			PageStackAt = Vector3.Zero,
-			PageElement = "Foreground.ExpandableMenu",
-			PageSlide = 2,
 		});
 
 		// The CRIME panel — three pages of one multi-line text field each: fine plus charge
@@ -1428,6 +1369,10 @@ public static class Fable2UiTemplates
 		AddScreen(screens, new Engine_UiScreenTemplate
 		{
 			ScreenId = 21, Name = "crime", OwnsList = true,
+
+			// A row is its event (50 pay, 51 resist, 52 community service): the verb posts it as
+			// the screen's own lever, `Crime:<p>:pay|resist|service`.
+			RowAction = Fable2UiVerbs.CrimeChoiceAction,
 			// Three pages, one per row; the stack is authored on the leaf.
 			Pages = { "Foreground.Book.Pages.Page1", "Foreground.Book.Pages.Page2", "Foreground.Book.Pages.Page3" },
 			Provider = Fable2PageProviders.Crime,
@@ -1479,8 +1424,8 @@ public static class Fable2UiTemplates
 			ScrollBar = "Foreground.Book.Pages.Page2.Contents.Scrollbar|",
 
 			// The front page (name, anecdote, keeper, owner, opinions, sale, discount, wealth) is
-			// composed from the guest's own helpers' answers (Engine_UiShopFrontPage), sampled
-			// while the screen stands — nothing is read back from the page `sub_82991800` fills.
+			// what its fill `sub_82991800` wrote at the open, as the fill states it
+			// (Engine_UiShopFrontPage, Engine_UiPageFills).
 			PreviewAnchor = "Foreground.Book.Pages.Page1.Contents.ModelHider.model_proxy.model",
 		});
 
@@ -1572,8 +1517,11 @@ public static class Fable2UiTemplates
 			Provider = Fable2PageProviders.RealEstate,
 			OwnsList = true,
 
-			// PopulationScript ("RealEstateMenu") is stated on realestatescreen.bgf; its rows are
-			// authored in BuildDefaults above.
+			// A row is its event (110..120): the verb posts it to the handler's own OnMenuEvent,
+			// which reads the event's type and nothing else (0x826B2224).
+			RowAction = Fable2UiVerbs.RealEstateEventAction,
+
+			// DELIBERATELY UNBOUND — see the conditional-list note in BuildDefaults.
 			FadesTopEnd = false,
 			ChromeUnits = { "Foreground" },
 
@@ -1695,11 +1643,14 @@ public static class Fable2UiTemplates
 			ScreenId = 5, Name = "questrepeatable", Presentation = "questrepeatable",
 			OwnsRevealedInput = true,
 			RevealedAccept = Engine_UiScreenActions.BoxDismiss,
-			ChromeUnits =
+
+			// The paper is the book's; the card template draws the rest (Fable2CardLayouts.QuestBox).
+			ChromeUnits = { "PaperBackground" },
+			OwnedElsewhere =
 			{
-				"PaperBackground", "Buttons", "Stars", "DetailsGroup", "QuestTitle",
-				"QuestDescription", "QuestDescription2", "RiskLevel", "Remember",
-				"Condition1", "Condition2",
+				"elements.Buttons", "elements.Stars", "elements.DetailsGroup", "elements.QuestTitle",
+				"elements.QuestDescription", "elements.QuestDescription2", "elements.RiskLevel",
+				"elements.Remember", "elements.Condition1", "elements.Condition2",
 			},
 
 			// Stated by the box's own Open (`@DisplayBox.Open` kind 4), filled as it draws.
@@ -1707,8 +1658,8 @@ public static class Fable2UiTemplates
 			RestFromFile = true,
 		});
 
-		// THE END CREDITS — drawn by Engine_UiCreditsRoll (the file's elements are anonymous,
-		// so nothing here names chrome). The template carries only the input: the handler
+		// THE END CREDITS — drawn by Engine_UiCreditsRoll in the style of Fable2CardLayouts.Credits,
+		// so nothing here names chrome. The template carries only the input: the handler
 		// `sub_826B7EF8` skips the roll on 36 or 37.
 		AddScreen(screens, new Engine_UiScreenTemplate
 		{
@@ -1729,7 +1680,14 @@ public static class Fable2UiTemplates
 		AddScreen(screens, new Engine_UiScreenTemplate
 		{
 			ScreenId = 7, Name = "displaybox", Presentation = "displaybox",
+
+			// `Paper` keeps its paperbox and its fade-in; the card template draws the rest under it
+			// (Fable2CardLayouts.InfoCard).
 			ChromeUnits = { "Paper" },
+			OwnedElsewhere =
+			{
+				"Paper.HoldButton", "Paper.abyx", "Paper.Text", "Paper.Accept", "Paper.Info", "Paper.Title",
+			},
 
 			// The card is stated by its class's Open (`@DisplayBox.Open` kind 8), the `infocard` provider.
 			Provider = Fable2PageProviders.InfoCard,
@@ -1742,10 +1700,10 @@ public static class Fable2UiTemplates
 			OwnsRevealedInput = true,
 			RevealedAccept = Fable2UiVerbs.MiniGameConfirmCommand,
 
-			// `Select` has two bearers — the button GROUP is 0, its label Text is 1 — so the
-			// bare name is right here and the label comes through the text sweep.
-			// `Title` too: un-cloned it had no node, and the tally drew with no heading.
-			ChromeUnits = { "paperbox", "Select", "Motif", "Amounts", "Title" },
+			// The paper is the book's; the card template draws the title, the prompt, the motif and
+			// the rows (Fable2CardLayouts.MiniGame).
+			ChromeUnits = { "paperbox" },
+			OwnedElsewhere = { "Component.Select", "Component.Motif", "Component.Amounts", "Component.Title" },
 
 			// The title, the button, the rows and their count-up are what `TurnOnMiniGameComplete`
 			// and `AddAmountToMiniGameComplete` state (Engine_UiGuiWidgets), drawn by the `minigame`
@@ -1760,22 +1718,15 @@ public static class Fable2UiTemplates
 			OwnsRevealedInput = true,
 			RevealedAccept = Engine_UiScreenActions.ScreenDismiss,
 
-			// `Component` is the paperbox; `frame2` is a SECOND, hand-authored ten-piece frame
-			// whose parts collide by name with the paperbox's, which is why the units are named
-			// at the top level and never by their pieces.
-			//
-			// THE FIVE TEXT ELEMENTS ARE UNITS TOO. `QuestTitle`, `QuestDescription`, `Reward`,
-			// `RenownPoints` and `Points` are SIBLINGS of the units above under `elements`, and
-			// `elements` is not itself a unit — so nothing cloned them, they got no field, and
-			// the page drew a title, one bullet and the Done button over an otherwise blank
-			// parchment. That is the whole of the "reward screen is incomplete" report: no
-			// heading, no description, no renown line, no amount. They cannot be reached by
-			// naming `elements` instead, because that would fold `Component` and `frame2` into
-			// one nested unit and collide their ten-piece frames.
-			ChromeUnits =
+			// `Component` is the paperbox and the book's; the card template draws the rest
+			// (Fable2CardLayouts.QuestCompletion) — `frame2`, a second ten-piece frame whose parts
+			// collide by name with the paperbox's, is cloned by its own name.
+			ChromeUnits = { "Component" },
+			OwnedElsewhere =
 			{
-				"Component", "frame2", "leaf", "Bullet1", "Bullet2", "Buttons", "Image",
-				"QuestTitle", "QuestDescription", "Reward", "RenownPoints", "Points",
+				"elements.frame2", "elements.leaf", "elements.Bullet1", "elements.Bullet2", "elements.Buttons",
+				"elements.Image", "elements.QuestTitle", "elements.QuestDescription", "elements.Reward",
+				"elements.RenownPoints", "elements.Points",
 			},
 
 			// EVERY STRING, BULLET AND THE PICTURE ARE REGISTRY STATEMENTS, as on the tally next
@@ -1800,15 +1751,20 @@ public static class Fable2UiTemplates
 		{
 			ScreenId = 10, Name = "query", Presentation = "queryscreen",
 			OwnsRevealedInput = true,
-			RevealedBack = Engine_UiScreenActions.ScreenBack,
+
+			// B closes the card and X asks to rename its target (`Query:<p>:close|rename`,
+			// gui_screen_stub_query.cpp); the guest asks the platform keyboard, which
+			// Engine_UiPlatformKeyboard answers.
+			RevealedBack = Fable2UiVerbs.QueryCloseAction,
+			XAction = Fable2UiVerbs.QueryRenameAction,
 			ChromeUnits = { "elements" },
 
 			// THE CARD IS REGISTRY STATEMENTS: `sub_826CCC88` and its fillers publish every text
 			// (QueryName, QueryDesc, the likes and dislikes), the gift/divorce/marry toggles and
 			// eight meters by name, which the book reads by its file's bindings — the meters
 			// scrub their element's own timeline (Engine_UiOwnedBook.ScrubMeters). The one direct
-			// write, the rename prompt's slide, is the `querycard` provider's.
-			Provider = Fable2PageProviders.QueryCard,
+			// write, the rename prompt's slide, is the guest's told `GoToSlide` on
+			// `elements.buttons` (`sub_826CCFC0` 0x826cd184, disc 0x82583eac).
 			RestFromFile = true,
 		});
 
@@ -1858,7 +1814,15 @@ public static class Fable2UiTemplates
 			// at z 0 it sits IN FRONT of the logo at z -1 and PressStart at z -2 — the logo's
 			// white flash, authored at full opacity with its fade in the Anark scene and in no
 			// script. Engine_FrontEndTitle runs that fade.
-			ChromeUnits = { "logo", "White", "PressStart", "Legal" },
+			//
+			// `Component`, `Component2` and `Component3` (Layer children 17, 21, 22) are the logo's
+			// three glints — `FXGUI_Logomain` (on the root's 'started' slide), `FXGUI_Logomain_Fadein`
+			// ('legal') and `FXGUI_Logomain_Ambient` ('legal' and 'press start', its opacity track
+			// 0 -> 100 over 2896..3540 ms) — CHUDParticle elements with no art, cut so the book's
+			// glints (Engine_UiParticles) stand on them; the effect is the bank's, its intensity the
+			// element's opacity (Fable 2's channel).
+			ChromeUnits = { "logo", "White", "PressStart", "Legal", "Component", "Component2", "Component3" },
+			Glints = Engine_UiParticles.OpacityChannel.Intensity,
 
 			// The guest's dialog is drawn once, by the host's warning box (GameUi.DriveGuestDialog)
 			// with its told texts, as on the main menu. Its behaviours still fire from the book's
@@ -1894,6 +1858,11 @@ public static class Fable2UiTemplates
 		// is cloned from the FILE-ONLY pattern book, so this record needs no live presentation of
 		// the guest's and stands whether or not the logbook has ever been opened.
 		//
+		// THE PAGE IS A TEMPLATE PAGE (`LogbookPage`), not the book's: the book keeps the list's
+		// side and the backdrop and drops `Foreground.Book`, the authored page furniture, which
+		// the page draws from the same art at the record's placement. Its body scrolls in its
+		// window — a mod's description or a friend's status runs as long as it is written.
+		//
 		// The Active Mods book is the same screen over its own list: one page, two subjects. The
 		// host page book (Engine_UiHostBoxPage) is the same screen again: a host question's
 		// title and body on the page, Continue and Back as the rows.
@@ -1910,15 +1879,9 @@ public static class Fable2UiTemplates
 				Provider = provider,
 				Presentation = "logbookscreen",
 				ChromeUnits = { "Foreground" },
-				OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight" },
-				PageRootUnit = "Pages", BackdropUnit = "background_yellow",
-
-				// THE PAGE IS BOXED AND SCROLLS: the borrowed Expressions page's contents are the
-				// logbook's own scroll region (screen 17), clipped to `Mask`, with its scroll bar —
-				// a mod's description or a friend's status runs as long as it is written.
-				ScrollContent = "Foreground.Book.Pages.ExpressionsPage.Contents",
-				ScrollMask = "Mask",
-				ScrollBar = "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
+				OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight", "Foreground.Book" },
+				BackdropUnit = "background_yellow",
+				Page = LogbookPage(),
 			});
 		}
 
@@ -1935,14 +1898,12 @@ public static class Fable2UiTemplates
 			// Godot owns the row list and its cursor. On a host-only screen it owns the anchor
 			// too — there is no guest `ExpandableMenu` position to ride in on, so the view sits
 			// at the pool's authored spot.
-			OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight" },
-			PageRootUnit = "Pages", BackdropUnit = "background_yellow",
+			OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight", "Foreground.Book" },
+			BackdropUnit = "background_yellow",
 
-			// THE PAGE IS BOXED AND SCROLLS, as its siblings on this book: an achievement's
-			// description runs as long as it is written.
-			ScrollContent = "Foreground.Book.Pages.ExpressionsPage.Contents",
-			ScrollMask = "Mask",
-			ScrollBar = "Foreground.Book.Pages.ExpressionsPage.Scrollbar",
+			// The template page, as its siblings on this book: an achievement's description
+			// scrolls in the body's window as long as it is written.
+			Page = LogbookPage(),
 		});
 
 		// Screen 8 — the receive-items card, owned elsewhere; recorded for its preview anchor.
@@ -2131,6 +2092,36 @@ public static class Fable2UiTemplates
 	/// `Foreground.ExpandableMenu.Money.Text` through `lhGuiElement_SetText` (0x8246b808), told.
 	/// The pause root (0x826A4D80) owns no list, so its told purse already stands.
 	/// </summary>
+	/// <summary>
+	/// THE HOST BOOKS' PAGE — achievements, multiplayer, Active Mods, the host page question — as a
+	/// template page over `logbookscreen.bgf`'s art. The art is the logbook's subject-page furniture
+	/// by path; the places are the page as the logbook stands it open (`Foreground.Book.Pages` at
+	/// x 0, its rest slide), in canvas units: the parchment and spine (`Pages.Blade`) at the stack's
+	/// origin, the cover's right frame at x 370, and the Expressions page's title (207, 279), divider
+	/// (207, 236), 64-unit picture (207, 179), paragraph (40, 140) and scroll bar (351, -248). The
+	/// body's window is the logbook's `Mask` (pos (208.419, -6.27), scale (5, 4.4) of the 100-unit
+	/// quad), to the unit; the page rides right on a window wider than 16:9, as the book's right half.
+	/// </summary>
+	private static Engine_UiPageLayout LogbookPage()
+	{
+		const string page = "Foreground.Book.Pages.ExpressionsPage";
+		return new Engine_UiPageLayout
+		{
+			Pieces =
+			{
+				new Engine_UiPageLayout.Piece { Role = "paper", Art = "Foreground.Book.Pages.Blade", At = new Vector2(0f, 0f) },
+				new Engine_UiPageLayout.Piece { Role = "frame", Art = "Foreground.Book.RightFrame", At = new Vector2(370f, 0f) },
+				new Engine_UiPageLayout.Piece { Role = "rule", Art = page + ".motifs", At = new Vector2(207f, 236f) },
+				new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.TitleRole, Art = page + ".Title", At = new Vector2(207f, 279f) },
+				new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.IconRole, Art = page + ".Contents.Icon", At = new Vector2(207f, 179f) },
+				new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.BodyRole, Art = page + ".Contents.Description", At = new Vector2(40f, 140f) },
+				new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.ScrollBarRole, Art = page + ".Scrollbar", At = new Vector2(351f, -248f) },
+			},
+			Window = new Vector4(-42f, -226f, 458f, 214f),
+			Ride = 1,
+		};
+	}
+
 	private static void StatePurses(Dictionary<uint, Engine_UiScreenTemplate> screens)
 	{
 		foreach (uint id in new uint[] { 14, 15, 16, 17, 18, 21, 22, 23, 25, 26, 27, 28 })
@@ -2164,10 +2155,11 @@ public static class Fable2UiTemplates
 			},
 			[23] = new[] { "Foreground.Book" },
 			[28] = new[] { "Foreground.Book" },
-			[Engine_UiMultiplayerPage.ScreenId] = new[] { "Foreground.Book", "Foreground.Mask" },
-			[Engine_UiMultiplayerPage.ModsScreenId] = new[] { "Foreground.Book", "Foreground.Mask" },
-			[Engine_UiHostBoxPage.ScreenId] = new[] { "Foreground.Book", "Foreground.Mask" },
-			[Engine_UiAchievementPage.ScreenId] = new[] { "Foreground.Book", "Foreground.Mask" },
+			// The host books' page furniture is their template page's, which rides by its own record.
+			[Engine_UiMultiplayerPage.ScreenId] = new[] { "Foreground.Mask" },
+			[Engine_UiMultiplayerPage.ModsScreenId] = new[] { "Foreground.Mask" },
+			[Engine_UiHostBoxPage.ScreenId] = new[] { "Foreground.Mask" },
+			[Engine_UiAchievementPage.ScreenId] = new[] { "Foreground.Mask" },
 		};
 
 		foreach ((uint id, string[] pieces) in right)
@@ -2176,6 +2168,27 @@ public static class Fable2UiTemplates
 			{
 				screen.WideLeft = new List<string> { list };
 				screen.WideRight = new List<string>(pieces);
+			}
+		}
+
+		// THE LOGBOOK PRESENTATION'S PAGE ENDS SHORT OF THE COVER. `logbookscreen.bgf` authors every
+		// subject page's title centred at x 207 over a divider 384 wide (`Title` pos (207, 279),
+		// halign 1, wrap 0; `motifs` pos (207, 236), scale 3.84 of the 100-unit quad: x 15..399),
+		// on parchment that runs from the spine to about x 400. A title wider than its divider
+		// ran under the spine and the cover (a friend row's "Name — in Fable II — Exploring").
+		// Every screen drawn from that presentation states its TEXT COLUMN as its page: the subject
+		// pages' lines start at x 50 (left-aligned labels, `Clothing` pos (50, 130) halign 0) and end
+		// at x 387 (right-aligned values, `ClothingValue` pos (387, 130) halign 2) — the authored inset
+		// inside the divider's 15..399, so a fitted title keeps the page's own margin.
+		foreach (uint id in new[]
+		{
+			17u, Engine_UiMultiplayerPage.ScreenId, Engine_UiMultiplayerPage.ModsScreenId,
+			Engine_UiHostBoxPage.ScreenId, Engine_UiAchievementPage.ScreenId,
+		})
+		{
+			if (screens.TryGetValue(id, out Engine_UiScreenTemplate? screen))
+			{
+				screen.PageSpan = new Vector2(50f, 387f);
 			}
 		}
 

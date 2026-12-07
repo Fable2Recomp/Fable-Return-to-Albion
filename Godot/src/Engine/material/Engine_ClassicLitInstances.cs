@@ -519,22 +519,45 @@ public static class Engine_ClassicLitInstances
     /// touched there), then applied in walk order on the main thread, so rows are shared and
     /// handed out exactly as one sequential walk would.
     /// </summary>
+    private static readonly Dictionary<uint, uint> _frameEntityZones = new();
+    private static readonly List<uint> _workZones = new();
+
     private static void Assign(IReadOnlyList<Engine_ClassicLights.Light> lights)
     {
         while (_found.Count < _work.Count)
         {
             _found.Add(new Found());
         }
+        _frameEntityZones.Clear();
+        _workZones.Clear();
+        for (int i = 0; i < _work.Count; i++)
+        {
+            Entry e = _work[i];
+            uint resolvedZone;
+            if (e.Entity != 0u && _frameEntityZones.TryGetValue(e.Entity, out uint cached))
+            {
+                resolvedZone = cached;
+            }
+            else
+            {
+                resolvedZone = Engine_ClassicZones.Of(e.Entity, e.Record);
+                if (e.Entity != 0u)
+                {
+                    _frameEntityZones[e.Entity] = resolvedZone;
+                }
+            }
+            _workZones.Add(resolvedZone);
+        }
         long zoneFrom = System.Diagnostics.Stopwatch.GetTimestamp();
         if (_work.Count >= ParallelFrom)
         {
-            System.Threading.Tasks.Parallel.For(0, _work.Count, i => Compute(_work[i], _found[i], lights));
+            System.Threading.Tasks.Parallel.For(0, _work.Count, i => Compute(_work[i], _found[i], lights, _workZones[i]));
         }
         else
         {
             for (int i = 0; i < _work.Count; i++)
             {
-                Compute(_work[i], _found[i], lights);
+                Compute(_work[i], _found[i], lights, _workZones[i]);
             }
         }
         _zoneTicks += System.Diagnostics.Stopwatch.GetTimestamp() - zoneFrom;
@@ -569,16 +592,15 @@ public static class Engine_ClassicLitInstances
     /// One entry's light set and groups. Any thread: reads the entry's cached box and identity,
     /// the frame's light list, the spot frustums and the mist volumes, all fixed while it runs.
     /// </summary>
-    private static void Compute(Entry entry, Found found, IReadOnlyList<Engine_ClassicLights.Light> lights)
+    private static void Compute(Entry entry, Found found, IReadOnlyList<Engine_ClassicLights.Light> lights, uint zone)
     {
         if (Fable3)
         {
-            ComputeFable3(entry, found, lights);
+            ComputeFable3(entry, found, lights, zone);
             return;
         }
         Aabb bounds = entry.Bounds;
         Vector3 min = bounds.Position, max = bounds.End;
-        uint zone = Engine_ClassicZones.Of(entry.Entity, entry.Record);
         found.Zone = zone;
         found.Skip = entry.Entity == 0u && entry.Layout == _layout && entry.Zone == zone;
         if (found.Skip)
@@ -668,11 +690,10 @@ public static class Engine_ClassicLitInstances
     /// `sub_82CCF180`) for L+112, and the node's mesh box for the guest's mesh bounds; a draw left
     /// with no light keeps the frame row.
     /// </summary>
-    private static void ComputeFable3(Entry entry, Found found, IReadOnlyList<Engine_ClassicLights.Light> lights)
+    private static void ComputeFable3(Entry entry, Found found, IReadOnlyList<Engine_ClassicLights.Light> lights, uint zone)
     {
         Aabb bounds = entry.Bounds;
         Vector3 min = bounds.Position, max = bounds.End;
-        uint zone = Engine_ClassicZones.Of(entry.Entity, entry.Record);
         found.Zone = zone;
         found.Skip = entry.Entity == 0u && entry.Layout == _layout && entry.Zone == zone;
         if (found.Skip)
@@ -1316,5 +1337,31 @@ public static class Engine_ClassicLitInstances
             entry.Rows[g] = 0;
         }
         entry.Groups = 0;
+    }
+
+    /// <summary>Drops region-scoped Classic lit instances, shared light rows, and warm queues on unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        lock (_entries)
+        {
+            foreach (Entry entry in _entries.Values)
+            {
+                Release(entry);
+            }
+            _entries.Clear();
+            _sharedByKey.Clear();
+            _sharedByRow.Clear();
+            _byIndex.Clear();
+            _members.Clear();
+            _arrived.Clear();
+            _work.Clear();
+            _found.Clear();
+            _gone.Clear();
+            _frameEntityZones.Clear();
+            _workZones.Clear();
+            _seen.Clear();
+            _present.Clear();
+        }
+        ClearWarm();
     }
 }

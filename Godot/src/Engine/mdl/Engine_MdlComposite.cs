@@ -97,7 +97,8 @@ public static class Engine_MdlComposite
             new List<(Godot.Collections.Array Arrays, Mesh.PrimitiveType Primitive,
                 string Name, Material Material, string? Bare, bool? Left, string Region, int Part,
                 Godot.Collections.Dictionary? Lods, float[]? LevelTable,
-                Variant PrtDescriptor, Variant PrtTable, bool HasPrt)>();
+                Variant PrtDescriptor, Variant PrtTable, bool HasPrt,
+                int VertexCount, int[]? SourceMap, float[]? SelfAo)>();
         var surfaceRegions = new List<string>();
         var surfaceParts = new List<int>();
         var surfaceLods = new Godot.Collections.Array();
@@ -105,6 +106,11 @@ public static class Engine_MdlComposite
         var prtDescriptors = new Godot.Collections.Array();
         var prtTables = new Godot.Collections.Array();
         bool anyPrt = false;
+        int sourceVertexBase = 0;
+        var furBlocks = new Godot.Collections.Array();
+        bool anySourceMap = false;
+        bool anySelfAo = false;
+        float[]? singleBoundSphere = null;
 
         var partPaths = new List<string>();
         var partSpans = new List<int>();
@@ -153,6 +159,27 @@ public static class Engine_MdlComposite
                 partVertices += Engine_MdlSurfaceArrays.VertexCount(part, surface);
             }
 
+            int partSourceBase = sourceVertexBase;
+            int[]? partSourceMap = part.HasMeta(Engine_MdlMesh.SourceVertexMapMeta)
+                ? part.GetMeta(Engine_MdlMesh.SourceVertexMapMeta).AsInt32Array()
+                : null;
+            float[]? partSelfAo = part.HasMeta(Engine_MdlMesh.SelfAoMeta)
+                ? part.GetMeta(Engine_MdlMesh.SelfAoMeta).AsFloat32Array()
+                : null;
+            anySourceMap |= partSourceMap is not null;
+            anySelfAo |= partSelfAo is not null;
+            singleBoundSphere = resolved == 1 && part.HasMeta(Engine_MdlMesh.BoundSphereMeta)
+                ? part.GetMeta(Engine_MdlMesh.BoundSphereMeta).AsFloat32Array()
+                : null;
+            if (part.HasMeta(Engine_MdlMesh.FurMeta) &&
+                part.GetMeta(Engine_MdlMesh.FurMeta).AsGodotArray() is { Count: > 0 } partFur)
+            {
+                AppendShiftedFurBlocks(partFur, partSourceBase, furBlocks);
+            }
+            sourceVertexBase += part.HasMeta(Engine_MdlMesh.SourceVertexTotalMeta)
+                ? part.GetMeta(Engine_MdlMesh.SourceVertexTotalMeta).AsInt32()
+                : partVertices;
+
             partPaths.Add(path);
             partSpans.Add(partVertexBase);
             partSpans.Add(partVertices);
@@ -174,8 +201,14 @@ public static class Engine_MdlComposite
                 partDescriptor.AsInt32Array().Length > 0 && partTable.AsFloat32Array().Length > 0;
 
             string[] partRegions = Engine_MdlMesh.SurfaceRegions(part);
+            int surfaceVertexOffset = 0;
             for (int surface = 0; surface < part.GetSurfaceCount(); surface++)
             {
+                int surfVerts = Engine_MdlSurfaceArrays.VertexCount(part, surface);
+                int[]? surfSourceMap = SliceShiftedSourceMap(partSourceMap, surfaceVertexOffset, surfVerts, partSourceBase);
+                float[]? surfSelfAo = SliceSelfAo(partSelfAo, surfaceVertexOffset, surfVerts);
+                surfaceVertexOffset += surfVerts;
+
                 Godot.Collections.Array arrays = Engine_MdlSurfaceArrays.Of(part, surface);
 
                 bool skinned = arrays.Count > (int)Mesh.ArrayType.Bones &&
@@ -240,7 +273,10 @@ public static class Engine_MdlComposite
                     Engine_MdlSurfaceArrays.LevelTable(part, surface),
                     partDescriptor,
                     partTable,
-                    partHasPrt));
+                    partHasPrt,
+                    surfVerts,
+                    surfSourceMap,
+                    surfSelfAo));
             }
         }
 
@@ -274,12 +310,15 @@ public static class Engine_MdlComposite
         var readySurfaces =
             new List<(Godot.Collections.Array Arrays, Mesh.PrimitiveType Primitive,
                 string Name, Material Material, Godot.Collections.Dictionary? Lods, float[]? LevelTable)>(pending.Count);
+        var sourceMap = new List<int>(anySourceMap ? partVertexBase : 0);
+        var selfAo = new List<float>(anySelfAo ? partVertexBase : 0);
         long totalEstimatedBytes = 0L;
 
         foreach ((Godot.Collections.Array arrays, Mesh.PrimitiveType primitive, string name,
                   Material material, string? bare, bool? forcedLeft, string region, int fromPart,
                   Godot.Collections.Dictionary? lods, float[]? levelTable,
-                  Variant prtDescriptor, Variant prtTable, bool hasPrt) in pending)
+                  Variant prtDescriptor, Variant prtTable, bool hasPrt,
+                  int surfVerts, int[]? surfSourceMap, float[]? surfSelfAo) in pending)
         {
             if (bare is not null && !Anchor(arrays, boneIndex, parents, rest, bare, forcedLeft))
             {
@@ -293,6 +332,34 @@ public static class Engine_MdlComposite
             readySurfaces.Add((arrays, primitive, name, material, lods, levelTable));
             surfaceRegions.Add(region);
             surfaceParts.Add(fromPart);
+            if (anySourceMap)
+            {
+                if (surfSourceMap is not null)
+                {
+                    sourceMap.AddRange(surfSourceMap);
+                }
+                else
+                {
+                    for (int v = 0; v < surfVerts; v++)
+                    {
+                        sourceMap.Add(-1);
+                    }
+                }
+            }
+            if (anySelfAo)
+            {
+                if (surfSelfAo is not null)
+                {
+                    selfAo.AddRange(surfSelfAo);
+                }
+                else
+                {
+                    for (int v = 0; v < surfVerts; v++)
+                    {
+                        selfAo.Add(1.0f);
+                    }
+                }
+            }
             // Each part's own transfer header and cluster table: the title uploads a part's
             // g_PRTConstants from its own model (`sub_8225DC80`), so they ride per surface.
             prtDescriptors.Add(prtDescriptor);
@@ -355,8 +422,74 @@ public static class Engine_MdlComposite
         {
             mesh.SetMeta(Engine_MdlMesh.SurfaceLodsMeta, surfaceLods);
         }
+        if (anySourceMap)
+        {
+            mesh.SetMeta(Engine_MdlMesh.SourceVertexMapMeta, sourceMap.ToArray());
+            mesh.SetMeta(Engine_MdlMesh.SourceVertexTotalMeta, sourceVertexBase);
+        }
+        if (furBlocks.Count > 0)
+        {
+            mesh.SetMeta(Engine_MdlMesh.FurMeta, furBlocks);
+        }
+        if (anySelfAo && selfAo.Count > 0)
+        {
+            mesh.SetMeta(Engine_MdlMesh.SelfAoMeta, selfAo.ToArray());
+        }
+        if (resolved == 1 && singleBoundSphere is { Length: 4 })
+        {
+            mesh.SetMeta(Engine_MdlMesh.BoundSphereMeta, singleBoundSphere);
+        }
 
         return mesh;
+    }
+
+    internal static int[]? SliceShiftedSourceMap(int[]? partSourceMap, int offset, int count, int vertexBase)
+    {
+        if (partSourceMap is null)
+        {
+            return null;
+        }
+
+        var slice = new int[count];
+        for (int v = 0; v < count; v++)
+        {
+            int idx = offset + v;
+            int src = idx < partSourceMap.Length ? partSourceMap[idx] : -1;
+            slice[v] = src >= 0 ? src + vertexBase : -1;
+        }
+        return slice;
+    }
+
+    internal static float[]? SliceSelfAo(float[]? partSelfAo, int offset, int count)
+    {
+        if (partSelfAo is null)
+        {
+            return null;
+        }
+
+        var slice = new float[count];
+        for (int v = 0; v < count; v++)
+        {
+            int idx = offset + v;
+            slice[v] = idx < partSelfAo.Length ? partSelfAo[idx] : 1.0f;
+        }
+        return slice;
+    }
+
+    private static void AppendShiftedFurBlocks(
+        Godot.Collections.Array partFur, int vertexBase, Godot.Collections.Array destination)
+    {
+        foreach (Variant blockVariant in partFur)
+        {
+            Godot.Collections.Dictionary src = blockVariant.AsGodotDictionary();
+            var cloned = new Godot.Collections.Dictionary();
+            foreach (Variant key in src.Keys)
+            {
+                cloned[key] = src[key];
+            }
+            cloned["base"] = src["base"].AsInt32() + vertexBase;
+            destination.Add(cloned);
+        }
     }
 
     private static void ApplyCompositeSelfAo(

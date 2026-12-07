@@ -3,6 +3,7 @@
 
 #include "core/event_relay.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -51,6 +52,7 @@ struct State {
   uint32_t peer_epoch = 0;
   uint32_t peer_seq = 0;
   std::deque<Arrived> inbox;
+  std::atomic<bool> outbox_nonempty{false};
 };
 
 State& Relay() {
@@ -115,7 +117,13 @@ struct RouteState {
   /// THE CAST LANE: the lines prefixed kCastLane (each cast this machine starts and the spells it
   /// makes, mod_events.cpp THE CAST PAIRS), drained by the mod bus beside the mod lane.
   std::deque<Arrived> cast_inbox;
+  std::atomic<bool> has_outgoing_work{false};
 };
+
+void RefreshRouteWorkLocked(RouteState& s) {
+  s.has_outgoing_work.store(!s.outbox.empty() || s.ack_owed || s.peer_epoch != 0u,
+                            std::memory_order_release);
+}
 
 /// The prefix of a route line the mod bus drains (refii_bridge_route_take_mod) instead of the Lua.
 constexpr std::string_view kModLane = "pm:";
@@ -144,6 +152,9 @@ uint32_t Number(std::string_view text) {
 /// The route lines this machine owes the peer now (see core/event_relay.h), appended to `out`.
 size_t TakeRoute(char* out, size_t capacity) {
   RouteState& s = Route();
+  if (!s.has_outgoing_work.load(std::memory_order_acquire)) {
+    return 0;
+  }
   std::lock_guard lock(s.mutex);
   const Clock::time_point now = Clock::now();
   while (!s.outbox.empty() && now - s.outbox.front().at > kRouteLife) {
@@ -154,6 +165,7 @@ size_t TakeRoute(char* out, size_t capacity) {
   const bool ack = s.ack_owed ||
                    (s.peer_epoch != 0 && now - s.heard_at < kRoutePeerQuiet && now - s.ack_sent_at >= kRouteAckRestate);
   if (!fresh && !restate && !ack) {
+    RefreshRouteWorkLocked(s);
     return 0;
   }
   const uint32_t first = s.outbox.empty() ? s.seq + 1u : s.outbox.front().seq;
@@ -187,6 +199,7 @@ size_t TakeRoute(char* out, size_t capacity) {
   }
   s.ack_owed = false;
   s.ack_sent_at = now;
+  RefreshRouteWorkLocked(s);
   return written;
 }
 
@@ -262,6 +275,7 @@ bool ReceiveRoute(std::string_view message) {
     }
     lane.push_back(Arrived{std::string(text), now});
   }
+  RefreshRouteWorkLocked(s);
   return true;
 }
 
@@ -294,6 +308,7 @@ extern "C" void refii_bridge_event_relay_post(const char* text) {
     s.outbox.pop_front();
   }
   s.outbox.push_back(Posted{++s.seq, text, Clock::now()});
+  s.outbox_nonempty.store(true, std::memory_order_release);
 }
 
 extern "C" void refii_bridge_route_post(const char* text) {
@@ -306,6 +321,7 @@ extern "C" void refii_bridge_route_post(const char* text) {
     s.outbox.pop_front();
   }
   s.outbox.push_back(Posted{++s.seq, text, Clock::now()});
+  RefreshRouteWorkLocked(s);
 }
 
 extern "C" int32_t refii_bridge_route_take(char* out, uint32_t capacity) {
@@ -372,12 +388,19 @@ size_t TakeEvents(char* out, size_t capacity) {
     return 0;
   }
   State& s = Relay();
+  if (!s.outbox_nonempty.load(std::memory_order_acquire)) {
+    return 0;
+  }
   std::lock_guard lock(s.mutex);
   const Clock::time_point now = Clock::now();
   while (!s.outbox.empty() && now - s.outbox.front().at > kKeep) {
     s.outbox.pop_front();
   }
-  if (s.outbox.empty() || (s.outbox.back().seq == s.sent_seq && now - s.sent_at < kRestate)) {
+  if (s.outbox.empty()) {
+    s.outbox_nonempty.store(false, std::memory_order_release);
+    return 0;
+  }
+  if (s.outbox.back().seq == s.sent_seq && now - s.sent_at < kRestate) {
     return 0;
   }
   s.sent_seq = s.outbox.back().seq;

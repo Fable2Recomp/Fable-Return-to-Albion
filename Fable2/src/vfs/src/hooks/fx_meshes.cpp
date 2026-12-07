@@ -25,25 +25,29 @@
 REX_EXTERN(rex_lhFx_CreateMeshDescriptor) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
-  refii::vfs::NoteFxMesh(ctx.r3.u32);
+  if (refii_bridge_is_classic_renderer() != 0) {
+    refii::vfs::NoteFxMesh(ctx.r3.u32);
+  }
   REFII_VFS_NATIVE_PASSTHROUGH(rex_lhFx_CreateMeshDescriptor);
 }
 
 REX_EXTERN(rex_lhRender_ApplyCommandToHandle) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
-  const uint32_t handle = ctx.r3.u32;
-  const uint32_t command = ctx.r4.u32;
-  if (command != 0u) {
-    const uint32_t vtable = refii::vfs::LoadGuestU32(base, command);
-    if (vtable == refii::guest::Address(0x820B6EF0u)) {
-      refii::vfs::NoteTwinAlpha(handle, refii::vfs::LoadGuestU32(base, command + 4u));
-    } else if (vtable == refii::guest::Address(0x820B6EFCu)) {
-      uint32_t tint[4];
-      for (uint32_t lane = 0u; lane < 4u; ++lane) {
-        tint[lane] = refii::vfs::LoadGuestU32(base, command + 16u + lane * 4u);
+  if (refii_bridge_is_classic_renderer() != 0) {
+    const uint32_t handle = ctx.r3.u32;
+    const uint32_t command = ctx.r4.u32;
+    if (command != 0u) {
+      const uint32_t vtable = refii::vfs::LoadGuestU32(base, command);
+      if (vtable == refii::guest::Address(0x820B6EF0u)) {
+        refii::vfs::NoteTwinAlpha(handle, refii::vfs::LoadGuestU32(base, command + 4u));
+      } else if (vtable == refii::guest::Address(0x820B6EFCu)) {
+        uint32_t tint[4];
+        for (uint32_t lane = 0u; lane < 4u; ++lane) {
+          tint[lane] = refii::vfs::LoadGuestU32(base, command + 16u + lane * 4u);
+        }
+        refii::vfs::NoteTwinTint(handle, tint);
       }
-      refii::vfs::NoteTwinTint(handle, tint);
     }
   }
   REFII_VFS_NATIVE_PASSTHROUGH(rex_lhRender_ApplyCommandToHandle);
@@ -54,13 +58,17 @@ REX_EXTERN(rex_lhRender_ApplyCommandToHandle) {
 REX_EXTERN(rex_lhRenderTwin_Destroy) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
-  const uint32_t handle = ctx.r3.u32;
-  refii::vfs::ForgetTwin(handle);
-  uint32_t descriptors[256];
-  const uint32_t count = refii::vfs::FxMeshes(descriptors, 256u);
-  for (uint32_t i = 0u; i < count; ++i) {
-    if (refii::vfs::LoadGuestU32(base, descriptors[i] + 4u) == handle) {
-      refii::vfs::DropFxMesh(descriptors[i]);
+  if (refii_bridge_is_classic_renderer() != 0) {
+    const uint32_t handle = ctx.r3.u32;
+    refii::vfs::ForgetTwin(handle);
+    if (refii::vfs::FxMeshCount() != 0u) {
+      uint32_t descriptors[1024];
+      const uint32_t count = refii::vfs::FxMeshes(descriptors, 1024u);
+      for (uint32_t i = 0u; i < count; ++i) {
+        if (refii::vfs::LoadGuestU32(base, descriptors[i] + 4u) == handle) {
+          refii::vfs::DropFxMesh(descriptors[i]);
+        }
+      }
     }
   }
   REFII_VFS_NATIVE_PASSTHROUGH(rex_lhRenderTwin_Destroy);

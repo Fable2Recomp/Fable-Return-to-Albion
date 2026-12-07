@@ -45,8 +45,37 @@ public static class Engine_DrawnFrame
 	/// when the walk noticed a value restarts at each arrival: a value noticed early jumps the
 	/// part of the segment not yet drawn, one noticed late holds. That was the limb stepping.
 	/// </remarks>
-	public static double DrawTick =>
-		_statedTick == 0u || !Playhead.Ready ? double.NaN : _statedTick - 1.0 + Playhead.DrawAlpha(NowUsec);
+	public static double DrawTick
+	{
+		get
+		{
+			if (_statedTick == 0u || !Playhead.Ready)
+			{
+				return double.NaN;
+			}
+
+			double candidate = _statedTick - 1.0 + Playhead.DrawAlpha(NowUsec);
+			if (!double.IsNaN(_lastDrawTick) && _statedTick >= _lastStatedTick && candidate < _lastDrawTick)
+			{
+				if (NowUsec != _lastFrozenUsec)
+				{
+					_lastFrozenUsec = NowUsec;
+					++FrozenDrawTicks;
+				}
+				candidate = _lastDrawTick;
+			}
+			else
+			{
+				_lastDrawTick = candidate;
+				_lastStatedTick = _statedTick;
+			}
+
+			return candidate;
+		}
+	}
+
+	/// <summary>Frames where the monotonic guard clamped DrawTick from stepping backwards.</summary>
+	public static long FrozenDrawTicks { get; private set; }
 
 	/// <summary>The tick the shared pair was last swapped on; 0 before anything has been stated.</summary>
 	public static uint StatedTick => _statedTick;
@@ -63,16 +92,15 @@ public static class Engine_DrawnFrame
 
 	private static ulong _now;
 
-	/// <summary>
-	/// Stamps the instant this frame is drawn for. Called from `Engine_FrameStartNode`
+	/// <summary>Stamps the instant this frame is drawn for. Called from `Engine_FrameStartNode`
 	/// (`ProcessPriority` = `int.MinValue`), so it runs before any feed that draws. Explicitly
 	/// told, not keyed lazily on `Engine.GetProcessFrames()`, which can fail to advance between
-	/// two distinct frames.
-	/// </summary>
+	/// two distinct frames.</summary>
 	public static void BeginFrame(ulong nowUsec)
 	{
 		_now = nowUsec;
-		Playhead.BeginFrame(nowUsec);
+		bool paused = Refii.Core.Engine_StatedPause.Latched || Refii.Core.Engine_ServerSyncs.LoadCoverActive;
+		Playhead.BeginFrame(nowUsec, paused);
 	}
 
 	/// <summary>
@@ -90,7 +118,22 @@ public static class Engine_DrawnFrame
 	{
 		_now = nowUsec;
 		GuestSeconds = guestSeconds;
-		Playhead.BeginFrame(nowUsec);
+		bool paused = Refii.Core.Engine_StatedPause.Latched || Refii.Core.Engine_ServerSyncs.LoadCoverActive;
+		Playhead.BeginFrame(nowUsec, paused);
+	}
+
+	/// <summary>
+	/// Clears playhead, stated-tick debt, monotonic guard, and pace window on a level load,
+	/// counter restart, load-cover release, or large tick discontinuity.
+	/// </summary>
+	public static void ResetForDiscontinuity()
+	{
+		_statedTick = 0u;
+		_heldByPause = false;
+		_lastDrawTick = double.NaN;
+		_lastStatedTick = 0u;
+		Playhead.Reset();
+		Refii.Core.Engine_DrawAdvance.Reset();
 	}
 
 	/// <summary>Resets drawn-frame state and shared playhead counters cleanly for automated tests.</summary>
@@ -100,6 +143,10 @@ public static class Engine_DrawnFrame
 		GuestSeconds = double.NaN;
 		_statedTick = 0u;
 		_heldByPause = false;
+		_lastDrawTick = double.NaN;
+		_lastStatedTick = 0u;
+		_lastFrozenUsec = 0UL;
+		FrozenDrawTicks = 0L;
 		Frames = 0L;
 		System.Array.Clear(SwapIntervals);
 		Playhead.ResetForTests();
@@ -114,6 +161,10 @@ public static class Engine_DrawnFrame
 	/// <summary>The guest tick the playhead was last swapped on.</summary>
 	private static uint _statedTick;
 
+	private static double _lastDrawTick = double.NaN;
+	private static uint _lastStatedTick;
+	private static ulong _lastFrozenUsec;
+
 	/// <summary>A swap was withheld under a stated pause; the next swap re-anchors as one interval.</summary>
 	private static bool _heldByPause;
 
@@ -126,29 +177,32 @@ public static class Engine_DrawnFrame
 	/// the camera in one pass, but they are noticed from different `_Process` calls, and the tick
 	/// number is independent of who looks first.
 	///
-	/// The counter can move by more than one between looks; the playhead advances by the full
-	/// interval count (clamped 1..8) so its anchor does not fall permanently behind.
+	/// The counter can move by more than one between looks; larger jumps restart cleanly rather
+	/// than catching up across stale load/pause intervals.
 	/// </remarks>
 	public static void NoteRestated()
 	{
-		// The guest states a pause: the pair holds whatever its counter does (a paused cutscene
-		// keeps counting). Released, the next tick re-anchors on the guest's current pair as one
-		// swap — the ticks counted under the hold are not motion to catch up on.
-		if (Refii.Core.Engine_StatedPause.Latched)
+		// The guest states a pause or load cover is active: hold the pair and reset on discontinuity.
+		if (Refii.Core.Engine_StatedPause.Latched || Refii.Core.Engine_ServerSyncs.LoadCoverActive)
 		{
 			_heldByPause = _statedTick != 0u;
 			return;
 		}
 
-		uint tick = Refii.Core.Engine_TickClock.GuestGameTick;
+		uint tick = Refii.Core.Engine_TickClock.CompletedGameTick;
 		if (tick == 0u || tick == _statedTick)
 		{
 			return;
 		}
 
+		if (_statedTick != 0u && (tick < _statedTick || tick - _statedTick > 4u))
+		{
+			ResetForDiscontinuity();
+		}
+
 		int intervals = _statedTick == 0u || _heldByPause
 			? 1
-			: (int)System.Math.Clamp((long)tick - (long)_statedTick, 1L, 8L);
+			: (int)System.Math.Clamp((long)tick - (long)_statedTick, 1L, 4L);
 		_heldByPause = false;
 		_statedTick = tick;
 
@@ -162,9 +216,24 @@ public static class Engine_DrawnFrame
 		Playhead.Swap(NowUsec, intervals);
 	}
 
-	/// <summary>The transform to draw for a stated pair, at this frame's alpha.</summary>
-	public static Transform3D Blend(Transform3D previous, Transform3D stated, float alpha) =>
-		new(previous.Basis.Slerp(stated.Basis, alpha), previous.Origin.Lerp(stated.Origin, alpha));
+	/// <summary>The transform to draw for a stated pair, at this frame's alpha (clamped non-negative when no older sample exists).</summary>
+	public static Transform3D Blend(Transform3D previous, Transform3D stated, float alpha)
+	{
+		float clamped = System.Math.Clamp(alpha, 0.0f, (float)Refii.Core.Engine_PairPlayhead.Ceiling);
+		return new(previous.Basis.Slerp(stated.Basis, clamped), previous.Origin.Lerp(stated.Origin, clamped));
+	}
+
+	/// <summary>The transform to draw for a 3-sample ring, using <paramref name="older"/> -> <paramref name="previous"/> when <paramref name="alpha"/> is negative.</summary>
+	public static Transform3D Blend(Transform3D older, Transform3D previous, Transform3D stated, bool hasOlder, float alpha)
+	{
+		if (alpha < 0.0f && hasOlder)
+		{
+			float back = System.Math.Clamp(1.0f + alpha, 0.0f, 1.0f);
+			return new(older.Basis.Slerp(previous.Basis, back), older.Origin.Lerp(previous.Origin, back));
+		}
+
+		return Blend(previous, stated, alpha);
+	}
 
 	/// <summary>The transform to draw for a stated pair, at this frame's alpha.</summary>
 	public static Transform3D Blend(Transform3D previous, Transform3D stated) =>

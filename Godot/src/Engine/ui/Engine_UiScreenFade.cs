@@ -31,6 +31,16 @@ public sealed partial class Engine_UiScreenFade : Node
 	/// </summary>
 	public bool UnderUi { get; set; }
 
+	/// <summary>
+	/// Whether the fade stands under the UI (<see cref="UnderUi"/>): while a box the guest drew after its
+	/// fade is up (<paramref name="guestBox"/>, its own display box), or a console surface the title draws
+	/// over its UI (<paramref name="consoleSurface"/>). Both titles submit the fade before the GUI: Fable 2
+	/// `sub_82278DD0` (above), Fable 3 GameLoop_HighFrequencyUpdate (the fader `sub_82181920` at TU3
+	/// 0x82255D88 / disc `sub_82181B30` at 0x82256B58, then the GUI's virtuals at TU3 0x82255E14 / 0x82255E30,
+	/// disc 0x82256BE4 / 0x82256C00).
+	/// </summary>
+	public static bool StandsUnderUi(bool guestBox, bool consoleSurface) => guestBox || consoleSurface;
+
 	private CanvasLayer? _layer;
 	private ColorRect? _rect;
 
@@ -87,6 +97,9 @@ public sealed partial class Engine_UiScreenFade : Node
 	/// One frame. Reads the guest's fade and puts the colour up. Per frame, not on the sampling
 	/// cadence — a fade is a continuous ramp and would stair-step otherwise.
 	/// </summary>
+	private uint _cachedFadeFrame;
+	private Engine_UiModel.ScreenFade _cachedFade;
+
 	public void Drive()
 	{
 		if (_rect is null)
@@ -102,14 +115,34 @@ public sealed partial class Engine_UiScreenFade : Node
 			_layer.Layer = layer;
 		}
 
-		Engine_UiModel.ScreenFade fade = Engine_UiSource.Current.GetScreenFade();
+		uint guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+		Engine_UiModel.ScreenFade fade;
+		if (guestFrame != 0u && guestFrame == _cachedFadeFrame)
+		{
+			fade = _cachedFade;
+		}
+		else
+		{
+			fade = Engine_UiSource.Current.GetScreenFade();
+			_cachedFade = fade;
+			_cachedFadeFrame = guestFrame;
+		}
 
 		// `Covers` is the guest's own early-out; unknown (no GUI object yet) blanks the same way.
 		bool covering = fade.Known && fade.Covers;
 
-		_rect.Color = covering ? fade.Colour : new Color(0f, 0f, 0f, 0f);
+		Color targetColor = covering ? fade.Colour : default;
+		if (_rect.Color != targetColor)
+		{
+			_rect.Color = targetColor;
+		}
+
 		// Invisible screen fade (< half an 8-bit step) would be a full-screen pass for no change.
-		_rect.Visible = covering && !Engine_CanvasLean.Invisible(fade.Colour.A);
+		bool wantVisible = covering && !Engine_CanvasLean.Invisible(fade.Colour.A);
+		if (_rect.Visible != wantVisible)
+		{
+			_rect.Visible = wantVisible;
+		}
 		IsCovering = covering;
 
 		// Report the lock too: `CmdLevelChange_Update` proceeds on `!IsFading() || locked`, so it
@@ -165,15 +198,28 @@ public sealed partial class Engine_UiScreenFade : Node
 		static void Place(ColorRect rect, Rect2 at, float alpha)
 		{
 			bool shown = alpha > 0.002f;
-			rect.Visible = shown;
+			if (rect.Visible != shown)
+			{
+				rect.Visible = shown;
+			}
 			if (!shown)
 			{
 				return;
 			}
 
-			rect.Position = at.Position;
-			rect.Size = at.Size;
-			rect.Color = new Color(0f, 0f, 0f, Mathf.Clamp(alpha, 0f, 1f));
+			if (rect.Position != at.Position)
+			{
+				rect.Position = at.Position;
+			}
+			if (rect.Size != at.Size)
+			{
+				rect.Size = at.Size;
+			}
+			var targetColor = new Color(0f, 0f, 0f, Mathf.Clamp(alpha, 0f, 1f));
+			if (rect.Color != targetColor)
+			{
+				rect.Color = targetColor;
+			}
 		}
 	}
 

@@ -77,6 +77,19 @@ public sealed partial class Fable3HudDocument
 	/// <summary>The view, once the document is read.</summary>
 	public Engine_HudView? View { get; private set; }
 
+	/// <summary>
+	/// PLAYER TWO'S HALF of the HUD (`hud.bgf` only) while each couch player has their own view
+	/// (<see cref="Refii.Core.Engine_Views.Split"/>: split, and hybrid while split): the same pieces, art,
+	/// layout and element feed as <see cref="View"/>, seated <see cref="Engine_UiSeats.Seat.PlayerTwo"/>, so
+	/// the shared view draws player one's widgets keyed to player two's copies (<see cref="Fable3HudLayout"/>)
+	/// and the TopBox wraps inside the half (Engine_UiTopBoxLayout.WrapWidthIn). Built the first time the
+	/// screen splits; suppressed while it is whole. <see cref="View"/> takes player one's half meanwhile.
+	/// </summary>
+	public Engine_HudView? ViewTwo { get; private set; }
+
+	private Node? _parent;
+	private Fable3Presentations? _host;
+
 	private readonly bool _layouts;
 	private readonly bool _groupsOnly;
 	private Engine_UiScreen? _screen;
@@ -90,6 +103,9 @@ public sealed partial class Fable3HudDocument
 
 	private int[] _slides = System.Array.Empty<int>();
 	private float?[] _opacity = System.Array.Empty<float?>();
+
+	/// <summary>Per ordinal: what its stated opacity is made of, for the told entries to retire (Fable3HudStatements.OpacitySource).</summary>
+	private Fable3HudStatements.OpacitySource?[] _opacitySources = System.Array.Empty<Fable3HudStatements.OpacitySource?>();
 	private string?[] _texts = System.Array.Empty<string?>();
 	private float?[] _times = System.Array.Empty<float?>();
 	private float?[]?[] _transforms = System.Array.Empty<float?[]?>();
@@ -116,9 +132,13 @@ public sealed partial class Fable3HudDocument
 
 	/// <summary>Per ordinal: the meter name bound there, for the time an unstated meter stands at.</summary>
 	private string?[] _meters = System.Array.Empty<string?>();
+	private Engine_HudValues.Handle?[] _meterHandles = System.Array.Empty<Engine_HudValues.Handle?>();
 
 	/// <summary>Per ordinal: the text name bound there, for a text the registry states and no element write carried.</summary>
 	private string?[] _textNames = System.Array.Empty<string?>();
+	private Engine_HudValues.Handle?[] _textHandles = System.Array.Empty<Engine_HudValues.Handle?>();
+	private System.Action<long>? _applyMeterTimesDelegate;
+	private System.Func<int, Engine_UiSlideStatements.Told?>? _toldSlideDelegate;
 
 	/// <summary>The ordinals filed under each `ScriptPositioned` name (FNV-1 of the value), for <see cref="Fable3HudRegistry.Placed"/>.</summary>
 	private readonly Dictionary<uint, List<int>> _placed = new();
@@ -132,7 +152,7 @@ public sealed partial class Fable3HudDocument
 	private int _reportedUnmapped = -1;
 
 	/// <summary>Builds the view under <paramref name="parent"/> from the host's banks; false when the document is not there.</summary>
-	public bool Stand(Fable3Presentations host, Node parent)
+	public bool Stand(Fable3Presentations host, Node parent, Engine_HudValues? sharedGuestValues = null)
 	{
 		_screen = host.DocumentFor(Document);
 		if (_screen is null)
@@ -142,6 +162,7 @@ public sealed partial class Fable3HudDocument
 		}
 
 		_bindings = Engine_UiBindings.Read(_screen.Document);
+		StateBoxExtents();
 		_wide = Engine_UiWidescreen.Read(_screen.Document);
 		var layout = Engine_HudLayout.FromBindings(_screen, _bindings, _wide, Groups);
 		if (_groupsOnly)
@@ -157,6 +178,8 @@ public sealed partial class Fable3HudDocument
 			Art = new Engine_HudArt { Shipped = host.PatternBookFor(Document) },
 			ResolveTexture = hash => ResolveTexture(host, hash),
 			Layout = layout,
+			Values = sharedGuestValues is null ? new Engine_HudValues() : new Engine_HudValues { Under = sharedGuestValues },
+			ReadsValues = sharedGuestValues is null,
 			StatesTimes = true,
 			TopBoxWrapWidth = TopBoxWrapWidth,
 			TopBoxHeightRange = TopBoxHeightRange,
@@ -168,9 +191,12 @@ public sealed partial class Fable3HudDocument
 			AuthoredTextBoxPanels = true,
 			// A mod's HUD pieces and meters are drawn once, on the HUD's own view.
 			HostsMods = Document == Fable3Elements.HudDocument,
+			Glints = GlintChannel,
 		};
-		View.Values.Strings = host.Strings ?? Fable3Strings.Current;
+		View.Values.Strings = host.Strings ?? Engine_BabelBookWatcher.Current;
 		parent.AddChild(View);
+		_parent = parent;
+		_host = host;
 
 		// The title's arrangement files (Engine_HudLayout.FolderFor): shipped < mods < the player's,
 		// the snapshot written beneath the player's file for the player's tool and modders.
@@ -195,6 +221,7 @@ public sealed partial class Fable3HudDocument
 		int count = _screen.Nodes.Length;
 		_slides = new int[count];
 		_opacity = new float?[count];
+		_opacitySources = new Fable3HudStatements.OpacitySource?[count];
 		_texts = new string?[count];
 		_times = new float?[count];
 		_transforms = new float?[]?[count];
@@ -202,7 +229,9 @@ public sealed partial class Fable3HudDocument
 		_colours = new (float, float, float, float)?[count];
 		_active = new bool[count];
 		_meters = new string?[count];
+		_meterHandles = new Engine_HudValues.Handle?[count];
 		_textNames = new string?[count];
+		_textHandles = new Engine_HudValues.Handle?[count];
 		foreach (Engine_UiBindings.Binding binding in _bindings.All)
 		{
 			if (binding.ElementOrdinal < 0 || binding.ElementOrdinal >= count)
@@ -212,17 +241,37 @@ public sealed partial class Fable3HudDocument
 
 			if (binding.Kind == Engine_UiBindings.Kind.Meter)
 			{
-				_meters[binding.ElementOrdinal] ??= binding.Name;
+				if (_meters[binding.ElementOrdinal] is null)
+				{
+					_meters[binding.ElementOrdinal] = binding.Name;
+					_meterHandles[binding.ElementOrdinal] = Engine_HudValues.Handle.For(binding.Name);
+				}
 			}
 			else if (binding.Kind == Engine_UiBindings.Kind.Text)
 			{
-				_textNames[binding.ElementOrdinal] ??= binding.Name;
+				if (_textNames[binding.ElementOrdinal] is null)
+				{
+					_textNames[binding.ElementOrdinal] = binding.Name;
+					_textHandles[binding.ElementOrdinal] = Engine_HudValues.Handle.For(binding.Name);
+				}
 			}
 		}
 
-		_playback = new Engine_UiSlidePlayback(_screen);
+		Engine_UiSlidePlayback playback = new(_screen);
+		_playback = playback;
+		_applyMeterTimesDelegate = at =>
+		{
+			foreach ((int ordinal, int time) in _meterTimes)
+			{
+				playback.GoToTime(ordinal, time, at);
+			}
+		};
+		_toldSlideDelegate = ordinal => ordinal >= 0 && ordinal < _slideStamps.Length && _slideStamps[ordinal] != 0
+			? new Engine_UiSlideStatements.Told(_slides[ordinal], _slideStamps[ordinal], null, 0)
+			: null;
 		_slideStamps = new ulong[count];
 		_played = false;
+		_live = null;
 
 		IndexScriptPositioned(_screen.Document);
 		_statements = new Fable3HudStatements(PathsOf(_screen), Bound, SlideOwners(_screen.Document), Named);
@@ -241,6 +290,34 @@ public sealed partial class Fable3HudDocument
 
 	/// <summary>The documents standing, for the debug channel (`f3ui`).</summary>
 	public static readonly List<Fable3HudDocument> Live = new();
+
+	/// <summary>
+	/// Where this document's file authors the element at <paramref name="path"/> on the canvas — its
+	/// position summed up the chain (sub_82818760), the widescreen adapters' writes taken as the frame
+	/// takes them (<see cref="WidescreenStated"/>) — and, for a text, its horizontal alignment (the
+	/// .fac's: 0 left, 1 centred, 2 right). With <paramref name="slideOwner"/> and <paramref name="slide"/>, as
+	/// that owner's slide stands it (its position writes taken, <see cref="Engine_UiTextBoxFit.SlideStated"/>;
+	/// the slide numbered from 1 past the master, as the guest enters it). Null until the document stands,
+	/// or for a path it does not hold.
+	/// </summary>
+	public (float X, float Y, int HorzAlign)? Authored(string path, string? slideOwner = null, int slide = 0)
+	{
+		if (_screen is null || _statements is null || _statements.Resolve(path) is not { Count: > 0 } found)
+		{
+			return null;
+		}
+
+		int ordinal = found[0];
+		System.Func<int, (float? X, float? Y)> stated = WidescreenStated;
+		if (slideOwner is not null && slide > 0 && _statements.Resolve(slideOwner) is { Count: > 0 } owner)
+		{
+			stated = Engine_UiTextBoxFit.SlideStated(Engine_UiElementResolve.SlideOf(_screen.Document, owner[0], slide), WidescreenStated);
+		}
+
+		(float x, float y) = Engine_UiTextBoxFit.ChainPosition(_screen.Document, ordinal, stated);
+		int align = ordinal >= 0 && ordinal < _screen.Nodes.Length ? _screen.Nodes[ordinal].Text?.HorzAlign ?? 0 : 0;
+		return (x, y, align);
+	}
 
 	/// <summary>
 	/// For the debug channel: every element whose path contains <paramref name="match"/> — what the
@@ -344,6 +421,8 @@ public sealed partial class Fable3HudDocument
 		}
 
 		View.Window = window;
+		SeatPlayers(window);
+		PlayStatedParticles();
 
 		// The mini-game bar's cloned segments (minigamebarcontrol.lua `clone`), only once its script ran here.
 		if (Fable3LuaContracts.BarOf(Document) is { Elements.Count: > 0 } bar)
@@ -363,6 +442,7 @@ public sealed partial class Fable3HudDocument
 	private void Feed()
 	{
 		_gathered.Clear();
+		_inactivePaths.Clear();
 		foreach (KeyValuePair<(string Document, string Path), Fable3Elements.Element> entry in Fable3Elements.Of(Document))
 		{
 			// An element filed under a name the registry writers state is written by them: their
@@ -372,6 +452,11 @@ public sealed partial class Fable3HudDocument
 			if (IsRegistryStated(entry.Key.Path))
 			{
 				continue;
+			}
+
+			if (stated.StatedActive == false)
+			{
+				_inactivePaths.Add(entry.Key.Path);
 			}
 
 			// The slide under its own stamp: an entry is re-entered only by a newer slide write.
@@ -386,7 +471,8 @@ public sealed partial class Fable3HudDocument
 			{
 				_gathered.Add(new Fable3HudStatements.Statement(
 					entry.Key.Path, null, stated.StatedDrawnOpacity, stated.StatedTextValue, stated.Time,
-					stated.Stamp, stated.Position, stated.StatedTexture, Colour: stated.Colour));
+					stated.Stamp, stated.Position, stated.StatedTexture, Colour: stated.Colour,
+					Source: stated.StatedDrawnOpacity is null ? null : stated.OpacitySource));
 			}
 		}
 
@@ -394,7 +480,7 @@ public sealed partial class Fable3HudDocument
 		_gathered.AddRange(Fable3LuaContracts.StatementsFor(Document, SlideNamed));
 		_gathered.AddRange(Fable3ScreenFrames.StatementsFor(Document));
 		_statements!.Apply(_gathered, _slides, _opacity, _texts, _times, _transforms, _textures,
-			_playback is null ? null : _slideStamps, _colours);
+			_playback is null ? null : _slideStamps, _colours, _opacitySources);
 		ApplyModOverrides();
 		_meterTimes.Clear();
 		StatePlaced();
@@ -414,9 +500,9 @@ public sealed partial class Fable3HudDocument
 			// A text the registry states (hud_feed.cpp, registry 6) where no element write carried
 			// one; else the line its text box's caller passed (sub_82920BC8, `@Hud.Lines`) — the
 			// registry's write is that line wrapped, made only for a box the TextBox registry filed.
-			if (_texts[i] is null && _textNames[i] is { } textName)
+			if (_texts[i] is null && _textNames[i] is { } textName && _textHandles[i] is { } textHandle)
 			{
-				string? written = values.Text(Engine_HudValues.Handle.For(textName));
+				string? written = values.Text(textHandle);
 				string? line = Fable3HudRegistry.Line(Refii.Core.Engine_GameHash.Fnv1(textName));
 				// The registry's write wins; an EMPTY one does not over a non-empty stated line (the
 				// Sanctuary's counters drew empty bars with the registry at '' and the line stated —
@@ -428,9 +514,9 @@ public sealed partial class Fable3HudDocument
 			// A meter's timeline: the stated position, else the registry's value (`pct × 10`, the
 			// guest's own scale, sub_8281AD48 at 0x8281ADA4), else its start — a paused meter the
 			// guest has not positioned stands at 0, not at its last key.
-			if (_times[i] is null && _meters[i] is { } meter)
+			if (_times[i] is null && _meterHandles[i] is { } meterHandle)
 			{
-				float? percent = values.Meter(Engine_HudValues.Handle.For(meter));
+				float? percent = values.Meter(meterHandle);
 				_times[i] = percent is { } p ? Mathf.Clamp(p, 0f, 100f) * 10f : 0f;
 				if (percent is not null)
 				{
@@ -442,9 +528,12 @@ public sealed partial class Fable3HudDocument
 		if (_playback is not null)
 		{
 			Play(_playback);
+			RetireOverwrittenOpacity(_playback);
+			StateReached(_playback);
 		}
 
 		_resolve!.Apply(_slides, null, _opacity);
+		StateLiveEdges();
 		for (int i = 0; i < _active.Length; ++i)
 		{
 			// Drawn, by its slide and its parents', and not faded out — Fable 2's one answer.
@@ -461,6 +550,202 @@ public sealed partial class Fable3HudDocument
 		View.LiveTextures = _textures;
 		View.LiveColours = _colours;
 		View.ElementActive = _active;
+		ShareFeed();
+	}
+
+	/// <summary>
+	/// Each couch player's HUD in their own half while the views are split: player one's view in player
+	/// one's seat, player two's (built once) in theirs; the whole window otherwise, player two's held hidden.
+	/// The interaction mode's document is ONE player's: the guest runs its one mode for one hero at a time
+	/// (<see cref="Fable3InteractionOwner"/>), so the whole document stands in that player's half — the shop's
+	/// item card, the buttons and the bars — in that player's glyphs. The end screens and the box frames are
+	/// the menus of the one screen, drawn whole as the original draws them.
+	/// </summary>
+	private void SeatPlayers(Vector2 window)
+	{
+		if (View is null)
+		{
+			return;
+		}
+
+		bool split = Refii.Core.Engine_Views.Split;
+		if (Document == Fable3Elements.InteractionDocument)
+		{
+			View.SeatOwnsAll = true;
+			View.SeatOwner = Fable3InteractionOwner.Player == Fable3ActingPlayer.Two ? Fable3ActingPlayer.Two : Fable3ActingPlayer.One;
+			View.Seat = Fable3InteractionOwner.SeatOf(Fable3InteractionOwner.Player, split);
+			return;
+		}
+
+		if (Document != Fable3Elements.HudDocument)
+		{
+			return;
+		}
+
+		// A host page over the world (the joining player's hero choice, the achievements, a player's card) is
+		// Godot's own screen: the HUD is held hidden while it is up, as under the guest's own screens (the
+		// Options' show states the HUD root hidden), so the page's title never stands on the TopBox's hint. Out of
+		// the game (the guest's in-game byte clear: a failed join's box, a lost partner's) no hero stands behind
+		// the HUD, so a mod's pieces read from the player store are not drawn over the held black.
+		bool held = Fable3HostSurface.AnyUp || !Refii.Host.HostBridge.IsInGame;
+		View.Seat = split ? Engine_UiSeats.Seat.PlayerOne : Engine_UiSeats.Seat.Whole;
+		View.Suppressed = held;
+		if (held && View.Visible)
+		{
+			// The joining player's hero choice holds the guest: no guest frame, so no walk restates the view.
+			View.Visible = false;
+		}
+
+		if (split && ViewTwo is null)
+		{
+			BuildViewTwo();
+		}
+
+		// Where each player's HUD is drawn, for the mods' canvases (hud_occupied).
+		Engine_HudOccupancy.State(View, split && ViewTwo is not null && GodotObject.IsInstanceValid(ViewTwo) ? ViewTwo : null);
+		if (ViewTwo is null || !GodotObject.IsInstanceValid(ViewTwo))
+		{
+			return;
+		}
+
+		ViewTwo.Window = window;
+		ViewTwo.Suppressed = !split || held;
+		bool wantViewTwoVisible = split && !held;
+		if (ViewTwo.Visible != wantViewTwoVisible)
+		{
+			ViewTwo.Visible = wantViewTwoVisible;
+		}
+		Node.ProcessModeEnum mode = split ? Node.ProcessModeEnum.Inherit : Node.ProcessModeEnum.Disabled;
+		if (ViewTwo.ProcessMode != mode)
+		{
+			ViewTwo.ProcessMode = mode;
+		}
+	}
+
+	/// <summary>
+	/// Fable 3's GUI glints (Engine_UiParticles): every `ParticleEffect` element the view's pieces hold —
+	/// the box frames' glass glints, the d-pad's, the epilogue's, the weapon panel's — drawn from the
+	/// document's own playback. Fable 3's particle system takes the element's opacity as its live
+	/// alpha (command 15, `sub_831C15E8`).
+	/// </summary>
+	private const Engine_UiParticles.OpacityChannel GlintChannel = Engine_UiParticles.OpacityChannel.Alpha;
+
+	private readonly List<Fable3UiParticles.Shot> _shots = new();
+
+	/// <summary>
+	/// The one-shots the guest stated on this document, each on the view that DRAWS its element: a
+	/// player-two element (the guild seal tick names `FollowerCollection2`, its `"2"` suffix from the
+	/// tick's player byte, TU3 0x8261FC54..0x8261FC64 / disc 0x825F82DC..0x825F82EC) on player two's half
+	/// while the views are split — that view's widgets are keyed to player two's elements — and on the
+	/// whole screen's view otherwise. A point (the position form) is the whole canvas's.
+	/// </summary>
+	private void PlayStatedParticles()
+	{
+		_shots.Clear();
+		Fable3UiParticles.Drain(Document, _shots);
+		foreach (Fable3UiParticles.Shot shot in _shots)
+		{
+			bool played = false;
+			if (shot.Point is { } point)
+			{
+				played = View?.GlintDriver is { } whole &&
+					whole.BurstAt(new Vector3(point.X, point.Y, point.Z), shot.Effect, shot.Scale);
+			}
+			else if (_statements is not null)
+			{
+				foreach (int ordinal in _statements.Resolve(shot.Path))
+				{
+					foreach (Engine_HudView? view in new[] { View, ViewTwo })
+					{
+						if (view is not null && GodotObject.IsInstanceValid(view) && view.IsVisibleInTree() &&
+							view.GlintDriver is { } glints && glints.Burst(ordinal, shot.Effect, shot.Scale))
+						{
+							played = true;
+							break;
+						}
+					}
+				}
+			}
+
+			if (!played)
+			{
+				Fable3UiParticles.Unplaced(shot);
+			}
+		}
+	}
+
+	private void BuildViewTwo()
+	{
+		if (View is null || _parent is null || _host is null || !GodotObject.IsInstanceValid(_parent))
+		{
+			return;
+		}
+
+		ViewTwo = new Engine_HudView
+		{
+			Name = "Hud_" + Document + "_PlayerTwo",
+			Theme = View.Theme,
+			Screen = View.Screen,
+			Art = View.Art,
+			ResolveTexture = View.ResolveTexture,
+			Layout = View.Layout,
+			StatesTimes = true,
+			TopBoxWrapWidth = TopBoxWrapWidth,
+			TopBoxHeightRange = TopBoxHeightRange,
+			TopBoxHeightPad = TopBoxHeightPad,
+			AuthoredTextBoxPanels = true,
+			// A mod's pieces that are each player's ("each", or following a widget drawn here) and its meters for
+			// player two are this half's (Engine_HudView: a view for player two builds no free piece).
+			Glints = GlintChannel,
+			// Player one's registry values; the view's own statements (its TopBox height) over them.
+			Values = new Engine_HudValues { Under = View.Values },
+			ReadsValues = false,
+			Seat = Engine_UiSeats.Seat.PlayerTwo,
+			Suppressed = true,
+			Visible = false,
+			ProcessMode = Node.ProcessModeEnum.Disabled,
+		};
+		ViewTwo.Values.Strings = View.Values.Strings;
+		_parent.AddChild(ViewTwo);
+		ViewTwo.Build();
+		ShareFeed();
+		GD.Print($"[fable3-hud] '{Document}' player two's half built: player one's widgets keyed to player two's");
+	}
+
+	/// <summary>Player two's half takes the element feed player one's view was just given: one document, one read, two views.</summary>
+	private void ShareFeed()
+	{
+		if (View is null || ViewTwo is null || !GodotObject.IsInstanceValid(ViewTwo))
+		{
+			return;
+		}
+
+		ViewTwo.Resolve = View.Resolve;
+		ViewTwo.LiveSlides = View.LiveSlides;
+		ViewTwo.ActiveInputs = View.ActiveInputs;
+		ViewTwo.StatedOpacity = View.StatedOpacity;
+		ViewTwo.LiveTexts = View.LiveTexts;
+		ViewTwo.LiveTimes = View.LiveTimes;
+		ViewTwo.LiveTransform = View.LiveTransform;
+		ViewTwo.LiveTextures = View.LiveTextures;
+		ViewTwo.LiveColours = View.LiveColours;
+		ViewTwo.ElementActive = View.ElementActive;
+	}
+
+	/// <summary>
+	/// A stated opacity a later told slide entry wrote over is the slides' again, as the guest's GoTo
+	/// left it (Fable3HudStatements.OpacitySource).
+	/// </summary>
+	private void RetireOverwrittenOpacity(Engine_UiSlidePlayback playback)
+	{
+		for (int i = 0; i < _opacity.Length && i < _opacitySources.Length; ++i)
+		{
+			if (_opacity[i] is not null && _opacitySources[i] is { } source)
+			{
+				_opacity[i] = source.After(
+					playback.ToldEntryWrote(i, Engine_UiSlidePlayback.Channel.Opacity), playback.ToldEntryActive(i));
+			}
+		}
 	}
 
 	/// <summary>
@@ -476,20 +761,139 @@ public sealed partial class Fable3HudDocument
 		long now = PlayClock.ElapsedMilliseconds;
 		int[] playing = playback.Step(
 			_slides, _played ? _resolve!.Drawn : null, now, null,
-			at =>
-			{
-				foreach ((int ordinal, int time) in _meterTimes)
-				{
-					playback.GoToTime(ordinal, time, now);
-				}
-			},
-			ordinal => ordinal >= 0 && ordinal < _slideStamps.Length && _slideStamps[ordinal] != 0
-				? new Engine_UiSlideStatements.Told(_slides[ordinal], _slideStamps[ordinal], null, 0)
-				: null,
+			_applyMeterTimesDelegate,
+			_toldSlideDelegate,
 			Fable3Elements.Generation);
 		System.Array.Copy(playing, _slides, System.Math.Min(playing.Length, _slides.Length));
 		_resolve!.Animate(playback.Values, playback.Closed);
 		_played = true;
+	}
+
+	/// <summary>
+	/// THE BOXES' EXTENTS (CHUDExpandableBox vf+12, TU3 sub_8227AEB0): each BoxName box of the
+	/// document calibrates the range it is drawn between — its scale up the chain at its meters'
+	/// end and start (<see cref="Engine_UiTextBoxFit.Extents"/>). Godot draws that box, so Godot
+	/// states the range as the document stands (`ui-box:`, ui_reader_hooks.cpp), and the guest's
+	/// text layout wraps and pages by it.
+	/// </summary>
+	private void StateBoxExtents()
+	{
+		uint boxName = Refii.Core.Engine_GameHash.AttributeId(Engine_UiTextBoxFit.BoxNameAttribute);
+		Engine_BgfDocument document = _screen!.Document;
+		for (int i = 0; i < document.Elements.Length; ++i)
+		{
+			if (!document.Elements[i].TryGetAttribute(boxName, out BgfAttribute attribute) ||
+				attribute.Type != BgfValueType.String ||
+				document.GetString(attribute.AsStringIndex()) is not { Length: > 0 } name)
+			{
+				continue;
+			}
+
+			var meters = new List<int>(_bindings!.Elements(Engine_UiBindings.Kind.Meter, name + "X"));
+			meters.AddRange(_bindings.Elements(Engine_UiBindings.Kind.Meter, name + "Y"));
+			(float minX, float minY, float maxX, float maxY) = Engine_UiTextBoxFit.Extents(_screen, i, meters);
+			System.FormattableString line = $"ui-box:{Document}|{i}|{minX:R}|{minY:R}|{maxX:R}|{maxY:R}";
+			Refii.Host.HostBridge.PostFrontEndAction(line.ToString(System.Globalization.CultureInfo.InvariantCulture));
+			GD.Print($"[fable3-hud] box '{name}' [{i}] of '{Document}': extents min ({minX:R}, {minY:R}) max ({maxX:R}, {maxY:R}), " +
+				$"meters [{string.Join(", ", meters)}] — stated");
+		}
+	}
+
+	/// <summary>
+	/// Per path, the element and its `@Ui.State` entry count already stated as past its owner's Master
+	/// end — a load makes the path's element anew and its count starts again.
+	/// </summary>
+	private readonly Dictionary<string, (Fable3Elements.Element Element, int Entries)> _reached = new(System.StringComparer.Ordinal);
+
+	/// <summary>
+	/// THE SCROLL GATE'S CLOCK (TU3 sub_82878358): before each scroll step the guest asks whether the
+	/// list component's clock passed its Master end since its path setter last entered a slide (the
+	/// interaction list's 200 ms). This playback is that clock: a path-stated owner whose clock stands
+	/// at or past its Master end is stated once per entry (`ui-reached:`, ui_reader_hooks.cpp).
+	/// </summary>
+	private void StateReached(Engine_UiSlidePlayback playback)
+	{
+		foreach (KeyValuePair<(string Document, string Path), Fable3Elements.Element> entry in Fable3Elements.Of(Document))
+		{
+			int entries = entry.Value.Entries;
+			if (entries == 0 ||
+				(_reached.TryGetValue(entry.Key.Path, out (Fable3Elements.Element Element, int Entries) told) &&
+					ReferenceEquals(told.Element, entry.Value) && told.Entries == entries))
+			{
+				continue;
+			}
+
+			IReadOnlyList<int> ordinals = _statements!.Resolve(entry.Key.Path);
+			if (ordinals.Count == 0 || playback.OwnerClock(ordinals[0]) is not { } clock || clock.Time < clock.MasterEnd)
+			{
+				continue;
+			}
+
+			_reached[entry.Key.Path] = (entry.Value, entries);
+			System.FormattableString line = $"ui-reached:{Document}|{entry.Key.Path}|{entries}";
+			Refii.Host.HostBridge.PostFrontEndAction(line.ToString(System.Globalization.CultureInfo.InvariantCulture));
+		}
+	}
+
+	/// <summary>The paths whose last `@Ui.Active` is off, gathered by each <see cref="Feed"/>.</summary>
+	private readonly List<string> _inactivePaths = new();
+
+	/// <summary>Per element, whether it was live at the last feed; null before the first.</summary>
+	private bool[]? _live;
+
+	/// <summary>The edges stated since the document was made, for the log's cap.</summary>
+	private int _edges;
+
+	/// <summary>
+	/// THE RE-VISIBILITY EDGE (the presentation Update's walk, TU3 sub_821C9CF8 0x821C9E4C..0x821C9E90):
+	/// a timeline owner that becomes visible — drawn by its slides and its parents', its window open,
+	/// no stated active bit off on it or above it; opacity never counts — is sent to slide 1 by the
+	/// guest's own GoTo(owner, 1, 0). This playback is that walk: each component that comes live is
+	/// stated once (`ui-live:`, ui_reader_hooks.cpp), and the host's handle takes slide 1.
+	/// </summary>
+	private void StateLiveEdges()
+	{
+		Engine_BgfDocument document = _screen!.Document;
+		int count = System.Math.Min(_resolve!.Drawn.Length, document.Elements.Length);
+		var off = new bool[count];
+		foreach (string path in _inactivePaths)
+		{
+			foreach (int ordinal in _statements!.Resolve(path))
+			{
+				if (ordinal >= 0 && ordinal < count)
+				{
+					off[ordinal] = true;
+				}
+			}
+		}
+
+		var live = new bool[count];
+		for (int i = 0; i < count; ++i)
+		{
+			int parent = document.Elements[i].ParentOrdinal;
+			bool above = parent < 0 || parent >= i || live[parent];
+			live[i] = above && _resolve.Drawn[i] && !off[i];
+		}
+
+		bool[]? was = _live;
+		_live = live;
+		if (was is null || was.Length != count)
+		{
+			return;
+		}
+
+		for (int i = 0; i < count; ++i)
+		{
+			if (live[i] && !was[i] && document.Elements[i].IsComponent)
+			{
+				System.FormattableString line = $"ui-live:{Document}|{i}";
+				Refii.Host.HostBridge.PostFrontEndAction(line.ToString(System.Globalization.CultureInfo.InvariantCulture));
+				if (++_edges <= 64)
+				{
+					GD.Print($"[fable3-hud] '{Document}' [{i}] came live — stated ({_edges})");
+				}
+			}
+		}
 	}
 
 	/// <summary>Text names whose stated line and registry write were compared and differed, logged once each.</summary>

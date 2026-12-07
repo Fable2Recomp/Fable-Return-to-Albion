@@ -17,22 +17,32 @@ namespace Refii.Save;
 /// <code>
 /// {
 ///   "schema": "refii-save/1",
-///   "refii": { "build": "…", "written": "…", "player_state": ["refii_player.txt", "refii_blob_*.bin"] },
-///   "mods":  { "api": 2, "digest": "…",
+///   "refii": { "build": "…", "written": "…", "player_state": ["refii_player.txt", "refii_blob_*.bin"],
+///              "character": { "id": "…", "name": "…", "achievements": [id…] }, "partner_save": true },
+///   "mods":  { "api": 2, "digest": "…", "failquestsave_digest": "…",
 ///              "set":  [ { "name", "title", "version", "sha256", "order", "native", "session",
 ///                          "records": ["0x…"], "keys": ["name."] } ],
 ///              "held": { "&lt;name&gt;": { "title", "version", "inventory": [item…], "worn": [modifier…],
-///                                     "melee": "0x…", "ranged": "0x…", "player": { "1": { key: value } } } } },
+///                                     "melee": "0x…", "ranged": "0x…", "entities": [ { "game", "editor", items… } ],
+///                                     "failquestsave": { items… }, "player": { "1": { key: value } } } } },
 ///   "archon": { "bank": "&lt;sha256&gt;", "patched": true, "runner": "1.04", "mods": [ { "name", "version" } ] }
 /// }
 /// </code>
 /// - `refii` — "if refii": what OUR build persists per save that the vanilla game does not. Today
 ///   that is the player store's files (<c>refii_player.txt</c> and <c>refii_blob_*.bin</c>, written
 ///   by the native player state beside the save) — named here so an export knows what to carry
-///   or drop. A refii save without mods has only this layer.
+///   or drop. A refii save without mods has only this layer. `character` is the hero the save holds
+///   (Refii's own id: the guest's SaveUID changes at every write) and that hero's achievements as they
+///   were at the write, so a moved or copied save carries them (Engine_AchievementCharacters).
+///   `partner_save` (only when true): the save was last written with the couch partner's hero — player two
+///   on the machine that plays both players (the native `partner=1` of the save-written post). On the 360
+///   that save is the partner profile's content; the content listing of player one's own continue leaves
+///   it out (rexglue shadow content_manager.cpp, RefiiContentListingOmitPartnerSaves). Player one's next
+///   write of the save drops it.
 /// - `mods` — "if modded": the stamp (the mod set the save was last written under, with each
-///   mod's added GDB records and its save-key prefixes) and the records filtered out of the save
-///   for mods that were missing, held so re-enabling the mod puts them back.
+///   mod's added GDB records and its save-key prefixes) and the records held out of the game's files:
+///   every mod's, at every save (a save holds no mod record; the load puts an enabled mod's back), and
+///   a missing mod's at a load, until it is enabled again.
 /// - a TITLE'S LAYERS — a mod manager outside ours that the title's saves can be written under
 ///   (<see cref="Refii.Mods.Engine_ExternalModManager"/>; Fable 2's Archon's Toolbox, `archon`),
 ///   kept as the JSON that manager wrote (<see cref="Layers"/>). Nothing of theirs is held: their
@@ -58,6 +68,20 @@ public sealed class SaveSidecar
 		public string Build = string.Empty;
 		public string Written = string.Empty;
 		public List<string> PlayerState = new(PlayerStateFiles);
+		public CharacterLayer? Character;
+		/// <summary>Last written with the couch partner's hero (the format note above).</summary>
+		public bool PartnerSave;
+	}
+
+	/// <summary>The JSON name of <see cref="RefiiLayer.PartnerSave"/>; the content listing looks for it as written.</summary>
+	public const string PartnerSaveKey = "partner_save";
+
+	/// <summary>The hero a save holds: its id, a name for it, and its unlocked achievements.</summary>
+	public sealed class CharacterLayer
+	{
+		public string Id = string.Empty;
+		public string Name = string.Empty;
+		public List<uint> Achievements = new();
 	}
 
 	// ---------------------------------------------------------------- the mods layer
@@ -96,8 +120,20 @@ public sealed class SaveSidecar
 		public uint Ranged;
 		/// <summary>Player store lines per player ("1" / "2"): key → value text.</summary>
 		public Dictionary<string, Dictionary<string, string>> Player = new(StringComparer.Ordinal);
+		/// <summary>The same taken from other entities (a chest, player two's hero in the host's world), by UniqueID.</summary>
+		public List<HeldEntity> Entities = new();
+		/// <summary>The same taken out of <c>failquestsave.bin</c> (the game's snapshot at a quest's start).</summary>
+		public HeldRecords? FailQuest;
 
-		public bool IsEmpty => Inventory.Count == 0 && Worn.Count == 0 && Melee == 0 && Ranged == 0 && Player.Count == 0;
+		public bool IsEmpty => Inventory.Count == 0 && Worn.Count == 0 && Melee == 0 && Ranged == 0 && Player.Count == 0 &&
+			Entities.Count == 0 && (FailQuest?.IsEmpty ?? true);
+	}
+
+	public sealed class HeldEntity
+	{
+		public uint Game;
+		public uint Editor;
+		public HeldRecords Held = new();
 	}
 
 	public sealed class ModsLayer
@@ -106,6 +142,8 @@ public sealed class SaveSidecar
 		public string Digest = string.Empty;
 		public List<ModEntry> Set = new();
 		public Dictionary<string, HeldRecords> Held = new(StringComparer.OrdinalIgnoreCase);
+		/// <summary>The SHA-256 of <c>failquestsave.bin</c> as the last hold left it: the game wrote it again when it differs.</summary>
+		public string FailQuestDigest = string.Empty;
 
 		public ModEntry? Find(string name) => Set.Find(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase));
 	}
@@ -172,6 +210,22 @@ public sealed class SaveSidecar
 				w.WriteStartArray("player_state");
 				foreach (string file in refii.PlayerState) w.WriteStringValue(file);
 				w.WriteEndArray();
+				if (refii.Character is { Id.Length: > 0 } character)
+				{
+					w.WriteStartObject("character");
+					w.WriteString("id", character.Id);
+					w.WriteString("name", character.Name);
+					w.WriteStartArray("achievements");
+					foreach (uint id in character.Achievements) w.WriteNumberValue(id);
+					w.WriteEndArray();
+					w.WriteEndObject();
+				}
+
+				if (refii.PartnerSave)
+				{
+					w.WriteBoolean(PartnerSaveKey, true);
+				}
+
 				w.WriteEndObject();
 			}
 
@@ -180,6 +234,7 @@ public sealed class SaveSidecar
 				w.WriteStartObject("mods");
 				w.WriteNumber("api", mods.Api);
 				w.WriteString("digest", mods.Digest);
+				if (mods.FailQuestDigest.Length != 0) w.WriteString("failquestsave_digest", mods.FailQuestDigest);
 				w.WriteStartArray("set");
 				foreach (ModEntry m in mods.Set)
 				{
@@ -207,22 +262,14 @@ public sealed class SaveSidecar
 					w.WriteStartObject(name);
 					w.WriteString("title", held.Title);
 					w.WriteString("version", held.Version);
-					w.WriteStartArray("inventory");
-					foreach (SaveNode item in held.Inventory) WriteNode(w, item);
-					w.WriteEndArray();
-					w.WriteStartArray("worn");
-					foreach ((uint record, SaveNode modifier) in held.Worn)
+					WriteHeldItems(w, held);
+					if (held.FailQuest is { IsEmpty: false } failQuest)
 					{
-						w.WriteStartObject();
-						w.WriteString("record", Hex(record));
-						w.WritePropertyName("modifier");
-						WriteNode(w, modifier);
+						w.WriteStartObject("failquestsave");
+						WriteHeldItems(w, failQuest);
 						w.WriteEndObject();
 					}
 
-					w.WriteEndArray();
-					w.WriteString("melee", Hex(held.Melee));
-					w.WriteString("ranged", Hex(held.Ranged));
 					w.WriteStartObject("player");
 					foreach ((string player, Dictionary<string, string> values) in held.Player)
 					{
@@ -264,11 +311,34 @@ public sealed class SaveSidecar
 		// The schema's major is the file's; a later one is still read for the layers known here.
 		if (root.TryGetProperty("refii", out JsonElement refii) && refii.ValueKind == JsonValueKind.Object)
 		{
-			var layer = new RefiiLayer { Build = Str(refii, "build"), Written = Str(refii, "written") };
+			var layer = new RefiiLayer
+			{
+				Build = Str(refii, "build"),
+				Written = Str(refii, "written"),
+				PartnerSave = refii.TryGetProperty(PartnerSaveKey, out JsonElement partner) && partner.ValueKind == JsonValueKind.True,
+			};
 			if (refii.TryGetProperty("player_state", out JsonElement files) && files.ValueKind == JsonValueKind.Array)
 			{
 				layer.PlayerState.Clear();
 				foreach (JsonElement file in files.EnumerateArray()) layer.PlayerState.Add(file.GetString() ?? string.Empty);
+			}
+
+			if (refii.TryGetProperty("character", out JsonElement character) && character.ValueKind == JsonValueKind.Object &&
+				Str(character, "id") is { Length: > 0 } characterId)
+			{
+				var hero = new CharacterLayer { Id = characterId, Name = Str(character, "name") };
+				if (character.TryGetProperty("achievements", out JsonElement ids) && ids.ValueKind == JsonValueKind.Array)
+				{
+					foreach (JsonElement id in ids.EnumerateArray())
+					{
+						if (id.ValueKind == JsonValueKind.Number && id.TryGetUInt32(out uint value) && value != 0)
+						{
+							hero.Achievements.Add(value);
+						}
+					}
+				}
+
+				layer.Character = hero;
 			}
 
 			sidecar.Refii = layer;
@@ -276,7 +346,7 @@ public sealed class SaveSidecar
 
 		if (root.TryGetProperty("mods", out JsonElement mods) && mods.ValueKind == JsonValueKind.Object)
 		{
-			var layer = new ModsLayer { Api = Int(mods, "api"), Digest = Str(mods, "digest") };
+			var layer = new ModsLayer { Api = Int(mods, "api"), Digest = Str(mods, "digest"), FailQuestDigest = Str(mods, "failquestsave_digest") };
 			if (mods.TryGetProperty("set", out JsonElement set) && set.ValueKind == JsonValueKind.Array)
 			{
 				foreach (JsonElement m in set.EnumerateArray())
@@ -298,17 +368,14 @@ public sealed class SaveSidecar
 			{
 				foreach (JsonProperty h in held.EnumerateObject())
 				{
-					var records = new HeldRecords
+					var records = new HeldRecords { Title = Str(h.Value, "title"), Version = Str(h.Value, "version") };
+					ReadHeldItems(h.Value, records);
+					if (h.Value.TryGetProperty("failquestsave", out JsonElement failQuest) && failQuest.ValueKind == JsonValueKind.Object)
 					{
-						Title = Str(h.Value, "title"), Version = Str(h.Value, "version"),
-						Melee = ParseHex(Str(h.Value, "melee")), Ranged = ParseHex(Str(h.Value, "ranged")),
-					};
-					if (h.Value.TryGetProperty("inventory", out JsonElement inventory) && inventory.ValueKind == JsonValueKind.Array)
-						foreach (JsonElement item in inventory.EnumerateArray()) records.Inventory.Add(ReadNode(item));
-					if (h.Value.TryGetProperty("worn", out JsonElement worn) && worn.ValueKind == JsonValueKind.Array)
-						foreach (JsonElement entry in worn.EnumerateArray())
-							if (entry.TryGetProperty("modifier", out JsonElement modifier))
-								records.Worn.Add((ParseHex(Str(entry, "record")), ReadNode(modifier)));
+						records.FailQuest = new HeldRecords();
+						ReadHeldItems(failQuest, records.FailQuest);
+					}
+
 					if (h.Value.TryGetProperty("player", out JsonElement player) && player.ValueKind == JsonValueKind.Object)
 					{
 						foreach (JsonProperty p in player.EnumerateObject())
@@ -335,6 +402,64 @@ public sealed class SaveSidecar
 		}
 
 		return sidecar;
+	}
+
+	// ---------------------------------------------------------------- held records as JSON
+
+	/// <summary>A hold's items: `inventory`, `worn`, `melee`, `ranged`, and `entities` (each with `game` / `editor`).</summary>
+	private static void WriteHeldItems(Utf8JsonWriter w, HeldRecords held)
+	{
+		w.WriteStartArray("inventory");
+		foreach (SaveNode item in held.Inventory) WriteNode(w, item);
+		w.WriteEndArray();
+		w.WriteStartArray("worn");
+		foreach ((uint record, SaveNode modifier) in held.Worn)
+		{
+			w.WriteStartObject();
+			w.WriteString("record", Hex(record));
+			w.WritePropertyName("modifier");
+			WriteNode(w, modifier);
+			w.WriteEndObject();
+		}
+
+		w.WriteEndArray();
+		w.WriteString("melee", Hex(held.Melee));
+		w.WriteString("ranged", Hex(held.Ranged));
+		if (held.Entities.Count != 0)
+		{
+			w.WriteStartArray("entities");
+			foreach (HeldEntity entity in held.Entities)
+			{
+				w.WriteStartObject();
+				w.WriteString("game", Hex(entity.Game));
+				w.WriteString("editor", Hex(entity.Editor));
+				WriteHeldItems(w, entity.Held);
+				w.WriteEndObject();
+			}
+
+			w.WriteEndArray();
+		}
+	}
+
+	private static void ReadHeldItems(JsonElement e, HeldRecords records)
+	{
+		records.Melee = ParseHex(Str(e, "melee"));
+		records.Ranged = ParseHex(Str(e, "ranged"));
+		if (e.TryGetProperty("inventory", out JsonElement inventory) && inventory.ValueKind == JsonValueKind.Array)
+			foreach (JsonElement item in inventory.EnumerateArray()) records.Inventory.Add(ReadNode(item));
+		if (e.TryGetProperty("worn", out JsonElement worn) && worn.ValueKind == JsonValueKind.Array)
+			foreach (JsonElement entry in worn.EnumerateArray())
+				if (entry.TryGetProperty("modifier", out JsonElement modifier))
+					records.Worn.Add((ParseHex(Str(entry, "record")), ReadNode(modifier)));
+		if (e.TryGetProperty("entities", out JsonElement entities) && entities.ValueKind == JsonValueKind.Array)
+		{
+			foreach (JsonElement entry in entities.EnumerateArray())
+			{
+				var entity = new HeldEntity { Game = ParseHex(Str(entry, "game")), Editor = ParseHex(Str(entry, "editor")) };
+				ReadHeldItems(entry, entity.Held);
+				records.Entities.Add(entity);
+			}
+		}
 	}
 
 	// ---------------------------------------------------------------- a save node as JSON

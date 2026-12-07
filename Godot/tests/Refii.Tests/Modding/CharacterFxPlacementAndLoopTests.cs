@@ -341,59 +341,11 @@ public class CharacterFxPlacementAndLoopTests
     }
 
     [TestCase]
-    public void ShouldRecycleTrackedDetectsAllHandleRecycleAndContinuationCases()
+    public void MonotonicUidPushBusReplacesHandleRecycleHeuristics()
     {
-        // 1. Effect hash changed on same pooled handle address -> must recycle.
-        AssertThat(GameFx.ShouldRecycleTracked(
-            trackedEffect: 0x64D9750Bu,
-            incomingEffect: 0x2992CB02u,
-            hasKnownInstances: true,
-            hasInstanceOverlap: true,
-            wasEmitting: true,
-            incomingAnyEmitting: true)).IsTrue();
-
-        // 2. Same effect hash on recycled handle address with disjoint child CParticleNode pointers -> must recycle.
-        AssertThat(GameFx.ShouldRecycleTracked(
-            trackedEffect: 0x2992CB02u,
-            incomingEffect: 0x2992CB02u,
-            hasKnownInstances: true,
-            hasInstanceOverlap: false,
-            wasEmitting: true,
-            incomingAnyEmitting: true)).IsTrue();
-
-        // 3. Same effect & overlapping instance pointer after emission had already stopped -> re-arm must recycle.
-        AssertThat(GameFx.ShouldRecycleTracked(
-            trackedEffect: 0x2992CB02u,
-            incomingEffect: 0x2992CB02u,
-            hasKnownInstances: true,
-            hasInstanceOverlap: true,
-            wasEmitting: false,
-            incomingAnyEmitting: true)).IsTrue();
-
-        // 4. Same continuing emitting effect -> keep node.
-        AssertThat(GameFx.ShouldRecycleTracked(
-            trackedEffect: 0x64D9750Bu,
-            incomingEffect: 0x64D9750Bu,
-            hasKnownInstances: true,
-            hasInstanceOverlap: true,
-            wasEmitting: true,
-            incomingAnyEmitting: true)).IsFalse();
-
-        // 5. Same effect transitioning Emitting -> !Emitting (or continuing !Emitting drain) -> keep node to drain.
-        AssertThat(GameFx.ShouldRecycleTracked(
-            trackedEffect: 0x2992CB02u,
-            incomingEffect: 0x2992CB02u,
-            hasKnownInstances: true,
-            hasInstanceOverlap: true,
-            wasEmitting: true,
-            incomingAnyEmitting: false)).IsFalse();
-        AssertThat(GameFx.ShouldRecycleTracked(
-            trackedEffect: 0x2992CB02u,
-            incomingEffect: 0x2992CB02u,
-            hasKnownInstances: true,
-            hasInstanceOverlap: true,
-            wasEmitting: false,
-            incomingAnyEmitting: false)).IsFalse();
+        string gameFxSrc = RepoSourceHelper.ReadGodotFile("src/game/GameFx.cs");
+        AssertThat(gameFxSrc.Contains("ShouldRecycleTracked", System.StringComparison.Ordinal)).IsFalse();
+        AssertThat(gameFxSrc.Contains("_trackedByUid", System.StringComparison.Ordinal)).IsTrue();
     }
 
     [TestCase]
@@ -478,35 +430,5 @@ public class CharacterFxPlacementAndLoopTests
         AssertThat(GameFx.ShouldClearWeaponSpline(0x42BC7D10u, 0u)).IsFalse();
     }
 
-    [TestCase]
-    public void ShouldRecycleTrackedSuppressesHeuristicsUnderBufferSaturation()
-    {
-        // Hash change must still recycle even when the guest FX buffer is saturated.
-        AssertThat(GameFx.ShouldRecycleTracked(
-            trackedEffect: 0x64D9750Bu,
-            incomingEffect: 0x2992CB02u,
-            hasKnownInstances: true,
-            hasInstanceOverlap: false,
-            wasEmitting: true,
-            incomingAnyEmitting: true,
-            bufferSaturated: true)).IsTrue();
 
-        // Disjoint child pointers and emission re-arm must not false-recycle under buffer saturation.
-        AssertThat(GameFx.ShouldRecycleTracked(
-            trackedEffect: 0x2992CB02u,
-            incomingEffect: 0x2992CB02u,
-            hasKnownInstances: true,
-            hasInstanceOverlap: false,
-            wasEmitting: true,
-            incomingAnyEmitting: true,
-            bufferSaturated: true)).IsFalse();
-        AssertThat(GameFx.ShouldRecycleTracked(
-            trackedEffect: 0x2992CB02u,
-            incomingEffect: 0x2992CB02u,
-            hasKnownInstances: true,
-            hasInstanceOverlap: true,
-            wasEmitting: false,
-            incomingAnyEmitting: true,
-            bufferSaturated: true)).IsFalse();
-    }
 }

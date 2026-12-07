@@ -93,28 +93,19 @@ public class CharacterMorphTests
     {
         const string root = "Art/Characters/Heros/Unclothed Female/Pictures/_SharedTextures/";
         const string original = root + "fhero_face_02.tex";
-        var stored = new Dictionary<string, string>
-        {
-            [Engine_CharacterMorphs.AutomaticKey] = "false",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Tan)] = "0.75"
-        };
-        string Read(string key) => stored.GetValueOrDefault(key, "");
-        var mirror = new Engine_MorphMirrorSettings(Read);
+        var stored = LookOf(false, (HeroMorphInput.Tan, 0.75f));
+        var mirror = new Engine_MorphMirrorSettings(stored);
         int row = Array.FindIndex(Engine_CharacterMorphs.Sliders, slider => slider.Input == HeroMorphInput.Tan) + 1;
         Engine_TexPathIndex.SetPathSource(() => new[] { root + "fhero_face_pale_01.tex", root + "fhero_face_tanned_01.tex" });
         try
         {
-            HostBridge.GuestTextureLayer[]? Preview()
-            {
-                var values = mirror.Values();
-                float tan = Engine_CharacterMorphs.ManualTan(key => values.GetValueOrDefault(key, ""));
-                return Engine_HeroTextureMorph.SkinLayers(original, null, tan);
-            }
+            HostBridge.GuestTextureLayer[]? Preview() =>
+                Engine_HeroTextureMorph.SkinLayers(original, null, Engine_CharacterMorphs.LookTan(mirror.Look()));
             AssertThat(Preview()![1].Weight).IsEqual(0.5f);
             mirror.Adjust(row, -100);
             AssertThat(Preview()![1].Texture).IsEqual(Engine_TexPathIndex.PathHash(root + "fhero_face_pale_01.tex"));
             AssertThat(Preview()![1].Weight).IsEqual(1f);
-            AssertThat(stored[Engine_CharacterMorphs.Key(HeroMorphInput.Tan)]).IsEqual("0.75");
+            AssertThat(stored[Engine_CharacterMorphs.StoreKey(HeroMorphInput.Tan)]).IsEqual(0.75f);
             mirror.Reset();
             AssertThat(Preview()![1].Texture).IsEqual(Engine_TexPathIndex.PathHash(root + "fhero_face_tanned_01.tex"));
             AssertThat(Preview()![1].Weight).IsEqual(0.5f);
@@ -123,9 +114,8 @@ public class CharacterMorphTests
             mirror.Adjust(0, -1);
             AssertThat(Preview()![1].Weight).IsEqual(0.5f);
             mirror.Adjust(row, 100);
-            foreach (var (key, value) in mirror.Values()) stored[key] = value;
-            var reopened = new Engine_MorphMirrorSettings(Read);
-            AssertThat(Engine_CharacterMorphs.ManualTan(key => reopened.Values().GetValueOrDefault(key, ""))).IsEqual(1f);
+            var reopened = new Engine_MorphMirrorSettings(mirror.Look());
+            AssertThat(Engine_CharacterMorphs.LookTan(reopened.Look())).IsEqual(1f);
         }
         finally { Engine_TexPathIndex.SetPathSource(null); }
     }
@@ -134,11 +124,14 @@ public class CharacterMorphTests
     public void MirrorAdjustmentsUsePauseMenuSoundsOnlyWhenTheValueChanges()
     {
         var sounds = new List<int>();
-        var mirror = new Engine_MorphMirrorSettings(_ => "", sounds.Add);
+        var mirror = new Engine_MorphMirrorSettings(null, sounds.Add);
         AssertThat(sounds.Count).IsEqual(0);
         AssertThat(mirror.Adjust(1, 1)).IsFalse();
         AssertThat(mirror.Adjust(0, -1)).IsTrue();
-        AssertThat(mirror.Adjust(0, -1)).IsFalse();
+        AssertThat(mirror.Adjust(0, -1)).IsTrue();
+        AssertThat(mirror.Automatic).IsTrue();
+        AssertThat(mirror.Adjust(0, 1)).IsTrue();
+        AssertThat(mirror.Automatic).IsFalse();
         AssertThat(mirror.Adjust(1, 1)).IsTrue();
         AssertThat(mirror.Adjust(1, 0)).IsFalse();
         AssertThat(mirror.Adjust(1, -1)).IsTrue();
@@ -153,20 +146,39 @@ public class CharacterMorphTests
         mirror.Reset();
         AssertThat(mirror.Count).IsEqual(1);
         AssertThat(mirror.Adjust(1, 1)).IsFalse();
-        AssertThat(sounds.ToArray()).IsEqual(new[] { -1, 1, -1, 1, -1, 1 });
+        AssertThat(sounds.ToArray()).IsEqual(new[] { -1, -1, 1, 1, -1, 1, -1, 1 });
+    }
+
+    [TestCase]
+    public void MirrorAutomaticSwitchWrapsBothWaysAndSlidersStopAtTheirEnds()
+    {
+        var mirror = new Engine_MorphMirrorSettings(null);
+        AssertThat(mirror.Automatic).IsTrue();
+        AssertThat(mirror.Adjust(0, 1)).IsTrue();
+        AssertThat(mirror.Automatic).IsFalse();
+        AssertThat(mirror.Adjust(0, 1)).IsTrue();
+        AssertThat(mirror.Automatic).IsTrue();
+        AssertThat(mirror.Adjust(0, -1)).IsTrue();
+        AssertThat(mirror.Automatic).IsFalse();
+        AssertThat(mirror.Adjust(0, 0)).IsFalse();
+
+        AssertThat(mirror.Adjust(1, 100)).IsTrue();
+        AssertThat(mirror.Adjust(1, 1)).IsFalse();
+        AssertThat(mirror.Adjust(1, -100)).IsTrue();
+        AssertThat(mirror.Adjust(1, -1)).IsFalse();
     }
 
     [TestCase]
     public void MirrorNavigationUsesPauseMenuSoundsOnlyWhenTheSelectedRowChanges()
     {
         var sounds = new List<int>();
-        var mirror = new Engine_MorphMirrorSettings(_ => "", sounds.Add);
+        var mirror = new Engine_MorphMirrorSettings(null, sounds.Add);
         mirror.Select(1);
         mirror.Select(-1);
         AssertThat(sounds.Count).IsEqual(0);
         mirror.Adjust(0, -1);
         sounds.Clear();
-        var values = mirror.Values();
+        var values = mirror.Look();
         mirror.Select(1);
         AssertThat(mirror.Selected).IsEqual(1);
         mirror.Select(-1);
@@ -178,7 +190,7 @@ public class CharacterMorphTests
         AssertThat(mirror.Selected).IsEqual(9);
         mirror.Select(-200);
         AssertThat(mirror.Selected).IsEqual(0);
-        AssertThat(mirror.Values()).IsEqual(values);
+        AssertThat(Engine_CharacterMorphs.SameLook(mirror.Look(), values)).IsTrue();
         AssertThat(sounds.ToArray()).IsEqual(new[] { 1, -1, 1, -1 });
         mirror.Adjust(0, 1);
         sounds.Clear();
@@ -192,7 +204,7 @@ public class CharacterMorphTests
     {
         foreach (int fps in new[] { 30, 60, 120 })
         {
-            var mirror = new Engine_MorphMirrorSettings(_ => "");
+            var mirror = new Engine_MorphMirrorSettings(null);
             foreach (float drift in new[] { 0f, 0.1f, -0.1f, 0.18f, -0.18f }) mirror.Rotate(drift, 0, 0.1f);
             AssertThat(mirror.Rotation).IsEqual(0f);
             for (int frame = 0; frame < fps; frame++) mirror.Rotate(1, 0, 1f / fps);
@@ -207,7 +219,7 @@ public class CharacterMorphTests
     {
         foreach (int fps in new[] { 30, 60, 120 })
         {
-            var mirror = new Engine_MorphMirrorSettings(_ => "");
+            var mirror = new Engine_MorphMirrorSettings(null);
             foreach (float drift in new[] { 0f, 0.1f, -0.1f, 0.18f, -0.18f }) mirror.ZoomBy(drift, 0, 0.1f);
             AssertThat(mirror.Zoom).IsEqual(0f);
             for (int frame = 0; frame < fps; frame++) mirror.ZoomBy(1, 0, 1f / fps);
@@ -220,7 +232,7 @@ public class CharacterMorphTests
     [TestCase]
     public void MirrorWheelZoomClampsAtBothEndsAndRejectsInvalidInput()
     {
-        var mirror = new Engine_MorphMirrorSettings(_ => "");
+        var mirror = new Engine_MorphMirrorSettings(null);
         mirror.ZoomBy(0, 1, 0);
         AssertThat(Math.Abs(mirror.Zoom - 0.12f) < 0.0001f).IsTrue();
         mirror.ZoomBy(0, -0.5f, 0);
@@ -279,8 +291,8 @@ public class CharacterMorphTests
     [TestCase]
     public void MirrorZoomAndRotationAreIndependentAndResetWithoutChangingSavedAppearance()
     {
-        var mirror = new Engine_MorphMirrorSettings(_ => "");
-        var saved = mirror.Values();
+        var mirror = new Engine_MorphMirrorSettings(null);
+        var saved = mirror.Look();
         mirror.Rotate(1, 20, 0.1f);
         float rotation = mirror.Rotation;
         mirror.ZoomBy(1, 1, 0.1f);
@@ -288,22 +300,22 @@ public class CharacterMorphTests
         float zoom = mirror.Zoom;
         mirror.Rotate(-1, 0, 0.1f);
         AssertThat(mirror.Zoom).IsEqual(zoom);
-        AssertThat(mirror.Values()).IsEqual(saved);
+        AssertThat(Engine_CharacterMorphs.SameLook(mirror.Look(), saved)).IsTrue();
         AssertThat(GameMorphMirror.ZoomFov(60, mirror.Zoom) < 60).IsTrue();
         mirror.Reset();
         AssertThat(mirror.Zoom).IsEqual(0f);
         AssertThat(mirror.Rotation).IsEqual(0f);
         AssertThat(GameMorphMirror.ZoomFov(60, mirror.Zoom)).IsEqual(60f);
-        AssertThat(mirror.Values()).IsEqual(saved);
-        var reopened = new Engine_MorphMirrorSettings(key => saved.GetValueOrDefault(key, ""));
+        AssertThat(Engine_CharacterMorphs.SameLook(mirror.Look(), saved)).IsTrue();
+        var reopened = new Engine_MorphMirrorSettings(saved);
         AssertThat(reopened.Zoom).IsEqual(0f);
     }
 
     [TestCase]
     public void MirrorRotationAcceptsMouseDragAndResetsWithoutSavingThePreviewAngle()
     {
-        var mirror = new Engine_MorphMirrorSettings(_ => "");
-        var saved = mirror.Values();
+        var mirror = new Engine_MorphMirrorSettings(null);
+        var saved = mirror.Look();
         mirror.Rotate(0, 100, 0);
         AssertThat(Math.Abs(mirror.Rotation - 0.8f) < 0.0001f).IsTrue();
         mirror.Rotate(0, -200, 0);
@@ -312,7 +324,7 @@ public class CharacterMorphTests
         AssertThat(Math.Abs(mirror.Rotation + 0.8f) < 0.0001f).IsTrue();
         mirror.Rotate(0, 100000, 0);
         AssertThat(float.IsFinite(mirror.Rotation) && Math.Abs(mirror.Rotation) <= MathF.PI).IsTrue();
-        AssertThat(mirror.Values()).IsEqual(saved);
+        AssertThat(Engine_CharacterMorphs.SameLook(mirror.Look(), saved)).IsTrue();
         mirror.Reset();
         AssertThat(mirror.Rotation).IsEqual(0f);
         mirror.Rotate(1, 0, 60);
@@ -669,6 +681,18 @@ public class CharacterMorphTests
         AssertThat(text.Count).IsEqual(3);
         AssertThat(text["TEXT_QUEST_REFII_MURGOS_MIRROR_NAME"]).IsEqual("Murgo's Mirror");
         AssertThat(text.Values.All(value => value.Length != 0)).IsTrue();
+
+        // Every tag the quest states has its line in every language the table holds: a book without one
+        // leaves the game's quest box with no title or no objective.
+        foreach (string culture in Refii.Text.Engine_OwnWords.Cultures)
+        {
+            foreach ((string tag, string key) in Engine_MorphMirrorQuest.Text)
+            {
+                string value = Engine_MorphMirrorQuest.Rows(culture).Single(row => row.Key == tag).Value;
+                AssertThat(value.Length != 0 && value != key).IsTrue();
+                AssertThat(value).IsEqual(Refii.Text.Engine_OwnWords.Fable2.Get(key, culture)!);
+            }
+        }
         var bare = new GdbPatchDatabase();
         bare.Entries.Add(new GdbPatchEntry(purse, 0));
         var none = new GdbPatchDatabase();
@@ -677,18 +701,15 @@ public class CharacterMorphTests
     }
 
     [TestCase]
-    public void MirrorPreviewsRemainSeparateFromSavedSettingsAndResetRestoresThem()
+    public void MirrorPreviewsRemainSeparateFromTheStoredLookAndResetRestoresIt()
     {
-        var stored = new Dictionary<string, string>
-        {
-            [Engine_CharacterMorphs.AutomaticKey] = "false",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Strength)] = "0.35"
-        };
-        var mirror = new Engine_MorphMirrorSettings(key => stored.GetValueOrDefault(key, ""));
+        var stored = LookOf(false, (HeroMorphInput.Strength, 0.35f));
+        var mirror = new Engine_MorphMirrorSettings(stored);
+        string strength = Engine_CharacterMorphs.StoreKey(HeroMorphInput.Strength);
         AssertThat(mirror.Count).IsEqual(10);
         AssertThat(mirror.Adjust(1, 1)).IsTrue();
-        AssertThat(mirror.Values()[Engine_CharacterMorphs.Key(HeroMorphInput.Strength)]).IsEqual("0.4");
-        AssertThat(stored[Engine_CharacterMorphs.Key(HeroMorphInput.Strength)]).IsEqual("0.35");
+        AssertThat(mirror.Look()[strength]).IsEqual(0.4f);
+        AssertThat(stored[strength]).IsEqual(0.35f);
         mirror.Select(200);
         AssertThat(mirror.Selected).IsEqual(9);
         AssertThat(mirror.Adjust(0, 1)).IsTrue();
@@ -697,53 +718,53 @@ public class CharacterMorphTests
         AssertThat(mirror.Adjust(1, 1)).IsFalse();
         mirror.Reset();
         AssertThat(mirror.Count).IsEqual(10);
-        AssertThat(mirror.Values()[Engine_CharacterMorphs.Key(HeroMorphInput.Strength)]).IsEqual("0.35");
+        AssertThat(mirror.Look()[strength]).IsEqual(0.35f);
+        AssertThat(Engine_CharacterMorphs.SameLook(mirror.Look(), stored)).IsTrue();
     }
 
     [TestCase]
     public void MirrorClearsWeightCompletelyAndResetRestoresTheSavedAppearance()
     {
-        var saved = new Dictionary<string, string>
-        {
-            [Engine_CharacterMorphs.AutomaticKey] = "false",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Fat)] = "1"
-        };
-        var mirror = new Engine_MorphMirrorSettings(key => saved.GetValueOrDefault(key, ""));
+        var saved = LookOf(false, (HeroMorphInput.Fat, 1));
+        var mirror = new Engine_MorphMirrorSettings(saved);
         int weightRow = Array.FindIndex(Engine_CharacterMorphs.Sliders, slider => slider.Input == HeroMorphInput.Fat) + 1;
         AssertThat(mirror.Adjust(weightRow, -100)).IsTrue();
         var published = new Dictionary<string, float>();
-        var values = mirror.Values();
-        Engine_CharacterMorphs.Publish(Engine_CharacterMorphs.StoreValues(key => values.GetValueOrDefault(key, "")),
-            (key, value) => published[key] = value, 1, 1);
+        Engine_CharacterMorphs.Publish(mirror.Look(), (key, value) => published[key] = value, 1, 1);
         AssertThat(published[Engine_CharacterMorphs.BridgePrefix(1) + Engine_HeroMorphState.TypeFat]).IsEqual(0f);
-        AssertThat(saved[Engine_CharacterMorphs.Key(HeroMorphInput.Fat)]).IsEqual("1");
+        AssertThat(saved[Engine_CharacterMorphs.StoreKey(HeroMorphInput.Fat)]).IsEqual(1f);
         mirror.Reset();
-        values = mirror.Values();
-        Engine_CharacterMorphs.Publish(Engine_CharacterMorphs.StoreValues(key => values.GetValueOrDefault(key, "")),
-            (key, value) => published[key] = value, 1, 2);
+        Engine_CharacterMorphs.Publish(mirror.Look(), (key, value) => published[key] = value, 1, 2);
         AssertThat(published[Engine_CharacterMorphs.BridgePrefix(1) + Engine_HeroMorphState.TypeFat]).IsEqual(1f);
     }
 
     [TestCase]
     public void MirrorManualSlidersClampAndAutomaticModePreservesTheManualValues()
     {
-        var mirror = new Engine_MorphMirrorSettings(_ => "");
+        var mirror = new Engine_MorphMirrorSettings(null);
         AssertThat(mirror.Count).IsEqual(1);
         AssertThat(mirror.Adjust(0, -1)).IsTrue();
         for (int i = 1; i < 10; i++)
         {
             mirror.Adjust(i, 1000);
             var slider = Engine_CharacterMorphs.Sliders[i - 1];
-            var values = mirror.Values();
-            AssertThat(Engine_CharacterMorphs.Read(k => values.GetValueOrDefault(k, ""))[slider.Input]).IsEqual(slider.Maximum);
+            AssertThat(Engine_CharacterMorphs.Stats(mirror.Look())[slider.Input]).IsEqual(slider.Maximum);
             AssertThat(mirror.Adjust(i, 1)).IsFalse();
         }
-        var manual = mirror.Values();
+        var manual = mirror.Look();
         mirror.Adjust(0, 1);
+        AssertThat(Engine_CharacterMorphs.Automatic(mirror.Look())).IsTrue();
         mirror.Adjust(0, -1);
-        AssertThat(mirror.Values()).IsEqual(manual);
+        AssertThat(Engine_CharacterMorphs.SameLook(mirror.Look(), manual)).IsTrue();
         AssertThat(mirror.Adjust(-1, 1)).IsFalse();
         AssertThat(mirror.Adjust(10, 1)).IsFalse();
+
+        // A stored look held while automatic opens automatic, its held inputs a toggle away.
+        var held = LookOf(true, (HeroMorphInput.Will, 0.75f));
+        var reopened = new Engine_MorphMirrorSettings(held);
+        AssertThat(reopened.Count).IsEqual(1);
+        AssertThat(reopened.Adjust(0, -1)).IsTrue();
+        AssertThat(Engine_CharacterMorphs.Stats(reopened.Look()).Will).IsEqual(0.75f);
     }
 
     [TestCase]
@@ -777,14 +798,44 @@ public class CharacterMorphTests
     }
 
     [TestCase]
+    public void MirrorRefusesAPlainHenchmanBeforeTouchingHeroOne()
+    {
+        string lua = Engine_MorphMirrorRuntime.ScriptFor("ThagsCave", "CVector3(1,2,3)", "CVector3(4,5,6)", "CVector3(0,1,0)");
+        int At(string text)
+        {
+            int at = lua.IndexOf(text, StringComparison.Ordinal);
+            AssertThat(at >= 0).OverrideFailureMessage("The Mirror's script lacks: " + text).IsTrue();
+            return at;
+        }
+        int gate = At("if Refii._used_by(Refii.handle(self.ItemBeingUsed)) == 2 and not Refii._two_is_hero() then");
+        int told = At("Refii.notice(\"\", \"{REFII_F2_MIRROR_HENCHMAN}\", 5, 2)");
+        int latch = At("if not self.RefiiRefused then");
+        int user = At("hero = self.EntityUsingItem");
+        int moved = At("hero:SetPosition(CVector3(4,5,6))");
+        int opened = At("Refii.publish(\"" + Engine_MorphMirrorRuntime.ActiveKey + "\", 1)");
+        AssertThat(gate < latch && latch < told && told < user && user < moved && moved < opened).IsTrue();
+        AssertThat(lua.Substring(gate, user - gate).Contains("return", StringComparison.Ordinal)).IsTrue();
+        foreach (string culture in Refii.Text.Engine_OwnWords.Cultures)
+            AssertThat(string.IsNullOrEmpty(Refii.Text.Engine_OwnWords.Fable2.Get("REFII_F2_MIRROR_HENCHMAN", culture))).IsFalse();
+    }
+
+    [TestCase]
+    public void OnlyPlayerTwosMirrorOnASplitScreenTakesTheirOwnView()
+    {
+        AssertThat(GameMorphMirror.OnSecondView(2, true)).IsTrue();
+        AssertThat(GameMorphMirror.OnSecondView(2, false)).IsFalse();
+        AssertThat(GameMorphMirror.OnSecondView(1, true)).IsFalse();
+        AssertThat(GameMorphMirror.OnSecondView(1, false)).IsFalse();
+    }
+
+    [TestCase]
     public void DefaultsRetainAutomaticMorphsAndNeutralManualAppearance()
     {
-        AssertThat(Engine_CharacterMorphs.Automatic(_ => "")).IsTrue();
-        foreach (string off in new[] { "false", "FALSE", "0", "off", "\"false\"" })
-            AssertThat(Engine_CharacterMorphs.Automatic(_ => off)).IsFalse();
-        foreach (string on in new[] { "true", "1", "on", "invalid" })
-            AssertThat(Engine_CharacterMorphs.Automatic(_ => on)).IsTrue();
-        var stats = Engine_CharacterMorphs.Read(_ => "");
+        AssertThat(Engine_CharacterMorphs.Automatic(null)).IsTrue();
+        AssertThat(Engine_CharacterMorphs.Automatic(new Dictionary<string, float>())).IsTrue();
+        AssertThat(Engine_CharacterMorphs.Automatic(LookOf(false))).IsFalse();
+        AssertThat(Engine_CharacterMorphs.Automatic(LookOf(true))).IsTrue();
+        var stats = Engine_CharacterMorphs.Stats(null);
         for (uint type = 2; type <= 18; type++) AssertThat(Engine_HeroMorphState.Weight(stats, type)).IsEqual(0f);
         AssertThat(Engine_CharacterMorphs.Sliders.Select(s => s.Input).Distinct().Count()).IsEqual(9);
     }
@@ -792,15 +843,21 @@ public class CharacterMorphTests
     [TestCase]
     public void ManualRangesClampAndRejectInvalidNumbers()
     {
-        foreach (string invalid in new[] { "NaN", "Infinity", "-Infinity", "bad", "1e99" })
+        Dictionary<string, float> All(float value)
         {
-            var stats = Engine_CharacterMorphs.Read(_ => invalid);
+            var look = LookOf(false);
+            foreach (var slider in Engine_CharacterMorphs.Sliders) look[Engine_CharacterMorphs.StoreKey(slider.Input)] = value;
+            return look;
+        }
+        foreach (float invalid in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+        {
+            var stats = Engine_CharacterMorphs.Stats(All(invalid));
             AssertThat(stats.Age).IsEqual(30f);
             AssertThat(stats.Morality).IsEqual(0.5f);
             AssertThat(stats.Strength).IsEqual(0f);
         }
-        var high = Engine_CharacterMorphs.Read(_ => "999");
-        var low = Engine_CharacterMorphs.Read(_ => "-999");
+        var high = Engine_CharacterMorphs.Stats(All(999));
+        var low = Engine_CharacterMorphs.Stats(All(-999));
         foreach (var slider in Engine_CharacterMorphs.Sliders)
         {
             AssertThat(high[slider.Input]).IsEqual(slider.Maximum);
@@ -811,50 +868,14 @@ public class CharacterMorphTests
     }
 
     [TestCase]
-    public void ManualAppearanceRoundTripsThroughConfigWithoutChangingOtherSettings()
-    {
-        string file = System.IO.Path.Combine(Refii.Tests.TestTemp.Root, Guid.NewGuid() + ".toml");
-        var culture = CultureInfo.CurrentCulture;
-        try
-        {
-            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
-            var settings = Engine_CharacterMorphs.Values(row => row == 0 ? 0 : row + 2);
-            var values = new SortedDictionary<string, string>(settings) { ["master_volume"] = "0.7" };
-            AssertThat(RuntimeConfig.WriteValues(file, values, out _)).IsTrue();
-            var restored = RuntimeConfig.ReadValues(file);
-            string Read(string key) => restored.GetValueOrDefault(key, "");
-            AssertThat(Engine_CharacterMorphs.Automatic(Read)).IsFalse();
-            var stats = Engine_CharacterMorphs.Read(Read);
-            for (int i = 0; i < Engine_CharacterMorphs.Sliders.Length; i++)
-            {
-                var slider = Engine_CharacterMorphs.Sliders[i];
-                AssertThat(Math.Abs(stats[slider.Input] - Engine_CharacterMorphs.Value(slider, i + 3)) < 0.0001f).IsTrue();
-            }
-            AssertThat(restored["master_volume"]).IsEqual("0.7");
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = culture;
-            System.IO.File.Delete(file);
-        }
-    }
-
-    [TestCase]
     public void RuntimePublishesVisualWeightsThenCommitsTheGeneration()
     {
-        var values = new Dictionary<string, string>
-        {
-            [Engine_CharacterMorphs.AutomaticKey] = "false",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Strength)] = "0.8",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Skill)] = "0.9",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Will)] = "0.75",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Morality)] = "0",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Purity)] = "0",
-        };
+        var look = LookOf(false,
+            (HeroMorphInput.Strength, 0.8f), (HeroMorphInput.Skill, 0.9f), (HeroMorphInput.Will, 0.75f),
+            (HeroMorphInput.Morality, 0), (HeroMorphInput.Purity, 0));
         var sent = new Dictionary<string, float>();
         string last = "";
-        Engine_CharacterMorphs.Publish(Engine_CharacterMorphs.StoreValues(key => values.GetValueOrDefault(key, "")),
-            (key, value) => { sent[key] = value; last = key; }, 1, 7);
+        Engine_CharacterMorphs.Publish(look, (key, value) => { sent[key] = value; last = key; }, 1, 7);
         string prefix = Engine_CharacterMorphs.BridgePrefix(1);
         AssertThat(last).IsEqual(prefix + "generation");
         AssertThat(sent[last]).IsEqual(7f);
@@ -862,8 +883,8 @@ public class CharacterMorphTests
         AssertThat(sent[prefix + "5"]).IsEqual(0.6f);
         AssertThat(sent[prefix + "7"]).IsEqual(0.75f);
         AssertThat(sent[prefix + "14"]).IsEqual(1f);
-        values[Engine_CharacterMorphs.AutomaticKey] = "true";
-        Engine_CharacterMorphs.Publish(Engine_CharacterMorphs.StoreValues(key => values.GetValueOrDefault(key, "")), (key, value) => sent[key] = value, 1, 8);
+        look[Engine_CharacterMorphs.StoreAutomaticKey] = 1;
+        Engine_CharacterMorphs.Publish(look, (key, value) => sent[key] = value, 1, 8);
         AssertThat(sent[prefix + "automatic"]).IsEqual(1f);
         AssertThat(sent[prefix + "7"]).IsEqual(0.75f);
     }
@@ -871,22 +892,13 @@ public class CharacterMorphTests
     [TestCase]
     public void RuntimePublishesTheInputsVillagersJudgeBeforeTheGeneration()
     {
-        var values = new Dictionary<string, string>
-        {
-            [Engine_CharacterMorphs.AutomaticKey] = "false",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Fat)] = "0.9",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Strength)] = "0.8",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Skill)] = "0.9",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Height)] = "0.2",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Tan)] = "0.2",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Will)] = "0.75",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Purity)] = "0.1",
-            [Engine_CharacterMorphs.Key(HeroMorphInput.Age)] = "45",
-        };
+        var look = LookOf(false,
+            (HeroMorphInput.Fat, 0.9f), (HeroMorphInput.Strength, 0.8f), (HeroMorphInput.Skill, 0.9f),
+            (HeroMorphInput.Height, 0.2f), (HeroMorphInput.Tan, 0.2f), (HeroMorphInput.Will, 0.75f),
+            (HeroMorphInput.Purity, 0.1f), (HeroMorphInput.Age, 45));
         var order = new List<string>();
         var sent = new Dictionary<string, float>();
-        Engine_CharacterMorphs.Publish(Engine_CharacterMorphs.StoreValues(key => values.GetValueOrDefault(key, "")),
-            (key, value) => { sent[key] = value; order.Add(key); }, 1, 3);
+        Engine_CharacterMorphs.Publish(look, (key, value) => { sent[key] = value; order.Add(key); }, 1, 3);
         string prefix = Engine_CharacterMorphs.BridgePrefix(1);
 
         // The raw inputs, not the capped weights: the reaction path loads the fields themselves.
@@ -916,138 +928,50 @@ public class CharacterMorphTests
         var options = game.Menus["OptionsMenu"];
         AssertThat(options.Entries.Any(e => e.Name == "CharacterSettings")).IsFalse();
         CheckEntries(options.Entries);
-        AssertThat(Engine_UiHostOptionsPage.For(Engine_UiCharacterOptions.OpenCommand)).IsNull();
+        AssertThat(Engine_UiHostOptionsPage.For("options:character:morphs")).IsNull();
 
         static void CheckEntries(IEnumerable<Engine_UiMenuEntry> entries)
         {
             foreach (var entry in entries)
             {
-                AssertThat(entry.Name == "CharacterMorphs" || entry.Command == Engine_UiCharacterOptions.OpenCommand).IsFalse();
+                AssertThat(entry.Name == "CharacterMorphs").IsFalse();
                 CheckEntries(entry.Children);
             }
         }
     }
 
-    [TestCase]
-    public void FailedSaveKeepsManualEditsOpenAndCancelRestoresTheStoredMode()
-    {
-        var page = new Engine_UiCharacterOptions(_ => "", _ => false);
-        Engine_UiOptionsPending.Leave();
-        try
-        {
-            Engine_UiOptionsPending.EnterHost(page);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Left);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Down);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Select);
-            AssertThat(Engine_UiHostOptionsPage.Current).IsSame(page);
-            AssertThat(page.Count).IsEqual(10);
-            AssertThat(Engine_UiOptionsPending.IndexOf(1)).IsEqual(1);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Back);
-            Engine_UiOptionsPending.EnterHost(page);
-            AssertThat(page.Count).IsEqual(1);
-            AssertThat(Engine_UiOptionsPending.IndexOf(1)).IsEqual(0);
-        }
-        finally { Engine_UiOptionsPending.Leave(); }
-    }
-
-    [TestCase]
-    public void OptionsLifecycleHidesManualRowsUntilOffAndPreservesThemAcrossToggles()
-    {
-        var stored = new Dictionary<string, string>();
-        int writes = 0;
-        var page = new Engine_UiCharacterOptions(key => stored.GetValueOrDefault(key, ""), values =>
-        {
-            foreach (var pair in values) stored[pair.Key] = pair.Value;
-            writes++;
-            return true;
-        });
-        Engine_UiOptionsPending.Leave();
-        try
-        {
-            Engine_UiOptionsPending.EnterHost(page);
-            AssertThat(page.Count).IsEqual(1);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Down);
-            AssertThat(Engine_UiOptionsPending.Row).IsEqual(0);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Left);
-            AssertThat(page.Count).IsEqual(10);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Down);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
-            AssertThat(Engine_UiOptionsPending.IndexOf(1)).IsEqual(1);
-            AssertThat(writes).IsEqual(0);
-            var paint = page.Paint(Engine_UiOptionsPending.IndexOf, true, 9);
-            AssertThat(paint.Values[Engine_UiHostOptionsPage.TitleField]).IsEqual("Character - Morphs (6-10/10)");
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Select);
-            AssertThat(writes).IsEqual(1);
-            AssertThat(stored[Engine_CharacterMorphs.AutomaticKey]).IsEqual("false");
-            AssertThat(stored[Engine_CharacterMorphs.Key(HeroMorphInput.Strength)]).IsEqual("0.05");
-
-            Engine_UiOptionsPending.EnterHost(page);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Right);
-            AssertThat(page.Count).IsEqual(1);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Select);
-            AssertThat(stored[Engine_CharacterMorphs.AutomaticKey]).IsEqual("true");
-            Engine_UiOptionsPending.EnterHost(page);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Left);
-            AssertThat(Engine_UiOptionsPending.IndexOf(1)).IsEqual(1);
-            Engine_UiOptionsPending.Track(Engine_UiScreenInput.Back);
-            AssertThat(writes).IsEqual(2);
-            Engine_UiOptionsPending.EnterHost(page);
-            AssertThat(page.Count).IsEqual(1);
-        }
-        finally { Engine_UiOptionsPending.Leave(); }
-    }
-
     // ---- Murgo's Mirror for both players --------------------------------------------------------
 
     [TestCase]
-    public void EachSettingsSlotKeepsItsOwnLookUnderThePadmapShape()
+    public void EachPlayerAtTheMirrorEditsTheirOwnStoredLook()
     {
-        AssertThat(Engine_CharacterMorphs.AutomaticKeyOf(1)).IsEqual("character_morphs");
-        AssertThat(Engine_CharacterMorphs.AutomaticKeyOf(2)).IsEqual("character_morphs2");
-        AssertThat(Engine_CharacterMorphs.Key(HeroMorphInput.Fat, 1)).IsEqual("character_morph_fat");
-        AssertThat(Engine_CharacterMorphs.Key(HeroMorphInput.Fat, 2)).IsEqual("character_morph2_fat");
-        AssertThat(Engine_CharacterMorphs.SlotKey("master_volume", 2)).IsEqual("master_volume");
-
-        var stored = new Dictionary<string, string>
-        {
-            ["character_morphs"] = "false", ["character_morph_fat"] = "0.25",
-            ["character_morphs2"] = "false", ["character_morph2_fat"] = "0.75",
-        };
-        string Read(string key) => stored.GetValueOrDefault(key, "");
-        var one = new Engine_MorphMirrorSettings(Engine_CharacterMorphs.ForSlot(Read, 1));
-        var two = new Engine_MorphMirrorSettings(Engine_CharacterMorphs.ForSlot(Read, 2));
+        var one = new Engine_MorphMirrorSettings(LookOf(false, (HeroMorphInput.Fat, 0.25f)));
+        var two = new Engine_MorphMirrorSettings(LookOf(false, (HeroMorphInput.Fat, 0.75f)));
+        string fat = Engine_CharacterMorphs.StoreKey(HeroMorphInput.Fat);
         int fatRow = Array.FindIndex(Engine_CharacterMorphs.Sliders, slider => slider.Input == HeroMorphInput.Fat) + 1;
-        AssertThat(one.Values()[Engine_CharacterMorphs.Key(HeroMorphInput.Fat)]).IsEqual("0.25");
-        AssertThat(two.Values()[Engine_CharacterMorphs.Key(HeroMorphInput.Fat)]).IsEqual("0.75");
+        AssertThat(one.Look()[fat]).IsEqual(0.25f);
+        AssertThat(two.Look()[fat]).IsEqual(0.75f);
 
-        // Player two's Apply writes player two's keys only.
+        // Player two's Apply states player two's look, into player two's store only.
         AssertThat(two.Adjust(fatRow, 1)).IsTrue();
-        var written = Engine_CharacterMorphs.ForSlot(two.Values(), 2);
-        AssertThat(written.Keys.All(key => key == "character_morphs2" || key.StartsWith("character_morph2_", StringComparison.Ordinal))).IsTrue();
-        AssertThat(written["character_morph2_fat"]).IsEqual("0.8");
-        foreach (var (key, value) in written) stored[key] = value;
-        AssertThat(stored["character_morph_fat"]).IsEqual("0.25");
-        AssertThat(Engine_CharacterMorphs.StoreValues(Engine_CharacterMorphs.ForSlot(Read, 2))[Engine_CharacterMorphs.StoreKey(HeroMorphInput.Fat)]).IsEqual(0.8f);
+        string[] words = Engine_CharacterMorphs.StateCommand(2, two.Look()).Split(' ');
+        AssertThat(words[1]).IsEqual("2");
+        int at = Array.IndexOf(Engine_CharacterMorphs.StateOrder, HeroMorphInput.Fat);
+        AssertThat(float.Parse(words[3 + at], CultureInfo.InvariantCulture)).IsEqual(0.8f);
+        AssertThat(one.Look()[fat]).IsEqual(0.25f);
     }
 
     [TestCase]
-    public void TheStoredLookRoundTripsExactlyThroughEitherSlotsSettings()
+    public void TheStoredLookIsWholeOrNoneAndIsStatedInTheGamesOrder()
     {
         var look = new Dictionary<string, float> { [Engine_CharacterMorphs.StoreAutomaticKey] = 0 };
         foreach (var slider in Engine_CharacterMorphs.Sliders) look[Engine_CharacterMorphs.StoreKey(slider.Input)] = slider.Minimum + 0.333f;
-        foreach (int slot in new[] { 1, 2 })
-        {
-            var settings = Engine_CharacterMorphs.SettingsOf(look, slot);
-            AssertThat(settings[Engine_CharacterMorphs.AutomaticKeyOf(slot)]).IsEqual("false");
-            var back = Engine_CharacterMorphs.StoreValues(Engine_CharacterMorphs.ForSlot(key => settings.GetValueOrDefault(key, ""), slot));
-            AssertThat(Engine_CharacterMorphs.SameLook(back, look)).IsTrue();
-        }
 
         AssertThat(Engine_CharacterMorphs.StoredLook(key => look.TryGetValue(key, out float v) ? v : null)!.Count).IsEqual(10);
         var partial = new Dictionary<string, float>(look);
         partial.Remove(Engine_CharacterMorphs.StoreKey(HeroMorphInput.Age));
         AssertThat(Engine_CharacterMorphs.StoredLook(key => partial.TryGetValue(key, out float v) ? v : null)).IsNull();
+        AssertThat(Engine_CharacterMorphs.StoredLook(_ => null)).IsNull();
 
         // appearance_state P AUTOMATIC then refii_mod_appearance_t's order: tan fat height strength skill will morality purity age.
         string line = Engine_CharacterMorphs.StateCommand(2, look);
@@ -1065,8 +989,7 @@ public class CharacterMorphTests
     [TestCase]
     public void EachPlayersLookIsPublishedUnderItsOwnPrefixAndNoLookIsAutomatic()
     {
-        var look = Engine_CharacterMorphs.StoreValues(key => key == Engine_CharacterMorphs.AutomaticKey ? "false" :
-            key == Engine_CharacterMorphs.Key(HeroMorphInput.Will) ? "0.75" : "");
+        var look = LookOf(false, (HeroMorphInput.Will, 0.75f));
         var sent = new Dictionary<string, float>();
         Engine_CharacterMorphs.Publish(look, (key, value) => sent[key] = value, 2, 5);
         AssertThat(sent["refii.character_morphs.p2.7"]).IsEqual(0.75f);
@@ -1082,72 +1005,12 @@ public class CharacterMorphTests
     }
 
     [TestCase]
-    public void TheSlotFollowsTheSavedLookStatesTheMirrorAndNeverWritesForAnotherMachine()
-    {
-        Dictionary<string, float> Look(float fat, bool automatic = false)
-        {
-            var look = Engine_CharacterMorphs.StoreValues(_ => "");
-            look[Engine_CharacterMorphs.StoreAutomaticKey] = automatic ? 1 : 0;
-            look[Engine_CharacterMorphs.StoreKey(HeroMorphInput.Fat)] = fat;
-            return look;
-        }
-        var sync = new Engine_MorphLookSync();
-        var local = Look(0.2f);
-
-        // No player for the slot (front end, or its player is played on the other machine): nothing.
-        AssertThat(sync.Next(0, local, null, 0, out _)).IsEqual(Engine_MorphLookSync.Step.None);
-        // Bound: the slot takes the hero's saved look, never the other way round.
-        var saved = Look(0.9f);
-        AssertThat(sync.Next(1, local, saved, 0, out var values)).IsEqual(Engine_MorphLookSync.Step.Persist);
-        AssertThat(Engine_CharacterMorphs.SameLook(values, saved)).IsTrue();
-        AssertThat(sync.Next(1, saved, saved, 0.1, out _)).IsEqual(Engine_MorphLookSync.Step.None);
-        // The Mirror's preview (or Apply) is stated; until it lands the old store value is not a change.
-        var preview = Look(1f);
-        AssertThat(sync.Next(1, preview, saved, 1, out values)).IsEqual(Engine_MorphLookSync.Step.Push);
-        AssertThat(Engine_CharacterMorphs.SameLook(values, preview)).IsTrue();
-        AssertThat(sync.Next(1, preview, saved, 1.2, out _)).IsEqual(Engine_MorphLookSync.Step.None);
-        AssertThat(sync.Next(1, preview, preview, 1.3, out _)).IsEqual(Engine_MorphLookSync.Step.None);
-        // A save load (or a mod's write, here or from the other machine) is kept in the slot's settings.
-        var other = Look(0.6f);
-        AssertThat(sync.Next(1, preview, other, 5, out values)).IsEqual(Engine_MorphLookSync.Step.Persist);
-        AssertThat(Engine_CharacterMorphs.SameLook(values, other)).IsTrue();
-        AssertThat(sync.Next(1, other, other, 5.1, out _)).IsEqual(Engine_MorphLookSync.Step.None);
-        // A save made without a look, or a new game: the game's own look, the slot automatic.
-        AssertThat(sync.Next(1, other, null, 6, out values)).IsEqual(Engine_MorphLookSync.Step.Persist);
-        AssertThat(values[Engine_CharacterMorphs.StoreAutomaticKey]).IsEqual(1f);
-        var automatic = new Dictionary<string, float>(values);
-        AssertThat(sync.Next(1, automatic, null, 6.1, out _)).IsEqual(Engine_MorphLookSync.Step.None);
-        // A join moves slot 1 to player two: the slot takes player two's look; player one's is the host's.
-        AssertThat(sync.Next(2, automatic, Look(0.1f), 7, out values)).IsEqual(Engine_MorphLookSync.Step.Persist);
-        AssertThat(sync.Player).IsEqual(2);
-        AssertThat(sync.Next(0, automatic, null, 8, out _)).IsEqual(Engine_MorphLookSync.Step.None);
-        AssertThat(sync.Player).IsEqual(0);
-    }
-
-    [TestCase]
     public void TheKeptFormsAnswerAsTheFreshOnesAndKeepNothing()
     {
-        var settings = new Dictionary<string, string>
-        {
-            ["character_morphs"] = "false",
-            ["character_morph_tan"] = "0.25",
-            ["character_morph_age"] = "99",
-            ["character_morph_will"] = "nan",
-        };
-        Func<string, string> read = key => settings.TryGetValue(key, out string? value) ? value : string.Empty;
         var kept = new Dictionary<string, float> { ["left over"] = 1 };
-        var fresh = Engine_CharacterMorphs.StoreValues(read);
-        AssertThat(ReferenceEquals(Engine_CharacterMorphs.StoreValues(read, kept), kept)).IsTrue();
-        AssertThat(Engine_CharacterMorphs.SameLook(fresh, kept)).IsTrue();
-
-        // The read before leaves no mark on the next: an input the settings stop stating is its default again.
-        settings.Clear();
-        AssertThat(Engine_CharacterMorphs.SameLook(Engine_CharacterMorphs.StoreValues(read), Engine_CharacterMorphs.StoreValues(read, kept))).IsTrue();
-        AssertThat(kept[Engine_CharacterMorphs.StoreKey(HeroMorphInput.Tan)]).IsEqual(0.5f);
-        AssertThat(kept[Engine_CharacterMorphs.StoreKey(HeroMorphInput.Age)]).IsEqual(30f);
-
         Func<string, float?> whole = key => key.EndsWith("automatic") ? 0 : 0.25f;
         AssertThat(Engine_CharacterMorphs.StoredLook(whole, kept)).IsTrue();
+        AssertThat(kept.ContainsKey("left over")).IsFalse();
         AssertThat(Engine_CharacterMorphs.SameLook(Engine_CharacterMorphs.StoredLook(whole), kept)).IsTrue();
         Func<string, float?> lacking = key => key.EndsWith("age") ? null : 0.25f;
         AssertThat(Engine_CharacterMorphs.StoredLook(lacking, kept)).IsFalse();
@@ -1157,17 +1020,13 @@ public class CharacterMorphTests
     [TestCase]
     public void TheLookCheckAllocatesNothingOnAStandingWorld()
     {
-        Func<string, string> slot1 = _ => string.Empty;
-        Func<string, string> slot2 = Engine_CharacterMorphs.ForSlot(slot1, 2);
         Func<string, float?> store = _ => 0.5f;
-        var local = new Dictionary<string, float>();
         var stored = new Dictionary<string, float>();
+        var preview = new Engine_MorphLookPreview();
         void Check()
         {
-            Engine_CharacterMorphs.StoreValues(slot1, local);
-            Engine_CharacterMorphs.StoreValues(slot2, local);
             Engine_CharacterMorphs.StoredLook(store, stored);
-            Engine_CharacterMorphs.SameLook(stored, stored);
+            Engine_CharacterMorphs.SameLook(preview.Drawn(stored, 0), stored);
         }
 
         Check();
@@ -1180,17 +1039,17 @@ public class CharacterMorphTests
     public void TheKeysAreTheInputsNamedInLowerCase()
     {
         foreach (HeroMorphInput input in Enum.GetValues<HeroMorphInput>())
-        {
-            string name = input.ToString().ToLowerInvariant();
-            AssertThat(Engine_CharacterMorphs.Key(input)).IsEqual("character_morph_" + name);
-            AssertThat(Engine_CharacterMorphs.Key(input, 1)).IsEqual("character_morph_" + name);
-            AssertThat(Engine_CharacterMorphs.Key(input, 2)).IsEqual("character_morph2_" + name);
-            AssertThat(Engine_CharacterMorphs.StoreKey(input)).IsEqual("character_morphs." + name);
-            AssertThat(Engine_CharacterMorphs.SlotKey("character_morph_" + name, 2)).IsEqual("character_morph2_" + name);
-        }
+            AssertThat(Engine_CharacterMorphs.StoreKey(input)).IsEqual("character_morphs." + input.ToString().ToLowerInvariant());
+        AssertThat(Engine_CharacterMorphs.StoreAutomaticKey).IsEqual("character_morphs.automatic");
+    }
 
-        AssertThat(Engine_CharacterMorphs.SlotKey("character_morph_other", 2)).IsEqual("character_morph2_other");
-        AssertThat(Engine_CharacterMorphs.SlotKey("character_morphs", 2)).IsEqual("character_morphs2");
-        AssertThat(Engine_CharacterMorphs.SlotKey("something_else", 2)).IsEqual("something_else");
+    /// <summary>A store look: the mode, every input at its default, then <paramref name="inputs"/>.</summary>
+    private static Dictionary<string, float> LookOf(bool automatic, params (HeroMorphInput Input, float Value)[] inputs)
+    {
+        var defaults = new HeroMorphStats();
+        var look = new Dictionary<string, float> { [Engine_CharacterMorphs.StoreAutomaticKey] = automatic ? 1 : 0 };
+        foreach (var slider in Engine_CharacterMorphs.Sliders) look[Engine_CharacterMorphs.StoreKey(slider.Input)] = defaults[slider.Input];
+        foreach (var (input, value) in inputs) look[Engine_CharacterMorphs.StoreKey(input)] = value;
+        return look;
     }
 }

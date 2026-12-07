@@ -62,11 +62,10 @@ public partial class GameUi
 		_guiRoutesReady = true;
 		Fable2PageProviders.Widgets = _widgets;
 
-		// The fade family is deliberately not routed: the host draws the pixels from the guest's
-		// own state object at `*(GUI+64)` — `+0` progress `t`, `+4` duration in seconds,
-		// `+8..11` from-colour, `+12..15` to-colour, `+0x21` lock byte, `+0x28` draw-quad
-		// handle. The on-screen colour is never stored; `sub_822C7970` lerps it per read.
-		// `sub_822C1FC0` advances `t` from the 15 Hz game tick by a fixed `1/(15 * duration)`.
+		// The fade family is deliberately not routed: the host draws the pixels from the fader as
+		// its one start `sub_823CE950` and its per-tick advance `sub_822C1FC0` state it
+		// (screen_fade_stated.cpp) — progress `t`, from-colour, to-colour and the lock. The
+		// on-screen colour is never stored; `sub_822C7970` lerps it per read.
 		//
 		// Four guest consumers hard-gate on it, two of which deadlock rather than glitch:
 		//   `CmdLoadSaveGame_Update` (0x823D7778) stays in state 1 while it fades and does NOT
@@ -119,6 +118,10 @@ public partial class GameUi
 		RouteMeters();
 		RouteDisplayBoxes();
 		RouteTimers();
+
+		// The platform keyboard (`@Keyboard.Open`, keyboard_ui.cpp): the villager card's rename and
+		// the dog's naming ask it; Engine_UiPlatformKeyboard answers.
+		Engine_UiPlatformKeyboard.Register(_guiNatives);
 		RoutePredicates();
 		RouteNotYetOwned();
 	}
@@ -255,6 +258,14 @@ public partial class GameUi
 				call.Argument(3).Text == "1");
 		});
 
+		_guiNatives.Register("@MenuBox.Select", call =>
+		{
+			if (GuestAddress(call) is { } box && int.TryParse(call.Argument(1).Text, out int index))
+			{
+				Engine_UiDisplayBoxes.MenuSelected(box, index);
+			}
+		});
+
 		_guiNatives.Register("@MenuBox.Close", call =>
 		{
 			if (GuestAddress(call) is { } box)
@@ -273,6 +284,43 @@ public partial class GameUi
 				int.TryParse(call.Argument(2).Text, out int slide))
 			{
 				_hud?.Values.StateRegistrySlide(registry, hash, slide, call.Argument(3).Text == "1");
+			}
+		});
+
+		// The TopBox composer's front record, its hidden write and its texts (gui_registry_hooks.cpp).
+		_guiNatives.Register("@Hud.TopBoxFront", call =>
+		{
+			var words = new uint[8];
+			for (int i = 0; i < words.Length; ++i)
+			{
+				if (!uint.TryParse(call.Argument(i).Text, out words[i]))
+				{
+					return;
+				}
+			}
+
+			Engine_UiHudTopBox.StateFront(
+				words[0] != 0u, (int)words[1], words[2], words[3],
+				words[4] != 0u, words[5] != 0u, words[6] != 0u, words[7] != 0u);
+		});
+
+		_guiNatives.Register("@Hud.TopBoxHidden", call =>
+			Engine_UiHudTopBox.StateHidden(call.Argument(0).Text == "1"));
+
+		_guiNatives.Register("@Gui.TextGroup", call =>
+		{
+			if (uint.TryParse(call.Argument(1).Text, out uint element))
+			{
+				Engine_UiHudTopBox.StateText(element, call.Argument(2).Text ?? string.Empty);
+			}
+		});
+
+		// The targeted readout's publisher stating its entity (gui_registry_hooks.cpp), 0 for none.
+		_guiNatives.Register("@Hud.Targeted", call =>
+		{
+			if (uint.TryParse(call.Argument(0).Text, out uint entity))
+			{
+				Engine_UiHudTargetedQuery.Entity = entity;
 			}
 		});
 
@@ -354,7 +402,8 @@ public partial class GameUi
 
 		// The aim reticule's setter stating which object a player aims with — not a native
 		// (hooks/reticule_hooks.cpp). Arguments: player 0/1, the object's address, active. The
-		// record's own active byte decides what is drawn; the object is kept for its aim point.
+		// petals the draw posts decide what is drawn (hud_sprites_stated.cpp); the object is kept
+		// for its aim point.
 		_guiNatives.Register("@Reticule", call =>
 		{
 			if (call.Argument(0).Text is "0" or "1" &&
@@ -364,6 +413,10 @@ public partial class GameUi
 				_reticuleObject[call.Argument(0).Text == "0" ? 0 : 1] = aiming;
 			}
 		});
+
+		// A scene's camera on a hero (Player.SetOverrideCameraMode, hooks/camera_override_stated.cpp): a
+		// scripted shot on player one's draws the couch screen as one view (Fable2Title.OneScreen).
+		Refii.Camera.Engine_CutsceneShot.Register(_guiNatives);
 
 		// `DisplayInfoBox` is the odd one: its id is a LITERAL 0, and no string hashes to 0, so
 		// it is unreachable from RemoveDisplayBox by construction. Six seconds, fire and forget.
@@ -375,45 +428,6 @@ public partial class GameUi
 		_guiNatives.Register("DisplayInfoBoxEx", call =>
 			_boxes.InfoBoxEx(
 				call.Argument(0).Text, call.Argument(1).Number, Localise(call, 2)));
-
-		// `@Augment.Result(ok, augment, target)` — the pump's verdict on an attach
-		// (DispatchAugment: `sub_826CA298` itself). The message is the one the guest's handler
-		// raises: `GUI_SCREEN_AUGMENT_APPLIED` with %1 the augment and %2 the weapon, or
-		// `GUI_SCREEN_AUGMENT_FAILED_FULL` with %1 the weapon (0x826d20b0..0x826d21e4). The held
-		// list is put away either way; the items list stands again.
-		//
-		// The guest's handler raises it as a router MESSAGE box — `lhGuiManager_OpenModal(gui28,
-		// text, 2, 38, …)` (0x826d2140 / 0x826d21e4) — which the player dismisses; the pump took the
-		// handler's place, so the host raises the same dismissable notice
-		// (Engine_UiHostBoxes.Tell, drawn on the query paper by the owned query surface).
-		_guiNatives.Register("@Augment.Result", call =>
-		{
-			bool ok = call.Argument(0).Boolean;
-			(string augment, string target) = Engine_UiAugmentFlow.Names;
-			string text = ok
-				? Engine_UiGuiText.Substitute(Engine_UiGuiText.Resolve("GUI_SCREEN_AUGMENT_APPLIED", _presentation?.Strings), new[] { augment, target })
-				: Engine_UiGuiText.Substitute(Engine_UiGuiText.Resolve("GUI_SCREEN_AUGMENT_FAILED_FULL", _presentation?.Strings), new[] { target });
-			Engine_UiHostBoxes.Tell(text);
-			Engine_UiAugmentFlow.End();
-			_screenMenu?.FollowDyeFlow();
-			_screenMenuView?.Refresh();
-		});
-
-		// `@Augment.Removed(ok, remover, target)` — the pump's verdict on a strip
-		// (DispatchAugment: `sub_826CA840` itself). `GUI_SCREEN_AUGMENT_REMOVED_SUCCESS` /
-		// `_FAIL`, %1 the weapon (0x826d23ac, 0x826d2484); the remover is not consumed.
-		_guiNatives.Register("@Augment.Removed", call =>
-		{
-			bool ok = call.Argument(0).Boolean;
-			(_, string target) = Engine_UiAugmentFlow.Names;
-			string text = Engine_UiGuiText.Substitute(
-				Engine_UiGuiText.Resolve(ok ? "GUI_SCREEN_AUGMENT_REMOVED_SUCCESS" : "GUI_SCREEN_AUGMENT_REMOVED_FAIL", _presentation?.Strings),
-				new[] { target });
-			Engine_UiHostBoxes.Tell(text);
-			Engine_UiAugmentFlow.End();
-			_screenMenu?.FollowDyeFlow();
-			_screenMenuView?.Refresh();
-		});
 
 		_guiNatives.Register("RemoveDisplayBox", call =>
 			_boxes.Remove(call.Argument(0).Text));
@@ -637,7 +651,7 @@ public partial class GameUi
 		// starters write the object at `*(*(GUI+32)+44)`, the GUI tick advances the pip
 		// (`sub_822ACBF8`), the guest's own A press judges it (`sub_823D21C0`) and the four
 		// predicates answer from it. A host copy here judged nothing and answered nothing; the
-		// HUD draws the object instead — RefiiHostGetExpressionMeter and
+		// HUD draws what the meter's own methods state (`@Hud.ExpressionMeter`) —
 		// Engine_UiHudExpressionMeter.
 		foreach (string meterNative in new[]
 			{
@@ -753,18 +767,14 @@ public partial class GameUi
 			box.MarketplaceOffer = call.Argument(2).Text;
 		});
 
-		// `DisplayReceivedMoney(amount)` / `DisplayReceivedDiscount(percent)` — one toast, two
-		// differences: the discount displays `100 - argument`, and the money line is hardcoded
-		// and unlocalised ("+N Gold") while the discount goes through Babel.
-		_guiNatives.Register("DisplayReceivedMoney", call =>
-			_boxes.InfoBoxEx("ReceivedMoney", Engine_UiGuiBoxes.InfoBoxSeconds,
-				$"+{(int)call.Argument(0).Number} Gold"));
-
-		_guiNatives.Register("DisplayReceivedDiscount", call =>
-			_boxes.InfoBoxEx("ReceivedDiscount", Engine_UiGuiBoxes.InfoBoxSeconds,
-				Engine_UiGuiText.Substitute(
-					Engine_UiGuiText.Resolve("INV_ITEM_DISCOUNT", _presentation?.Strings),
-					new[] { (100 - (int)call.Argument(0).Number).ToString() })));
+		// `DisplayReceivedMoney(amount)` / `DisplayReceivedDiscount(percent)` open the received-item
+		// card (screen 8) on `ObjectInventoryGoldBag` / `ObjectInventoryDiscount` (`sub_823C44E8` /
+		// `sub_823C45E8`): a pausing card that waits for its Done, stated by the card's own draw and
+		// drawn by Engine_UiReceiveItemsSurface.
+		const string receivedCard =
+			"opens the received-item card (screen 8), which its own surface draws from the card's stated draw";
+		_guiNatives.Observe("DisplayReceivedMoney", receivedCard);
+		_guiNatives.Observe("DisplayReceivedDiscount", receivedCard);
 
 		// `DisplayCornerBoxTradeItemInfo(name, ...)` is not a box: it publishes three corner-text
 		// records keyed by the name and two suffixed variants. Persistent — no lifetime float,

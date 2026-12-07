@@ -100,7 +100,7 @@ public static class Engine_RoofCut
     /// </summary>
     private static int Around(Vector3 eyeGodot, int from)
     {
-        var eye = new Vector3(-eyeGodot.X, eyeGodot.Z, eyeGodot.Y);
+        Vector3 eye = Refii.Core.Engine_GuestCoords.GodotToGuest(eyeGodot);
         var reach = new Vector3(Reach, Reach, Reach);
         Engine_ClassicRoofs.Build(eye - reach, eye + reach, eye);
         int count = from;

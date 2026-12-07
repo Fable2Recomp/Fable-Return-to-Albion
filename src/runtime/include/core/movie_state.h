@@ -21,12 +21,15 @@ uint32_t RequestedName(char* out, uint32_t capacity);
 /// The live movie's sound: whether audible, its track ids and their linear volumes.
 uint32_t Sound(uint32_t* out_sound, uint32_t* out_ids, float* out_volumes, uint32_t capacity);
 
-/// 0 no live movie, 1 the guest still wants it, 2 the guest has skipped it.
-uint32_t State(const uint8_t* base);
+/// 0 no live movie, 1 the guest still wants it, 2 the guest has ended it with its own stop or
+/// skip (refii_bridge_movie_stopped), which holds after the player closes until Finish or the
+/// next request.
+uint32_t State();
 
-/// The host's copy has ended: writes the live player's done byte, as the guest's own decode
-/// would, and retires it. Returns the player retired, or 0.
-uint32_t Finish(uint8_t* base);
+/// The host's copy has ended: retires the live player and clears a stop the guest stated. The
+/// player's next draw takes the end (refii_bridge_movie_host_finished) and sets its done byte on
+/// the guest's thread, as its own decode does at the last frame. Returns the player retired, or 0.
+uint32_t Finish();
 
 /// The rect the guest stated for the live player; 0 when none is stated yet.
 uint32_t Rect(float* out_x0, float* out_y0, float* out_x1, float* out_y1);

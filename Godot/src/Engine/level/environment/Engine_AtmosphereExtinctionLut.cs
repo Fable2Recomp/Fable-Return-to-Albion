@@ -238,8 +238,9 @@ public static class Engine_AtmosphereExtinctionLut
             Buffer.BlockCopy(white, 0, rgba, 4, 4);
             Buffer.BlockCopy(white, 0, rgba, 8, 4);
             Buffer.BlockCopy(white, 0, rgba, 12, 4);
-            using Image initial = Image.CreateFromData(1, 1, false, Image.Format.Rgbaf, rgba);
-            _texture = ImageTexture.CreateFromImage(initial);
+            Image initial = Image.CreateFromData(1, 1, false, Image.Format.Rgbaf, rgba);
+            _texture = Refii.Textures.Engine_TextureUpload.CreateTexture(initial);
+            Refii.Textures.Engine_TextureUpload.RetireTransientImage(initial);
             RenderingServer.GlobalShaderParameterSet(TableGlobal, _texture);
         }
     }
@@ -258,8 +259,9 @@ public static class Engine_AtmosphereExtinctionLut
         Buffer.BlockCopy(_rgbaScratch, 0, _bytes, 0, _bytes.Length);
         if (_texture is null || _texture.GetWidth() != TableTexels)
         {
-            using Image initial = Image.CreateFromData(TableTexels, 1, false, Image.Format.Rgbaf, _bytes);
-            _texture = ImageTexture.CreateFromImage(initial);
+            Image initial = Image.CreateFromData(TableTexels, 1, false, Image.Format.Rgbaf, _bytes);
+            _texture = Refii.Textures.Engine_TextureUpload.CreateTexture(initial);
+            Refii.Textures.Engine_TextureUpload.RetireTransientImage(initial);
             RenderingServer.GlobalShaderParameterSet(TableGlobal, _texture);
         }
         else

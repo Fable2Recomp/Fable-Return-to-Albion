@@ -387,9 +387,6 @@ public static class CoopHeroState
 	/// <summary>Whether the peer holds the local record as it stands: sent and acknowledged.</summary>
 	public static bool Delivered => Version != 0u && AckedVersion >= Version;
 
-	/// <summary>Fragments in the version being sent; 0 before the first send.</summary>
-	public static int SendingFragments => _fragments.Length;
-
 	/// <summary>The base64 of the local record at <see cref="Version"/>, as the pump takes it. Null before the first send.</summary>
 	public static string? LocalBase64 { get; private set; }
 

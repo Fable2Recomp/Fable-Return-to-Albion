@@ -216,12 +216,29 @@ public static class Fable3HudRegistry
 		}
 	}
 
-	public static void InteractionPanel(int panel) =>
-		SetPath(InteractionDocument, "LowerElements.InfoBox", ChannelState, state: panel);
+	public static void InteractionPanel(int panel)
+	{
+		StatedPanel = panel;
+		DrawPanel();
+	}
+
+	/// <summary>The info panel's id as the guest last stated it (`@Interaction.Panel`), 1 before any.</summary>
+	public static int StatedPanel { get; private set; } = 1;
 
 	/// <summary>
-	/// A text the guest wrote under a text NAME through a call that carries it — the epilogue's
-	/// title and description (Epilogue_Show's r4 / r5 under `*dword_8355AC24` / `*dword_8355AC28`) —
+	/// The info box's slide the document draws: the stated panel, except the shop page (2) while
+	/// <see cref="Fable3ShopPage"/> draws it itself — the document then rests it closed (1).
+	/// </summary>
+	public static int DrawnPanel(int stated, bool shopPageOwned) =>
+		stated == Fable3ShopPageRules.ShopPagePanel && shopPageOwned ? 1 : stated;
+
+	/// <summary>Writes the drawn panel to the document; again whenever the shop page's ownership changes.</summary>
+	public static void DrawPanel() =>
+		SetPath(InteractionDocument, "LowerElements.InfoBox", ChannelState, state: DrawnPanel(StatedPanel, Fable3ShopPageRules.Owned));
+
+	/// <summary>
+	/// A text the guest wrote through the text registry under a NAME no registry files — the epilogue's
+	/// writers' (`@Hud.Text`, hud_hooks.cpp rex_HudText_Set under end_screen_hooks.cpp's EpilogueWriting) —
 	/// landed on every element the document binds under the name, as the text registry would.
 	/// </summary>
 	public static void StateText(uint nameHash, string text) =>
@@ -265,12 +282,18 @@ public static class Fable3HudRegistry
 	public static IReadOnlyList<(uint Hash, string Text)>? BoxLines(uint box) =>
 		BoxLineLists.TryGetValue(box, out (uint Hash, string Text)[]? lines) ? lines : null;
 
+	/// <summary>The slide the registry writer last stated for a name of <paramref name="kind"/>, else its kind's reset, else null.</summary>
+	public static int? StatedSlide(Engine_UiBindings.Kind kind, uint hash) =>
+		Slides.TryGetValue((kind, hash), out Fable3HudStatements.Statement named) ? named.State :
+		Resets.TryGetValue(kind, out Fable3HudStatements.Statement reset) ? reset.State : null;
+
 	/// <summary>The stated line under a text name hash, or null.</summary>
 	public static string? Line(uint lineHash) => LineTexts.TryGetValue(lineHash, out (uint Box, string Text) line) ? line.Text : null;
 
 	/// <summary>Forgets every statement (a new session).</summary>
 	public static void Clear()
 	{
+		StatedPanel = 1;
 		Texts.Clear();
 		Images.Clear();
 		LineTexts.Clear();

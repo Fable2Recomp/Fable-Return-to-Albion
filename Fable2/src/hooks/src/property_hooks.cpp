@@ -53,6 +53,8 @@
 #include "core/refii_mod.h"
 
 extern "C" uint8_t* RefiiGuestBase(void);
+/// Player two brought a hero (a character from a save) rather than standing as the plain henchman.
+extern "C" int RefiiCoopGetOwnHero(void);
 // The mod API's property events (mod_events.cpp).
 extern "C" int32_t refii_mod_raise_property_trade(PPCContext* ctx, uint8_t* base, int32_t sold, uint32_t hero,
                                                   uint32_t building, int32_t* price_out);
@@ -61,11 +63,20 @@ extern "C" void refii_mod_raise_rent_paid(PPCContext* ctx, uint8_t* base, uint32
 extern "C" void refii_mod_raise_property_condition(PPCContext* ctx, uint8_t* base, uint64_t uid, int32_t player,
                                                    float condition, float previous, int32_t repaired);
 
+/// On an online joiner, the host's value of a building getter (coop_estate_statements.cpp; 6 the buy
+/// price, 7 the sale price): 1 and `out` set when the host stated it.
+extern "C" int32_t refii_estate_stated_value(uint8_t* base, uint32_t building, int32_t value, int32_t* out);
+
+/// The owned list's statements around a purchase (property_list_hooks.cpp).
+extern "C" void RefiiPropertyListPurchaseBegin(void);
+extern "C" void RefiiPropertyListPurchaseEnd(uint8_t* base, uint32_t props);
+
 extern "C" REX_FUNC(__imp__rex_CECPlayerProperties_PayIncome);
 extern "C" REX_FUNC(__imp__rex_CECPlayerProperties_RecordIncome);
 extern "C" REX_FUNC(__imp__rex_CECBuilding_BuyPrice);
 extern "C" REX_FUNC(__imp__rex_CECBuilding_SalePrice);
 extern "C" REX_FUNC(__imp__rex_CECPlayerProperties_Buy);
+extern "C" REX_FUNC(__imp__rex_CECPlayerProperties_BuyQuietly);
 extern "C" REX_FUNC(__imp__rex_CECPlayerProperties_Sell);
 
 namespace {
@@ -179,10 +190,9 @@ REX_EXTERN(rex_CECPlayerProperties_PayIncome) {
   const int32_t drops = static_cast<int32_t>(ctx.r4.u32);
   const bool out_of_game = ctx.r5.u8 != 0;
   const PPCContext entry = ctx;
-  if (!KeepsBooks() && refii_mod_player_here(2) != 0 && Heap(props) &&
-      Load32(base, props + 4u) == refii_mod_player_hero(base, 2)) {
-    // An online joiner's hero two mirrors the host's properties; the host's copy pays (its money
-    // reaches the joiner as the guest's own message 47).
+  if (!KeepsBooks() && refii_mod_player_here(2) != 0 && Heap(props)) {
+    // On an online joiner both heroes' properties mirror the host's (household_persist.cpp); the
+    // host's copies pay (the money reaches the joiner as the guest's own message 47).
     ctx.r3.u64 = 0u;
     return;
   }
@@ -257,11 +267,12 @@ REX_EXTERN(rex_CECPlayerProperties_PayIncome) {
 }
 
 // A record's rent per drop (`sub_828CDD88`: r3 the record; the building's income when loaded,
-// its cached +28 when not, a dungeon's rent). Tenants of a home in disrepair pay nothing.
-// TU1 0x828CDD88.
+// its cached +28 when not, a dungeon's rent). Tenants of a home in disrepair pay nothing. The guest's
+// answer is that record's stated income (property_list_hooks.cpp). TU1 0x828CDD88.
 REX_EXTERN(rex_CECPlayerProperties_RecordIncome) {
   const uint32_t record = ctx.r3.u32;
   __imp__rex_CECPlayerProperties_RecordIncome(ctx, base);
+  refii_bridge_property_list_record_field(record, REFII_PROPERTY_FIELD_INCOME, static_cast<int32_t>(ctx.r3.u32));
   if (Heap(record) && base[record + 15u] != 0u && RefiiPropertyCondition(Uid(base, record)) <= 0.0f) {
     ctx.r3.u64 = 0u;
   }
@@ -269,8 +280,18 @@ REX_EXTERN(rex_CECPlayerProperties_RecordIncome) {
 
 // The buy price and the sale price (`sub_8282BA48` / `sub_8282BCA0`: r3 the CECBuilding, the price
 // in r3) scale with the building's condition, as Fable 3's value does. TU1 0x8282BA48 / 0x8282BCA0.
+// On an online joiner they are the host's, as the host states them (its copy of the building lacks
+// the host's economy, decoration and occupants).
+constexpr int32_t kStatedBuy = 6;
+constexpr int32_t kStatedSale = 7;
+
 REX_EXTERN(rex_CECBuilding_BuyPrice) {
   const uint32_t building = ctx.r3.u32;
+  int32_t stated = 0;
+  if (refii_estate_stated_value(base, building, kStatedBuy, &stated) != 0) {
+    ctx.r3.u64 = static_cast<uint32_t>(stated);
+    return;
+  }
   __imp__rex_CECBuilding_BuyPrice(ctx, base);
   const uint64_t uid = BuildingUid(base, building);
   if (uid != 0u) {
@@ -283,6 +304,11 @@ REX_EXTERN(rex_CECBuilding_BuyPrice) {
 
 REX_EXTERN(rex_CECBuilding_SalePrice) {
   const uint32_t building = ctx.r3.u32;
+  int32_t stated = 0;
+  if (refii_estate_stated_value(base, building, kStatedSale, &stated) != 0) {
+    ctx.r3.u64 = static_cast<uint32_t>(stated);
+    return;
+  }
   __imp__rex_CECBuilding_SalePrice(ctx, base);
   const uint64_t uid = BuildingUid(base, building);
   if (uid != 0u) {
@@ -295,10 +321,11 @@ REX_EXTERN(rex_CECBuilding_SalePrice) {
 
 // The rent payout's and the sale's money changes (0x828CFC90, 0x828D0DE4: `bl sub_8242E578` with r3
 // the owner's CECMoney and r5 = 0): for hero two's r5 = 1, so the co-op rule does not hand their
-// rent or sale price to hero one.
+// rent or sale price to hero one. The plain henchman owns nothing of their own: their money takes the
+// shipped rule.
 void RefiiPropertyPayee(PPCRegister& r3, PPCRegister& r5) {
   uint8_t* base = RefiiGuestBase();
-  if (base == nullptr || !Heap(r3.u32)) {
+  if (base == nullptr || !Heap(r3.u32) || RefiiCoopGetOwnHero() == 0) {
     return;
   }
   const uint32_t owner = Load32(base, r3.u32 + 4u);
@@ -308,12 +335,25 @@ void RefiiPropertyPayee(PPCRegister& r3, PPCRegister& r5) {
   }
 }
 
-// A purchase (`sub_828D0080`: r3 the buyer's CECPlayerProperties, r4 the building's entity, its UID
-// at +20; nothing when already owned, `sub_828D14E8`). Bought while partnered with the other hero in
-// the game, it is shared with them. TU1 0x828D0080.
-REX_EXTERN(rex_CECPlayerProperties_Buy) {
+namespace {
+
+/// A purchase by either of the guest's two adds: the mod API's `property_trade` (kind 0) before it — a mod
+/// may keep it unbought or set its price — and, once the record is on the buyer's list, the partnership's
+/// share. `buy` is the guest's body. The record it builds is stated when it returns (property_list_hooks.cpp).
+struct PurchaseStatement {
+  PurchaseStatement(uint8_t* base, uint32_t props) : base_(base), props_(props) { RefiiPropertyListPurchaseBegin(); }
+  ~PurchaseStatement() { RefiiPropertyListPurchaseEnd(base_, props_); }
+  PurchaseStatement(const PurchaseStatement&) = delete;
+  PurchaseStatement& operator=(const PurchaseStatement&) = delete;
+  uint8_t* base_;
+  uint32_t props_;
+};
+
+template <typename Body>
+void Purchase(PPCContext& ctx, uint8_t* base, Body buy) {
   const uint32_t props = ctx.r3.u32;
   const uint32_t building = ctx.r4.u32;
+  PurchaseStatement statement(base, props);
   const uint64_t uid = Heap(building) ? Uid(base, building + 20u) : 0u;
   const bool owned = uid != 0u && RecordOf(base, props, uid) != 0u;
   int32_t price = -1;
@@ -321,7 +361,7 @@ REX_EXTERN(rex_CECPlayerProperties_Buy) {
     return;  // a mod kept it unbought
   }
   PriceOverride override_price(price);
-  __imp__rex_CECPlayerProperties_Buy(ctx, base);
+  buy(ctx, base);
   if (uid == 0u || owned || RecordOf(base, props, uid) == 0u || !KeepsBooks()) {
     return;
   }
@@ -334,6 +374,21 @@ REX_EXTERN(rex_CECPlayerProperties_Buy) {
     refii_bridge_coowner_set(uid, 0u);
   }
 }
+
+}  // namespace
+
+// A purchase (`sub_828D0080`: r3 the buyer's CECPlayerProperties, r4 the building's entity, its UID
+// at +20; nothing when already owned, `sub_828D14E8`). Bought while partnered with the other hero in
+// the game, it is shared with them. TU1 0x828D0080.
+REX_EXTERN(rex_CECPlayerProperties_Buy) { Purchase(ctx, base, __imp__rex_CECPlayerProperties_Buy); }
+
+// THE SCRIPT'S GRANT, `Lua_PlayerProperties_PurchasePropertyQuietly` (TU1 0x828D0568 / disc 0x828AFBB8, 202
+// instructions, identical; the script method "PurchasePropertyQuietly" registered by `sub_828D4BF8`, data ref
+// 0x828D4DE4, no code caller): r3 the buyer's CECPlayerProperties (`mr r28,r3` 0x828D0574), r4 the building
+// (`mr r29,r4` 0x828D0578); the same ownership test (`bl sub_828D14E8` 0x828D057C), the record from the building
+// (`sub_828CD2F0` 0x828D05A4) on the list (0x828D05F0) and its BoughtFor from `CECBuilding_BuyPrice`
+// (0x828D0748), with no gold taken and no value walk. The same mod event and partner share as a purchase.
+REX_EXTERN(rex_CECPlayerProperties_BuyQuietly) { Purchase(ctx, base, __imp__rex_CECPlayerProperties_BuyQuietly); }
 
 // A sale (`sub_828D0B78`: r3 the seller's CECPlayerProperties, r4 the building's entity): the guest
 // pays the seller its sale price (`sub_8282BCA0`); a shared building's half goes to the partner.
@@ -384,49 +439,60 @@ extern "C" int32_t RefiiPropertyPayOwed(PPCContext& ctx, uint8_t* base, int32_t 
   return owed;
 }
 
-// The repair (the pump's Property:repair:<uid> for `hero`): the record of hero's CECPlayerProperties
-// (comp69) with that building; the bill from its value (+44); charged through the guest's money
-// change on hero's CECMoney (comp81, gold at +12) when the hero can pay; the condition then 1.
-// Returns 1 repaired, 0 not owned / nothing to repair, -1 not enough gold.
-extern "C" int32_t RefiiPropertyRepair(PPCContext& ctx, uint8_t* base, uint32_t hero, uint64_t uid) {
+namespace {
+
+/// The record `hero` may repair for `uid`: their own, or — the partner's purchase shared with them — the
+/// partner hero's (the co-owner of what the partner bought is this hero, SharedWith). 0 for neither.
+uint32_t RepairableRecord(uint8_t* base, uint32_t hero, uint64_t uid) {
   const uint32_t props = hero != 0u ? refii_mod_component(base, hero, 69u) : 0u;
-  const uint32_t money = hero != 0u ? refii_mod_component(base, hero, 81u) : 0u;
-  if (props == 0u || money == 0u) {
-    return 0;
+  const uint32_t own = props != 0u ? RecordOf(base, props, uid) : 0u;
+  const int32_t player = own == 0u && hero != 0u ? refii_mod_player_of(base, hero) : 0;
+  if (own != 0u || player == 0) {
+    return own;
   }
-  const uint32_t head = Load32(base, props + 28u);
-  uint32_t node = Heap(head) ? Load32(base, head) : 0u;
-  for (uint32_t n = 0; Heap(node) && node != head && n < 256u; ++n, node = Load32(base, node)) {
-    const uint32_t record = Load32(base, node + 8u);
-    if (!Heap(record) || Uid(base, record) != uid) {
-      continue;
-    }
-    const float condition = RefiiPropertyCondition(uid);
-    const int32_t cost = refii::property::RepairCost(static_cast<int32_t>(Load32(base, record + 44u)), condition);
-    if (condition >= 1.0f || cost <= 0) {
-      RefiiPropertySetCondition(uid, 1.0f);
-      return 0;
-    }
-    if (static_cast<int32_t>(Load32(base, money + 12u)) < cost) {
-      return -1;
-    }
-    PPCContext work = refii::mods::Frame(ctx);
-    work.r3.u64 = money;
-    work.r4.u64 = static_cast<uint32_t>(-cost);
-    work.r5.u64 = 1u;
-    work.r6.u64 = 1u;
-    work.r7.u64 = 0u;
-    refii::mods::CallGuest(work, base, refii::guest::Address(0x8242E578u));
-    RefiiPropertySetCondition(uid, 1.0f);
-    refii_mod_raise_property_condition(&ctx, base, uid, refii_mod_player_of(base, hero), 1.0f, condition, 1);
-    return 1;
-  }
-  return 0;
+  const uint32_t other = refii_mod_player_hero(base, 3 - player);
+  const uint32_t other_props = other != 0u && other != hero ? refii_mod_component(base, other, 69u) : 0u;
+  const uint64_t me = refii_bridge_hero_id(player);
+  return other_props != 0u && me != 0u && SharedWith(3 - player, uid) == me ? RecordOf(base, other_props, uid) : 0u;
 }
 
-// REPAIR ALL (the pump's Property:repairall:<player>): every record of `hero`'s below full condition,
-// cheapest first, each through RefiiPropertyRepair while the gold lasts. `repaired`, `spent` and
-// `left` (still in disrepair: not enough gold) are the outcome.
+}  // namespace
+
+// The repair (the pump's Property:repair:<uid> for `hero`): the record of hero's CECPlayerProperties
+// (comp69) with that building — or the partner's, for a purchase of theirs shared with hero
+// (RepairableRecord); the bill from its value (+44); charged through the guest's money change on hero's
+// CECMoney (comp81, gold at +12) when the hero can pay; the condition then 1.
+// Returns 1 repaired, 0 not owned / nothing to repair, -1 not enough gold.
+extern "C" int32_t RefiiPropertyRepair(PPCContext& ctx, uint8_t* base, uint32_t hero, uint64_t uid) {
+  const uint32_t money = hero != 0u ? refii_mod_component(base, hero, 81u) : 0u;
+  const uint32_t record = money != 0u ? RepairableRecord(base, hero, uid) : 0u;
+  if (record == 0u) {
+    return 0;
+  }
+  const float condition = RefiiPropertyCondition(uid);
+  const int32_t cost = refii::property::RepairCost(static_cast<int32_t>(Load32(base, record + 44u)), condition);
+  if (condition >= 1.0f || cost <= 0) {
+    RefiiPropertySetCondition(uid, 1.0f);
+    return 0;
+  }
+  if (static_cast<int32_t>(Load32(base, money + 12u)) < cost) {
+    return -1;
+  }
+  PPCContext work = refii::mods::Frame(ctx);
+  work.r3.u64 = money;
+  work.r4.u64 = static_cast<uint32_t>(-cost);
+  work.r5.u64 = 1u;
+  work.r6.u64 = 1u;
+  work.r7.u64 = 0u;
+  refii::mods::CallGuest(work, base, refii::guest::Address(0x8242E578u));
+  RefiiPropertySetCondition(uid, 1.0f);
+  refii_mod_raise_property_condition(&ctx, base, uid, refii_mod_player_of(base, hero), 1.0f, condition, 1);
+  return 1;
+}
+
+// REPAIR ALL (the pump's Property:repairall:<player>): every record of `hero`'s below full condition —
+// and of the partner's purchases shared with hero — cheapest first, each through RefiiPropertyRepair while
+// the gold lasts. `repaired`, `spent` and `left` (still in disrepair: not enough gold) are the outcome.
 extern "C" void RefiiPropertyRepairAll(PPCContext& ctx, uint8_t* base, uint32_t hero, int32_t* repaired, int32_t* spent,
                                        int32_t* left) {
   *repaired = 0;
@@ -437,19 +503,30 @@ extern "C" void RefiiPropertyRepairAll(PPCContext& ctx, uint8_t* base, uint32_t 
     return;
   }
   std::vector<std::pair<int32_t, uint64_t>> worn;
-  const uint32_t head = Load32(base, props + 28u);
-  uint32_t node = Heap(head) ? Load32(base, head) : 0u;
-  for (uint32_t n = 0; Heap(node) && node != head && n < 256u; ++n, node = Load32(base, node)) {
-    const uint32_t record = Load32(base, node + 8u);
-    if (!Heap(record)) {
-      continue;
+  const auto consider = [&](uint32_t list) {
+    const uint32_t head = list != 0u ? Load32(base, list + 28u) : 0u;
+    uint32_t node = Heap(head) ? Load32(base, head) : 0u;
+    for (uint32_t n = 0; Heap(node) && node != head && n < 256u; ++n, node = Load32(base, node)) {
+      const uint32_t record = Load32(base, node + 8u);
+      if (!Heap(record)) {
+        continue;
+      }
+      const uint64_t uid = Uid(base, record);
+      if (list != props && RepairableRecord(base, hero, uid) != record) {
+        continue;
+      }
+      const float condition = RefiiPropertyCondition(uid);
+      const int32_t cost = refii::property::RepairCost(static_cast<int32_t>(Load32(base, record + 44u)), condition);
+      if (condition < 1.0f && cost > 0) {
+        worn.emplace_back(cost, uid);
+      }
     }
-    const uint64_t uid = Uid(base, record);
-    const float condition = RefiiPropertyCondition(uid);
-    const int32_t cost = refii::property::RepairCost(static_cast<int32_t>(Load32(base, record + 44u)), condition);
-    if (condition < 1.0f && cost > 0) {
-      worn.emplace_back(cost, uid);
-    }
+  };
+  consider(props);
+  const int32_t player = refii_mod_player_of(base, hero);
+  const uint32_t other = player != 0 ? refii_mod_player_hero(base, 3 - player) : 0u;
+  if (other != 0u && other != hero) {
+    consider(refii_mod_component(base, other, 69u));
   }
   std::sort(worn.begin(), worn.end());
   for (const auto& [cost, uid] : worn) {

@@ -115,7 +115,7 @@ public sealed partial class Engine_FxSystem
         if (nvis == 0) return float.PositiveInfinity;
         if (float.IsNaN(rt.AlphaCeiling))
         {
-            float[] alphas = new float[nvis];
+            Span<float> alphas = nvis <= 32 ? stackalloc float[nvis] : new float[nvis];
             for (int i = 0; i < nvis; i++) alphas[i] = rt.Visuals[i].Alpha;
             rt.AlphaCeiling = Engine_FxFastPaths.AlphaCeiling(alphas);
         }

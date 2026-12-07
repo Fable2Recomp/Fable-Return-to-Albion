@@ -23,8 +23,8 @@ namespace Refii.Game;
 /// loose files under <c>art/videos</c>) start as soon as this scene does, and the guest's own requests
 /// for them are retired at once (<see cref="GameSession.AheadVideoSizes"/>): the loading happens behind
 /// the videos. A first start, or a new install, plays them when the guest asks, and learns them.</para>
-/// <para>The clear colour is black until the world is up, as the screen's ground: the front end's first
-/// page (the legal text) has none of its own, and showed it grey for a moment.</para>
+/// <para>The ground under the screen is the game window's (<see cref="GameWindow.Ground"/>): the front end's first
+/// page (the legal text) has none of its own.</para>
 /// </remarks>
 public partial class GameStartup : Node
 {
@@ -46,7 +46,7 @@ public partial class GameStartup : Node
 	/// <summary>Whether the front end, the world or an error has the screen now.</summary>
 	public Func<bool> Finished { get; set; } = static () => false;
 
-	/// <summary>Whether the game world is up, after which the clear colour is the project's again.</summary>
+	/// <summary>Whether the game world is up, after which this node goes.</summary>
 	public Func<bool> InWorld { get; set; } = static () => false;
 
 	/// <summary>Whether the guest is up and its front end not attached yet: the next video played ahead waits a frame for it.</summary>
@@ -81,11 +81,10 @@ public partial class GameStartup : Node
 
 	private sealed record Videos(List<string> Learned, List<byte[]> Ahead, Dictionary<long, string> Names);
 
-	/// <summary>Black until the world is up; configures the shared video player and reads last time's videos.</summary>
+	/// <summary>Configures the shared video player and reads last time's videos.</summary>
 	public override void _Ready()
 	{
 		ProcessPriority = 1;
-		RenderingServer.SetDefaultClearColor(Colors.Black);
 		_video = Video;
 		if (_video is null)
 		{
@@ -154,8 +153,6 @@ public partial class GameStartup : Node
 		if (_done)
 		{
 			if (!InWorld()) return;
-			RenderingServer.SetDefaultClearColor(
-				ProjectSettings.GetSetting("rendering/environment/defaults/default_clear_color").AsColor());
 			QueueFree();
 			return;
 		}

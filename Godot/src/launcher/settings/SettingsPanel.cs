@@ -36,6 +36,7 @@ public partial class SettingsPanel : VBoxContainer
 	private static bool ShowsConfigPath => !SettingMetadata.IsTouchLayout;
 
 	private OptionButton? _lookOption;
+	private Control? _lookExperimentalBadge;
 	private OptionButton? _presetOption;
 	private Label? _presetSummary;
 	private VBoxContainer _list = null!;
@@ -382,6 +383,43 @@ public partial class SettingsPanel : VBoxContainer
 		return pill;
 	}
 
+	internal const string ClassicLookOptionText = "Classic (Original) (Experimental)";
+	internal const string ClassicLookExperimentalTooltip =
+		"Classic shaders are currently broken; Modern is recommended.";
+
+	internal static bool IsExperimentalLook(string? look) =>
+		string.Equals(look, "classic", StringComparison.OrdinalIgnoreCase);
+
+	private Control MakeExperimentalBadge(string tooltip)
+	{
+		var pill = new PanelContainer
+		{
+			Visible = false,
+			SizeFlagsVertical = SizeFlags.ShrinkCenter,
+			MouseFilter = MouseFilterEnum.Stop,
+			TooltipText = tooltip,
+		};
+		var style = new StyleBoxFlat
+		{
+			BgColor = new Color(LauncherTokens.Sunset, 0.18f),
+			BorderColor = new Color(LauncherTokens.Sunset, 0.65f),
+			ContentMarginLeft = 6,
+			ContentMarginRight = 6,
+			ContentMarginTop = 1,
+			ContentMarginBottom = 1,
+		};
+		style.SetCornerRadiusAll(LauncherTokens.RadiusPill);
+		style.SetBorderWidthAll(1);
+		pill.AddThemeStyleboxOverride("panel", style);
+
+		var label = MakeLabel("Experimental");
+		label.MouseFilter = MouseFilterEnum.Ignore;
+		label.AddThemeFontSizeOverride("font_size", Math.Max(10, _fontSize - 4));
+		label.AddThemeColorOverride("font_color", new Color("#8a3f00"));
+		pill.AddChild(label);
+		return pill;
+	}
+
 	private void UpdateStatusText(string? message)
 	{
 		if (_statusLabel is null || !IsInstanceValid(_statusLabel))
@@ -590,8 +628,11 @@ public partial class SettingsPanel : VBoxContainer
 			lookLabel.TooltipText =
 				"Modern (Fable) uses remastered PBR lighting & materials with Fable 2's stylized tonemapper.\n" +
 				"Modern (Filmic) uses remastered PBR lighting & materials with an ACES filmic curve.\n" +
-				"Classic (Original) restores the original 2008 lighting, shaders, and un-modernized materials.";
+				"Classic (Original) (Experimental) attempts to restore the original 2008 lighting and shaders (currently broken; Modern is recommended).";
 			lookRow.AddChild(lookLabel);
+
+			_lookExperimentalBadge = MakeExperimentalBadge(ClassicLookExperimentalTooltip);
+			lookRow.AddChild(_lookExperimentalBadge);
 
 			_lookOption = new OptionButton
 			{
@@ -602,8 +643,9 @@ public partial class SettingsPanel : VBoxContainer
 			StyleDropdown(_lookOption);
 			_lookOption.AddItem("Modern (Fable)", 0);
 			_lookOption.AddItem("Modern (Filmic)", 1);
-			_lookOption.AddItem("Classic (Original)", 2);
+			_lookOption.AddItem(ClassicLookOptionText, 2);
 			_lookOption.AddItem("Custom", 3);
+			_lookOption.GetPopup().SetItemTooltip(2, "Experimental: " + ClassicLookExperimentalTooltip);
 			_lookOption.ItemSelected += index =>
 			{
 				if (_syncingHero)
@@ -750,6 +792,10 @@ public partial class SettingsPanel : VBoxContainer
 		};
 		_lookOption.SetItemDisabled(3, look != "custom");
 		_lookOption.Selected = index;
+		if (_lookExperimentalBadge is not null && IsInstanceValid(_lookExperimentalBadge))
+		{
+			_lookExperimentalBadge.Visible = IsExperimentalLook(look);
+		}
 		_syncingHero = false;
 	}
 
@@ -1406,7 +1452,7 @@ public partial class SettingsPanel : VBoxContainer
 		{
 			RefreshPresetHero();
 		}
-		if (definition.Name is "lighting_model" or "materials_modernized" or "modern_tone_curve")
+		if (definition.Name is "lighting_model" or "modern_tone_curve")
 		{
 			RefreshLook();
 		}

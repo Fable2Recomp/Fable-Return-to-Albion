@@ -310,12 +310,21 @@ public sealed class Engine_UiMenuTemplate
 				current[i].Instance = rows[i].Instance;
 
 				// The rest of what a row states can change under an unchanged name and label
-				// (a viewed flag, a new ticket in its command); restated in place. Not `Ghosted`:
-				// the guest's by-name ghosting writes that after the source has spoken.
+				// (a viewed flag, a new ticket in its command); restated in place. `Ghosted` only when
+				// the SOURCE's statement moved: the guest's by-name ghosting writes it after the source has spoken.
 				Engine_UiMenuSources.Row row = rows[i];
 				if (row.IsHeader)
 				{
 					continue;
+				}
+
+				// The source's own ghosting, when the source changes it (a friend coming online, a
+				// session starting): followed here, since the rows are restated and never respawned.
+				if (current[i].SourceGhosted != row.Ghosted)
+				{
+					current[i].SourceGhosted = row.Ghosted;
+					current[i].Ghosted = row.Ghosted;
+					restated = true;
 				}
 
 				// The label against what the SPAWN would have set: a header is spawned with no
@@ -396,6 +405,7 @@ public sealed class Engine_UiMenuTemplate
 			sourced.HostOnly = row.HostOnly;
 			sourced.FromMod = row.FromMod;
 			sourced.Ghosted = row.Ghosted;
+			sourced.SourceGhosted = row.Ghosted;
 			sourced.Emphasis = row.Emphasis != Engine_UiMenuConstants.Emphasis.None
 				? row.Emphasis
 				: row.Emphasised ? Engine_UiMenuConstants.Emphasis.PrimaryQuest : Engine_UiMenuConstants.Emphasis.None;
@@ -642,6 +652,12 @@ public sealed class Engine_UiScreenTemplate
 	public bool RestFromFile;
 
 	/// <summary>
+	/// THE GUI GLINTS the book draws (Engine_UiParticles): the title's opacity channel, null for
+	/// none. The glint elements must stand in the book's units (<see cref="ChromeUnits"/>).
+	/// </summary>
+	public Engine_UiParticles.OpacityChannel? Glints;
+
+	/// <summary>
 	/// Where the guest's open leaves an element that its rest slide does not: path → the six
 	/// transform slots (position x/y/z, scale x/y/z), null keeping the slid value. Measured with
 	/// the `rest:` check; only read while <see cref="RestFromFile"/> stands the book.
@@ -826,6 +842,23 @@ public sealed class Engine_UiScreenTemplate
 	public List<string> WideGround = new();
 
 	/// <summary>
+	/// THE TEXT PAGE'S EXTENT, when it ends short of the 16:9 edge: the x of its inner and outer
+	/// limits in the presentation's canvas units, 16:9 layout. A single-line field anchored
+	/// between them is kept between them (<see cref="Engine_UiOwnedBook"/>, "text stays on its
+	/// page": drawn smaller about its anchor, down to the floor), where the default keeps a line
+	/// inside the covers at the 16:9 edges only. Null: the page reaches the cover.
+	/// </summary>
+	public Vector2? PageSpan;
+
+	/// <summary>
+	/// THE TEMPLATE PAGE this screen's right-hand page is, drawn by Godot
+	/// (<see cref="Engine_UiTemplatePage"/>) over the presentation's art, placed by this record;
+	/// null for a screen whose page is its book's. The book then drops the authored page furniture
+	/// (<see cref="OwnedElsewhere"/>) and the provider's channels fill this instead.
+	/// </summary>
+	public Engine_UiPageLayout? Page;
+
+	/// <summary>
 	/// Elements INSIDE a cloned unit that a Godot-owned view already draws, by element name — not
 	/// the same statement as leaving a unit out of <see cref="ChromeUnits"/>, since these are
 	/// nested (`Book` carries the page stack, which carries `loadgame`). The subtree is dropped
@@ -877,6 +910,12 @@ public sealed class Engine_UiScreenTemplate
 	/// shipped abilities screen has none: its Y is the unlearn by type, GameUi.
 	/// </summary>
 	public string FlipAction = string.Empty;
+
+	/// <summary>
+	/// The action X runs on this screen (`xAction`): the guest's code 38 — the villager card's
+	/// rename (`sub_826CCBA8`: `cmpwi r4, 0x26` → `sub_826CDCD8`), its authored prompt "Set Nickname X".
+	/// </summary>
+	public string XAction = string.Empty;
 
 	/// <summary>Whether this screen carries the spell-assignment blade.</summary>
 	public bool HasSpellBlade;

@@ -229,11 +229,45 @@ public static partial class Engine_LevelProps
     }
 
     /// <summary>The cell a block's placements batch by: the foliage cell for ground foliage when set,
-    /// the prop cell (<see cref="PropCellKey"/>) for everything else when set.</summary>
-    private static float CellMetresFor(PropBlockBuild block, float foliageCells, float propCells = 0f) =>
-        block.Foliage || Refii.Models.Engine_MdlFoliage.IsFoliagePath(block.ModelPath)
-            ? (foliageCells > 0f ? foliageCells : BatchCellMetres)
-            : (propCells > 0f ? propCells : BatchCellMetres);
+    /// the prop cell (<see cref="PropCellKey"/>) for everything else when set, or
+    /// <see cref="UrbanPropCellMetres"/> (12 m) when unified GPU Hi-Z culling is enabled on rigid props.</summary>
+    private static float CellMetresFor(PropBlockBuild block, float foliageCells, float propCells = 0f)
+    {
+        if (block.Foliage || Refii.Models.Engine_MdlFoliage.IsFoliagePath(block.ModelPath))
+        {
+            return foliageCells > 0f ? foliageCells : BatchCellMetres;
+        }
+
+        if (propCells > 0f)
+        {
+            return propCells;
+        }
+
+        return Engine_StaticHiZCuller.Enabled && block.ModelClass != PropModelClass.Tree
+            ? UrbanPropCellMetres
+            : BatchCellMetres;
+    }
+
+    /// <summary>
+    /// Vertical cell height for spatial batching: uses <see cref="UrbanPropCellHeightMetres"/> (5 m)
+    /// for rigid urban props when GPU Hi-Z culling is active so cliffs and multi-story interiors separate.
+    /// </summary>
+    private static float CellHeightMetresFor(PropBlockBuild block, float foliageCells, float propCells = 0f)
+    {
+        if (block.Foliage || Refii.Models.Engine_MdlFoliage.IsFoliagePath(block.ModelPath))
+        {
+            return foliageCells > 0f ? foliageCells : BatchCellMetres;
+        }
+
+        if (propCells > 0f)
+        {
+            return propCells;
+        }
+
+        return Engine_StaticHiZCuller.Enabled && block.ModelClass != PropModelClass.Tree
+            ? UrbanPropCellHeightMetres
+            : BatchCellMetres;
+    }
 
     /// <summary>`prop_cell_metres`: the cube edge every other batched model (props, buildings, trees) is batched by; 0 keeps <see cref="BatchCellMetres"/>.</summary>
     public const string PropCellKey = "prop_cell_metres";

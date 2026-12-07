@@ -13,15 +13,13 @@ using Refii.Ui;
 /// wrap n happens at t = 32·n / 30 and gives element n mod 24 line n — <see cref="Roll"/> — and
 /// the guest closes the screen itself once the last line has gone by.
 ///
-/// `creditsscreen.bgf`'s elements are anonymous (their names are hashes only), which is why no
-/// template can name them; the roll needs none, because every Text element in the file is a
-/// credits line. Drawn on its own layer ABOVE the video: the script plays `Credits.bik` and
-/// opens the screen over it, and the guest drew its UI after the movie frame.
+/// The lines' style is the title's card record (<see cref="Fable2CardLayouts.Credits"/>): the file's
+/// 24 slots are authored alike, so nothing of its element tree is read. Drawn on its own layer ABOVE
+/// the video: the script plays `Credits.bik` and opens the screen over it, and the guest drew its UI
+/// after the movie frame.
 /// </summary>
 public sealed partial class Engine_UiCreditsRoll : Control
 {
-	public const string Presentation = "creditsscreen";
-
 	/// <summary>The game's font library.</summary>
 	public Engine_UiFontLibrary? Fonts { get; set; }
 
@@ -29,27 +27,30 @@ public sealed partial class Engine_UiCreditsRoll : Control
 	/// the centre, y up), in the file's authored size and colour.</summary>
 	public readonly record struct Line(string Text, Vector2 At, int Size, Color Colour);
 
+	/// <summary>How every slot's line stands: its x on the canvas, its point size and its colour.</summary>
+	public readonly record struct LineStyle(float X, int Size, Color Colour);
+
 	private readonly List<Line> _lines = new();
 
 	private const float Top = 360f;
 
-	private const float Pitch = 32f;
+	private const float Pitch = Engine_UiCreditsTiming.Pitch;
 
 	private const float Span = 768f;
 
-	private const float Speed = 30f;
+	private const float Speed = Engine_UiCreditsTiming.Speed;
 
-	private const int Slots = 24;
+	private const int Slots = Engine_UiCreditsTiming.Slots;
 
 	/// <summary>
 	/// The roll at <paramref name="seconds"/> since the screen opened: each slot's line and
-	/// height, styled by that slot's authored Text element (in file order).
+	/// height, in <paramref name="style"/>.
 	/// </summary>
-	public static List<Line> Roll(double seconds, IReadOnlyList<string> credits, IReadOnlyList<UiNode> slots)
+	public static List<Line> Roll(double seconds, IReadOnlyList<string> credits, LineStyle style)
 	{
 		var lines = new List<Line>(Slots);
 		float travel = (float)(seconds * Speed);
-		for (int i = 0; i < Slots && i < slots.Count; ++i)
+		for (int i = 0; i < Slots; ++i)
 		{
 			float since = travel - (Pitch * i);
 			if (since < 0f)
@@ -65,13 +66,7 @@ public sealed partial class Engine_UiCreditsRoll : Control
 			}
 
 			float y = Top - (Pitch * i) + travel - (Span * wraps);
-			UiNode slot = slots[i];
-			UiText? authored = slot.Text;
-			lines.Add(new Line(
-				credits[index],
-				new Vector2(slot.PositionX, y),
-				authored is { Size: > 0 } ? authored.Size : 18,
-				authored is null ? Colors.White : new Color(authored.R, authored.G, authored.B)));
+			lines.Add(new Line(credits[index], new Vector2(style.X, y), style.Size, style.Colour));
 		}
 
 		return lines;
@@ -94,13 +89,16 @@ public sealed partial class Engine_UiCreditsRoll : Control
 
 	public override void _Draw()
 	{
-		if (Fonts is null || Size.Y <= 0f)
+		// The viewport, not the control's own rect: a Control under a bare CanvasLayer was measured
+		// at size (0, 0) here, and the roll drew nothing for its whole 645 s.
+		Vector2 size = GetViewportRect().Size;
+		if (Fonts is null || size.Y <= 0f)
 		{
 			return;
 		}
 
-		float scale = Size.Y / 720f;
-		Vector2 centre = Size * 0.5f;
+		float scale = size.Y / 720f;
+		Vector2 centre = size * 0.5f;
 		foreach (Line line in _lines)
 		{
 			if (Fonts.For(line.Size) is not { } picked)
@@ -108,14 +106,34 @@ public sealed partial class Engine_UiCreditsRoll : Control
 				continue;
 			}
 
+			// The credits carry the guest's colour tags (`<s4>Microsoft Game Studios</s4>`): drawn as
+			// runs in their tint, as every other game text is (Engine_UiTextMarkup.Split).
 			(UiFont font, float fontScale) = picked;
 			float textScale = fontScale * scale;
-			float width = Engine_UiCanvasText.Measure(font, line.Text) * textScale;
+			List<Engine_UiTextMarkup.Run> runs = Engine_UiTextMarkup.Split(line.Text);
+			float width = 0f;
+			foreach (Engine_UiTextMarkup.Run run in runs)
+			{
+				if (run.Tag is null && !run.Break)
+				{
+					width += Engine_UiCanvasText.Measure(font, run.Text) * textScale;
+				}
+			}
+
 			float height = font.Font.LineHeight * textScale;
 			var origin = new Vector2(
 				centre.X + (line.At.X * scale) - (width * 0.5f),
 				centre.Y - (line.At.Y * scale) - (height * 0.5f));
-			Engine_UiCanvasText.DrawLine(this, font, line.Text, origin, textScale, line.Colour);
+			foreach (Engine_UiTextMarkup.Run run in runs)
+			{
+				if (run.Tag is not null || run.Break)
+				{
+					continue;
+				}
+
+				Color tint = run.Colour is { } c ? new Color(c.R, c.G, c.B, line.Colour.A) : line.Colour;
+				origin.X += Engine_UiCanvasText.DrawLine(this, font, run.Text, origin, textScale, tint);
+			}
 		}
 	}
 }

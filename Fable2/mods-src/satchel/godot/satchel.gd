@@ -313,6 +313,7 @@ func _close() -> void:
 func _show() -> void:
 	open = true
 	on_touch = host.touch_mode()
+	_fit_view()
 	canvas.visible = true
 	stage.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_search(false)
@@ -492,6 +493,9 @@ func _current() -> Dictionary:
 func _input(event: InputEvent) -> void:
 	if not open or closing:
 		return
+	# The screen is its opener's: only their devices drive it (player two's pad, never player one's keyboard).
+	if host.input_player(event) != player:
+		return
 	# The layout follows the hand: a finger (the touch pointer) or the mouse, a controller's button. The
 	# phone's own keyboard is a finger's too, so a key never changes it.
 	if event is InputEventMouseButton and event.pressed:
@@ -512,7 +516,7 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		bar_held = false
 	elif event is InputEventMouseMotion and bar_held:
-		_drag_bar(event.position.y)
+		_drag_bar(_local(event.position).y)
 		get_viewport().set_input_as_handled()
 	elif event is InputEventJoypadButton and event.pressed:
 		_pad(event.button_index)
@@ -610,7 +614,7 @@ func _click(event: InputEventMouseButton) -> void:
 		_:
 			return
 	for hit: Dictionary in hits:
-		if not hit.rect.has_point(event.position):
+		if not hit.rect.has_point(_local(event.position)):
 			continue
 		match hit.kind:
 			"category":
@@ -622,7 +626,7 @@ func _click(event: InputEventMouseButton) -> void:
 				_sort_by(hit.value)
 			"scrollbar":
 				bar_held = true
-				_drag_bar(event.position.y)
+				_drag_bar(_local(event.position).y)
 			"remove_all":
 				_remove_all()
 			"act":
@@ -809,6 +813,7 @@ func _process(delta: float) -> void:
 			host.own_screen(player, false, self)
 	if not open or closing:
 		return
+	_fit_view()
 	if not waiting.is_empty():
 		waiting_for += delta
 		if waiting_for > SETTLE:
@@ -895,8 +900,33 @@ func _flourish(centre: Vector2, half: float, colour: Color) -> void:
 	canvas.draw_colored_polygon(PackedVector2Array([centre + Vector2(0, -size), centre + Vector2(size, 0), centre + Vector2(0, size), centre + Vector2(-size, 0)]), colour)
 
 
+## The screen stands in its opener's view: their half on a split screen, the whole window otherwise (camera_view,
+## 0..1 of the window; nothing drawn for them here falls back to the whole window). The canvas's anchors are that
+## rect, so every size below is of the view.
+func _fit_view() -> void:
+	var view: Rect2 = host.camera_view(player)
+	if not view.has_area():
+		view = Rect2(0, 0, 1, 1)
+	if canvas.anchor_left != view.position.x or canvas.anchor_top != view.position.y \
+			or canvas.anchor_right != view.end.x or canvas.anchor_bottom != view.end.y:
+		canvas.anchor_left = view.position.x
+		canvas.anchor_top = view.position.y
+		canvas.anchor_right = view.end.x
+		canvas.anchor_bottom = view.end.y
+		canvas.offset_left = 0
+		canvas.offset_top = 0
+		canvas.offset_right = 0
+		canvas.offset_bottom = 0
+		canvas.queue_redraw()
+
+
+## A pointer's place, the window's, in the screen's own (its view's) coordinates.
+func _local(at: Vector2) -> Vector2:
+	return at - canvas.position
+
+
 func _draw_screen() -> void:
-	var view := canvas.get_viewport_rect().size
+	var view := canvas.size
 	unit = view.y
 	_layout(on_touch)
 	hits.clear()
@@ -1127,8 +1157,12 @@ func _draw_card(view: Vector2) -> void:
 	if item.is_empty():
 		return
 	var free_left := (PANEL_X + panel_w) * unit
-	var width := card_w * unit
-	var x := free_left + (view.x - free_left - width) * 0.5
+	var margin := PANEL_X * unit
+	# Inside the opener's view: in a narrow one (a side-by-side half is about 0.89 of its height wide, the list and the
+	# card want about 1.5) the card keeps its width as far as the view allows and stands at the view's right edge,
+	# over the list's right-hand columns, never past the edge.
+	var width := minf(card_w * unit, view.x - 2.0 * margin)
+	var x := clampf(free_left + (view.x - free_left - width) * 0.5, margin, view.x - width - margin)
 	var lines: Array = item.lines
 	var other := _compared(item)
 	var description := str(item.description)

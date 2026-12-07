@@ -56,7 +56,23 @@ public sealed class WaterTheme
 
     public uint NormalMapHash { get; set; }
 
+    public uint NormalMapHash1 { get; set; }
+
+    public float NormalMapBlend { get; set; }
+
     public float SourceTimeOfDay { get; set; } = -1.0f;
+
+    public void CopyFrom(WaterTheme src)
+    {
+        Array.Copy(src.Values, Values, WaterThemeParam.Count);
+        Array.Copy(src.Stated, Stated, WaterThemeParam.Count);
+        HasAny = src.HasAny;
+        HasNormalMap = src.HasNormalMap;
+        NormalMapHash = src.NormalMapHash;
+        NormalMapHash1 = src.NormalMapHash1;
+        NormalMapBlend = src.NormalMapBlend;
+        SourceTimeOfDay = src.SourceTimeOfDay;
+    }
 
     public float this[int index] => Values[index];
 
@@ -152,6 +168,48 @@ public static class Engine_WaterTheme
         }
 
         RecordRef water = chain.ResolveRecordField(dayTheme, WaterRecord);
+        return ApplyWaterRecord(chain, water, dayTime, theme, overridesOnly: false);
+    }
+
+    /// <summary>Extracts water overrides from a single named theme record (Fable 2 pushed/scripted override).</summary>
+    public static bool TryExtractRecord(
+        IReadOnlyList<byte[]> gdbs, uint recordHash, out WaterTheme theme, bool overridesOnly = true)
+    {
+        theme = new WaterTheme();
+        Chain? chain = Chain.Create(gdbs);
+        if (chain is null || Engine_EnvironmentTheme.CarriesEnvThemes(gdbs))
+        {
+            return false;
+        }
+
+        bool applied = false;
+        foreach (RecordRef rec in chain.LookupAll(recordHash))
+        {
+            RecordRef water = chain.ResolveRecordField(rec, WaterRecord);
+            if (water.Valid)
+            {
+                if (overridesOnly && !chain.Overrides(rec, (WaterRecord, (byte)0xFF)))
+                {
+                    continue;
+                }
+
+                applied |= ApplyWaterRecord(chain, water, -1.0f, theme, overridesOnly);
+            }
+            else
+            {
+                applied |= ApplyWaterRecord(chain, rec, -1.0f, theme, overridesOnly);
+            }
+        }
+
+        return applied;
+    }
+
+    private static bool Stated(Chain chain, RecordRef record, bool overridesOnly, params (uint Hash, byte Type)[] fields) =>
+        !overridesOnly || chain.Overrides(record, fields);
+
+    private static bool ApplyWaterRecord(
+        Chain chain, RecordRef water, float dayTime, WaterTheme theme, bool overridesOnly = false)
+    {
         if (!water.Valid)
         {
             return false;
@@ -160,7 +218,11 @@ public static class Engine_WaterTheme
         theme.SourceTimeOfDay = dayTime;
 
         var colour = new float[3];
-        if (chain.ReadFlatColour(
+        if (Stated(chain, water, overridesOnly,
+                (ShallowWaterColourRedHash, (byte)3),
+                (ShallowWaterColourGreenHash, (byte)3),
+                (ShallowWaterColourBlueHash, (byte)3)) &&
+            chain.ReadFlatColour(
                 water, ShallowWaterColourRedHash, ShallowWaterColourGreenHash,
                 ShallowWaterColourBlueHash, 0, colour))
         {
@@ -169,7 +231,11 @@ public static class Engine_WaterTheme
             Set(theme, WaterThemeParam.ShallowB, colour[2]);
         }
 
-        if (chain.ReadFlatColour(
+        if (Stated(chain, water, overridesOnly,
+                (DeepWaterColourRedHash, (byte)3),
+                (DeepWaterColourGreenHash, (byte)3),
+                (DeepWaterColourBlueHash, (byte)3)) &&
+            chain.ReadFlatColour(
                 water, DeepWaterColourRedHash, DeepWaterColourGreenHash,
                 DeepWaterColourBlueHash, 0, colour))
         {
@@ -180,7 +246,8 @@ public static class Engine_WaterTheme
 
         foreach ((int index, uint hash) in FloatFields)
         {
-            if (chain.ReadFloat(water, hash, out float value))
+            if (Stated(chain, water, overridesOnly, (hash, (byte)3)) &&
+                chain.ReadFloat(water, hash, out float value))
             {
                 Set(theme, index, value);
             }
@@ -188,7 +255,8 @@ public static class Engine_WaterTheme
 
         foreach (uint fieldHash in NormalMapFieldHashes)
         {
-            if (chain.ReadHash(water, fieldHash, out uint normalHash))
+            if (Stated(chain, water, overridesOnly, (fieldHash, (byte)0xFF)) &&
+                chain.ReadHash(water, fieldHash, out uint normalHash))
             {
                 theme.NormalMapHash = normalHash;
                 theme.HasNormalMap = true;

@@ -378,7 +378,8 @@ public partial class Engine_TreeCards : Node
             owner.AddChild(_instance);
         }
 
-        if (_instance.IsInsideTree() && owner.GetViewport()?.GetCamera3D() is { } camera)
+        if (_instance.IsInsideTree() &&
+            Refii.Core.Engine_Views.Primary(owner.GetViewport()?.GetCamera3D()) is { } camera)
         {
             _instance.Step(camera);
         }
@@ -599,7 +600,8 @@ public partial class Engine_TreeCards : Node
         }
 
         // Bind a valid 1x1 transparent ImageTexture until the first capture binds Texture2Drd.
-        var fallback = ImageTexture.CreateFromImage(Image.CreateEmpty(1, 1, false, Image.Format.Rgba8));
+        var fallback = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(
+            Image.CreateEmpty(1, 1, false, Image.Format.Rgba8));
         material.SetShaderParameter(_atlasName ??= "tree_atlas", _atlas.Texture.TextureRdRid.IsValid ? (Texture)_atlas.Texture : fallback);
         material.SetShaderParameter(_cellsName ??= "atlas_cells", new Vector2(Engine_TreeCardMaths.Columns, 1f));
         return material;

@@ -621,9 +621,6 @@ public partial class Engine_GameAssets : Node
 		Refii.Models.Engine_BnkMeshLoader.SetResolver(ReadAllBytes, ReadHead);
 		Refii.Models.Engine_BnkMeshLoader.SetExistsProbe(p => TryGetFile(p, out _));
 
-		// Read from the player's gamescripts bank, never transcribed into the repo.
-		Refii.Animations.Engine_LocomotionStates.SetResolver(ReadAllBytes);
-
 		if (!Engine.IsEditorHint() && !Refii.Core.Engine_AppRoot.IsTestHost)
 		{
 			Refii.Animations.Engine_AnimCatalog.BeginPrewarm();
@@ -856,14 +853,15 @@ public partial class Engine_GameAssets : Node
 		TryResolveLevel(world, name, out entry, out error);
 
 	/// <summary>Builds a level and returns the live node; no disk trip (`res://` is read-only when exported).</summary>
-	public Node3D? BuildLevelNode(string world, string name, out string error)
+	public Node3D? BuildLevelNode(string world, string name, out string error, bool includeStaticEntities = true)
 	{
 		if (!TryResolveLevel(world, name, out Refii.Level.LevelEntry entry, out error))
 		{
 			return null;
 		}
 
-		return Refii.Level.Engine_LevelScene.Build(entry, ReadAllBytes, FindByFileName, out error);
+		return Refii.Level.Engine_LevelScene.Build(
+			entry, ReadAllBytes, FindByFileName, out error, includeStaticEntities);
 	}
 
 	/// <summary>Resolves the guest's level: scenario first, then the dev override, then name with world as tiebreak.</summary>

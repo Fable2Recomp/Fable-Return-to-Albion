@@ -26,6 +26,38 @@ internal static class RepoSourceHelper
         return ReadRepoFile(Path.Combine("Godot", relative));
     }
 
+    /// <summary>
+    /// Reads <c>&lt;baseName&gt;.cs</c> plus all partial files <c>&lt;baseName&gt;.*.cs</c> under a
+    /// Godot directory (<c>Godot/&lt;relativeDir&gt;</c>) in sorted order, joined with newlines.
+    /// </summary>
+    public static string ReadGodotPartials(string relativeDir, string baseName)
+    {
+        string dir = Path.Combine(RepoRoot, "Godot", relativeDir.Replace('/', Path.DirectorySeparatorChar));
+        var parts = new System.Collections.Generic.List<string>();
+        string primary = Path.Combine(dir, $"{baseName}.cs");
+        if (File.Exists(primary))
+        {
+            parts.Add(File.ReadAllText(primary).Replace("\r\n", "\n"));
+        }
+
+        if (Directory.Exists(dir))
+        {
+            string[] partials = Directory.GetFiles(dir, $"{baseName}.*.cs");
+            Array.Sort(partials, StringComparer.OrdinalIgnoreCase);
+            foreach (string p in partials)
+            {
+                parts.Add(File.ReadAllText(p).Replace("\r\n", "\n"));
+            }
+        }
+
+        if (parts.Count == 0)
+        {
+            throw new FileNotFoundException($"Could not find {baseName}.cs or partials under {dir}.");
+        }
+
+        return string.Join("\n", parts);
+    }
+
     private static string LocateRepoRoot([CallerFilePath] string callerPath = "")
     {
         string? probe = string.IsNullOrEmpty(callerPath) ? AppContext.BaseDirectory : Path.GetDirectoryName(callerPath);

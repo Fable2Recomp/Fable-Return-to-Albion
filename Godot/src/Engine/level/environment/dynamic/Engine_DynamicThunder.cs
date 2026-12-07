@@ -85,7 +85,7 @@ public partial class Engine_DynamicThunder : Node
                 Mathf.Lerp(0.65f, 0.3f, Math.Clamp(item.Strike.DistanceMetres / 2500f, 0f, 1f));
             _gains[slot] = gain;
             voice.VolumeDb = GainDb(gain, exposure);
-            Vector3 camera = GetViewport().GetCamera3D()?.GlobalPosition ?? Vector3.Zero;
+            Vector3 camera = Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D())?.GlobalPosition ?? Vector3.Zero;
             voice.GlobalPosition = camera + item.Strike.Direction.Normalized() * item.Strike.DistanceMetres;
             voice.Play(_played % _clips.Count == 0 ? 0.32f : 0.12f);
             _played++;

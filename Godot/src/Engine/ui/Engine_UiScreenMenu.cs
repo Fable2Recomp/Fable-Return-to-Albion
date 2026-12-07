@@ -161,25 +161,6 @@ public sealed class Engine_UiScreenMenu
 	/// A row here IS committable: see <see cref="Engine_UiMenuTemplate.BuildInto"/>.
 	/// </remarks>
 	/// <summary>
-	/// Shows the list the dye flow calls for, NOW: the dye list while a dye is held, the
-	/// screen's own list once it is put away. The sampled rebuild runs when the guest's screen
-	/// changes, and choosing a dye changes nothing of the guest's.
-	/// </summary>
-	public bool FollowDyeFlow()
-	{
-		string script = Refii.Core.Engine_TitleGame.Active.HeldMenuScript ?? _boundScript;
-		if (script.Length == 0 || Engine_UiTemplates.Menu(script) is not { } template)
-		{
-			return false;
-		}
-
-		PopulationScript = script;
-		bool changed = RebuildFromTemplate(template);
-		GD.Print($"[screen-menu] the dye flow shows '{script}' — {Script.Visible.Count} row(s)");
-		return changed;
-	}
-
-	/// <summary>
 	/// Re-reads the bound template's sources NOW, in place (fold and cursor kept): what the guest's
 	/// own handler does after a purchase or a use (`sub_829A5568` restates every ability row and
 	/// the category counts after `sub_8246C970`), which our pump's direct call never runs. The
@@ -399,10 +380,20 @@ public sealed class Engine_UiScreenMenu
 				continue;
 			}
 
-			// A category the template says carries no count — the clothing screen's `Outfits`,
-			// whose header the guest spawns through the countless `sub_826CF020`.
-			if (template.Entry(row.Name) is { Counted: false })
+			// A category the template says carries no count of ours — the clothing screen's
+			// `Outfits`, whose header the guest spawns through the countless `sub_826CF020`; the world
+			// map's five, whose guest header carries its own (Fable2UiTemplates.WorldMapCategory). A
+			// category whose rows are its own population's takes that population's caption for it.
+			if (template.Entry(row.Name) is { Counted: false } uncounted)
 			{
+				if (Engine_UiMenuSources.CapturesFor(uncounted.Source, row.Name) &&
+					Engine_UiMenuSources.CapturedCaption(row.Name) is { Length: > 0 } guest &&
+					!string.Equals(row.StatedLabel, guest, System.StringComparison.Ordinal))
+				{
+					row.StatedLabel = guest;
+					moved = true;
+				}
+
 				continue;
 			}
 
@@ -612,12 +603,6 @@ public sealed class Engine_UiScreenMenu
 	/// <summary>The template this list was built from, so it is built once and then only joined.</summary>
 	private Engine_UiMenuTemplate? _authoredFrom;
 
-	/// <summary>Last state key passed to <see cref="InvalidateAuthoredIfChanged"/>.</summary>
-	private int _authoredStateKey;
-
-	/// <summary>Whether <see cref="_authoredStateKey"/> has been initialized on this menu instance.</summary>
-	private bool _hasAuthoredStateKey;
-
 	/// <summary>True while the row set is the TEMPLATE's rather than a read of the guest.</summary>
 	private bool _authored;
 
@@ -798,34 +783,6 @@ public sealed class Engine_UiScreenMenu
 		return true;
 	}
 
-	/// <summary>
-	/// Forces the next build to re-evaluate the template's row conditions, keeping the fold and
-	/// the cursor by name (the rebuild path carries both across). For a list whose rows depend
-	/// on state the guest resolves AFTER the first build: screen 28's estate state is answered a
-	/// sample or two after the screen opens, so a list built at open is one building behind.
-	/// </summary>
-	public void InvalidateAuthored() => _authoredFrom = null;
-
-	/// <summary>
-	/// Marks the authored row set stale when <paramref name="stateKey"/> differs from the key
-	/// last seen on this menu instance, forcing the next <see cref="Rebuild"/> to re-evaluate row
-	/// conditions while carrying the fold and cursor across by name.
-	/// </summary>
-	/// <param name="stateKey">Bitmask or version representing the external state backing row conditions.</param>
-	/// <returns><c>true</c> when the key changed and the authored build was invalidated.</returns>
-	public bool InvalidateAuthoredIfChanged(int stateKey)
-	{
-		if (_hasAuthoredStateKey && _authoredStateKey == stateKey)
-		{
-			return false;
-		}
-
-		_hasAuthoredStateKey = true;
-		_authoredStateKey = stateKey;
-		InvalidateAuthored();
-		return true;
-	}
-
 	public bool Rebuild(uint presentation, Engine_UiScreen? screen)
 	{
 		bool changed = RebuildList(presentation, screen);
@@ -859,7 +816,17 @@ public sealed class Engine_UiScreenMenu
 
 		// AND THE GIFT FAMILY STATES IT NEITHER WAY. `sub_82430468` spawns screen 15's rows from
 		// native C++ and issues no `RepopulateMenuFromPopulationScript` at all, so the screen's
-		// own template names the list instead.
+		// own template names the list instead. A screen whose template names its lists BY MODE takes
+		// the mode's list over a stated script whose shipped table authors no row (a runtime list):
+		// the items book's attach and strip repopulate from 'EquipmentMenu' (`dword_8349B29C`,
+		// `sub_826D1800` 0x826D2040 / 0x826D22F4) before spawning the items rows natively.
+		if (PopulationScript.Length != 0 && ScreenId != 0 &&
+			Engine_UiTemplates.Screen(ScreenId) is { MenuScriptByMode.Count: > 0 } &&
+			Refii.Core.Engine_TitleGame.Active.PopulationTable(PopulationScript) is { Entries.Count: 0 })
+		{
+			PopulationScript = string.Empty;
+		}
+
 		if (PopulationScript.Length == 0 && ScreenId != 0 &&
 			Engine_UiTemplates.Screen(ScreenId) is { } screenTemplate)
 		{
@@ -891,14 +858,6 @@ public sealed class Engine_UiScreenMenu
 			}
 
 			PopulationScript = bound;
-		}
-
-		// A MENU THE TITLE HOLDS replaces the screen's own (Fable 2's dye list over the items
-		// screen), and leaving that screen puts it away — the guest's own state lives on the screen
-		// it leaves too.
-		if (Refii.Core.Engine_TitleGame.Active.OverrideMenuScript(ScreenId) is { } held)
-		{
-			PopulationScript = held;
 		}
 
 		Presentation = presentation;
@@ -1414,6 +1373,47 @@ public sealed class Engine_UiScreenMenu
 		}
 
 		string label = row.StatedLabel ?? row.Name;
+
+		// A FOLDER IS ASKED AGAIN BEFORE IT IS JUDGED EMPTY. A category's children are its source's rows
+		// (the item book's `items:use:<category>`), re-synced on the samples; a press that lands before the
+		// re-sync has seen the guest's rows found the folder childless and committed it to the guest by
+		// identity (`items (15) OnMenuEvent (301 0)`), which opens nothing. So a childless submenu row whose
+		// template entry names a source is refreshed from it first, and folds when that gives it rows.
+		if (row.Children.Count == 0 && row.EventType == (int)Engine_UiMenuConstants.EventType.Submenu &&
+			_authoredFrom?.Entry(row.Name) is { Source.Length: > 0 } sourcedEntry)
+		{
+			uint boundWas = Engine_UiMenuSources.BoundScreen;
+			Engine_UiMenuSources.BoundScreen = CaptureKey;
+			try
+			{
+				if (_authoredFrom.RefreshSources(Menu))
+				{
+					PruneAuthoredDrops();
+					Script.UpdateAfterSpawning();
+					Script.UpdateAllGhosting();
+				}
+
+				if (row.Children.Count == 0)
+				{
+					int under = 0;
+					var parents = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+					foreach (Engine_UiModel.MenuRow captured in Engine_UiMenuSources.SpawnedRows())
+					{
+						parents.Add(captured.Parent);
+						under += string.Equals(captured.Parent, row.Name, System.StringComparison.Ordinal) ? 1 : 0;
+					}
+
+					GD.Print($"[screen-menu] folder '{row.Name}' is empty: its source '{sourcedEntry.Source}' gives " +
+						$"{Engine_UiMenuSources.Rows(sourcedEntry.Source, sourcedEntry.Name).Count} row(s); the capture " +
+						$"(screen {Engine_UiSource.Current.MenuScreenId()}, bound {CaptureKey}) holds {under} under it, " +
+						$"parents [{string.Join(", ", parents)}]");
+				}
+			}
+			finally
+			{
+				Engine_UiMenuSources.BoundScreen = boundWas;
+			}
+		}
 
 		// Declared before the host-row branch below, which folds through the same flag.
 		bool folds = row.Children.Count > 0;

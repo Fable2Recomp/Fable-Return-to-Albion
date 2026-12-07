@@ -38,9 +38,15 @@ public partial class Fable3GuiNatives : Node
 
 	public override void _Ready() => Route();
 
+	public override void _ExitTree() => Fable3JoinMode.Forget();
+
 	public override void _Process(double delta)
 	{
-		_router.Drive();
+		if (Refii.Core.Engine_GuestFrame.Changed)
+		{
+			_router.Drive();
+		}
+
 		Boxes.Tick(delta);
 	}
 
@@ -52,9 +58,18 @@ public partial class Fable3GuiNatives : Node
 		// screen_stated_hooks.cpp) and the bar and objective natives below.
 		Fable3UiStatements.Register(_router);
 		Fable3ScreenStatements.Register(_router);
+		// The real-estate and crime modes' rows as their populates pushed them (real_estate_mode.cpp).
+		Fable3PopulatedRows.Register(_router);
+		// The shop's and the pawn shop's field stores (commerce_stated_stores.cpp).
+		Fable3CommerceStores.Register(_router);
 		// The HUD's registry writers, d-pad and interaction panel (hud_hooks.cpp, interaction_hooks.cpp).
 		Fable3HudRegistry.Register(_router);
+		// Whose interaction mode is up (interaction_hooks.cpp).
+		Fable3InteractionOwner.Register(_router);
+		// The game's own Join Options, the join rule's mode (session_boxes.cpp, mod_events_hooks.cpp).
+		Fable3JoinMode.Register(_router);
 		Fable3EndScreens.Register(_router);
+		Fable3WorldMapMode.Register(_router);
 		Fable3Reticles.Register(_router);
 
 		// ---- THE BOXES: MADE, SHOWN, DROPPED AND CLOSED (display_box_hooks.cpp) -------------
@@ -72,8 +87,14 @@ public partial class Fable3GuiNatives : Node
 		_router.Register("@Box.Dropped", call => _queued.Remove(Parse(call.Argument(0).Text)));
 		_router.Register("@Box.Close", call => BoxClosed(Parse(call.Argument(1).Text)));
 
+		// The screen manager SM = *(GUI+0x1C) destroyed (TU3 sub_82334A48, disc sub_8232D740; the GUI
+		// shutdown, Save and Quit and the quit to the front end): it frees the box manager +0x30 with
+		// both queues, the menu box +0x34 and the save menu +0x38 without closing any of them.
+		_router.Register("@Screens.Destroyed", _ => ScreensDestroyed());
+
 		// ---- THE OPTIONS SCREEN: its handler's state as it returns (options_hooks.cpp) ----------
 		_router.Register("@Options.State", call => Fable3OptionsState.Stated(call));
+		_router.Register("@Options.Values", call => Fable3OptionsState.StatedValues(call));
 
 		const string queued = "queues a box; it is stated at the queue's push (@Box.Queued), as the queue shows it (@Box.Show) and as it drops it (@Box.Close)";
 		foreach (string name in new[] { "DisplayMessageBox", "DisplayYesNoQuestion", "DisplayYesNoQuestionWithTextOverride", "DisplayQuestPrimaryQuestion", "DisplayNumericAdjusterParams", "DisplayQuestBoxParams", "DisplayButtonBox", "DisplayFoodItemQueryBox", "DisplayNatalQueryBox", "DisplayDivorceMessage", "DisplayIntermissionScreen", "DisplayIntermissionScreenWithLifetime", "DisplayItemNameWithCount", "DisplayNameFromItem", "RemoveDisplayBox", "RemoveAllDisplayBoxesWithName", "DisplayDownloadMessageBox", "DisplaySaveGameIncompatibilityMessageBox", "DisplayNonInteractiveMessageBox" })
@@ -104,7 +125,7 @@ public partial class Fable3GuiNatives : Node
 		// sub_825FA220 opens it with the rows its filler added (sub_825F9E68 / sub_825F9FC0), the
 		// title it resolved and whether B cancels; sub_825FA420 closes it and posts
 		// MESSAGE_EVENT_MENUBOX (65) with the 1-based row or 0. The highlight is Godot's: the pick
-		// goes back as `menubox:<row>` to the guest's own highlight and select.
+		// goes back as `menubox:<p>:<row>` to the guest's own highlight and select.
 		_router.Register("@MenuBox.Open", MenuBoxOpened);
 		_router.Register("@MenuBox.Close", _ => Boxes.CloseMenuBox());
 		_router.Observe("DisplayMenuBox", "fills the menu box's rows; stated when it opens (@MenuBox.Open)");
@@ -155,6 +176,14 @@ public partial class Fable3GuiNatives : Node
 			_router.Observe(name, "the loading screen object states itself (RefiiHostGetLoadingScreen / Art)");
 		}
 
+		// Its text lines, each as the screen's text builder was called with it (loading_screen_scene.cpp).
+		_router.Register("@LoadingScreen.Text", Fable3LoadingText.Stated);
+		// Its animated quads (spinner, save icon, saving cog), each as its one-quad builder was called with it (the same file).
+		_router.Register("@LoadingScreen.Quads", Fable3LoadingQuads.Stated);
+
+		// ls+0x1A5 at the screen's create: a still of the last frame instead of the named sheet.
+		_router.Register("@LoadingScreen.Still", Fable3LoadingStill.Stated);
+
 		// ---- THE INTERACTION MODE: element writes on interactionmode.bgf, drawn by the shared HUD view ---
 		//
 		// `OpenInteractionMode(table)` (0x8251D940 -> sub_825C4348(IM, 3, …, table)) and
@@ -165,6 +194,12 @@ public partial class Fable3GuiNatives : Node
 		// Button2 / Button1, 0x82963F5C / 0x82964050; scroll = the list root's state 3 / 4,
 		// 0x82963D9C / 0x82964520), its texts on `LowerElements.InfoBox` (the joined rows commit to
 		// `InfoBox.TextBox.Contents.Text1`). The guest answers A/B/X/Y itself (sub_8295A178).
+		// The Sanctuary's (mode 3) list is stated as the mode keeps it, while the parser or the partner's copy
+		// fills it (interaction_guiworld.cpp, Fable3GuiWorld); its pad is Godot's.
+		Fable3GuiWorld.Register(_router);
+		// A scene's camera on a hero (Player.SetOverrideCameraMode, camera_override_stated.cpp): a scripted shot on
+		// player one's draws the couch screen as one view.
+		Refii.Camera.Engine_CutsceneShot.Register(_router);
 		const string interaction = "the mode writes its buttons, list window and texts as interactionmode.bgf elements (sub_82961340, sub_82963DE0, the InfoBox commits), drawn by the shared HUD view";
 		foreach (string name in new[] { "OpenInteractionMode", "RefreshInteractionMode", "RefreshInteractionModeForClient", "CloseInteractionMode", "CloseAnyNonCrimeRelatedInteractionModes" })
 		{
@@ -256,7 +291,7 @@ public partial class Fable3GuiNatives : Node
 		_router.Observe("ClearGUIldDpadShortcut", "empties the slot's (icon, name) pair on M3+728; the next d-pad refresh restates the slot icon (0x825D8A3C)");
 		_router.Observe("SetDPadCenter", "no visible effect: the setCenterOn/Off event (0x8251C0DC) has no listener in any shipped presentation and *(H+48)+43 (0x8251C0E4) has no reader");
 		_router.Observe("SetHUDSuggestionMode", "writes the d-pad mode *(H+48) (0x8251C710); mode 2 slides dpad.dpad.dpadmenu in through sub_825D8B30 (sub_8227DA00 at 0x825D8BBC)");
-		_router.Observe("ShowDyingBar", "toggles DyeingBar (sub_8281A490 at 0x8281A4AC) and sets its meter (sub_8291F6E8 at 0x8291F738); the hue tint (sub_82B42B68 at 0x8295D9EC) is unhooked");
+		_router.Observe("ShowDyingBar", "toggles DyeingBar (sub_8281A490 at 0x8281A4AC) and sets its meter (sub_8291F6E8 at 0x8291F738); its colour is the hue slider's tint, stated as `@Ui.Colour` on UpperElements.DyeingBar.Group.HueSlider at its own branch (TU3 0x8296C1E8 / disc 0x8295C9D8; the tick's tint call sub_82B77D88 at 0x8296D1FC / disc sub_82B42B68 at 0x8295D9EC never runs headless)");
 		_router.Observe("HideDyingBar", "toggles DyeingBar off (sub_8295CA98 -> 0x8281A4AC)");
 		_router.Observe("SetPixelsForDyeBarToMovePerTick", "sets the dye step M3+512; the dye tick sub_8295D958 restates the DyeingBar meter (0x8291F738)");
 		_router.Observe("ShowGuildSeal", "seal vt[0] sub_825F7E58: GuildSealCollection<n> slide 2 through the slideset registry (0x8218D8E0)");
@@ -308,7 +343,7 @@ public partial class Fable3GuiNatives : Node
 		_router.Observe("RefreshWorldMap", "rebuilds the world-map object at GUI+0x54 (sub_825BED70 -> sub_824CC0E0); no surface, no shipped Lua caller");
 		_router.Observe("SetShowWorldMapKingdomCash", "writes *(*(H+0x58)+0x74), read by the world-map region panel sub_829171C0 (0x82917290) to show the kingdom's gold through the money widget (text commit 0x8281E6E0)");
 		_router.Observe("SetWorldMapExitDirectlyToGame", "writes the world map's +125, read by its close sub_824CDBB8 (0x824CDC7C) to fade and leave the Sanctuary (reason 12) — guest flow, no surface");
-		_router.Observe("ToggleWorldMap", "pushes the world-map component at GUI+0x54 (sub_8240E7A0 0x8251D3B4; pops type 12 at 0x8251D310); it presents its holder's scene (sub_8292AEA8), stated by map_table_hooks.cpp and drawn by Fable3MapTable");
+		_router.Observe("ToggleWorldMap", "pushes the world-map component at GUI+0x54 (sub_8240E7A0 0x8251D3B4); with a type-12 mode on top it only pops it (0x8251D310) and the scene stays presented, so it is never a close (the close is WorldMap.Exit, the `world-map:close:<p>` action); it presents its holder's scene (sub_8292AEA8), stated by map_table_hooks.cpp and drawn by Fable3MapTable");
 		_router.Observe("ToggleTownMapPrototype", "pushes the town-map component sub_82950FD0 (0x8251D4CC, push 0x8251D504; pops type 12 at 0x8251D47C); it presents its holder's scene (sub_8292AEA8 0x829514B8), stated by map_table_hooks.cpp and drawn by Fable3MapTable");
 		_router.Observe("DisplayRealEstateScreen", "opens interaction mode 6 (sub_825C4348(IM,6,…) 0x8251A8A8): BuildingInfo texts (commit 0x82BEA78C), its verb rows (sub_82963DE0 -> sub_82961340) and buttons are element writes drawn by the interactionmode document; the buy/sell confirmations are box-manager boxes (@Box.Queued / @Box.Show)");
 		_router.Observe("DisplayRealEstateScreenUnloaded", "opens interaction mode 6/7 for a property in an unloaded region (sub_825C4BB8 0x8251A970, same sub_82B191F0 object): element writes drawn by the interactionmode document");
@@ -445,11 +480,68 @@ public partial class Fable3GuiNatives : Node
 	/// <summary>The boxes Godot answers, in the order they showed: the last is the front.</summary>
 	private readonly List<OwnedBox> _owned = new();
 
-	/// <summary>A box on screen whose pad is Godot's: the guest's address, its kind and its model.</summary>
-	public sealed record OwnedBox(uint Address, string Kind, Engine_UiGuiBoxes.Box Box, bool Download);
+	/// <summary>The showing boxes the guest stated as its intermission class (`@Box.Queued` kind `intermission`).</summary>
+	private readonly HashSet<Engine_UiGuiBoxes.Box> _intermissions = new();
 
-	/// <summary>The box the pad answers now, or null.</summary>
-	public OwnedBox? FrontOwned => _owned.Count == 0 ? null : _owned[^1];
+	/// <summary>
+	/// Whether <paramref name="box"/> is a CIntermissionBox (TU3 vtable 0x820DB1DC / disc 0x820D87D4): the
+	/// strip with no input, whatever its name. Its creators name it differently: the scripts' natives
+	/// "IntermissionBox" (TU3 0x82546670 / 0x82546818, disc 0x825170D4 / 0x8251727C), a level exit by its
+	/// own thing's name (TU3 CECLevelExit_vf18 0x822410D8 / disc 0x82242010, `addi r30,r10,0x84`).
+	/// </summary>
+	public bool IsIntermission(Engine_UiGuiBoxes.Box box) => _intermissions.Contains(box);
+
+	/// <summary>A box on screen whose pad is Godot's: the guest's address, its kind and its model.</summary>
+	public sealed record OwnedBox(uint Address, string Kind, Engine_UiGuiBoxes.Box Box, bool Download, int Queue = 0, int Owner = 0);
+
+	/// <summary>The local player whose pad the owned box <paramref name="box"/> takes (its glyphs), 0 for any player's.</summary>
+	public int OwnerOf(Engine_UiGuiBoxes.Box box)
+	{
+		foreach (OwnedBox owned in _owned)
+		{
+			if (ReferenceEquals(owned.Box, box))
+			{
+				return owned.Owner;
+			}
+		}
+
+		return 0;
+	}
+
+	/// <summary>The kind of the owned box <paramref name="box"/> is the model of, or null for one Godot does not answer.</summary>
+	public string? OwnedKind(Engine_UiGuiBoxes.Box box)
+	{
+		foreach (OwnedBox owned in _owned)
+		{
+			if (ReferenceEquals(owned.Box, box))
+			{
+				return owned.Kind;
+			}
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// The box the pad answers now, or null: the newest of the first queue's (and the pause screen's
+	/// message box), else the newest of the second's — the router hands the pad to Q0's showing box
+	/// before Q1's (sub_825F38F8, 0x825F3910..0x825F3960).
+	/// </summary>
+	public OwnedBox? FrontOwned
+	{
+		get
+		{
+			for (int i = _owned.Count - 1; i >= 0; --i)
+			{
+				if (_owned[i].Queue <= 0)
+				{
+					return _owned[i];
+				}
+			}
+
+			return _owned.Count == 0 ? null : _owned[^1];
+		}
+	}
 
 	private void BoxQueued(Engine_UiModel.GuiNativeCall call)
 	{
@@ -517,13 +609,28 @@ public partial class Fable3GuiNatives : Node
 				box = Boxes.MessageBoxNamed(name, text);
 				box.Buttons = new Engine_UiGuiBoxes.BoxButtons(false, false, false, false, false, string.Empty, string.Empty);
 				break;
+			case "intermission":
+				// CIntermissionBox: one line in the strip, no input, no answer (display_box_stubs.cpp); it goes
+				// at its lifetime or when its creator removes it, both stated by @Box.Close.
+				box = Boxes.MessageBoxNamed(name, text);
+				_intermissions.Add(box);
+				break;
 			case "card":
-				// CAcceptHoldBox (type 8) draws nothing on the 360: its Show 0x82B56D80 takes presentation 4
-				// from sub_8291F4C8 and skips every write when it is null (beq 0x82B56DA0); that
-				// presentation is DisplayBox.bgf (sub_82B3EC40 0x82B3ED30..0x82B3ED40), which no bank ships.
-				// The hold itself stays the guest's (its meter step sub_82C06070 runs on its own ticks).
-				GD.Print($"[fable3-boxes] hold box {address:X8} '{name}' shown — the 360 draws none");
-				return;
+				// CAcceptHoldBox (type 8, `DisplayInfoBoxParams` with DisplayBoxStyle 0): its stated
+				// title (+36), accept and help tags (+44 / +48), A and Y shown (+40 / +41) and whether A
+				// must be held (+42). Godot draws it and owns its pad and its hold (display_box_hooks.cpp).
+				box = Boxes.InfoBoxParams(name, call.Argument(5).Text, -1f, text, 0, new Engine_UiGuiBoxes.BoxButtons(
+					call.Argument(8).Boolean, call.Argument(10).Boolean, false, call.Argument(9).Boolean, false,
+					call.Argument(6).Text, call.Argument(7).Text));
+				break;
+			case "buttons":
+				// CButtonBox (type 7, `DisplayButtonBox(name, text)`, the scripts' acceptance box with help,
+				// miscfunctions.lua GUI.ShowAcceptanceBoxWithHelp): its text alone; it answers every face
+				// button, A accept and Y help the two its script reads.
+				box = Boxes.MessageBoxNamed(name, text);
+				box.Title = "GUI_ACCEPTANCE_BOX";
+				box.Buttons = new Engine_UiGuiBoxes.BoxButtons(true, false, false, true, false, string.Empty, string.Empty);
+				break;
 			case "unknown":
 			case string screen when screen.StartsWith("screen:", System.StringComparison.Ordinal):
 				// The box-manager SCREENS: Options (`screen:options`, drawn by Fable3Options from
@@ -533,7 +640,7 @@ public partial class Fable3GuiNatives : Node
 				if (address != 0u && _screens.Add(address))
 				{
 					_screenKinds[address] = kind;
-					Fable3ScreenBoxes.Shown(+1, Fable3ScreenBoxes.RootOf(kind), address);
+					Fable3ScreenBoxes.Shown(+1, Fable3ScreenBoxes.RootOf(kind), address, kind);
 					GD.Print($"[fable3-screens] {kind} box {address:X8} '{name}' shown — text '{text}'");
 				}
 
@@ -556,7 +663,10 @@ public partial class Fable3GuiNatives : Node
 			if (Fable3BoxAnswers.Owns(kind))
 			{
 				_owned.RemoveAll(owned => owned.Address == address);
-				_owned.Add(new OwnedBox(address, kind, box, kind is "message" or "modal" && call.Argument(5).Boolean));
+				int at = Fable3ActingPlayer.BoxOwnerArgument(kind);
+				int owner = at >= 0 ? Fable3ActingPlayer.OfBoxOwner((int)call.Argument(at).Number) : 0;
+				_owned.Add(new OwnedBox(address, kind, box, kind is "message" or "modal" && call.Argument(5).Boolean,
+					(int)call.Argument(0).Number, owner));
 			}
 		}
 	}
@@ -565,11 +675,32 @@ public partial class Fable3GuiNatives : Node
 	private readonly HashSet<uint> _screens = new();
 	private readonly Dictionary<uint, string> _screenKinds = new();
 
+	/// <summary>
+	/// `@Screens.Destroyed(sm)`: every box queued or showing on the freed manager, its menu box and
+	/// the save menu went with it (display_box_hooks.cpp rex_ScreenManager_Destroy).
+	/// </summary>
+	private void ScreensDestroyed()
+	{
+		var closing = new List<uint>(_shown.Keys);
+		closing.AddRange(_screens);
+		foreach (uint address in closing)
+		{
+			BoxClosed(address);
+		}
+
+		_queued.Clear();
+		_queuedOrder.Clear();
+		Boxes.CloseMenuBox();
+		Fable3UiStatements.ScreensDestroyed();
+		GD.Print($"[fable3-boxes] screen manager destroyed: {closing.Count} box(es) closed with it, menu box and save menu closed");
+	}
+
 	private void BoxClosed(uint address)
 	{
 		if (address != 0u && _shown.Remove(address, out Engine_UiGuiBoxes.Box? box))
 		{
 			Boxes.Remove(box);
+			_intermissions.Remove(box);
 		}
 
 		_owned.RemoveAll(owned => owned.Address == address);
@@ -605,7 +736,7 @@ public partial class Fable3GuiNatives : Node
 				}
 
 				options.Add(new Engine_UiGuiBoxes.MenuOption(
-					Engine_UiGuiText.Resolve(row[1..], Fable3Strings.Current), row[0] == '+'));
+					Engine_UiGuiText.Resolve(row[1..], Engine_BabelBookWatcher.Current), row[0] == '+'));
 			}
 		}
 

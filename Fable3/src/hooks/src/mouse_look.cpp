@@ -58,14 +58,17 @@
 // native registrars use, 0x822A6250 at 0x822E62AC), and the camera table is pushed by the
 // guest's own `sub_82241C08(holder, L)` (rex_LuaRef_Push).
 //
-// THE MODE'S HERO, as the receiver finds it: `sub_827A0D48(mode)` looks the key at mode+4 up in
-// the game state's player table `*(state+0x40)` (`lwz r4,4(r3)` / `lwz r5,0x40(r10)` at
-// 0x827A0D5C / 0x827A0D6C, state = `*(*0x83597034+0xC)`) through `sub_821FF0A8` — 12-byte
-// {key, player} entries from +8 to +0xC (`li r10,0xC` / `lwz r3,4(r11)` at 0x821FF0AC /
-// 0x821FF120) — and takes key 1 when that key has none (0x827A0D80..0x827A0D90); the entity is
-// `*(*(player+0x10))` (`sub_82A1D6E8`: `addi r3,r3,0xC; lwz r11,4(r3); lwz r10,0(r11)`). Its
-// component 37 (the receiver's search, `cmpwi r10,0x25` at 0x827A0E8C) carries CameraLookInverted
-// at +0x28 (`lbz r11,0x28(r31)` at 0x827A0EEC).
+// THE MODE'S HERO, asked the way the receiver asks it: its first call `bl sub_827A0D48` (0x827A0DBC,
+// disc `bl sub_82769E28` 0x82769E9C; rex_CameraMode_Player, r3 the mode) answers the mode's player,
+// key mode+4 in the game state's player table, key 1 when that key has none (writing mode+4 = 1,
+// `li r11,1; stw r11,4(r31)` 0x827A0D8C..0x827A0D90 / disc 0x82769E6C..0x82769E70, as every Send
+// through the receiver does), then `bl sub_82A1D6E8` (0x827A0DE4, disc `bl sub_8243C9E8` 0x82769EC4)
+// on that player answers the hero. The manager's update dereferences the same game state
+// unguarded first (`lwz r11,dword_83597034` / `lwz r9,0xC(r11)` 0x82255208..0x8225520C), so both are
+// asked inside it. The hero's component 37 (the receiver's search, `cmpwi r10,0x25` at 0x827A0E8C)
+// answers CameraLookInverted through Player.IsCameraLookInverted (rex_Player_IsCameraLookInverted
+// 0x82ACA2E0 / disc 0x82AAA2B8: `lbz r3,0x28(r3); blr`), the byte the receiver tests (`lbz
+// r11,0x28(r31)` at 0x827A0EEC).
 //
 // A TARGET LOCK TAKES THE MOUSE AS FLICKS, as in Fable 2. The lock is the player mode
 // CPlayerModeTargetLock (vtable disc 0x820C59A0, slot 8 `li r3,4` at 0x82E0CDE8), asked by the native
@@ -102,12 +105,20 @@
 // to it as to the stick. RangedCombatCamera takes nothing through its receiver and chases the aim
 // point, so while an aim moves its cursor the camera update leaves the turn for it.
 //
-// NOT CARRIED FROM FABLE 2 (stated as remaining, not approximated): the ranged aim turned rigidly
-// with the view, and the heading held while the hero moves. Both are Fable 2's wrappers of the
-// camera scripts' own functions (RangedCombatCamera.UpdateCurrentDirection, SACCamera.CalculateXY,
-// Godot/src/Titles/Fable2/host/CoopHeroLua.cs) compiled by refii_lua for Fable 2's Lua 5.1; Fable 3's
-// scripts are HavokScript bytecode with no compiler or decompiler in the tree, so neither the
-// wrapper can be loaded nor CalculateXY's Fable 3 body read to place one.
+// THE HEADING HOLDS AND THE AIM TURNS WITH THE VIEW: the camera the mouse drives is published as the
+// global RefiiMouseLookCamera for its update (`lua_setfield(L, -10002, name)`: -10002 is the globals
+// slot `L+48` in lua_settable TU3 sub_822A6598 / disc sub_822A7FD8) and cleared after it. The core
+// chunk (Godot/src/Titles/Fable3/Fable3CoreLua.cs, Refii._wrap_camera, put back on each camera-script
+// run by rex_lhLuaScriptSystem_RunCameraScripts) wraps, for that camera only:
+//   - SACCamera.CalculateXY(self, pos, cage, length, centre) (stringandcagecamera.lua): the shipped body
+//     adds `CalculateMovement(centre) * TrackAmount` (or its right-vector share when TrackAmount <= 0)
+//     unless PlayerIsManuallyRotatingCamera; the wrapper adds the whole movement and holds that flag
+//     for the call, so the camera keeps its heading as the hero moves.
+//   - RangedCombatCamera.UpdateCurrentDirection(self) (rangedcombatcamera.lua): with RefiiHostAimX/Y/Z
+//     set (Godot's host aim forward) CurrentDirection and CurrentDesired become it, bounded by
+//     AngleLimit, CurrentPosition is carried about the collision head, and RefiiAimPivot /
+//     RefiiHostAimApplied are stated back for AfterCameraUpdate. Without a host forward (the aim's first
+//     update, before Godot takes it) the shipped body runs and only the pivot is stated.
 
 #include <cmath>
 #include <cstdint>
@@ -116,12 +127,19 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 
+#include "coop_camera.h"
 #include "core/mouse_look_common.h"
 #include "core/payload_bridge.h"
+#include "mod_seam.h"
+#include "reticle_stated.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
 REX_EXTERN(__imp__rex_CameraManager_Update);
 REX_EXTERN(__imp__rex_lhRangedAim_MoveCursor);
+REX_EXTERN(__imp__rex_lhRangedAim_Reset);
+REX_EXTERN(__imp__rex_lhRangedAim_Update);
+REX_EXTERN(rex_CameraMode_Player);
+REX_EXTERN(rex_Player_IsCameraLookInverted);
 REX_EXTERN(rex_CameraMode_ProcessGameAction);
 REX_EXTERN(rex_LuaRef_Push);
 REX_EXTERN(rex_lua_getfield);
@@ -150,9 +168,6 @@ constexpr uint32_t kZoomCamera = 4u;
 constexpr int32_t kGlobalsIndex = -10002;
 constexpr const char* kDrivenCamera = "RefiiMouseLookCamera";
 
-/// The GUI manager global (for inspecting Fable 3's reticule record 1 mode).
-const refii::guest::Addr kGuiManager{0x83596F84u};
-
 /// Ranged aim offsets (reticle_hooks.cpp / mouse_look.cpp header).
 constexpr uint32_t kAimCursorX = 0x2Cu;
 constexpr uint32_t kAimCursorY = 0x30u;
@@ -162,13 +177,11 @@ constexpr uint32_t kAimFreeOffset = 0xCDu;
 /// The game mode, whose `*(+0xC)` is the game state (`lwz r10,0xC(r11)` at 0x827A0D68).
 const refii::guest::Addr kGame{0x83597034u};
 
-/// The game state's player table (0x827A0D6C), keyed by a camera mode's +4.
-constexpr uint32_t kStatePlayers = 0x40u;
-constexpr uint32_t kModePlayerKey = 4u;
+/// A Player's hero, its smart pointer at +0xC (the receiver's `bl sub_82A1D6E8` at 0x827A0DE4).
+const refii::guest::Addr kPlayerHero{0x82A1D6E8u};
 
-/// The player's component the receiver reads (0x827A0E8C), its CameraLookInverted byte (0x827A0EEC).
+/// The player's component the receiver reads (0x827A0E8C).
 constexpr uint32_t kPlayerComponent = 37u;
-constexpr uint32_t kCameraLookInverted = 0x28u;
 
 /// CPlayerModeTargetLock's type (vtable disc 0x820C59A0 slot 8, `li r3,4` at 0x82E0CDE8).
 constexpr uint32_t kTargetLockMode = 4u;
@@ -289,30 +302,24 @@ uint32_t Component(const uint8_t* base, uint32_t entity, uint32_t id) {
   return 0u;
 }
 
-/// The mode's hero, as `sub_827A0D48` and `sub_82A1D6E8` find it (see the header), or 0.
-uint32_t HeroOf(const uint8_t* base, uint32_t mode) {
-  const uint32_t table = Word(base, Word(base, Word(base, kGame) + 0xCu) + kStatePlayers);
-  if (!Plausible(mode) || !Plausible(table)) {
+/// The mode's hero, as the receiver asks it (see the header), or 0. Inside the manager's update only.
+uint32_t HeroOf(PPCContext& ctx, uint8_t* base, uint32_t mode) {
+  if (!Plausible(mode)) {
     return 0u;
   }
-  const uint32_t first = Word(base, table + 8u);
-  const uint32_t last = Word(base, table + 0xCu);
-  if (!Plausible(first) || last < first || last - first > 12u * 64u) {
-    return 0u;
-  }
-  const auto find = [&](uint32_t key) -> uint32_t {
-    for (uint32_t at = first; at < last; at += 12u) {
-      if (LoadU32(base, at) == key) {
-        return LoadU32(base, at + 4u);
-      }
-    }
-    return 0u;
-  };
-  uint32_t player = find(LoadU32(base, mode + kModePlayerKey));
+  PPCContext work = Frame(ctx);
+  work.r3.u64 = mode;
+  rex_CameraMode_Player(work, base);
+  const uint32_t player = work.r3.u32;
   if (!Plausible(player)) {
-    player = find(1u);
+    return 0u;
   }
-  return Plausible(player) ? Resolve(base, player + 0xCu) : 0u;
+  work = Frame(ctx);
+  work.r3.u64 = player;
+  if (!refii::fable3::seam::CallAt(work, base, kPlayerHero)) {
+    return 0u;
+  }
+  return Plausible(work.r3.u32) ? work.r3.u32 : 0u;
 }
 
 /// Player.HasPlayerMode(component37, TARGET_LOCK): the guest's own native.
@@ -328,28 +335,27 @@ bool TargetLocked(PPCContext& ctx, uint8_t* base, uint32_t hero) {
   return (work.r3.u32 & 0xFFu) != 0u;
 }
 
-/// The hero's CameraLookInverted, which the aim's stick and the camera's receiver both honour.
-bool LookInverted(const uint8_t* base, uint32_t hero) {
+/// The hero's CameraLookInverted, which the aim's stick and the camera's receiver both honour:
+/// Player.IsCameraLookInverted on its component 37.
+bool LookInverted(PPCContext& ctx, uint8_t* base, uint32_t hero) {
   const uint32_t player = Component(base, hero, kPlayerComponent);
-  return Plausible(player) && base[player + kCameraLookInverted] != 0u;
-}
-
-/// Whether `aim` has a free cursor (`aim+0xCD != 0`) and Player 1's reticle record 1 is not
-/// target-locked (active == 0 or mode == 0).
-bool AimFreeAndUnlocked(const uint8_t* base, uint32_t aim) {
-  if (!Plausible(aim) || base[aim + kAimFreeOffset] == 0u) {
+  if (!Plausible(player)) {
     return false;
   }
-  const uint32_t gui = Word(base, kGuiManager);
-  const uint32_t hud = Plausible(gui) ? Word(base, gui + 0x20u) : 0u;
-  const uint32_t manager = Plausible(hud) ? Word(base, hud + 0x3Cu) : 0u;
-  const uint32_t array = Plausible(manager) ? Word(base, manager + 4u) : 0u;
-  if (!Plausible(array)) {
-    return true;
-  }
-  const uint32_t record = array + 0x30u;
-  return base[record] == 0u || LoadU32(base, record + 0x20u) == 0u;
+  PPCContext work = Frame(ctx);
+  work.r3.u64 = player;
+  rex_Player_IsCameraLookInverted(work, base);
+  return (work.r3.u32 & 0xFFu) != 0u;
 }
+
+/// Whether the running aim's cursor is free (+0xCD), as its two writers left it, each stated after its
+/// body: the aim update (`stb r11,0xCD(r31)` 0x828AD134 / disc 0x82850974) and the aim reset (`stb
+/// r7,0xCD(r31)` 0x828AC77C / disc 0x8284FFBC). Inside the update the cursor move is made only on a free
+/// cursor (`lbz r11,0xCD(r31)` / `beq` 0x828ACE74..0x828ACE7C, disc 0x828506B4..0x828506BC).
+bool g_aim_free = false;
+
+/// Whether player one's ranged-aim reticule is unlocked, as its setter left it (reticle_hooks.cpp).
+bool AimUnlocked() { return !refii::fable3::RangedAimLocked(0); }
 
 /// The camera's Lua table, pushed the way `sub_82241C08` pushes it, with a few field accessors.
 /// Everything runs below the caller's stack pointer; the Lua stack is restored on destruction.
@@ -913,13 +919,13 @@ void BeforeCameraUpdate(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   ExpireWheelStatements(ctx, base);
 
   const uint32_t mode = ActiveCamera(base, manager);
-  const uint32_t hero = HeroOf(base, mode);
+  const uint32_t hero = HeroOf(ctx, base, mode);
   g_mouse_hero = hero;
   if (mode != 0u && TakesInput(base) && AimRunning(hero) && g_aim_obj != 0u) {
     CameraScript script(ctx, base, mode);
     if (script.open() && KindOf(script) == Kind::kRangedAim) {
-      if (refii_bridge_mouse_look_device() != 0 && !TargetLocked(ctx, base, hero) &&
-          AimFreeAndUnlocked(base, g_aim_obj)) {
+      if (refii_bridge_mouse_look_device() != 0 && !TargetLocked(ctx, base, hero) && g_aim_free &&
+          AimUnlocked()) {
         float yaw = 0.0f;
         float pitch = 0.0f;
         refii_bridge_mouse_look_take(&yaw, &pitch);
@@ -931,7 +937,7 @@ void BeforeCameraUpdate(PPCContext& ctx, uint8_t* base, uint32_t manager) {
         g_update.taken = yaw;
         g_update.taken_pitch = pitch;
         g_update.factor = 1.0f;
-        g_update.inverted = LookInverted(base, hero);
+        g_update.inverted = LookInverted(ctx, base, hero);
         g_update.draw = kModeAim;
         script.Publish(kDrivenCamera);
         g_update.published = script.state();
@@ -969,7 +975,7 @@ void BeforeCameraUpdate(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   g_update.open = true;
   g_update.taken = yaw;
   g_update.taken_pitch = pitch;
-  g_update.inverted = Plausible(hero) && LookInverted(base, hero);
+  g_update.inverted = Plausible(hero) && LookInverted(ctx, base, hero);
 
   if (mode == 0u || !TakesInput(base)) {
     // No camera to turn, or the camera takes no input now: the turn is spent, not stored up.
@@ -1105,9 +1111,9 @@ void AfterCameraUpdate(PPCContext& ctx, uint8_t* base, uint32_t manager) {
 
     if (update.draw == kModeOrbit) {
       // The camera looks at RollingFocalPos from its placed position: the turn's vertical axis
-      // lies on the level line of sight, this far out. The position is the camera the view feed
-      // last stated (view_feed.cpp, the manager's final block each high-frequency step); the
-      // focus moves metres per second, so last step's camera places the pivot to within the
+      // lies on the level line of sight, this far out. The position is the camera the shell last
+      // drew (its rebuild of the manager's block, stated back by RefiiHostStateCamera); the
+      // focus moves metres per second, so last frame's camera places the pivot to within the
       // frame's motion.
       float stated[11];
       float focus[3] = {0.0f, 0.0f, 0.0f};
@@ -1193,9 +1199,14 @@ void StateWheel(const uint8_t* base, uint32_t hero, int32_t mode) {
 }  // namespace refii::fable3::mouselook
 
 // The camera manager's update (r3 the manager): the mouse's turn handed before, its account
-// stated after.
+// stated after. Player two's manager in a couch game (coop_camera_hooks.cpp) takes no mouse: the mouse
+// is player one's.
 REX_EXTERN(rex_CameraManager_Update) {
   const uint32_t manager = ctx.r3.u32;
+  if (manager != 0u && manager == refii::fable3::coopcam::PartnerManagerTicking()) {
+    __imp__rex_CameraManager_Update(ctx, base);
+    return;
+  }
   BeforeCameraUpdate(ctx, base, manager);
   __imp__rex_CameraManager_Update(ctx, base);
   AfterCameraUpdate(ctx, base, manager);
@@ -1217,8 +1228,7 @@ REX_EXTERN(rex_lhRangedAim_MoveCursor) {
   g_aim_obj = aim;
   g_aim_update = g_updates;
 
-  if (hero == g_rigid_hero && refii_bridge_mouse_look_device() != 0 &&
-      AimFreeAndUnlocked(base, aim)) {
+  if (hero == g_rigid_hero && refii_bridge_mouse_look_device() != 0 && AimUnlocked()) {
     const uint32_t xb = static_cast<uint32_t>(ctx.r4.u64 >> 32);
     const uint32_t yb = static_cast<uint32_t>(ctx.r4.u64);
     float sx = 0.0f;
@@ -1236,7 +1246,7 @@ REX_EXTERN(rex_lhRangedAim_MoveCursor) {
   float yaw = 0.0f;
   float pitch = 0.0f;
   refii_bridge_mouse_look_take(&yaw, &pitch);
-  const bool inverted = LookInverted(base, hero);
+  const bool inverted = LookInverted(ctx, base, hero);
   if (yaw != 0.0f || pitch != 0.0f) {
     // The stats the move reads its speed from: `sub_821B1390(owner)` (disc 0x828522E8..disc 0x828522F0).
     uint32_t stats = 0u;
@@ -1281,4 +1291,31 @@ REX_EXTERN(rex_lhRangedAim_MoveCursor) {
   refii_bridge_mouse_look_state_ex(g_updates, yaw, pitch, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                    0.0f, kModeNone, 0u, 0.0f, 0.0f, 0.0f, flags);
   __imp__rex_lhRangedAim_MoveCursor(ctx, base);
+}
+
+namespace {
+
+/// The aim's +0xCD as the call that wrote it left it, for the aim whose cursor the mouse moves.
+void StateAimFree(const uint8_t* base, uint32_t aim) {
+  if (aim != 0u && aim == g_aim_obj) {
+    g_aim_free = base[aim + kAimFreeOffset] != 0u;
+  }
+}
+
+}  // namespace
+
+// The aim update (r3 the aim; TU3 sub_828AC9D8 / disc sub_82850218, `mr r31,r3` 0x828ACA48 / disc
+// 0x82850288), from CPlayerModeZoomAimRanged_vf15; its cursor move runs inside it.
+REX_EXTERN(rex_lhRangedAim_Update) {
+  const uint32_t aim = ctx.r3.u32;
+  __imp__rex_lhRangedAim_Update(ctx, base);
+  StateAimFree(base, aim);
+}
+
+// The aim reset (r3 the aim; TU3 sub_828AC718 / disc sub_8284FF58, `mr r31,r3` 0x828AC730 / disc
+// 0x8284FF70), from the zoom aim's start sub_828A9710 / disc sub_8284CF50.
+REX_EXTERN(rex_lhRangedAim_Reset) {
+  const uint32_t aim = ctx.r3.u32;
+  __imp__rex_lhRangedAim_Reset(ctx, base);
+  StateAimFree(base, aim);
 }

@@ -515,6 +515,7 @@ public static class SettingMetadata
             "first_person" => ("Camera & Interaction", "First-Person View (Hold)", 230),
             "camera_mode" => ("Camera & Interaction", "Toggle Camera Distance", 240),
             "photo_mode" => ("Camera & Interaction", "Photo Mode", 250),
+            "go_to_partner" => ("Camera & Interaction", "Go to Partner (Co-op)", 255),
 
             "pause" => ("Menus & Item Slots", "Pause / Sanctuary Book", 310),
             "back" => ("Menus & Item Slots", "Menu Back", 320),
@@ -568,7 +569,7 @@ public static class SettingMetadata
         Refii.AndroidRuntime.AndroidQuickSettings.HideTouchControlsKey,
         "rexnet",
         "rexnet_display_name",
-        Refii.Game.GameSplitView.SwitchKey,
+        Refii.Camera.Engine_CameraScreens.ModeKey,
         Refii.Game.GameSplitView.OrientationKey,
     };
 
@@ -634,7 +635,7 @@ public static class SettingMetadata
         Refii.Ui.Engine_HudRate.Key,
         Refii.Entities.Engine_MobileHighlight.Key, Refii.Entities.Engine_MobileHighlight.DepthTestKey,
         Refii.Fx.Engine_DisplacementGate.Key, Refii.Fx.Engine_DisplacementGate.LogKey, Refii.Fx.Engine_DisplacementRect.Key,
-        Refii.Game.GameEntities.PoseFullRateRadiusKey, Refii.Game.GameEntities.RigPropsHoldKey, Refii.Game.GameEntities.BuildingsHoldKey,
+        Refii.Game.GameEntities.PoseFullRateRadiusKey,
         Refii.Level.Engine_TreeSwayFar.Key, "prop_far_shading_metres",
         Refii.Models.Engine_MdlAutoLod.FarKey, Refii.Level.Engine_LevelProps.PropCellKey,
         Refii.Fx.Engine_FxLightLimit.Key, Refii.Renderer.Mobile.MobileNearFog.Key,
@@ -654,7 +655,7 @@ public static class SettingMetadata
         "android_loh_compaction", "android_memory_release",
         Refii.Core.Engine_MemoryTier.BigCoreThreadKey, Refii.Core.Engine_MemoryTier.NonBlockingKey, Refii.Core.Engine_MemoryTier.CeilingKey,
         Refii.Core.Engine_MemoryTier.LowRamModeKey,
-        "fx_prefetch_prepare", Refii.Game.GameFxSpawns.Key, "canvas_lean",
+        "fx_prefetch_prepare", "canvas_lean",
         Refii.Fx.Engine_FxDepthReads.HardAllKey, Refii.Fx.Engine_ParticleVertexLighting.Key,
         Refii.Models.Engine_FlatLeaves.Key,
         Refii.Level.Engine_TreeCards.Key, Refii.Level.Engine_TreeCards.StartKey,
@@ -663,8 +664,6 @@ public static class SettingMetadata
         Refii.Models.Engine_MobileCutoutPrepass.Key,
         Refii.Models.Engine_VertexLitProps.NoSpecularKey, Refii.Models.Engine_VertexLitProps.Key,
         "stable_light_counts", "stable_light_counts_sentinel",
-        Refii.Level.Engine_BuildingOccluders.MetresKey, Refii.Level.Engine_BuildingOccluders.RaysKey,
-        Refii.Level.Engine_BuildingOccluders.BuildQualityKey,
     };
 
     /// <summary>Player-friendly labels and plain descriptions used on touch layouts and in shared queries.</summary>
@@ -680,6 +679,8 @@ public static class SettingMetadata
         ["max_fps"] = ("Frame limit",
             "The most frames a second the game draws; 0 is no limit. An even 30 keeps a device cooler and "
             + "steadier than an uneven higher rate."),
+        ["unfocused_max_fps"] = ("Background frame limit",
+            "Caps the frame rate while the window is unfocused. 0 leaves it uncapped in the background."),
         [Refii.Game.GameFpsCounter.Key] = ("FPS counter", "Shows the frame rate, small, in the top left corner of the screen."),
         ["render_scale_percent"] = ("Resolution",
             "How sharp the world is drawn, as a percentage of the screen's own resolution. Menus and text "
@@ -702,7 +703,7 @@ public static class SettingMetadata
         [Refii.AndroidRuntime.AndroidQuickSettings.HideTouchControlsKey] = ("Hide touch controls", "Hides the on-screen touch controls overlay."),
         ["rexnet"] = ("Online play (RexNet)", "Lets you play with friends over the internet and see them online."),
         ["rexnet_display_name"] = ("Online name", "The name your friends see. Up to 32 letters."),
-        [Refii.Game.GameSplitView.SwitchKey] = ("Split-screen co-op", "A second player with a controller gets half the screen."),
+        [Refii.Camera.Engine_CameraScreens.ModeKey] = ("Co-op screen", "Shared, split, or split when the players move apart."),
         [Refii.Game.GameSplitView.OrientationKey] = ("Split-screen layout", "Side by side or one above the other."),
         ["entity_draw_distance_scale"] = ("Character distance", "How far away people and creatures are still drawn, against the original game's distances."),
         ["corpse_lifetime_seconds"] = ("Corpse persistence time", "How long fallen physical enemy and creature corpses remain visible before fading out, in seconds. 0 restores the original quick despawn."),
@@ -789,7 +790,6 @@ public static class SettingMetadata
         [Refii.Models.Engine_ShaderVariant.WorldVertexKey] = ("Lighter vertex shaders", "Models' corners placed with less maths each. The same picture. Applies at the next start."),
         [Refii.Lighting.Engine_ModernAmbientFold.Key] = ("Built-in ambient light",
             "Under the modern lighting, the shaders work out the ambient light themselves instead of the engine. Nearly the same picture. Applies at the next start."),
-        ["entity_create_budget_ms"] = ("Spawn time budget", "Milliseconds a frame for bringing in new people and objects; 0 has no limit."),
         ["stable_light_counts"] = ("Steady lamp shaders", "Avoids pauses when walking past lamps. The same picture."),
         ["canvas_lean"] = ("Lighter on-screen controls", "The touch controls drawn more cheaply. The same picture."),
         ["sky_radiance_lean"] = ("Lighter sky reflections", "The sky's reflection kept small, where nothing shows it. The same picture."),
@@ -811,7 +811,6 @@ public static class SettingMetadata
         [Refii.Models.Engine_MeshCompression.Key] = ("Compact scenery models", "Scenery models take less graphics memory, in a slightly coarser form. Takes effect at the next start."),
         ["lite_material_folds_low_ram"] = ("Prebuilt shaders (low memory)", "Which prebuilt material choices the low-memory mode keeps: all of them by default, as without it. The same picture."),
         [Refii.Models.Engine_ShaderSpecialisation.VegetationFoldsKey] = ("Prebuilt plant shaders", "Plants' fixed choices built into their shaders. The same picture."),
-        [Refii.Game.GameFxSpawns.Key] = ("Effects started per frame", "Spreads effects that appear together over a few frames, to avoid a pause. 0 starts them all at once."),
         [Refii.Models.Engine_TranslucentPass.Key] = ("Simpler hair", "Hair and lace drawn once, with hard edges, instead of twice. Faster."),
         [Refii.Models.Engine_MobileOpaqueOrder.DiscardKey] = ("Cut-out drawing order", "When leaves, grass and cut-out surfaces draw against solid ones. The same picture."),
         [Refii.Models.Engine_MobileOpaqueOrder.FrontToBackKey] = ("Nearest surfaces first", "Solid surfaces draw nearest first, so less of what is hidden gets drawn. The same picture."),
@@ -892,14 +891,6 @@ public static class SettingMetadata
         [Refii.Core.Engine_MemoryTier.NonBlockingKey] = ("Background memory clean-up", "Cleans up memory without pausing the game where it can."),
         [Refii.Core.Engine_MemoryTier.CeilingKey] = ("Loading memory ceiling", "Megabytes the memory manager may hold during a load before it cleans up."),
         ["stable_light_counts_sentinel"] = ("Steady lamp shaders (check)", "A check for the steady lamp shaders. Leave as it is."),
-        [Refii.Level.Engine_BuildingOccluders.Key] = ("Hide what buildings block",
-            "Skips drawing what town walls hide. On costs some processor time everywhere; Auto only near buildings. Applies the next time you start the game."),
-        [Refii.Level.Engine_BuildingOccluders.MetresKey] = ("Building culling distance",
-            "With Auto, hiding starts when a building is this many metres away. Applies the next time you start the game."),
-        [Refii.Level.Engine_BuildingOccluders.RaysKey] = ("Building culling detail",
-            "How finely hidden things are found. Lower costs less processor time but hides less. Applies the next time you start the game."),
-        [Refii.Level.Engine_BuildingOccluders.BuildQualityKey] = ("Building culling build",
-            "How carefully buildings are prepared for hiding, 0 to 2. Applies the next time you start the game."),
         ["prop_draw_distance_scale"] = ("Scenery draw distance", "How far placed scenery is drawn, against the original game's distances."),
         ["prop_fade_fraction"] = ("Scenery fade", "The last share of a scenery object's distance over which it fades out instead of popping."),
         ["prop_cull_min_pixels"] = ("Smallest object drawn", "Objects smaller than this many pixels tall stop drawing. 0 draws them all. Takes effect at the next start."),
@@ -915,15 +906,18 @@ public static class SettingMetadata
         ["far_rig_pose_hz"] = ("Distant animation rate", "How often distant people update their pose; 0 follows the game."),
         [Refii.Game.GameEntities.PoseFullRateRadiusKey] = ("Full-rate animation distance", "People nearer than this many metres move every frame; farther ones at the distant rate. 0 keeps 55."),
         ["entity_still_reconcile_scale"] = ("Still scenery checks", "How often scenery that isn't moving is checked again."),
-        [Refii.Game.GameEntities.RigPropsHoldKey] = ("Faster door and sign updates", "Doors, signs and lamps that aren't moving skip most of their update. The same picture."),
-        [Refii.Game.GameEntities.BuildingsHoldKey] = ("Faster building updates", "Buildings standing still skip their update in a level's first minutes too. The same picture."),
         [Refii.Textures.Engine_CompositeCache.ConfigKey] = ("Disk composite texture cache", "Keeps prepared composite textures on disk so level loads skip rebuilding them. Applies at the next start."),
         ["android_tex_upload_cache"] = ("GPU texture upload cache", "Keeps each texture's GPU-ready form on disk so later loads skip conversion."),
         ["android_eac_normals"] = ("EAC RG11 normal compression", "Stores normal maps as EAC RG11 instead of RG8 on mobile GPUs without BC, using half the memory."),
         ["lite_extra_defines"] = ("Extra lite shader defines", "Comma-separated preprocessor defines added to lite shader builds. Applies at the next start."),
         ["water_quality"] = ("Water quality", "Controls lake and ocean reflections, wave detail, and shoreline clarity. Applies immediately."),
         ["anisotropic_filtering"] = ("Texture sharpness at angles", "Keeps roads, cobbles, and floors sharp when viewed at shallow angles."),
+        ["fx_freeze_distance"] = ("Particle simulation distance", "How far away particle effects keep simulating before freezing."),
+        ["decal_fade_distance"] = ("Decal fade distance", "How far away world decals fade out completely."),
     };
+
+    /// <summary>The names <see cref="Explicit"/> presents; each must be a cvar's own name to match it.</summary>
+    internal static IEnumerable<string> ExplicitNames => Explicit.Keys;
 
     private static readonly Dictionary<string, SettingPresentation> Explicit =
         new(StringComparer.Ordinal)
@@ -935,12 +929,8 @@ public static class SettingMetadata
                 Order: 1, HandledByHeroOrComposite: true),
             ["lighting_model"] = new(
                 SettingsTab.Graphics, "Presets", SettingTier.Advanced, "Lighting Pipeline",
-                "Modern PBR lighting or Classic 2008 shader lighting (set together by Look).",
+                "Modern PBR lighting or Classic 2008 shader lighting (set together by Look; requires restart).",
                 Order: 705),
-            ["materials_modernized"] = new(
-                SettingsTab.Graphics, "Textures & Materials", SettingTier.Advanced, "Modernized Materials Master Switch",
-                "Master remaster material switch (set together by Look).",
-                Order: 710),
 
             // ==================== DISPLAY TAB ====================
             ["fullscreen"] = new(
@@ -970,10 +960,14 @@ public static class SettingMetadata
                 SettingsTab.Display, "Frame Rate & Sync", SettingTier.Essential, "Frame Rate Limit",
                 "Caps rendered FPS to save power and heat; simulation always runs at full speed.",
                 new NumericRange(0, 240, 5, " FPS", "Uncapped"), Order: 60),
+            ["unfocused_max_fps"] = new(
+                SettingsTab.Display, "Frame Rate & Sync", SettingTier.Essential, "Background Frame Rate Limit",
+                "Caps rendered FPS while the game window is unfocused (0 = Uncapped).",
+                new NumericRange(0, 120, 5, " FPS", "Uncapped"), Order: 61),
             [Refii.Game.GameFpsCounter.Key] = new(
                 SettingsTab.Display, "Frame Rate & Sync", SettingTier.Essential, "FPS Counter",
                 "Shows the frame rate, small, in the top left corner of the screen.",
-                Order: 61),
+                Order: 62),
 
             ["render_scaler"] = new(
                 SettingsTab.Display, "Upscaling & Anti-Aliasing", SettingTier.Essential, "Upscaler",
@@ -1098,6 +1092,14 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Corpse Persistence Time",
                 "How long fallen enemy and creature corpses remain visible before fading out (0 = original game; no upper cap in config).",
                 new NumericRange(0, 3600, 5, "s", ZeroLabel: "Default", AllowGreater: true), Order: 225),
+            ["fx_freeze_distance"] = new(
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "Particle Freeze Distance",
+                "Distance in metres at which distant particle effects freeze simulation.",
+                new NumericRange(10, 200, 5, "m", AllowGreater: true), Order: 227),
+            ["decal_fade_distance"] = new(
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "Decal Fade Distance",
+                "Distance in metres where Modern world decals finish fading out.",
+                new NumericRange(16, 256, 8, "m", AllowGreater: true), Order: 228),
             ["fx_weapon_augment_always_active"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Continuous Weapon Augment Glow",
                 "Keeps elemental weapon augment particles active while walking and running.",
@@ -1235,19 +1237,6 @@ public static class SettingMetadata
             ["cull_back_faces"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Solid Surface Back-Face Culling",
                 Order: 820),
-            [Refii.Level.Engine_BuildingOccluders.Key] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Town Building Occlusion Culling",
-                "Experimental: skips geometry hidden behind solid town walls.",
-                Order: 830),
-            [Refii.Level.Engine_BuildingOccluders.MetresKey] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Building Culling Distance",
-                null, new NumericRange(5, 500, 5, " m"), Order: 831),
-            [Refii.Level.Engine_BuildingOccluders.RaysKey] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Building Culling Detail",
-                null, new NumericRange(32, 2048, 32), Order: 832),
-            [Refii.Level.Engine_BuildingOccluders.BuildQualityKey] = new(
-                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Building Culling Build Quality",
-                null, new NumericRange(0, 2, 1), Order: 833),
             ["fx_live_effects"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Dynamic Combat & Spell Particle FX",
                 Order: 840),
@@ -1287,9 +1276,9 @@ public static class SettingMetadata
                 "Displays the current game and region on your Discord profile.",
                 Order: 40),
 
-            ["coop_split_screen"] = new(
-                SettingsTab.Gameplay, "Co-op & Online Multiplayer", SettingTier.Essential, "Split-Screen Local Co-op",
-                "Gives each local player an independent camera and half of the screen.",
+            [Refii.Camera.Engine_CameraScreens.ModeKey] = new(
+                SettingsTab.Gameplay, "Co-op & Online Multiplayer", SettingTier.Essential, "Local Co-op Screen",
+                "Shared screen, split screen, or shared until the players move apart.",
                 Order: 110),
             [Refii.Game.GameSplitView.OrientationKey] = new(
                 SettingsTab.Gameplay, "Co-op & Online Multiplayer", SettingTier.Essential, "Split-Screen Orientation",
@@ -1454,9 +1443,6 @@ public static class SettingMetadata
             ["entity_still_reconcile_scale"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Still Entity Reconcile Interval",
                 null, new NumericRange(1, 8, 1, "x"), Order: 240),
-            ["entity_create_budget_ms"] = new(
-                SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Per-Frame Entity Spawn Budget",
-                null, new NumericRange(0, 20, 0.5, " ms", "Legacy (8/frame)"), Order: 250),
             ["far_rig_pose_hz"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Distant Character Pose Rate",
                 null, new NumericRange(0, 30, 0.5, " Hz", "Default"), Order: 260),

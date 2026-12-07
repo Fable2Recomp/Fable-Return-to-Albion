@@ -256,10 +256,6 @@ void SetHostAudioDriverInstalled(bool installed) {
     g_host_audio_driver_installed.store(installed, std::memory_order_release);
 }
 
-bool HostAudioConsumerAttached() {
-    return g_host_audio_consumer_attached.load(std::memory_order_acquire);
-}
-
 void SetHostAudioConsumerAttached(bool attached) {
     g_host_audio_consumer_attached.store(attached, std::memory_order_release);
     if (!attached) {
@@ -596,3 +592,7 @@ void SetVoiceCaptureOwnsOutput(bool owns) {
 }
 
 }  // namespace refii::vfs
+
+extern "C" int32_t refii_bridge_voice_capture_needed(void) {
+    return refii::vfs::g_voice_capture_owns_output.load(std::memory_order_relaxed) ? 1 : 0;
+}

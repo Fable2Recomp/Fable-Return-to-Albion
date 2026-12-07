@@ -22,6 +22,10 @@ public static class Engine_VolumetricLightShafts
 	/// </summary>
 	public static int MaxActiveShaftLights = 16;
 
+	/// <summary>Caps active volumetric shaft lights on Balanced/Low tiers (&lt; 4096 shadow atlas).</summary>
+	public static int EffectiveMaxActiveShaftLights(int sunShadowMap) =>
+		Math.Clamp(sunShadowMap < 4096 ? Math.Min(MaxActiveShaftLights, 8) : MaxActiveShaftLights, 0, MaxShaftLights);
+
 	/// <summary>
 	/// Sticky score multiplier granted to a fixture that already emitted volumetric shafts on the
 	/// previous pass so near-tied lights never flicker in and out across frames.

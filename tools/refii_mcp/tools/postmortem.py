@@ -6,19 +6,23 @@ import subprocess
 import sys
 
 from .. import arena, symbols
-from ..channel import ask
 from ..registry import tool
 
 
-def _userdata_logs():
-    """Every Godot app_userdata logs dir, newest project first."""
-    if sys.platform == "win32":
-        root = os.path.join(os.environ.get("APPDATA", ""), "Godot", "app_userdata")
-    else:
-        root = os.path.expanduser("~/.local/share/godot/app_userdata")
-    dirs = glob.glob(os.path.join(root, "*", "logs"))
-    dirs.sort(key=lambda d: os.path.getmtime(d), reverse=True)
-    return dirs
+def _flight_file():
+    """(path, run, error): the recorder file the handshake names — the running game's, or the
+    one a run that died without removing its handshake was writing. Never a guess: every
+    install, and both titles, have their own user folder, and the newest file across them was
+    another install's."""
+    from ..channel import handshake_info
+    info, error = handshake_info()
+    if info is None:
+        return None, None, error + " — the flight recorder's file is named by the game's handshake"
+    path = info.get("flight")
+    if not path:
+        return None, info, ("the handshake names no flight file (a build before the field) — "
+                            "its userDir is " + str(info.get("userDir")))
+    return path, info, None
 
 
 @tool(
@@ -26,41 +30,41 @@ def _userdata_logs():
     "The flight recorder's tail: once a second the game appends what it was doing — screen, "
     "guest state, every guest thread's r1/lr. After a freeze or a silent death the LAST LINE "
     "says where it stood, and its r1 values let refii_dump walk the stacks from the arena "
-    "with no channel at all. Reads the newest refii_flight.jsonl across the app_userdata "
-    "projects.",
+    "with no channel at all. Reads the file the game's handshake names (its own user folder); "
+    "`sameRun` says whether the last entry is from the run the handshake names.",
     {
         "lines": {"type": "integer", "description": "How many trailing entries (default 10)."},
     },
 )
 def flight(args):
     take = max(1, min(int(args.get("lines", 10)), 200))
-    for logs in _userdata_logs():
-        path = os.path.join(logs, "refii_flight.jsonl")
-        if not os.path.exists(path):
+    path, info, error = _flight_file()
+    if path is None:
+        return {"ok": False, "error": error}
+    if not os.path.exists(path):
+        return {"ok": False, "error": f"no {path} yet — the recorder writes once a second while "
+                                      "the debug channel is up"}
+    with open(path) as file:
+        lines = file.readlines()[-take:]
+    entries = [line.rstrip("\n") for line in lines]
+    import json
+    decoded = []
+    for line in entries:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            decoded.append(line)
             continue
-        with open(path) as file:
-            lines = file.readlines()[-take:]
-        entries = [line.rstrip("\n") for line in lines]
-        if symbols.loaded():
-            import json
-            decoded = []
-            for line in entries:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    decoded.append(line)
-                    continue
-                threads = entry.get("threads")
-                if isinstance(threads, list):
-                    entry["threads"] = [
-                        t + (f" {symbols.resolve(int(t.rsplit(':', 1)[-1], 16)) or ''}").rstrip()
-                        for t in threads
-                    ]
-                decoded.append(entry)
-            entries = decoded
-        return {"ok": True, "path": path, "entries": entries}
-    return {"ok": False, "error": "no refii_flight.jsonl found — the recorder ships with "
-                                  "ABI 113; has that build run yet?"}
+        threads = entry.get("threads")
+        if symbols.loaded() and isinstance(threads, list):
+            entry["threads"] = [
+                t + (f" {symbols.resolve(int(t.rsplit(':', 1)[-1], 16)) or ''}").rstrip()
+                for t in threads
+            ]
+        decoded.append(entry)
+    last = decoded[-1] if decoded and isinstance(decoded[-1], dict) else {}
+    return {"ok": True, "path": path, "entries": decoded, "alive": info.get("alive"),
+            "sameRun": last.get("boot") == info.get("boot")}
 
 
 @tool(

@@ -93,6 +93,120 @@ public static class Engine_WaterMesh
         };
     }
 
+    public const float DefaultChunkSizeMetres = 24.0f;
+
+    /// <summary>
+    /// Splits a Modern merged water body into spatial XZ chunks (default 24 m × 24 m) so large winding
+    /// rivers cull per section in Hi-Z instead of keeping an entire river visible via one monolith AABB.
+    /// </summary>
+    public static List<TerrainMesh> BuildBodyChunks(WaterBody body, float chunkSizeMetres = DefaultChunkSizeMetres)
+    {
+        var chunks = new List<TerrainMesh>();
+        TerrainMesh? combined = BuildBody(body, fullPatches: false);
+        if (combined is null || combined.Indices.Length < 3)
+        {
+            return chunks;
+        }
+
+        if (chunkSizeMetres <= 0f)
+        {
+            chunks.Add(combined);
+            return chunks;
+        }
+
+        float invChunk = 1.0f / chunkSizeMetres;
+        float[] srcPos = combined.Positions;
+        float[] srcNorm = combined.Normals;
+        float[] srcUv = combined.Uvs;
+        int[] srcIdx = combined.Indices;
+        float height = combined.MinHeight;
+
+        var buckets = new Dictionary<(int Bx, int Bz), (
+            List<float> Pos,
+            List<float> Norm,
+            List<float> Uv,
+            List<int> Idx,
+            Dictionary<int, int> Remap)>();
+
+        for (int i = 0; i + 2 < srcIdx.Length; i += 3)
+        {
+            int i0 = srcIdx[i];
+            int i1 = srcIdx[i + 1];
+            int i2 = srcIdx[i + 2];
+            int p0 = i0 * 3;
+            int p1 = i1 * 3;
+            int p2 = i2 * 3;
+            float cx = (srcPos[p0] + srcPos[p1] + srcPos[p2]) * (1.0f / 3.0f);
+            float cz = (srcPos[p0 + 2] + srcPos[p1 + 2] + srcPos[p2 + 2]) * (1.0f / 3.0f);
+            var key = ((int)MathF.Floor(cx * invChunk), (int)MathF.Floor(cz * invChunk));
+
+            if (!buckets.TryGetValue(key, out var bucket))
+            {
+                bucket = (new List<float>(), new List<float>(), new List<float>(), new List<int>(), new Dictionary<int, int>());
+                buckets[key] = bucket;
+            }
+
+            static int MapVertex(
+                int srcVertex,
+                float[] sPos,
+                float[] sNorm,
+                float[] sUv,
+                List<float> dPos,
+                List<float> dNorm,
+                List<float> dUv,
+                Dictionary<int, int> remap)
+            {
+                if (remap.TryGetValue(srcVertex, out int existing))
+                {
+                    return existing;
+                }
+
+                int next = dPos.Count / 3;
+                remap[srcVertex] = next;
+                int sp = srcVertex * 3;
+                dPos.Add(sPos[sp]);
+                dPos.Add(sPos[sp + 1]);
+                dPos.Add(sPos[sp + 2]);
+                dNorm.Add(sNorm[sp]);
+                dNorm.Add(sNorm[sp + 1]);
+                dNorm.Add(sNorm[sp + 2]);
+                int su = srcVertex * 2;
+                dUv.Add(sUv[su]);
+                dUv.Add(sUv[su + 1]);
+                return next;
+            }
+
+            bucket.Idx.Add(MapVertex(i0, srcPos, srcNorm, srcUv, bucket.Pos, bucket.Norm, bucket.Uv, bucket.Remap));
+            bucket.Idx.Add(MapVertex(i1, srcPos, srcNorm, srcUv, bucket.Pos, bucket.Norm, bucket.Uv, bucket.Remap));
+            bucket.Idx.Add(MapVertex(i2, srcPos, srcNorm, srcUv, bucket.Pos, bucket.Norm, bucket.Uv, bucket.Remap));
+        }
+
+        var keys = new List<(int Bx, int Bz)>(buckets.Keys);
+        keys.Sort(static (a, b) =>
+        {
+            int cmp = a.Bx.CompareTo(b.Bx);
+            return cmp != 0 ? cmp : a.Bz.CompareTo(b.Bz);
+        });
+
+        foreach ((int Bx, int Bz) k in keys)
+        {
+            var b = buckets[k];
+            chunks.Add(new TerrainMesh
+            {
+                Width = 0,
+                Height = 0,
+                Positions = b.Pos.ToArray(),
+                Normals = b.Norm.ToArray(),
+                Uvs = b.Uv.ToArray(),
+                Indices = b.Idx.ToArray(),
+                MinHeight = height,
+                MaxHeight = height,
+            });
+        }
+
+        return chunks;
+    }
+
     private static void BuildFullPatchesTile(
         int cellsX, int cellsZ, float height,
         float x0, float x1, float z0, float z1,

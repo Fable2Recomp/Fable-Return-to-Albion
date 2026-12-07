@@ -67,6 +67,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	public System.Collections.Generic.IReadOnlyDictionary<string, Color>? HostTints { get; set; }
 
 	private Dictionary<int, Color> _tinted = new();
+	private Dictionary<int, Color> _wantTints = new();
 
 	private void ApplyTints()
 	{
@@ -75,7 +76,8 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 			return;
 		}
 
-		var want = new Dictionary<int, Color>();
+		Dictionary<int, Color> want = _wantTints;
+		want.Clear();
 		if (HostTints is { Count: > 0 } tints)
 		{
 			foreach ((string key, Color colour) in tints)
@@ -117,7 +119,8 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 			}
 		}
 
-		_tinted = want;
+		(_tinted, _wantTints) = (want, _tinted);
+		_wantTints.Clear();
 	}
 
 	private static readonly StringName AuthoredTextColour = Engine_UiElementTint.AuthoredTextColour;
@@ -375,7 +378,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 				$"({rose.Event} on '{rose.ParentName}')");
 		}
 
-		foreach (Engine_UiBehaviourEvents.Fired one in fired ?? new List<Engine_UiBehaviourEvents.Fired>(0))
+		foreach (Engine_UiBehaviourEvents.Fired one in fired ?? EmptyFired)
 		{
 			BehaviourFired(one);
 		}
@@ -946,7 +949,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 			}
 
 			// Art() zeroes the transform; the authored one is read off the source chain.
-			clone.Transform = Engine_UiTheme.CanvasTransform(source);
+			Engine_UiTheme.StandAtSource(clone, source);
 			clone.Name = unit;
 
 			if (ordinal >= 0)
@@ -1032,6 +1035,8 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 				});
 			}
 		}
+
+		TrackGlints();
 
 		int units = Template.ChromeUnits.Count - CountMissingUnits();
 
@@ -1739,6 +1744,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	/// </summary>
 	private uint[]? Textured(uint[]? stated)
 	{
+		uint[]? patched = null;
 		// The guest's image registry, by the names the file binds — under the host's own textures.
 		if (RegistryImage is not null && Bindings is { } bindings && Document is not null)
 		{
@@ -1751,17 +1757,16 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 					continue;
 				}
 
-				stated = stated is null ? new uint[Document.Nodes.Length] : (uint[])stated.Clone();
-				stated[binding.ElementOrdinal] = image;
+				patched ??= stated is null ? new uint[Document.Nodes.Length] : (uint[])stated.Clone();
+				patched[binding.ElementOrdinal] = image;
 			}
 		}
 
 		if (HostTextures is null || HostTextures.Count == 0 || Document is null)
 		{
-			return stated;
+			return patched ?? stated;
 		}
 
-		uint[]? patched = null;
 		foreach (var pair in HostTextures)
 		{
 			if (pair.Value == 0u)
@@ -2107,29 +2112,20 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 
 				foreach (int owner in OrdinalsForPath(pair.Key))
 				{
-					int seen = 0;
-					foreach (BgfSlide slide in file.Slides)
+					System.Collections.Generic.IReadOnlyList<BgfSlide> slides = SlidesOfOwner(file, owner);
+					if (pair.Value > slides.Count)
 					{
-						if (slide.OwnerElement != owner || slide.IsMaster)
-						{
-							continue;
-						}
+						continue;
+					}
 
-						if (++seen != pair.Value)
+					BgfSlide slide = slides[pair.Value - 1];
+					bool[] active = Patched();
+					foreach (BgfSlideEntry entry in slide.Entries)
+					{
+						if (entry.ElementOrdinal >= 0 && entry.ElementOrdinal < active.Length)
 						{
-							continue;
+							active[entry.ElementOrdinal] = entry.Active;
 						}
-
-						bool[] active = Patched();
-						foreach (BgfSlideEntry entry in slide.Entries)
-						{
-							if (entry.ElementOrdinal >= 0 && entry.ElementOrdinal < active.Length)
-							{
-								active[entry.ElementOrdinal] = entry.Active;
-							}
-						}
-
-						break;
 					}
 				}
 			}
@@ -2431,6 +2427,35 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	/// the guest opacity/scale of the WHOLE detail page dropped under it, which blanked the item
 	/// books.
 	/// </summary>
+	private static readonly List<Engine_UiBehaviourEvents.Fired> EmptyFired = new();
+	private object? _slidesIndexDoc;
+	private Dictionary<int, List<BgfSlide>>? _slidesByOwner;
+	private static readonly BgfSlide[] EmptyOwnerSlides = System.Array.Empty<BgfSlide>();
+
+	private System.Collections.Generic.IReadOnlyList<BgfSlide> SlidesOfOwner(Engine_BgfDocument doc, int owner)
+	{
+		if (!ReferenceEquals(_slidesIndexDoc, doc) || _slidesByOwner is null)
+		{
+			_slidesIndexDoc = doc;
+			_slidesByOwner = new Dictionary<int, List<BgfSlide>>();
+			foreach (BgfSlide slide in doc.Slides)
+			{
+				if (slide.IsMaster)
+				{
+					continue;
+				}
+				if (!_slidesByOwner.TryGetValue(slide.OwnerElement, out List<BgfSlide>? list))
+				{
+					list = new List<BgfSlide>();
+					_slidesByOwner[slide.OwnerElement] = list;
+				}
+				list.Add(slide);
+			}
+		}
+
+		return _slidesByOwner.TryGetValue(owner, out List<BgfSlide>? found) ? found : EmptyOwnerSlides;
+	}
+
 	private void ForEachSlideCommand(System.Func<uint, bool> matches, System.Action<int> onOrdinal)
 	{
 		if (HostSlides is null || Document?.Document is not { } file)
@@ -2447,32 +2472,23 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 
 			foreach (int owner in OrdinalsForPath(pair.Key))
 			{
-				int seen = 0;
-				foreach (BgfSlide slide in file.Slides)
+				System.Collections.Generic.IReadOnlyList<BgfSlide> slides = SlidesOfOwner(file, owner);
+				if (pair.Value > slides.Count)
 				{
-					if (slide.OwnerElement != owner || slide.IsMaster)
-					{
-						continue;
-					}
+					continue;
+				}
 
-					if (++seen != pair.Value)
+				BgfSlide slide = slides[pair.Value - 1];
+				foreach (BgfSlideEntry entry in slide.Entries)
+				{
+					foreach (BgfAttribute command in entry.Commands)
 					{
-						continue;
-					}
-
-					foreach (BgfSlideEntry entry in slide.Entries)
-					{
-						foreach (BgfAttribute command in entry.Commands)
+						if (matches(command.Id))
 						{
-							if (matches(command.Id))
-							{
-								onOrdinal(entry.ElementOrdinal);
-								break;
-							}
+							onOrdinal(entry.ElementOrdinal);
+							break;
 						}
 					}
-
-					break;
 				}
 			}
 		}
@@ -3143,6 +3159,39 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	/// by the binding, so anything that moves one starts from here.</summary>
 	private readonly System.Collections.Generic.Dictionary<Node3D, Transform3D> _unitAuthored = new();
 
+	private Engine_UiParticles? _glints;
+
+	/// <summary>
+	/// The template's glints (<see cref="Engine_UiScreenTemplate.Glints"/>) on the book's units, drawn
+	/// from the book's own resolve.
+	/// </summary>
+	private void TrackGlints()
+	{
+		if (Template?.Glints is not { } channel || Document is not { } document)
+		{
+			return;
+		}
+
+		if (_glints is null)
+		{
+			if (System.Array.TrueForAll(Engine_UiParticles.EffectsOf(document), effect => effect is null))
+			{
+				return;
+			}
+
+			_glints = new Engine_UiParticles { Name = "Glints", Channel = channel, Label = Template.Name, Resolve = () => _resolve };
+			AddChild(_glints);
+		}
+
+		var roots = new System.Collections.Generic.List<(Node3D Root, System.Func<int, int>? StateOf)>(_unitAuthored.Count);
+		foreach (Node3D unit in _unitAuthored.Keys)
+		{
+			roots.Add((unit, null));
+		}
+
+		_glints.Track(document, roots);
+	}
+
 	private readonly System.Collections.Generic.List<MeshInstance3D> _textMeshes = new();
 
 	private readonly System.Collections.Generic.Dictionary<MeshInstance3D, Vector3> _textFitted = new();
@@ -3160,10 +3209,18 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	/// down to a floor. Measured in the unspread 16:9 layout, before the wide layout rides the
 	/// pages out, and from the transform this frame stands at — a line already fitted
 	/// measures as fitting, so nothing compounds.
+	///
+	/// A PAGE THAT ENDS SHORT OF THE COVER states its own extent
+	/// (<see cref="Engine_UiScreenTemplate.PageSpan"/>), and a line anchored inside it is kept
+	/// inside it, on the side or sides its alignment leaves free: shrinking about the anchor
+	/// moves the far end of a left-aligned line, the near end of a right-aligned one, and both
+	/// ends of a centred one. The extent follows its page when the wide layout holds it out
+	/// (<see cref="RideOf"/>).
 	/// </summary>
 	private void FitTextToPage()
 	{
 		float edge = Engine_UiSceneBuilder.DesignHalfWidth - PageEdgeMargin;
+		Vector2? span = Template?.PageSpan;
 		Transform3D toBook = GlobalTransform.AffineInverse();
 		foreach (MeshInstance3D mesh in _textMeshes)
 		{
@@ -3193,18 +3250,60 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 				fit = Mathf.Min(fit, (origin + edge) / (origin - box.Position.X));
 			}
 
+			if (span is { } page)
+			{
+				float ride = RideOf(mesh);
+				float inner = page.X + ride;
+				float outer = page.Y + ride;
+				// Inclusive: the page's own lines are anchored ON its limits (labels at the inner, values
+				// at the outer), and each is kept inside by the end its alignment leaves free.
+				if (origin >= inner - 0.5f && origin <= outer + 0.5f)
+				{
+					int align = mesh.HasMeta("text_halign") ? (int)mesh.GetMeta("text_halign") : 0;
+					if (align != 2 && box.End.X > outer && box.End.X - origin > 1f)
+					{
+						fit = Mathf.Min(fit, (outer - origin) / (box.End.X - origin));
+					}
+
+					if (align != 0 && box.Position.X < inner && origin - box.Position.X > 1f)
+					{
+						fit = Mathf.Min(fit, (origin - inner) / (origin - box.Position.X));
+					}
+				}
+			}
+
 			// At the floor a line can still measure long; one this pass already shrank and
 			// nothing restated since is left alone.
 			if (fit < 0.999f &&
 				!(_textFitted.TryGetValue(mesh, out Vector3 left) && mesh.Scale.IsEqualApprox(left)))
 			{
+				// A host write on the line's own node, about its anchor (a text's origin is its
+				// element's translation, whatever its glyphs' size): the binding restates the
+				// node's basis every sample, so the fit is taken again from the fresh one.
 				fit = Mathf.Max(fit, MinimumTextFit);
-				Vector3 scale = mesh.Scale;
-				Engine_UiSceneBuilder.SetLiveScale(
-					mesh, new Vector3(scale.X * fit, scale.Y * fit, scale.Z));
+				Transform3D at = mesh.Transform;
+				mesh.Transform = new Transform3D(at.Basis * Basis.FromScale(new Vector3(fit, fit, 1f)), at.Origin);
 				_textFitted[mesh] = mesh.Scale;
 			}
 		}
+	}
+
+	/// <summary>
+	/// The canvas distance the wide layout holds <paramref name="node"/>'s page out by right now:
+	/// the amount of the nearest ancestor piece it rode, while that piece still stands where the
+	/// ride left it; 0 for a piece the binding has restated since, or when nothing rode.
+	/// </summary>
+	private float RideOf(Node3D node)
+	{
+		for (Node? at = node; at is Node3D piece && at != this; at = at.GetParent())
+		{
+			if (_spreadAt.TryGetValue(piece, out var ride))
+			{
+				return piece.Transform.IsEqualApprox(ride.To) ? ride.Amount : 0f;
+			}
+		}
+
+		return 0f;
 	}
 
 	/// <summary>What the wide layout last did to a node: the transform it started from, the

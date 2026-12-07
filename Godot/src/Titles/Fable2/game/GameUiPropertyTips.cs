@@ -54,10 +54,7 @@ public partial class GameUi
 				HostBridge.GetPlayerValue(player, FirstHomeKey) is null &&
 				HostBridge.SetPlayerValue(player, FirstHomeKey, 1f))
 			{
-				Tip(player, "Your First Home",
-					"A home is yours to live in, or to rent out for gold every few minutes. Rented homes wear " +
-					"down each time rent is collected, and tenants stop paying at 0% condition. Check their " +
-					"condition and repair them from the World Map's Properties list.");
+				Tip(player, Refii.Text.Engine_OwnWords.Say("REFII_F2_PROPERTY_TIP_FIRST_HOME_TITLE"), Refii.Text.Engine_OwnWords.Say("REFII_F2_PROPERTY_TIP_FIRST_HOME"));
 			}
 
 			var worn = new List<HostBridge.Property>();
@@ -79,12 +76,11 @@ public partial class GameUi
 			HostBridge.Property worst = worn[0];
 			string percent = ((int)System.MathF.Round(worst.Condition * 100f)).ToString(CultureInfo.InvariantCulture);
 			string which = worn.Count == 1
-				? $"{Engine_UiPropertySource.Name(worst)} is at {percent}% condition."
-				: $"{worn.Count.ToString(CultureInfo.InvariantCulture)} of your rented homes need repairs; " +
-					$"{Engine_UiPropertySource.Name(worst)} is at {percent}%.";
-			Tip(player, "Repairs Needed",
-				which + (worst.Condition <= 0f ? " Its tenants have stopped paying rent." : " Tenants stop paying rent at 0%.") +
-				" You can repair houses via the map.");
+				? Refii.Text.Engine_OwnWords.Say("REFII_F2_PROPERTY_TIP_WORN_ONE", Engine_UiPropertySource.Name(worst), percent)
+				: Refii.Text.Engine_OwnWords.Say("REFII_F2_PROPERTY_TIP_WORN_MANY", worn.Count, Engine_UiPropertySource.Name(worst), percent);
+			Tip(player, Refii.Text.Engine_OwnWords.Say("REFII_F2_PROPERTY_TIP_REPAIRS_TITLE"),
+				which + " " + Refii.Text.Engine_OwnWords.Say(worst.Condition <= 0f ? "REFII_F2_PROPERTY_TIP_STOPPED" : "REFII_F2_PROPERTY_TIP_STOP_AT") +
+				" " + Refii.Text.Engine_OwnWords.Say("REFII_F2_PROPERTY_TIP_VIA_MAP"));
 		}
 	}
 
@@ -106,7 +102,7 @@ public partial class GameUi
 	{
 		if (CoopSession.LocalCoop)
 		{
-			title = $"Player {player.ToString(CultureInfo.InvariantCulture)}: {title}";
+			title = Refii.Text.Engine_OwnWords.Say("REFII_F2_PROPERTY_TIP_FOR_PLAYER", Refii.Text.Engine_OwnWords.Say(player == 2 ? "REFII_PLAYER_2" : "REFII_PLAYER_1"), title);
 		}
 
 		Godot.GD.Print($"[property-tip] player {player}: {title}");

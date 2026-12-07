@@ -40,6 +40,12 @@
 // (`cmpwi cr6,r4,0` on +0x20 at 0x8228EB64, the copy at 0x8228EC38..0x8228EC54), in the guest's
 // backbuffer pixels (height 0x835A78B4).
 //
+// WHICH RECORD, AND WHOSE. Each setter's own store names it: the ranged aim's `stb r30,0(r31)`
+// 0x828AFE40 / disc 0x82853718 with r31 the record and r27 its owner test (`clrlwi r27,r3,24` after
+// `bl sub_8238DD58` 0x828AFE10 / disc 0x828536E4; non-zero takes `*(M+4)`, player one's), reached only past
+// every early-out above; the spell target's `stb r30,0(r31)` 0x8272752C / disc 0x826F38F0 with r31 the
+// record, reached on every call. A [[midasm_hook]] at each store hands those registers to the hook below.
+//
 // Each hook runs the guest's body first, then states the record it wrote, as it left it, to the
 // table the host bridge reads (core/payload_bridge.h: refii_bridge_reticle_stated): the point,
 // the progress, the colour as drawn, the mode and +0x28, and for the ranged aim the aim point
@@ -56,6 +62,7 @@
 
 #include "core/payload_bridge.h"
 #include "gui_statements.h"
+#include "reticle_stated.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
 REX_EXTERN(__imp__rex_HudReticule_SetRangedAim);
@@ -67,17 +74,11 @@ using refii::fable3::LoadGuestF32;
 using refii::fable3::LoadGuestU32;
 using refii::fable3::Plausible;
 
-const refii::guest::Addr kGame{0x83597034u};
-const refii::guest::Addr kGuiManager{0x83596F84u};
 const refii::guest::Addr kLockedColour{0x8359CF00u};
 const refii::guest::Addr kBackBufferHeight{0x835A78B4u};
-constexpr uint32_t kRecordBytes = 0x30u;
 constexpr uint32_t kAimPoint = 0x80u;
 
 uint32_t Word(const uint8_t* base, uint32_t at) { return Plausible(at) ? LoadGuestU32(base, at) : 0u; }
-
-/// The game state `*(game+0xC)`, 0 when none.
-uint32_t GameState(const uint8_t* base) { return Word(base, Word(base, kGame) + 0xCu); }
 
 /// What a WeakRef at `holder+4` resolves to: sub_82691588 / sub_8238DD58's `*(*(x+4))`, 0 when dead.
 uint32_t Resolve(const uint8_t* base, uint32_t holder) {
@@ -85,18 +86,13 @@ uint32_t Resolve(const uint8_t* base, uint32_t holder) {
   return Plausible(node) ? LoadGuestU32(base, node) : 0u;
 }
 
-/// Player one's entity as the setter takes it: X = *(*(*(state+0x1C)+4)+4)
-/// (0x828AFDF0..0x828AFDF8), then sub_821FB318(X) = `*(*(X+0x80))`.
-uint32_t PlayerOneEntity(const uint8_t* base, uint32_t state) {
-  const uint32_t x = Word(base, Word(base, Word(base, state + 0x1Cu) + 4u) + 4u);
-  return Plausible(x) ? Resolve(base, x + 0x7Cu) : 0u;
-}
+/// The record each setter's store wrote and, for the ranged aim, whose (0 player one), on this thread.
+thread_local uint32_t t_ranged_record = 0u;
+thread_local int t_ranged_player = 1;
+thread_local uint32_t t_spell_record = 0u;
 
-/// Player `player`'s record array, `*(M+4)` or `*(M+0x14)`, M = *(*(GUI+0x20)+0x3C).
-uint32_t RecordArray(const uint8_t* base, int player) {
-  const uint32_t manager = Word(base, Word(base, Word(base, kGuiManager) + 0x20u) + 0x3Cu);
-  return Plausible(manager) ? Word(base, manager + (player == 0 ? 0x4u : 0x14u)) : 0u;
-}
+/// Whether each player's ranged-aim record was left active and locked (mode not 0).
+bool g_ranged_locked[2] = {false, false};
 
 struct Stated {
   uint32_t object = 0;
@@ -132,14 +128,12 @@ void State(int player, int slot, uint32_t object, bool active) {
   refii::vfs::PostGuiNativeCall(std::move(call));
 }
 
-/// Player `player`'s `slot` record as its setter left it; `aimer` the ranged aimer (0 for none).
-void StateRecord(const uint8_t* base, int player, int slot, uint32_t aimer) {
-  const uint32_t array = RecordArray(base, player);
-  if (!Plausible(array)) {
-    return;
-  }
-  const uint32_t record = array + (static_cast<uint32_t>(slot) * kRecordBytes);
+/// Player `player`'s `slot` record, as its setter left it; `aimer` the ranged aimer (0 for none).
+void StateRecord(const uint8_t* base, int player, int slot, uint32_t record, uint32_t aimer) {
   const bool active = base[record] != 0u;
+  if (slot == 1) {
+    g_ranged_locked[player] = active && LoadGuestU32(base, record + 0x20u) != 0u;
+  }
   if (!active) {
     refii_bridge_reticle_stated(static_cast<uint32_t>(player), static_cast<uint32_t>(slot), 0, nullptr, nullptr);
     return;
@@ -167,41 +161,52 @@ void StateRecord(const uint8_t* base, int player, int slot, uint32_t aimer) {
 
 }  // namespace
 
-// sub_828AFD90(aimer, active): stated past the guest's own early-outs, where it wrote nothing.
+namespace refii::fable3 {
+
+bool RangedAimLocked(int player) { return player >= 0 && player < 2 && g_ranged_locked[player]; }
+
+}  // namespace refii::fable3
+
+/// The ranged aim's record store, 0x828AFE40 / disc 0x82853718: r31 the record, r27 the owner test.
+void RefiiF3RangedAimRecord(PPCRegister& record, PPCRegister& player_one) {
+  t_ranged_record = record.u32;
+  t_ranged_player = (player_one.u32 & 0xFFu) != 0u ? 0 : 1;
+}
+
+/// The spell target's record store, 0x8272752C / disc 0x826F38F0: r31 the record.
+void RefiiF3SpellTargetRecord(PPCRegister& record) { t_spell_record = record.u32; }
+
+// sub_828AFD90(aimer, active): stated when the body reached its store; past an early-out it wrote nothing.
 REX_EXTERN(rex_HudReticule_SetRangedAim) {
   const uint32_t aimer = ctx.r3.u32;
   const bool active = (ctx.r4.u32 & 0xFFu) != 0u;
+  t_ranged_record = 0u;
   __imp__rex_HudReticule_SetRangedAim(ctx, base);
-
-  const uint32_t state = GameState(base);
-  // TU3's own early-out (sub_8234F058) also holds on +0xB9 (`lbz r11,0xB9(r3)` / `bne` 0x8234F074);
-  // the disc's (disc sub_821B5738) tests +0xB4 only.
-  const bool held = base[state + 0xB4u] != 0u ||
-                    (refii::guest::Current() == refii::guest::Build::kTu3 && base[state + 0xB9u] != 0u);
-  if (!Plausible(state) || base[state + 0xBAu] == 0u || held) {
+  const uint32_t record = t_ranged_record;
+  t_ranged_record = 0u;
+  if (!Plausible(record)) {
     return;
   }
 
-  const int player = Resolve(base, aimer) == PlayerOneEntity(base, state) ? 0 : 1;
-  StateRecord(base, player, 1, aimer);
+  const int player = t_ranged_player;
+  StateRecord(base, player, 1, record, aimer);
   State(player, 1, aimer, active);
 }
 
 // sub_82727330(caster): its record's active byte is written on every call (0x8272752C).
 REX_EXTERN(rex_HudReticule_UpdateSpellTarget) {
   const uint32_t caster = ctx.r3.u32;
+  t_spell_record = 0u;
   __imp__rex_HudReticule_UpdateSpellTarget(ctx, base);
-  if (!Plausible(caster)) {
+  const uint32_t record = t_spell_record;
+  t_spell_record = 0u;
+  if (!Plausible(caster) || !Plausible(record)) {
     return;
   }
 
+  // The store's own branch: `lbz r11,0x236F(r29)` / `beq` 0x827274FC..0x82727518 picks player one's array.
   const int player = base[caster + 0x236Fu] != 0u ? 0 : 1;
-  const uint32_t record = RecordArray(base, player);
-  if (!Plausible(record)) {
-    return;
-  }
-
   const bool active = base[record] != 0u;
-  StateRecord(base, player, 0, 0u);
+  StateRecord(base, player, 0, record, 0u);
   State(player, 0, active ? Resolve(base, caster) : 0u, active);
 }

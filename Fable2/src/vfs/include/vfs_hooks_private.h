@@ -24,6 +24,7 @@
 #include "vfs_hook_constants.h"
 #include "vfs_hook_types.h"
 #include "core/native_lua_hooks.h"
+#include "core/joiner_shop_statement.h"
 #include "hooks/ppc_externs.h"
 
 #include <algorithm>
@@ -38,6 +39,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <initializer_list>
 #include <limits>
@@ -123,43 +125,28 @@ inline void NoteRefiiStreamOpened(std::string_view api,
   } while (false)
 
 namespace refii::vfs {
-// Bink video frame capture — defined in src/core/bink_frame_state.cpp, which links into
-// librefii_vfs. These two hooks compile into the payload instead, so they cross to it
-// through the C entries in core/payload_bridge.h rather than by C++ symbol.
-inline void NoteBinkMovieOpen(uint32_t player, uint8_t* base_for_open = nullptr) {
-  refii_bridge_note_bink_movie_open(player, base_for_open);
-}
-
 /// The guest is closing this BINK object. Its caller frees the player immediately afterwards,
-/// so the host must stop reading through it — see the note in `refii_bridge_note_bink_movie_closed`.
+/// so the host must stop reading through it — see `refii_bridge_movie_closed`.
 inline void NoteBinkMovieClosed(uint32_t player) {
-  refii_bridge_note_bink_movie_closed(player);
+  refii_bridge_movie_closed(player);
 }
 
 /// The guest stated this player's destination rect (`sub_82A41E30`), in back-buffer pixels.
 inline void NoteBinkMovieRect(uint32_t player, int32_t left, int32_t top, int32_t right,
                               int32_t bottom) {
-  refii_bridge_note_bink_movie_rect(player, left, top, right, bottom);
+  refii_bridge_movie_rect(player, left, top, right, bottom);
 }
-uint32_t BinkFrameBuffersGuestAddress();
 
 /// The movie the guest last handed to BinkOpen. The argument is EITHER a pointer to the
 /// already-loaded .bik in guest memory OR a pointer to its path — the title opens the
 /// startup logos from a preloaded buffer and later movies by name.
 inline void NoteBinkVideoRequested(uint8_t* base, uint32_t data_guest) {
-  refii_bridge_note_bink_video_requested(base, data_guest);
-}
-
-/// The sound the guest states for the movie it is about to open: the opener's `sound`
-/// argument and the track ids of its `BinkSetSoundTrack`. Call BEFORE NoteBinkVideoRequested,
-/// so the request the host sees already carries its sound.
-inline void NoteBinkSound(uint8_t* base, uint32_t player, uint32_t sound) {
-  refii_bridge_note_bink_sound(base, player, sound);
+  refii_bridge_movie_requested(base, data_guest);
 }
 
 /// The guest stated a track's volume (`sub_82A41D88`), linear 0..1.
 inline void NoteBinkVolume(uint32_t player, uint32_t track_id, float volume) {
-  refii_bridge_note_bink_volume(player, track_id, volume);
+  refii_bridge_movie_volume(player, track_id, volume);
 }
 
 /// The sound stated for the last requested movie: whether it is audible, its track ids and
@@ -210,10 +197,20 @@ uint32_t MenuRowLabel(uint32_t index, char* out_label, size_t label_capacity);
 /// The screen the published capture belongs to, or 0xFFFFFFFF for none.
 uint32_t MenuScreenId();
 
-/// The in-game GUI's roots, or false when no in-game screen is up. Defined in
-/// hooks/guest_tick_pump.cpp; shared so a menu boundary in another TU can key its population by
-/// the screen the guest states rather than publishing it as belonging to none.
-bool InGameScreenRoots(uint8_t* base, uint32_t* out_owner, uint32_t* out_screen_id);
+/// The in-game screen set as the guest's own calls state it: false while the set is not up or a
+/// box holds the modal latch; the screen in TU1 numbering, 31 when none is up. Defined in
+/// hooks/guest_tick_pump.cpp; shared so a menu boundary in another TU keys its population by the
+/// same stated screen.
+bool StatedInGameScreen(uint32_t* out_screen_id);
+
+/// The handler the in-game GUI holds for a screen (TU1 id), by the guest's own lookup
+/// `lhGuiManager_FindScreenHandler`; 0 when absent. An object to call or to compare an argument
+/// against, never one to read. Defined in hooks/guest_tick_pump.cpp.
+uint32_t InGameScreenHandler(PPCContext& ctx, uint8_t* base, uint32_t screen_id);
+
+/// Whether the pause root handler's player, as its setter last stated it, is player two
+/// (hooks/gui_stated_screens.cpp).
+bool StatedPausePlayerTwo();
 
 /// The list key Godot states its front-end main menu's fold under (`RefiiHostSetListFoldDepth`);
 /// in-game screens are keyed by their TU1 id, all below 64.
@@ -230,25 +227,27 @@ bool StatedHighlightName(uint8_t* base, std::string* name, int32_t* id = nullptr
 void SetDispatchedRow(const std::string& name, int32_t event_type, int32_t id);
 void ClearDispatchedRow();
 
-/// Arms the answer to the next `Float1` read through `sub_826B9210` (the getter hook in
-/// hooks/gui_menu_hooks.cpp): the runner states it for `g_Menu:CountSpawnedItems()`, whose
-/// populate reads `Float1` right after, with no presentation's Lua involved, and for
-/// `g_Menu:GetLastItemIndex()`, whose spawn helper reads it the same way.
-void AnswerNextFloat1(double value);
+/// A presentation parameter written as the cut UI script's `setAttribute(g_Param.element, name,
+/// value)` would have written it, into the host store the parameter getters answer from
+/// (hooks/gui_menu_hooks.cpp): the runner's answers to `g_Menu:CountSpawnedItems()` /
+/// `GetLastItemIndex()` (`Float1`) and `GetMenuItemDataByName()` (`String2`). Written only when
+/// `presentation`'s Parameters carries `name`, as the script's write would land.
+void AnswerParamNumber(uint32_t presentation, const char* name, float value);
+void AnswerParamText(uint32_t presentation, const char* name, const std::string& value);
 
-/// Drops an armed `Float1` answer — the runner's next chunk means its read has passed.
-void DisarmFloat1();
+/// The guest's population ticket for the item `record` on the row registry every list screen
+/// shares, as its allocate and clear stated it (the lowest when several rows hold it), or 0 when
+/// no row holds it; the record a ticket was allocated for, 0 for a ticket the populate did not
+/// hand out; and that registry, the argument its lookup `sub_82880BC0` takes, 0 before one was
+/// stated. Defined in hooks/menu_tickets_stated.cpp.
+uint32_t MenuTicketForRecord(uint32_t record);
+uint32_t MenuRecordForTicket(uint32_t ticket);
+uint32_t MenuTicketRegistry();
 
-/// Arms the answer to the next `String2` read through the string getter `sub_826B92D0` (disc
-/// `sub_8259D488`; hook in hooks/gui_menu_hooks.cpp): the runner states it for
-/// `g_Menu:GetMenuItemDataByName()`, whose one reader `sub_823DF660` reads `String2` right after
-/// (0x823df7e4). Dropped with the Float1 answer by the runner's next chunk.
-void AnswerNextString2(std::string value);
-
-/// The guest's population ticket for the item `record` on the row-id map every list screen
-/// shares (`*(*(GUI+0x1C)+0x3C)+4`, keyed by `sub_82880AC8`'s `++*a1`), or 0 when no row holds
-/// it. Defined in hooks/gui_menu_hooks.cpp.
-uint32_t MenuTicketForRecord(uint8_t* base, uint32_t record);
+/// The item (the handle's first word) a ticket was filed against, 0 for none; and the last ticket the
+/// allocate handed out with its record and item, false since a clear.
+uint32_t MenuItemForTicket(uint32_t ticket);
+bool LastMenuTicket(uint32_t* ticket, uint32_t* record, uint32_t* item);
 
 /// Posts one presentation event the host's slide playback stated (`PresentationEvent:` action,
 /// `<presentation>:<parent element>:<EVENT>`) to the callback the guest registered for it, on the
@@ -259,6 +258,13 @@ bool PostPresentationEvent(PPCContext& ctx, uint8_t* base, const std::string& sp
 /// States a menu box's close (`@MenuBox.Close <box> <answer>`); called by the one hook on the
 /// close (mod_events.cpp) before the guest's body runs. display_box_hooks.cpp.
 void StateMenuBoxClose(uint8_t* base, uint32_t box);
+/// The captured row `index`'s String3 icon, its stated mark and, for an item row, five words {kMenuRow*
+/// flags, record, item, count, category}; returns the row count (guest_tick_pump_state.cpp).
+uint32_t MenuRowItem(uint32_t index, char* out_icon, size_t icon_capacity, int32_t* out_emphasis,
+                     uint32_t* out_words, size_t word_capacity);
+
+/// True while a captured row stands for the inventory item `item` (its guest address).
+inline bool MenuRowsHoldItem(uint32_t item) { return refii_bridge_menu_rows_hold_item(item) != 0; }
 uint32_t MenuRows(uint32_t index, char* out_name, size_t name_capacity, char* out_parent,
                   size_t parent_capacity, uint32_t* out_id, int32_t* out_event_type,
                   uint64_t* out_generation, int32_t* out_rating);
@@ -302,12 +308,16 @@ void ForgetSpellFxEntity(uint32_t entity);
 
 /// One effect's stated world position: all four lanes of the setter's vector register.
 inline void NoteFxPosition(uint32_t instance, const float* lanes) {
-  refii_bridge_note_fx_position(instance, lanes);
+  refii_bridge_fx_position(instance, lanes);
 }
 
 /// Its stated orientation: the quaternion's four register halves, high word first.
 inline void NoteFxOrientation(uint32_t instance, const uint32_t* lanes) {
-  refii_bridge_note_fx_orientation(instance, lanes);
+  float f_lanes[4]{};
+  if (lanes != nullptr) {
+    std::memcpy(f_lanes, lanes, sizeof(f_lanes));
+  }
+  refii_bridge_fx_orientation(instance, f_lanes);
 }
 
 /// The colour stated for one renderable component, packed big-endian with R in the top byte.
@@ -315,9 +325,11 @@ inline void NoteHighlightColour(uint32_t component, uint32_t rgba) {
   refii_bridge_note_highlight_colour(component, rgba);
 }
 
-/// An entity became or stopped being a target. Counted only.
-inline void NoteHighlightTarget() { refii_bridge_note_highlight_target(); }
-
+/// The players who target `thing` as its targeted component's setter just left them (bit 0
+/// player one, bit 1 player two; 0 none), and whether it raises the "Interact" icon (+0x27).
+inline void NoteTargetedBy(uint32_t thing, uint32_t mask, bool interact) {
+  refii_bridge_note_targeted_by(thing, mask, interact ? 1 : 0);
+}
 /// One renderable's appearance as the guest just stated it; `words` per core/payload_bridge.h.
 inline void NoteAppearance(uint32_t component, const uint32_t* words) {
   refii_bridge_note_appearance(component, words);
@@ -327,6 +339,12 @@ inline void NoteAppearance(uint32_t component, const uint32_t* words) {
 /// not its own.
 inline void ForgetAppearance(uint32_t component) { refii_bridge_forget_appearance(component); }
 
+/// `CECCreature_FinishDeath` ran on this creature component: the guest leaves its body lying.
+inline void NoteCreatureCorpse(uint32_t creature) { refii_bridge_note_creature_corpse(creature); }
+
+/// A CECCreature is being constructed at this address: no corpse stated for it yet.
+inline void ForgetCreatureCorpse(uint32_t creature) { refii_bridge_forget_creature_corpse(creature); }
+
 /// Whether `hit` (the record the hit receiver was handed) is one the mod API built itself —
 /// refii_mod_knockback / refii_mod_stagger, in flight on this thread. The HitResponse event is
 /// not raised for those: the stagger is already the mod's decision (mod_api.cpp).
@@ -335,40 +353,40 @@ bool IsModStatedHit(uint32_t hit);
 /// One part's morph targets as the guest just stated them; `pairs` per core/payload_bridge.h.
 inline void NotePartMorph(uint32_t entity, uint32_t base_model, const uint32_t* pairs,
                           uint32_t count) {
-  refii_bridge_note_part_morph(entity, base_model, pairs, count);
+  refii_bridge_part_morph_stated(entity, base_model, pairs, count);
 }
 
-/// A decal as the guest stated it, kDecalWords words (core/payload_bridge.h).
+/// A decal as the guest stated it, REFII_WORLD_DECAL_WORDS words (core/payload_bridge.h).
 constexpr uint32_t kDecalWordCount = kDecalWords;
-inline void NoteDecal(const uint32_t* words) { refii_bridge_note_decal(words); }
-inline void ClearDecals() { refii_bridge_clear_decals(); }
-inline void DropDecalsOf(uint32_t twin) { refii_bridge_drop_decals_of(twin); }
+inline void NoteDecal(const uint32_t* words) { refii_bridge_world_decal_stated(words); }
+inline void ClearDecals() { refii_bridge_world_decals_cleared(); }
+inline void DropDecalsOf(uint32_t twin) { refii_bridge_world_decals_dropped(twin); }
 inline void NoteFxMesh(uint32_t descriptor) { refii_bridge_note_fx_mesh(descriptor); }
 inline void DropFxMesh(uint32_t descriptor) { refii_bridge_drop_fx_mesh(descriptor); }
 inline uint32_t FxMeshes(uint32_t* out, uint32_t capacity) { return refii_bridge_fx_meshes(out, capacity); }
+inline uint32_t FxMeshCount() { return refii_bridge_fx_mesh_count(); }
 inline void NoteTwinAlpha(uint32_t handle, uint32_t alpha_bits) { refii_bridge_note_twin_alpha(handle, alpha_bits); }
 inline void NoteTwinTint(uint32_t handle, const uint32_t* tint) { refii_bridge_note_twin_tint(handle, tint); }
 inline void ForgetTwin(uint32_t handle) { refii_bridge_forget_twin(handle); }
 
 /// The entity's texture composites are about to be restated.
-inline void BeginTextureLayers(uint32_t entity) { refii_bridge_begin_texture_layers(entity); }
-inline void EndTextureLayers(uint32_t entity) { refii_bridge_end_texture_layers(entity); }
+inline void BeginTextureLayers(uint32_t entity) { refii_bridge_texture_layers_begin(entity); }
+inline void EndTextureLayers(uint32_t entity) { refii_bridge_texture_layers_end(entity); }
 /// The entity left the world: its texture layers and part morphs go with it.
 inline void ForgetEntityLooks(uint32_t entity) {
-  refii_bridge_forget_texture_layers(entity);
-  refii_bridge_forget_part_morphs(entity);
+  refii_bridge_appearance_forget(entity);
 }
 
 /// One original texture's layers as the guest just stated them; per core/payload_bridge.h.
 inline void NoteTextureLayers(uint32_t entity, uint32_t original, uint32_t kind,
                               const uint32_t* layers, uint32_t count) {
-  refii_bridge_note_texture_layers(entity, original, kind, layers, count);
+  refii_bridge_texture_layers_stated(entity, original, kind, layers, count);
 }
 inline void GuestTickPumpNoteRan() { refii_bridge_guest_tick_pump_note_ran(); }
 
 /// Records a debug-call/debug-lua outcome where the host's RefiiHostGetDebugCallResult reads it.
 inline void NoteDebugCallResult(uint32_t addr, uint64_t r3, const std::string& note) {
-  refii_bridge_guest_tick_pump_note_result(addr, r3, note.c_str(), note.size());
+  refii_bridge_note_debug_call_result(addr, r3, note.c_str(), note.size());
 }
 
 /// Takes the whole queue aside and answers how many actions came with it.
@@ -429,12 +447,176 @@ void StashHouseholdForSave(PPCContext& ctx, uint8_t* base);
 bool HouseholdIsMirror(uint8_t* base, uint32_t hero);
 /// The host's household changed (a replayed estate action): stash it at the next tick.
 void HouseholdChanged();
+/// THE GUEST'S OWN ARCHIVE FOR OTHER STATE (hooks/household_persist.cpp): the snapshot's zlib stream and
+/// tagged tree the household travels in, under the top element `top` (under 32 bytes). The body gets the
+/// writer or the reader (`archive`), 0x100 bytes of guest scratch for element names (`names`) and the
+/// context its guest calls take (`frame`). Saving returns the bytes, empty on failure; loading returns
+/// whether the top element was there.
+struct GuestArchive {
+  PPCContext frame;
+  uint32_t archive = 0u;
+  uint32_t names = 0u;
+  bool saving = false;
+};
+std::vector<uint8_t> GuestArchiveSave(const PPCContext& ctx, uint8_t* base, const char* top,
+                                      const std::function<void(const GuestArchive&)>& body);
+bool GuestArchiveLoad(const PPCContext& ctx, uint8_t* base, const char* top, const std::vector<uint8_t>& bytes,
+                      const std::function<void(const GuestArchive&)>& body);
+/// Online, the host world's quests (hero one's comp 102), sales and fast-travel stops, stated by the host
+/// and loaded onto the joiner's copies (hooks/coop_world_state.cpp). Called from RunModTicks.
+void DriveWorldState(PPCContext& ctx, uint8_t* base, float seconds);
+/// ONLY PLAYER ONE FAST-TRAVELS: whether the world map's travel is refused here now (an online joiner, or
+/// local player two's menus; hooks/coop_world_state.cpp).
+bool MapTravelRefusedNow(uint8_t* base);
+/// ONLY PLAYER ONE MOVES THE SESSION: player two's (local or online) use of a carried item whose script
+/// changes level (core/joiner_world_rule.h kSessionTravelItems) is refused with that script's own
+/// refusal box; true when refused. `user` / `holder` / `script_at` are lhEntity_UseInventoryItem's r3..r5.
+bool SessionTravelItemRefused(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t holder, uint32_t script_at);
 /// A joiner's estate intent (`<action>:<sign uid hex>:<value>`) run on the host for hero two.
 /// Defined in hooks/mod_events.cpp.
 bool ReplayEstateIntent(PPCContext& ctx, uint8_t* base, const std::string& text);
+/// The player (1 or 2) whose hero owns `building` (an entity with comp67) by the guest's owned test
+/// on that hero's properties, 0 when no hero does (a plain henchman owns nothing). Defined in
+/// hooks/coop_estate_owner.cpp.
+int32_t EstateOwnerPlayer(const PPCContext& ctx, uint8_t* base, uint32_t building);
+/// THE PROPERTY SCREEN'S SESSION (hooks/coop_estate_owner.cpp): who views it, whose hero it acts for,
+/// and what the viewer may do (core/estate_owner_rule.h EstateAccess), decided when the screen is
+/// asked for (mod_events.cpp RefiiEstateBuyerOpens) and kept from its OnEnter to its OnExit.
+struct EstateSession {
+  int32_t viewer = 0;      // the player at the sale sign
+  int32_t acts_for = 0;    // the player whose hero the screen is bound to
+  int32_t owner = 0;       // the player whose hero owns the building, 0 none
+  uint8_t access = 0u;     // refii::coop::EstateAccess
+  uint32_t target = 0u;    // the sale sign the viewer used
+  uint32_t owner_use = 0u; // a partner's screen: the bound owner's comp77, answered as `target`
+  /// A partner's screen bound to the viewer (core/estate_owner_rule.h kViewerOwnersProperties): the
+  /// viewer's hero, and the owner's properties (comp69) lent in place of the viewer's while it runs.
+  uint32_t lend_hero = 0u;
+  uint32_t lend_props = 0u;
+};
+void EstateSessionPending(const EstateSession& facts);
+void EstateSessionBegin(uint32_t screen);
+void EstateSessionEnd(uint32_t screen);
+/// The session of the open property screen `screen`, or null.
+const EstateSession* EstateSessionOf(uint32_t screen);
+/// While alive, inside a partner's screen `screen`: the owner's use target answers the viewer's sign.
+class EstateTargetScope {
+public:
+  explicit EstateTargetScope(uint32_t screen);
+  ~EstateTargetScope();
+  EstateTargetScope(const EstateTargetScope&) = delete;
+  EstateTargetScope& operator=(const EstateTargetScope&) = delete;
+
+private:
+  uint32_t use_;
+  uint32_t target_;
+  /// The viewer's comp69 pair slot this scope lent the owner's properties into, and what it held.
+  uint32_t lent_slot_ = 0u;
+  uint32_t lent_was_ = 0u;
+  bool counted_ = false;  // the outermost lending scope
+  bool nested_ = false;   // inside an outer one
+};
+/// The building getters the host states to an online joiner (hooks/coop_estate_statements.cpp), in
+/// the statement's order: base value, economy bonus, rent, the not-for-sale, hero-opinion and
+/// owner-killed adjustments, buy price, sale price.
+enum class EstateValue : uint32_t { kBaseValue, kEconomy, kRent, kNotForSale, kOpinion, kOwnerKilled, kBuy, kSale, kCount };
+/// Host: restates the buildings' book once a second when it changed; joiner: takes the statement.
+/// Called with DriveHouseholds.
+void DriveEstateStatements(PPCContext& ctx, uint8_t* base, float seconds);
+/// Host: an estate action ran; restate at the next tick.
+void EstateStatementsChanged();
+/// A guest wide string object's text (its rep's UTF-16 units) as UTF-8 (hooks/coop_estate_statements.cpp).
+std::string WideTextUtf8(uint8_t* base, uint32_t wide);
+/// A guest wide string object made at `out` from UTF-8 `text`, losslessly (hooks/coop_estate_owner.cpp);
+/// false for an empty or over-long text. The caller releases it (`rex_lhWideString_Dtor`).
+bool WideFromText(const PPCContext& ctx, uint8_t* base, uint32_t out, const std::string& text);
+/// Host: states the online hero joiner's targeted villager's prompt; called with DriveHouseholds
+/// (hooks/coop_villager_use.cpp).
+void DriveVillagerUse(PPCContext& ctx, uint8_t* base, float seconds);
+/// Host: the joiner's hero used villager `uid` (`villuse`): its use runs here for hero two.
+void VillagerUseForJoiner(PPCContext& ctx, uint8_t* base, uint64_t uid);
+/// Host: the joiner's villager card asked for its target's opinion block (`cardask`): stated as player one's blob.
+void CardForJoiner(PPCContext& ctx, uint8_t* base, uint64_t uid);
+/// Joiner: the villager card's Update (`card` its handler): asks for and posts the host's opinion block once per
+/// opening when the target has no opinion component here.
+void JoinerCardTick(PPCContext& ctx, uint8_t* base, uint32_t card);
+/// Joiner: the villager card `card` closed.
+void JoinerCardClosed(uint32_t card);
+/// THE ONLINE JOINER'S SHOP (hooks/coop_shop_for_joiner.cpp). Host: inside a step of the shop run for the
+/// joiner's hero two (the spawn and modal sinks take what it makes).
+bool JoinerShopRunning();
+/// Host: the ordinal of the run's last spawned row (`g_Menu:GetLastItemIndex()`'s answer inside the run).
+uint32_t JoinerShopLastSpawnOrdinal();
+/// Host: a box the run opened, stated to the joiner instead of opened here.
+void JoinerShopModal(uint32_t kind, uint32_t id, const std::string& text);
+/// Host: around VillagerUseForJoiner's villager use (the shopkeeper's opener and closed line are the joiner's).
+void JoinerShopReplay(bool on);
+/// Host: the shop's opener in that replay — taken (true): no screen opens here.
+bool JoinerShopOpensOnHost(uint32_t keeper);
+/// Host: after that use — the session begins, or the closed line goes to the joiner.
+void JoinerShopAfterUse(PPCContext& ctx, uint8_t* base, uint32_t keeper_entity);
+/// Both: a `shop…` intent (ReplayHouseholdOnline); false when `action` is not one.
+bool JoinerShopIntent(PPCContext& ctx, uint8_t* base, std::string_view action, uint64_t uid, int32_t value);
+/// Both: once a household tick (DriveHouseholds).
+void DriveJoinerShop(PPCContext& ctx, uint8_t* base, float seconds);
+/// Joiner: this machine's shop screen shows the host's statement.
+bool JoinerShopStated();
+/// Joiner: the stated shop is a titles shop (the OnEnter header).
+bool JoinerShopTitles();
+/// Joiner: the shop screen's OnEnter — the stated rows where the population ran.
+void JoinerShopEnter();
+/// Joiner: the shop screen's Update — a newer list, the header ask, the highlighted row's price, a new box.
+void JoinerShopUpdate(PPCContext& ctx, uint8_t* base, uint32_t type, uint32_t id);
+/// Joiner: the shop screen's OnMenuEvent — a buy or sale to the host, a header.
+void JoinerShopEvent(PPCContext& ctx, uint8_t* base, uint32_t type, uint32_t id);
+/// Joiner: a question's answer to the host; the question here closes as the helper closes it.
+void JoinerShopAnswer(PPCContext& ctx, uint8_t* base, uint32_t box, uint32_t code);
+/// Host: while it runs the shop's highlight edge for the online joiner's row, that row (type, ticket, name) — the
+/// highlight reader answers it (gui_menu_hooks.cpp).
+bool JoinerShopLookRow(uint32_t* type, uint32_t* id, std::string* name);
+/// The spawn sink (core/guest_tick_pump_state.cpp, which links into librefii_vfs; the shop hooks compile into
+/// the payload, so they cross by the C entries in core/payload_bridge_fable2.h): opened, a population goes into it,
+/// not the capture; closed, its rows.
+inline void OpenMenuSpawnSink() { refii_bridge_menu_sink_begin(); }
+
+inline std::vector<refii::coop::ShopRow> CloseMenuSpawnSink() {
+  std::string wire(refii_bridge_menu_sink_end(), '\0');
+  wire.resize(refii_bridge_menu_sink_read(wire.data(), static_cast<uint32_t>(wire.size())));
+  std::optional<refii::coop::ShopStatement> rows = refii::coop::Decode(wire);
+  return rows ? std::move(rows->rows) : std::vector<refii::coop::ShopRow>();
+}
+/// Host: the joiner is about to open the sale sign `sign_uid`; its building is stated from now on.
+void EstateLook(PPCContext& ctx, uint8_t* base, uint64_t sign_uid);
+/// Joiner: the host's answer of a getter for a CECBuilding; false when the host stated none.
+bool EstateStatedValue(uint8_t* base, uint32_t building, EstateValue value, int32_t* out);
+/// Joiner: the host's occupant of a CECBuilding (this machine's entity for it, 0 none); false when
+/// the host stated nothing for the building.
+bool EstateStatedOccupant(PPCContext& ctx, uint8_t* base, uint32_t building, uint32_t* out);
+/// Joiner: the text (UTF-8) the host's property page shows for a CECBuilding's non-hero owner, or with
+/// `tenant` its tenant (coop_estate_statements.cpp); false when the host stated none for it.
+bool EstateStatedCaptionText(uint8_t* base, uint32_t building, bool tenant, std::string* out);
+/// Joiner: `text` (UTF-8) made into page 1's caption string in the caller's frame (`entry` the entry context
+/// of a getter page 1 called), for the next RefiiEstate*StatedText midasm (coop_estate_owner.cpp).
+bool EstateCaptionFromText(const PPCContext& entry, uint8_t* base, const std::string& text);
+/// Joiner: the host has stated the building of this sale sign (an entity with comp142).
+bool EstateStatedSign(PPCContext& ctx, uint8_t* base, uint32_t sign);
+/// Joiner: the host's own copy of hero two holds CUTSCENE_RULE_NO_PROPERTY_SCREEN (a cutscene there bars
+/// the property screen for this machine's hero); false when the host states it does not, or stated nothing.
+bool EstateBlockedForTwo();
+/// The partnership this machine decides who may act on a property by (core/estate_owner_rule.h
+/// EstatePartnershipHere): on an online joiner the host's statement once it has arrived, else this
+/// machine's own reading of both heroes' words (coop_estate_statements.cpp).
+int32_t EstatePartnership();
+/// The words behind it, for a log line: each hero's id and word, this machine's reading, the host's statement.
+std::string EstatePartnershipWords();
+/// Online: this machine's own hero's title, stated to the other machine (coop_estate_owner.cpp), once a second.
+void StateOwnTitle(const PPCContext& ctx, uint8_t* base);
 /// The DynamicWeather mod event, from the host's "ModWeather:" pump action (the body after the
 /// prefix: `<from_host 0|1>|<seconds>|<level>|<weather>|<previous>`). Defined in hooks/mod_events.cpp.
 void RaiseDynamicWeather(PPCContext& ctx, uint8_t* base, const std::string& body);
+/// The HUD box ranges Godot states, from the "HudBox:" pump action (the body after the prefix:
+/// `<name>:<min x>:<min y>:<max x>:<max y>`). Defined in hooks/hud_box_calibration_stated.cpp.
+void StateHudBox(const std::string& body);
 
 /// Player two's base opinion axes of a villager (comp47), and a seed of them (their first block
 /// made when they have none). Defined in hooks/mod_events.cpp.
@@ -443,5 +625,9 @@ bool SeedPlayerTwoOpinion(PPCContext& ctx, uint8_t* base, uint32_t component, co
 
 /// Steps refii_mod_lua_generation: the game's Lua state was rebuilt or loaded from a save.
 void BumpLuaGeneration();
+
+/// P4.2 coherent guest-thread entity delta & attachment snapshot step publisher.
+/// Defined in hooks/boot_lifecycle.cpp; called from HF update and TickDelegate FE/pause fallback.
+void PublishEntityStep(uint8_t* base, bool from_hf);
 }  // namespace refii::vfs
 

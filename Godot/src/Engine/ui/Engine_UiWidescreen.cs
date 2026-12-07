@@ -158,6 +158,11 @@ public sealed class Engine_UiWidescreen
 			}
 
 			node.Transform = transform;
+			if (entry.ScaleX is not null)
+			{
+				Engine_UiElementBasis.Stated(node, transform.Basis);
+			}
+
 			++moved;
 		}
 

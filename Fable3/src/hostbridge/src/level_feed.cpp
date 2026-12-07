@@ -26,6 +26,7 @@
 #include <cstring>
 
 #include "core/payload_bridge.h"
+#include "guest_span.h"
 #include "host_abi.h"
 #include "host_core.h"
 #include "presented_world.h"
@@ -33,14 +34,22 @@
 
 namespace {
 
+using refii::hostcore::CopyGuest;
 using refii::hostcore::GuestByteAt;
+using refii::hostcore::GuestReader;
 using refii::hostcore::GuestWordAt;
+using refii::hostcore::ReadGuestWords;
 using refii::hostcore::SafeKernelMemory;
 
 const refii::guest::Addr kLevelChangeCommand{0x820AEA18u};
 const refii::guest::Addr kDefaultScenario{0x83597DBCu};
 const refii::guest::Addr kTickRate{0x832DF4D0u};
 const refii::guest::Addr kGuiMode{0x82093488u};
+/// The GUI's "no screen": lhGuiManager_ExitScreen writes 32 to `*(*0x83596F84+0x38)+4` (TU3 `li r26,0x20`
+/// 0x825F9CA0, `stw r26,4(r11)` 0x825F9DBC; disc 0x825CEC18 / 0x825CED34).
+constexpr uint32_t kGuestNoScreen = 32u;
+/// The export's "no screen" when the GUI's pause is not on top: 31, the value the shared pause latch
+/// reads as no pause (Engine_StatedPause.StatesPause).
 constexpr uint32_t kNoScreen = 31u;
 
 bool Plausible(uint32_t address) { return address >= 0x10000u && address < 0xC0000000u; }
@@ -83,14 +92,16 @@ bool ReadName(const uint8_t* base, uint32_t field, char* out, uint32_t capacity)
         return false;
     }
 
+    if (!CopyGuest(base, chars, out, length)) {
+        out[0] = '\0';
+        return false;
+    }
+
     for (uint32_t i = 0; i < length; ++i) {
-        const char c = static_cast<char>(GuestByteAt(base, chars + i));
-        if (c < 0x20 || c > 0x7E) {
+        if (out[i] < 0x20 || out[i] > 0x7E) {
             out[0] = '\0';
             return false;
         }
-
-        out[i] = c;
     }
 
     out[length] = '\0';
@@ -214,10 +225,19 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetActiveScenario(char* scenario, uint32_t ca
     const uint32_t first = Word(base, world + 0x7Cu);
     const uint32_t last = Word(base, world + 0x80u);
     if (Plausible(first) && last >= first && last - first <= 8u * 4096u) {
-        for (uint32_t entry = first; entry < last; entry += 8u) {
-            if (GuestWordAt(base, entry) == key) {
-                return ReadName(base, entry + 4u, scenario, capacity) ? 1 : 0;
+        const uint32_t count = (last - first) / 8u;
+        uint32_t words[256];
+        uint32_t idx = 0u;
+        const GuestReader reader{base};
+        while (idx < count) {
+            const uint32_t chunk = (count - idx) < 128u ? (count - idx) : 128u;
+            ReadGuestWords(reader, first + idx * 8u, words, chunk * 2u);
+            for (uint32_t k = 0u; k < chunk; ++k) {
+                if (words[k * 2u] == key) {
+                    return ReadName(base, first + (idx + k) * 8u + 4u, scenario, capacity) ? 1 : 0;
+                }
             }
+            idx += chunk;
         }
     }
 
@@ -323,10 +343,11 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWeather(float* out_snow_size, float* 
         return 0u;
     }
 
-    float values[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    uint32_t raw[4];
+    ReadGuestWords(GuestReader{base}, stack + 32u + 0xD4u, raw, 4u);
+    float values[4];
+    std::memcpy(values, raw, sizeof(values));
     for (uint32_t i = 0; i < 4u; ++i) {
-        const uint32_t raw = GuestWordAt(base, stack + 32u + 0xD4u + (i * 4u));
-        std::memcpy(&values[i], &raw, sizeof(float));
         if (!(values[i] >= 0.0f) || !(values[i] <= 100.0f)) {
             return 0u;
         }
@@ -345,7 +366,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetWeather(float* out_snow_size, float* 
 /// its update ticks only the GUI and input — the world is frozen. Both are stated
 /// (Fable3/src/hooks/src/game_state_hooks.cpp): the top by the stack's push, pop and run, the
 /// screen id by each writer of the GUI's screen manager. S is the key the presented game's stack
-/// was stated under. The screen id is the GUI's own while that mode is on top (31, "no screen",
+/// was stated under. The screen id is the GUI's own while that mode is on top (32, "no screen",
 /// answered as 0 there), and 31 otherwise. Fable 2's modal and tab fields have no Fable 3
 /// counterpart.
 REFII_HOST_ABI_EXPORT int RefiiHostGetPauseState(uint32_t* out_screen_id, uint32_t* out_modal_id,
@@ -370,9 +391,9 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetPauseState(uint32_t* out_screen_id, uint32
 
     uint32_t screen_id = kNoScreen;
     if (vtable == kGuiMode) {
-        uint32_t stated = kNoScreen;
+        uint32_t stated = kGuestNoScreen;
         refii_bridge_gui_screen_read(&stated);
-        screen_id = stated == kNoScreen ? 0u : stated;
+        screen_id = stated == kGuestNoScreen ? 0u : stated;
     }
 
     if (out_screen_id != nullptr) *out_screen_id = screen_id;
@@ -385,59 +406,6 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetPauseState(uint32_t* out_screen_id, uint32
 /// before the table is stated or when no row is in use.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCurrentCulture(char* out, uint32_t capacity) {
     return refii_bridge_culture_code_read(out, capacity);
-}
-
-/// The loading screen the guest has up, as it states it (Fable3/src/hooks/src/
-/// loading_screen_scene.cpp): the manager that made it, the screen, its cover opacity (ls+0xD0 as
-/// its update leaves it: rising as it comes up, falling after the close), the close requested
-/// (ls+0x19C, sub_823069C8) and finished (ls+0x19D, its update's teardown). The stop does not
-/// block, unlike Fable 2's. Returns 1 while a screen exists.
-REFII_HOST_ABI_EXPORT int RefiiHostGetLoadingScreen(uint32_t* out_manager, uint32_t* out_screen, float* out_fade,
-                                                   uint32_t* out_requested, uint32_t* out_done) {
-    return refii_bridge_loading_screen_read(out_manager, out_screen, out_fade, out_requested, out_done, nullptr,
-                                            nullptr, nullptr, 0u);
-}
-
-/// The art the guest chose for its loading screen, as its decision sub_82307A30 stated it (the
-/// CCharString it writes into ls+0x150 on every branch, e.g. `qc010_opening.tex` for the prologue,
-/// `qc0000_road_to_rule.tex` for a new game). The kind is the create's (ls+0x170), Fable 3's own
-/// numbering, not Fable 2's art enum: the name is the statement. Returns 1 when a name is held.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetLoadingScreenArt(uint32_t* out_type, uint32_t* out_body, char* name,
-                                                           uint32_t capacity) {
-    if (out_type != nullptr) *out_type = 0u;
-    if (out_body != nullptr) *out_body = 0u;
-    if (name != nullptr && capacity > 0u) name[0] = '\0';
-
-    uint32_t kind = 0u;
-    uint32_t body = 0u;
-    if (refii_bridge_loading_screen_read(nullptr, nullptr, nullptr, nullptr, nullptr, &kind, &body, name,
-                                         capacity) == 0) {
-        if (name != nullptr && capacity > 0u) name[0] = '\0';
-        return 0u;
-    }
-
-    if (out_type != nullptr) *out_type = kind;
-    if (out_body != nullptr) *out_body = body;
-    return name != nullptr && capacity > 0u && name[0] != '\0' ? 1u : 0u;
-}
-
-/// The camera the guest last rendered the world with, as its hook stated it
-/// (Fable3/src/hooks/src/view_feed.cpp): position, up, forward, horizontal FOV in radians, snap.
-REFII_HOST_ABI_EXPORT int RefiiHostGetCamera(float* out) {
-    return refii_bridge_camera_read(out);
-}
-
-/// The two cameras the guest blends for the presented world each step, as its hook on the blend
-/// stated them (Fable3/src/hooks/src/view_feed.cpp): 22 floats, the live camera then the previous.
-REFII_HOST_ABI_EXPORT int RefiiHostGetCameraPair(float* out) {
-    return refii_bridge_camera_pair_read(out);
-}
-
-/// Holds the guest in its own loading screen while Godot builds: its hook on the 3D Engine's
-/// preload gate answers "still preloading" while this is set. Clear it when the build lands,
-/// failure included.
-REFII_HOST_ABI_EXPORT void RefiiHostSetWorldBuildPending(uint32_t pending) {
-    refii_bridge_set_world_build_pending(pending != 0u ? 1 : 0);
 }
 
 }  // extern "C"

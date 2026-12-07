@@ -14,12 +14,22 @@
 //                       startup player (P+257, 0x82310010) and the movie manager (disc 0x8235CC70)
 //   B+246 audio         (the opener's 3rd argument, stb r5,0xF6(r3) at 0x82C71B7C): volumes
 //                       0x8000 for all six tracks when set, 0 when clear (0x82C71C70..0x82C71CBC)
-// and the startup player's SKIP at P+272 (stb at disc 0x82313170; the player is torn down on it,
-// 0x8231001C) — B+260 from the Bink object, a field of the startup player only.
+// and the startup player's SKIP at P+272, set only by the Startup's input (below); the player's
+// holder tears it down on it (`lbz r11,0x110(r11)` 0x8231001C; disc 0x8230B35C).
+//
+// THE SCRIPT MOVIE MANAGER M (sub_82183430; disc sub_82183510) holds its B at M+0x2C and its state
+// at M+0x30, under the lock at M+0x34. A Lua PlayMovie* request (sub_823623A8) sets 1; its game
+// update (sub_821A0A08) pushes the movie game mode and sets 2; the render step (sub_82362A60) opens B
+// and sets 3, and while 3 it decodes and sets 4 when B's DONE byte is set (0x82362D40..0x82362D54;
+// disc 0x8235CC6C..0x8235CC84); in 4 the game update pops the movie mode (sub_8242BDF8(…, 10) at
+// 0x821A0BAC) and sets 5 (0x821A0C74), and the render step releases B. The scripts wait on the
+// state (GUI.IsMoviePlaying, sub_823631C8: 1, 2 or 3). The ONLY other way to 4 is the manager's stop
+// below (every write of 4: 0x82362944 and the render step's 0x82363168).
 
 #include <cstdint>
 #include <cstring>
 
+#include <rex/logging.h>
 #include <rex/ppc.h>
 
 #include "core/payload_bridge.h"
@@ -27,16 +37,21 @@
 REX_EXTERN(__imp__rex_BinkPlayer_Open);
 REX_EXTERN(__imp__rex_BinkPlayer_Close);
 REX_EXTERN(__imp__rex_BinkPlayer_SetDestRect);
-REX_EXTERN(__imp__rex_StartupMoviePlayer_Ctor);
+REX_EXTERN(__imp__rex_BinkPlayer_Draw);
+REX_EXTERN(__imp__rex_MovieManager_Stop);
 
 namespace {
 
 constexpr uint32_t kDone = 245u;
 
-/// The startup player's skip byte, from its Bink object: P+272 with B = P+12 (`addi r29,r3,0xC`
-/// at 0x8230FDF0).
+/// The startup player's Bink object: B = P+12 (`addi r29,r3,0xC` 0x8230FDF0; disc 0x8230B130).
 constexpr uint32_t kStartupPlayerBink = 12u;
-constexpr uint32_t kStartupPlayerSkip = 272u;
+
+/// The script movie manager's B and state (`lwz r11,0x2C(r29)` 0x82362D40, `lwz r30,0x30(r31)`
+/// 0x82362918; disc 0x8235CC6C, 0x8235C948), and the state its stop acts on.
+constexpr uint32_t kManagerPlayer = 0x2Cu;
+constexpr uint32_t kManagerState = 0x30u;
+constexpr int32_t kManagerPlaying = 3;
 
 /// The tracks every open selects: BinkSetSoundTrack(6, {0,1,2,3,4,5}) at 0x82C71B90, before
 /// BinkOpen, unconditionally.
@@ -67,7 +82,7 @@ REX_EXTERN(rex_BinkPlayer_Open) {
 
   // 1 on success (li r3,1 at 0x82C71CE4), 0 when BinkOpen returned no handle.
   if (player != 0 && ctx.r3.u32 != 0) {
-    refii_bridge_movie_open(player, player + kDone, 0u);
+    refii_bridge_movie_open(player);
   }
 }
 
@@ -93,15 +108,53 @@ REX_EXTERN(rex_BinkPlayer_SetDestRect) {
                           LoadGuestI32(base, rect + 8u), LoadGuestI32(base, rect + 12u));
 }
 
-// THE STARTUP PLAYER has the one skip byte: stated once its constructor (which opens the movie)
-// has returned. A logo is skippable only after P+4 seconds (50 at 0x8230FDF8; the check is
-// `P+8 > P+4` at disc 0x8231315C), so in practice the guest plays it to its end.
-REX_EXTERN(rex_StartupMoviePlayer_Ctor) {
-  const uint32_t startup_player = ctx.r3.u32;
-  __imp__rex_StartupMoviePlayer_Ctor(ctx, base);
+// THE PER-FRAME DECODE, sub_82C71F58(B) (disc sub_82C3D618; `mr r28,r3` 0x82C71F74 / 0x82C3D634),
+// sets B's DONE byte on its own last frame (`lwz r11,0xC(r3)` FrameNum, `lwz r10,8(r3)` Frames,
+// `cmplw`, `stb r25,0xF5(r28)` with r25 = 1: 0x82C72A04..0x82C72A1C; disc 0x82C3E0C4..0x82C3E0DC).
+// Both owners decode before they test that byte in the same step: the startup holder sub_8230FF90
+// (`bl` 0x8230FFE8, `lbz r10,0x101(r11)` 0x82310010 = B+245; disc sub_8230B2D0 0x8230B328, 0x8230B350)
+// and the manager's render step sub_82362A60 (`bl` 0x82362B54, `lbz r10,0xF5(r11)` 0x82362D44; disc
+// sub_8235CA30 0x8235CB30). When the host has ended its copy of B, the decode ends B the same way.
+REX_EXTERN(rex_BinkPlayer_Draw) {
+  const uint32_t player = ctx.r3.u32;
+  __imp__rex_BinkPlayer_Draw(ctx, base);
+  if (refii_bridge_movie_host_finished(player) != 0) {
+    base[player + kDone] = 1u;
+  }
+}
 
-  if (startup_player != 0) {
-    refii_bridge_movie_skip_byte(startup_player + kStartupPlayerBink,
-                                 startup_player + kStartupPlayerSkip);
+// THE LOGO SKIP: the Startup's input sub_82319AB8(S, record) (disc sub_82313128) on a PRESS
+// (`cmpwi r11,0xD`) once the logo has played past its threshold (`lfs f0,8(r11)`, `lfs f13,4(r11)`,
+// `fcmpu`, `ble`) sets the startup player's skip byte, `li r10,1` / `stb r10,0x110(r11)` at
+// 0x82319AFC / 0x82319B00 (disc 0x8231316C / 0x82313170), r11 = P = *(*(*(S+0x40)+0x18)+4)
+// (`lwz r11,0x40(r3)`, `lwz r10,0x18(r11)`, `lwz r11,4(r10)` 0x82319AD8..0x82319AE0; the holder its
+// update is handed, `lwz r3,0x18(r9)` 0x823195E8, `lwz r31,4(r3)` 0x8230FF9C). Runs before the store.
+void RefiiF3StartupMovieSkipped(PPCRegister& r11) {
+  refii_bridge_movie_stopped(r11.u32 + kStartupPlayerBink);
+}
+
+// rex_ExpandBink lives in src/payload/src/core/d3d_no_gpu.cpp.
+// THE SCRIPT MOVIE MANAGER'S STOP, sub_823628E8(M) (disc sub_8235C918): state 3 -> 4
+// (`addi r11,r30,-3; cntlzw` 0x82362928, `li r4,4; bl sub_82363258` 0x8236293C..0x82362944; disc
+// 0x8235C958..0x8235C974), the guest ending its movie before the last frame. Its callers: the START
+// listener sub_8234DE60 (a type 13 record of button 5 while GUI.IsMoviePlaying, M+0x5C skippable and
+// the game not a live client, 0x8234DE80..0x8234DF48; disc sub_823468C0, M+0x5D, 0x823468E0..0x823469A0),
+// the movie game mode's exit CGameModePlayBinkMovie_vf8 (0x82363D78; disc sub_8235DC40), which the mode
+// stack's pop calls on the mode it removes (disc sub_8240E820 0x8240E8C4), the manager's callback
+// sub_82364100 (disc sub_8235E068) and sub_8234D188 (disc sub_82345E00 0x82345F94, quitting without a
+// save). Stated when it acts — the state was 3 — so the host's copy ends with the guest's. The caller
+// is logged: it names which of them ended the movie.
+REX_EXTERN(rex_MovieManager_Stop) {
+  const uint32_t manager = ctx.r3.u32;
+  const uint32_t caller = static_cast<uint32_t>(ctx.lr);
+  const bool playing = manager != 0 && LoadGuestI32(base, manager + kManagerState) == kManagerPlaying;
+  const uint32_t player = playing ? static_cast<uint32_t>(LoadGuestI32(base, manager + kManagerPlayer)) : 0u;
+
+  __imp__rex_MovieManager_Stop(ctx, base);
+
+  if (playing) {
+    REXLOG_INFO("Refii movie manager 0x{:08X} stopped its movie (player 0x{:08X}) from 0x{:08X}",
+                manager, player, caller);
+    refii_bridge_movie_stopped(player);
   }
 }

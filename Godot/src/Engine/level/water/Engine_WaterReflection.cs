@@ -42,7 +42,18 @@ public sealed partial class Engine_WaterReflection : Node
         /// <summary>The eye and sun direction the mirror was last rendered from, and when.</summary>
         public Transform3D RenderedEye;
         public Vector3 RenderedSun;
+        public float RenderedFov = -1f;
         public int RenderedFrame = int.MinValue;
+        public int UnseenFrames;
+    }
+
+    private sealed class WaterTile
+    {
+        public MeshInstance3D Surface = null!;
+        public Aabb WorldBounds;
+        public readonly List<Aabb> QueryBounds = new();
+        public readonly List<int> QuerySlots = new();
+        public bool LastHiZHidden;
     }
 
     private sealed class Body
@@ -56,6 +67,16 @@ public sealed partial class Engine_WaterReflection : Node
 
         /// <summary>Every material that reads this body's mirror: its own, its sharers', the vista ocean's.</summary>
         public readonly List<ShaderMaterial> Readers = new();
+        public readonly List<bool> ReaderIsClassic = new();
+
+        public void AddReader(ShaderMaterial material, bool isClassicWater)
+        {
+            if (!Readers.Contains(material))
+            {
+                Readers.Add(material);
+                ReaderIsClassic.Add(isClassicWater);
+            }
+        }
 
         /// <summary>The primary view's mirror, then player two's while the screen is split.</summary>
         public readonly MirrorRig?[] Mirrors = new MirrorRig?[2];
@@ -66,7 +87,12 @@ public sealed partial class Engine_WaterReflection : Node
         public bool IsOcean;
         public bool EligibleForModernMirror;
         public bool MirrorActiveOnReaders;
+        public readonly List<WaterTile> Tiles = new();
     }
+
+    public static int TotalWaterBodies { get; private set; }
+    public static int ActivePlanarReflectionPasses { get; private set; }
+    public static int HiZCulledWaterBodies { get; private set; }
 
     private const float MinModernMirrorAreaMetresSq = 64f;
 
@@ -120,6 +146,7 @@ public sealed partial class Engine_WaterReflection : Node
 
     /// <summary>Beyond this, a mirror is a few pixels of sky: leave its last frame.</summary>
     private const float ReachMetres = 160f;
+    private const float MirrorSeenFrustumMarginMetres = 1.5f;
 
     /// <summary>Mesh LOD threshold in the mirror's own pixels: the guest's switch distances
     /// scaled to 256 lines would be 0.36; this is roughly five times sooner.</summary>
@@ -215,7 +242,7 @@ public sealed partial class Engine_WaterReflection : Node
     /// </summary>
     private const float MoveMetres = 0.02f;
     private const float TurnCosine = 0.9999985f;
-    public static int HoldFrames = 6;
+    public static int HoldFrames = 24;
 
     /// <summary>Mirror renders skipped because the eye had not moved, for the debug channel.</summary>
     public static long Held;
@@ -256,7 +283,8 @@ public sealed partial class Engine_WaterReflection : Node
 
             surface.Layers = WaterLayer;
 
-            bool classicOrGuest = material.HasMeta(Engine_ClassicWater.Meta) ||
+            bool hasClassicWaterMeta = material.HasMeta(Engine_ClassicWater.Meta);
+            bool classicOrGuest = hasClassicWaterMeta ||
                 material.GetShaderParameter("guest_water").AsBool();
             bool vistaBody = surface.HasMeta(Refii.Level.Engine_LevelScene.VistaWaterBodyMeta);
             WaterMirrorSpec spec = SpecFor(classicOrGuest);
@@ -286,7 +314,7 @@ public sealed partial class Engine_WaterReflection : Node
 
             if (same is not null)
             {
-                same.Readers.Add(material);
+                same.AddReader(material, hasClassicWaterMeta);
                 if (!ocean)
                 {
                     same.Sharers.Add(surface);
@@ -338,7 +366,7 @@ public sealed partial class Engine_WaterReflection : Node
                 material.SetShaderParameter(PlanarReflectionName, false);
             }
 
-            body.Readers.Add(material);
+            body.AddReader(material, hasClassicWaterMeta);
             _bodies.Add(body);
         }
 
@@ -359,8 +387,18 @@ public sealed partial class Engine_WaterReflection : Node
             dominantModern.EligibleForModernMirror = true;
         }
 
+        SyncMainCameraCullMask();
         SyncQuality();
         SyncVistaOceanClip();
+        foreach (Body body in _bodies)
+        {
+            RegisterWaterTile(body, body.Surface, body.SurfaceBounds);
+            for (int i = 0; i < body.Sharers.Count; i++)
+            {
+                RegisterWaterTile(body, body.Sharers[i], body.SharerBounds[i]);
+            }
+        }
+        TotalWaterBodies = _bodies.Count;
 
         if (_bodies.Count != 0)
         {
@@ -398,14 +436,34 @@ public sealed partial class Engine_WaterReflection : Node
         Refii.Core.Engine_Views.ViewsChanged -= SyncViews;
         foreach (Body body in _bodies)
         {
-            foreach (ShaderMaterial reader in body.Readers)
+            for (int t = 0; t < body.Tiles.Count; t++)
             {
+                WaterTile tile = body.Tiles[t];
+                for (int q = 0; q < tile.QuerySlots.Count; q++)
+                {
+                    if (tile.QuerySlots[q] >= 0)
+                    {
+                        Refii.Core.Engine_VisibilityOracle.Unregister(tile.QuerySlots[q]);
+                    }
+                }
+                tile.QuerySlots.Clear();
+                tile.QueryBounds.Clear();
+                if (tile.LastHiZHidden && GodotObject.IsInstanceValid(tile.Surface))
+                {
+                    tile.Surface.Visible = true;
+                }
+                tile.LastHiZHidden = false;
+            }
+            body.Tiles.Clear();
+            for (int r = 0; r < body.Readers.Count; r++)
+            {
+                ShaderMaterial reader = body.Readers[r];
                 if (!GodotObject.IsInstanceValid(reader))
                 {
                     continue;
                 }
 
-                if (!reader.HasMeta(Engine_ClassicWater.Meta))
+                if (!body.ReaderIsClassic[r])
                 {
                     reader.SetShaderParameter("planar_reflection", false);
                     reader.SetShaderParameter("reflection_tex", default(Variant));
@@ -421,11 +479,15 @@ public sealed partial class Engine_WaterReflection : Node
             }
 
             body.Readers.Clear();
+            body.ReaderIsClassic.Clear();
             body.Sharers.Clear();
         }
 
         ClearMirrorClipGlobals();
         _bodies.Clear();
+        TotalWaterBodies = 0;
+        ActivePlanarReflectionPasses = 0;
+        HiZCulledWaterBodies = 0;
         _vistaOcean = null;
         _vistaOceanHeight = 0f;
         _view = null;
@@ -489,6 +551,7 @@ public sealed partial class Engine_WaterReflection : Node
             if (rig is not null)
             {
                 rig.RenderedFrame = int.MinValue;
+                rig.UnseenFrames = 0;
                 if (GodotObject.IsInstanceValid(rig.Viewport))
                 {
                     rig.Viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
@@ -496,9 +559,10 @@ public sealed partial class Engine_WaterReflection : Node
             }
         }
 
-        foreach (ShaderMaterial reader in body.Readers)
+        for (int r = 0; r < body.Readers.Count; r++)
         {
-            if (GodotObject.IsInstanceValid(reader) && !reader.HasMeta(Engine_ClassicWater.Meta))
+            ShaderMaterial reader = body.Readers[r];
+            if (GodotObject.IsInstanceValid(reader) && !body.ReaderIsClassic[r])
             {
                 reader.SetShaderParameter(PlanarReflectionName, false);
                 reader.SetShaderParameter(SecondEnabledName, false);
@@ -568,6 +632,9 @@ public sealed partial class Engine_WaterReflection : Node
         return new MirrorRig { Viewport = viewport, Camera = camera };
     }
 
+    private Godot.Environment? _mirrorEnvSource;
+    private int _mirrorEnvGen = -1;
+
     private Godot.Environment? SyncMirrorEnvironment(Camera3D source)
     {
         Godot.Environment? worldEnv = source.GetViewport()?.World3D?.Environment
@@ -578,6 +645,16 @@ public sealed partial class Engine_WaterReflection : Node
             return null;
         }
 
+        int envGen = Refii.Lighting.Engine_EnvironmentWrites.Generation;
+        if (_mirrorEnvironment is not null &&
+            ReferenceEquals(worldEnv, _mirrorEnvSource) &&
+            _mirrorEnvGen == envGen)
+        {
+            return _mirrorEnvironment;
+        }
+
+        _mirrorEnvSource = worldEnv;
+        _mirrorEnvGen = envGen;
         _mirrorEnvironment ??= new Godot.Environment();
         if (_mirrorEnvironment.BackgroundMode != worldEnv.BackgroundMode)
             _mirrorEnvironment.BackgroundMode = worldEnv.BackgroundMode;
@@ -664,6 +741,7 @@ public sealed partial class Engine_WaterReflection : Node
             primary.Viewport.UseOcclusionCulling = false;
             primary.Camera.Far = MirrorFar(_view.Far, modernSpec);
             primary.RenderedFrame = int.MinValue;
+            primary.UnseenFrames = 0;
             body.MirrorActiveOnReaders = false;
             Texture2D tex = primary.Viewport.GetTexture();
 
@@ -687,30 +765,37 @@ public sealed partial class Engine_WaterReflection : Node
     }
 
     /// <summary>
-    /// Builds player two's mirror on every body when the screen splits and frees it when the
-    /// screen rejoins. A water.gdshader material takes it as its second mirror and picks by eye;
-    /// a classic water material takes it as its reflection sampler's second-view twin, which its
-    /// composition fetches in player two's view (Engine_ClassicWater).
+    /// Builds player two's mirror on every body while the two views are open (Engine_Views.Open)
+    /// and frees it when they close; binds it while they are drawn and unbinds it while the window
+    /// draws, so a split or rejoin builds nothing. A water.gdshader material takes it as its second
+    /// mirror and picks by eye; a classic water material takes it as its reflection sampler's
+    /// second-view twin, which its composition fetches in player two's view (Engine_ClassicWater).
     /// </summary>
     private void SyncViews()
     {
-        bool split = Refii.Core.Engine_Views.Split && _view is not null && GodotObject.IsInstanceValid(_view);
+        bool open = Refii.Core.Engine_Views.Open && _view is not null && GodotObject.IsInstanceValid(_view);
+        bool split = open && Refii.Core.Engine_Views.Split;
         foreach (Body body in _bodies)
         {
             WaterMirrorSpec spec = SpecFor(body.IsClassicOrGuest);
             bool allowMirror = spec.Enabled && (body.IsClassicOrGuest || body.EligibleForModernMirror);
             MirrorRig? second = body.Mirrors[1];
-            if (split && allowMirror && second is null)
+            if (open && allowMirror && second is null)
             {
                 second = NewMirror(_view!, spec);
                 body.Mirrors[1] = second;
-                foreach (ShaderMaterial reader in body.Readers)
+            }
+
+            if (split && allowMirror && second is not null)
+            {
+                for (int r = 0; r < body.Readers.Count; r++)
                 {
+                    ShaderMaterial reader = body.Readers[r];
                     if (!GodotObject.IsInstanceValid(reader))
                     {
                         continue;
                     }
-                    if (!reader.HasMeta(Engine_ClassicWater.Meta))
+                    if (!body.ReaderIsClassic[r])
                     {
                         reader.SetShaderParameter(SecondTextureName, second.Viewport.GetTexture());
                         reader.SetShaderParameter(SecondEnabledName, true);
@@ -721,15 +806,16 @@ public sealed partial class Engine_WaterReflection : Node
                     }
                 }
             }
-            else if ((!split || !allowMirror) && second is not null)
+            else if (second is not null)
             {
-                foreach (ShaderMaterial reader in body.Readers)
+                for (int r = 0; r < body.Readers.Count; r++)
                 {
+                    ShaderMaterial reader = body.Readers[r];
                     if (!GodotObject.IsInstanceValid(reader))
                     {
                         continue;
                     }
-                    if (!reader.HasMeta(Engine_ClassicWater.Meta))
+                    if (!body.ReaderIsClassic[r])
                     {
                         reader.SetShaderParameter(SecondEnabledName, false);
                         reader.SetShaderParameter(SecondTextureName, default(Variant));
@@ -740,19 +826,52 @@ public sealed partial class Engine_WaterReflection : Node
                     }
                 }
 
-                if (GodotObject.IsInstanceValid(second.Viewport))
+                if (!open || !allowMirror)
                 {
-                    second.Viewport.QueueFree();
-                }
+                    if (GodotObject.IsInstanceValid(second.Viewport))
+                    {
+                        second.Viewport.QueueFree();
+                    }
 
-                body.Mirrors[1] = null;
+                    body.Mirrors[1] = null;
+                }
             }
         }
+
+        SyncMainCameraCullMask();
+    }
+
+    private void SyncMainCameraCullMask()
+    {
+        static void ApplyCameraMask(Camera3D? cam)
+        {
+            if (cam is null || !GodotObject.IsInstanceValid(cam))
+            {
+                return;
+            }
+
+            if (Engine_ReflectionLayer.FollowGuest)
+            {
+                if ((cam.CullMask & Engine_ReflectionLayer.Mask) != 0u)
+                {
+                    cam.CullMask &= ~Engine_ReflectionLayer.Mask;
+                }
+            }
+            else if ((cam.CullMask & Engine_ReflectionLayer.Mask) == 0u)
+            {
+                cam.CullMask |= Engine_ReflectionLayer.Mask;
+            }
+        }
+
+        ApplyCameraMask(_view);
+        ApplyCameraMask(Refii.Core.Engine_Views.FirstViewport?.GetCamera3D());
+        ApplyCameraMask(Refii.Core.Engine_Views.Second);
     }
 
     /// <summary>Re-applies the mirror cameras' cull mask after the lever moved.</summary>
     public void ApplyCullMask()
     {
+        SyncMainCameraCullMask();
         foreach (Body body in _bodies)
         {
             foreach (MirrorRig? mirror in body.Mirrors)
@@ -811,10 +930,14 @@ public sealed partial class Engine_WaterReflection : Node
             SyncQuality();
         }
 
-        if (!Enabled || (++_frame % System.Math.Max(Cadence, 1)) != 0)
+        UpdateWaterTileHiZVisibility();
+
+        if (!Enabled)
         {
             return;
         }
+
+        ++_frame;
 
         for (int view = 0; view < (split ? 2 : 1); ++view)
         {
@@ -823,6 +946,124 @@ public sealed partial class Engine_WaterReflection : Node
                 RenderTurn(view, camera, screen);
             }
         }
+    }
+
+    private const float WaterSubTileMetres = 32f;
+    private const int WaterMaxGridDim = 8;
+
+    private static void RegisterWaterTile(Body body, MeshInstance3D surface, Aabb worldBounds)
+    {
+        if (!GodotObject.IsInstanceValid(surface))
+        {
+            return;
+        }
+
+        float farDist = ResolveWaterHiZFarDistance();
+        var tile = new WaterTile
+        {
+            Surface = surface,
+            WorldBounds = worldBounds,
+            LastHiZHidden = false,
+        };
+
+        int nx = worldBounds.Size.X > WaterSubTileMetres
+            ? Math.Clamp((int)MathF.Ceiling(worldBounds.Size.X / WaterSubTileMetres), 1, WaterMaxGridDim)
+            : 1;
+        int nz = worldBounds.Size.Z > WaterSubTileMetres
+            ? Math.Clamp((int)MathF.Ceiling(worldBounds.Size.Z / WaterSubTileMetres), 1, WaterMaxGridDim)
+            : 1;
+
+        float stepX = worldBounds.Size.X / nx;
+        float stepZ = worldBounds.Size.Z / nz;
+        for (int ix = 0; ix < nx; ix++)
+        {
+            for (int iz = 0; iz < nz; iz++)
+            {
+                var cellPos = new Vector3(
+                    worldBounds.Position.X + (ix * stepX),
+                    worldBounds.Position.Y,
+                    worldBounds.Position.Z + (iz * stepZ));
+                var cellSize = new Vector3(stepX, MathF.Max(worldBounds.Size.Y, 0.2f), stepZ);
+                var cellBounds = new Aabb(cellPos, cellSize);
+                Vector3 halfExt = (cellBounds.Size * 0.5f) + new Vector3(0.25f, 0.20f, 0.25f);
+                int slot = Refii.Core.Engine_VisibilityOracle.Register(
+                    Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Water,
+                    cellBounds.GetCenter(),
+                    halfExt,
+                    nearGuardMetres: 1.5f,
+                    farDistanceMetres: farDist);
+                tile.QueryBounds.Add(cellBounds);
+                tile.QuerySlots.Add(slot);
+            }
+        }
+
+        body.Tiles.Add(tile);
+    }
+
+    internal static float ResolveWaterHiZFarDistance()
+    {
+        float scaled = 400.0f * Math.Clamp(Engine_PropStreamer.ReadCullDistanceScale(), 0.25f, 2.0f);
+        return Math.Clamp(scaled, 80.0f, 1200.0f);
+    }
+
+    private void UpdateWaterTileHiZVisibility()
+    {
+        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+        {
+            return;
+        }
+
+        int hiddenCount = 0;
+        for (int b = 0; b < _bodies.Count; b++)
+        {
+            Body body = _bodies[b];
+            for (int t = 0; t < body.Tiles.Count; t++)
+            {
+                WaterTile tile = body.Tiles[t];
+                if (tile.QuerySlots.Count == 0)
+                {
+                    continue;
+                }
+
+                bool allCulled = true;
+                for (int q = 0; q < tile.QuerySlots.Count; q++)
+                {
+                    int slot = tile.QuerySlots[q];
+                    if (slot < 0)
+                    {
+                        allCulled = false;
+                        break;
+                    }
+
+                    Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+                        Refii.Core.Engine_VisibilityOracle.Query(slot);
+                    if (tier != Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
+                    {
+                        allCulled = false;
+                        break;
+                    }
+                }
+
+                bool shouldHide = allCulled;
+                if (shouldHide)
+                {
+                    hiddenCount++;
+                }
+
+                if (shouldHide == tile.LastHiZHidden)
+                {
+                    continue;
+                }
+
+                tile.LastHiZHidden = shouldHide;
+                if (GodotObject.IsInstanceValid(tile.Surface))
+                {
+                    tile.Surface.Visible = !shouldHide;
+                }
+            }
+        }
+
+        HiZCulledWaterBodies = hiddenCount;
     }
 
     /// <summary>
@@ -835,7 +1076,16 @@ public sealed partial class Engine_WaterReflection : Node
         screen = new Vector2(TileSize, TileSize);
         if (view == 0)
         {
-            if (Refii.Core.Engine_Views.FirstViewport is { } first && first.GetCamera3D() is { } own)
+            if (Refii.Core.Engine_Views.FrozenPrimaryOverride is { } frozen &&
+                GodotObject.IsInstanceValid(frozen))
+            {
+                camera = frozen;
+                screen = frozen.GetViewport()?.GetVisibleRect().Size ?? screen;
+                return true;
+            }
+
+            if (Refii.Core.Engine_Views.Split && Refii.Core.Engine_Views.FirstViewport is { } first &&
+                first.GetCamera3D() is { } own)
             {
                 camera = own;
                 screen = first.Size;
@@ -847,7 +1097,8 @@ public sealed partial class Engine_WaterReflection : Node
             return true;
         }
 
-        if (Refii.Core.Engine_Views.Second is not { } second || !GodotObject.IsInstanceValid(second) ||
+        if (!Refii.Core.Engine_Views.Split ||
+            Refii.Core.Engine_Views.Second is not { } second || !GodotObject.IsInstanceValid(second) ||
             Refii.Core.Engine_Views.SecondViewport is not { } secondView)
         {
             return false;
@@ -875,9 +1126,10 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
-            foreach (ShaderMaterial reader in body.Readers)
+            for (int r = 0; r < body.Readers.Count; r++)
             {
-                if (!reader.HasMeta(Engine_ClassicWater.Meta))
+                ShaderMaterial reader = body.Readers[r];
+                if (!body.ReaderIsClassic[r])
                 {
                     reader.SetShaderParameter(FirstEyeName, firstEye);
                     reader.SetShaderParameter(SecondEyeName, secondEye);
@@ -891,13 +1143,13 @@ public sealed partial class Engine_WaterReflection : Node
     {
         Transform3D eye = source.GlobalTransform;
         float fov = source.Fov;
-        Godot.Collections.Array<Plane> frustum = source.GetFrustum();
-        int frustumCount = System.Math.Min(frustum.Count, _frustumPlanes.Length);
-        for (int p = 0; p < frustumCount; ++p)
+        if (!Refii.Core.Engine_VisibilityOracle.TryGetViewPlanes(view, out Plane[] oraclePlanes) || oraclePlanes.Length == 0)
         {
-            _frustumPlanes[p] = frustum[p];
+            return;
         }
-        ReadOnlySpan<Plane> planes = _frustumPlanes.AsSpan(0, frustumCount);
+        int frustumCount = System.Math.Min(oraclePlanes.Length, _frustumPlanes.Length);
+        oraclePlanes.AsSpan(0, frustumCount).CopyTo(_frustumPlanes);
+        float maxMirrorReach = ReachMetres * System.Math.Clamp(Engine_PropStreamer.ReadCullDistanceScale(), 0.25f, 2.0f);
         Vector3 rawSun = Refii.Lighting.Engine_PostFxParams.SunDirection;
         Vector3 currentSun = rawSun.LengthSquared() > 1e-6f ? rawSun.Normalized() : Vector3.Up;
 
@@ -905,6 +1157,7 @@ public sealed partial class Engine_WaterReflection : Node
         // scene traversal with the sun's cascades; a region carries several bodies, and
         // rendering them all every frame cost more than the frame itself. `Once` renders on
         // the next frame and keeps the texture, so the others show their last mirror.
+        int effectiveCadence = System.Math.Max(Cadence, 1);
         int candidates = 0;
         MirrorRig? chosen = null;
         Body? chosenBody = null;
@@ -918,21 +1171,56 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
-            bool seen = Seen(body.Surface, body.SurfaceBounds, planes, eye.Origin);
-            if (!seen)
+            bool seen = false;
+            if (body.Tiles.Count > 0)
             {
-                for (int s = 0; s < body.Sharers.Count; ++s)
+                for (int t = 0; t < body.Tiles.Count && !seen; t++)
                 {
-                    if (Seen(body.Sharers[s], body.SharerBounds[s], planes, eye.Origin))
+                    WaterTile tile = body.Tiles[t];
+                    if (!GodotObject.IsInstanceValid(tile.Surface) || !tile.Surface.IsVisibleInTree())
                     {
+                        continue;
+                    }
+
+                    for (int q = 0; q < tile.QueryBounds.Count; q++)
+                    {
+                        if (!InView(tile.QueryBounds[q], _frustumPlanes, eye.Origin, maxMirrorReach))
+                        {
+                            continue;
+                        }
+
+                        int slot = tile.QuerySlots[q];
+                        if (view == 0 && slot >= 0 &&
+                            Refii.Core.Engine_VisibilityOracle.Query(slot) ==
+                                Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
+                        {
+                            continue;
+                        }
+
                         seen = true;
                         break;
                     }
                 }
             }
+            else if (body.IsOcean)
+            {
+                seen = Seen(body.Surface, body.SurfaceBounds, _frustumPlanes, eye.Origin, maxMirrorReach);
+                if (!seen)
+                {
+                    for (int s = 0; s < body.Sharers.Count; ++s)
+                    {
+                        if (Seen(body.Sharers[s], body.SharerBounds[s], _frustumPlanes, eye.Origin, maxMirrorReach))
+                        {
+                            seen = true;
+                            break;
+                        }
+                    }
+                }
+            }
             if (!seen)
             {
-                if (!body.IsClassicOrGuest && Stale(mirror, eye, currentSun, bodySpec.Cadence))
+                mirror.UnseenFrames++;
+                if (!body.IsClassicOrGuest && mirror.UnseenFrames >= Engine_WaterQuality.MirrorDeactivateUnseenFrames)
                 {
                     if (view == 0 && body.MirrorActiveOnReaders)
                     {
@@ -942,13 +1230,15 @@ public sealed partial class Engine_WaterReflection : Node
                     else if (view == 1)
                     {
                         mirror.RenderedFrame = int.MinValue;
+                        mirror.UnseenFrames = 0;
                         if (GodotObject.IsInstanceValid(mirror.Viewport))
                         {
                             mirror.Viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
                         }
-                        foreach (ShaderMaterial reader in body.Readers)
+                        for (int r = 0; r < body.Readers.Count; r++)
                         {
-                            if (GodotObject.IsInstanceValid(reader) && !reader.HasMeta(Engine_ClassicWater.Meta))
+                            ShaderMaterial reader = body.Readers[r];
+                            if (GodotObject.IsInstanceValid(reader) && !body.ReaderIsClassic[r])
                             {
                                 reader.SetShaderParameter(SecondEnabledName, false);
                             }
@@ -958,8 +1248,9 @@ public sealed partial class Engine_WaterReflection : Node
                 continue;
             }
 
+            mirror.UnseenFrames = 0;
             ++candidates;
-            if (chosen is null && Stale(mirror, eye, currentSun, bodySpec.Cadence))
+            if (chosen is null && ShouldRender(body, mirror, eye, fov, currentSun, effectiveCadence, view))
             {
                 chosen = mirror;
                 chosenBody = body;
@@ -972,6 +1263,11 @@ public sealed partial class Engine_WaterReflection : Node
         }
 
         _turn[view] = candidates == 0 ? _turn[view] : (_turn[view] + 1) % _bodies.Count;
+        if (view == 0)
+        {
+            TotalWaterBodies = _bodies.Count;
+            ActivePlanarReflectionPasses = chosen is not null ? 1 : 0;
+        }
         if (chosen is null || chosenBody is null)
         {
             return;
@@ -981,7 +1277,10 @@ public sealed partial class Engine_WaterReflection : Node
         float mirrorFov = chosenBody.IsClassicOrGuest ? fov : Engine_WaterQuality.ComputeOverscanFov(fov);
 
         // THE VIEW'S OWN PROJECTION: its angle (with overscan margin on Modern mirrors), axis, and range.
-        chosen.Camera.Fov = mirrorFov;
+        if (MathF.Abs(chosen.Camera.Fov - mirrorFov) > 1e-4f)
+        {
+            chosen.Camera.Fov = mirrorFov;
+        }
         if (chosen.Camera.KeepAspect != source.KeepAspect)
         {
             chosen.Camera.KeepAspect = source.KeepAspect;
@@ -1047,9 +1346,10 @@ public sealed partial class Engine_WaterReflection : Node
             StringName reprojParam = view == 0 ? ReflectionReprojName : ReflectionReprojSecondName;
             StringName eyeParam = view == 0 ? FirstEyeName : SecondEyeName;
             bool splitNow = Refii.Core.Engine_Views.Split;
-            foreach (ShaderMaterial reader in chosenBody.Readers)
+            for (int r = 0; r < chosenBody.Readers.Count; r++)
             {
-                if (!GodotObject.IsInstanceValid(reader) || reader.HasMeta(Engine_ClassicWater.Meta))
+                ShaderMaterial reader = chosenBody.Readers[r];
+                if (!GodotObject.IsInstanceValid(reader) || chosenBody.ReaderIsClassic[r])
                 {
                     continue;
                 }
@@ -1101,61 +1401,63 @@ public sealed partial class Engine_WaterReflection : Node
         chosen.Viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
         chosen.RenderedEye = eye;
         chosen.RenderedSun = currentSun;
+        chosen.RenderedFov = fov;
         chosen.RenderedFrame = _frame;
     }
 
-    private static bool Seen(MeshInstance3D surface, in Aabb bounds, ReadOnlySpan<Plane> frustum, Vector3 eye) =>
-        GodotObject.IsInstanceValid(surface) && surface.IsVisibleInTree() && InView(bounds, frustum, eye);
+    private static bool Seen(MeshInstance3D surface, in Aabb bounds, Plane[] frustum, Vector3 eye, float maxReach) =>
+        GodotObject.IsInstanceValid(surface) && surface.IsVisibleInTree() && InView(bounds, frustum, eye, maxReach);
 
-    private bool Stale(MirrorRig mirror, in Transform3D eye, in Vector3 currentSun, int cadence)
+    internal const float SunCosineThreshold = 0.99985f;
+    internal const float FovChangeThresholdDegrees = 0.1f;
+
+    internal static bool IsMirrorStaleInputs(
+        in Transform3D lastEye,
+        in Transform3D currentEye,
+        float lastFov,
+        float currentFov,
+        in Vector3 lastSun,
+        in Vector3 currentSun) =>
+        lastEye.Origin.DistanceSquaredTo(currentEye.Origin) > MoveMetres * MoveMetres ||
+        lastEye.Basis.Column2.Dot(currentEye.Basis.Column2) < TurnCosine ||
+        lastEye.Basis.Column1.Dot(currentEye.Basis.Column1) < TurnCosine ||
+        (lastFov > 0f && MathF.Abs(lastFov - currentFov) > FovChangeThresholdDegrees) ||
+        lastSun.LengthSquared() < 0.5f ||
+        lastSun.Dot(currentSun) < SunCosineThreshold;
+
+    private bool ShouldRender(Body body, MirrorRig mirror, in Transform3D eye, float fov, in Vector3 currentSun, int cadence, int view)
     {
-        if (mirror.RenderedFrame < 0 || cadence <= 1 || (_frame - mirror.RenderedFrame) >= HoldFrames)
-        {
-            return true;
-        }
-
-        Transform3D last = mirror.RenderedEye;
-        bool moved = last.Origin.DistanceSquaredTo(eye.Origin) > MoveMetres * MoveMetres ||
-            last.Basis.Column2.Dot(eye.Basis.Column2) < TurnCosine ||
-            last.Basis.Column1.Dot(eye.Basis.Column1) < TurnCosine ||
-            mirror.RenderedSun.LengthSquared() < 0.5f ||
-            mirror.RenderedSun.Dot(currentSun) < 0.999999f;
-        if (!moved)
+        bool hasRendered = mirror.RenderedFrame >= 0;
+        int framesSince = hasRendered ? (_frame - mirror.RenderedFrame) : int.MaxValue;
+        bool activeOnReaders = body.IsClassicOrGuest || (view == 0 ? body.MirrorActiveOnReaders : hasRendered);
+        bool staleInputs = !hasRendered || IsMirrorStaleInputs(mirror.RenderedEye, eye, mirror.RenderedFov, fov, mirror.RenderedSun, currentSun);
+        bool immediate = hasRendered && Engine_WaterQuality.NeedsImmediateMirrorRefresh(mirror.RenderedEye, eye, mirror.RenderedFov, fov);
+        bool render = Engine_WaterQuality.ShouldRenderMirrorFrame(
+            framesSince,
+            cadence,
+            HoldFrames,
+            hasRendered,
+            activeOnReaders,
+            staleInputs,
+            immediate);
+        if (!render && framesSince >= cadence && !staleInputs)
         {
             ++Held;
         }
 
-        return moved;
+        return render;
     }
 
     /// <summary>Whether a surface's cached world bounds touch the frustum and lie within reach.</summary>
-    private static bool InView(in Aabb bounds, ReadOnlySpan<Plane> frustum, Vector3 eye)
+    private static bool InView(in Aabb bounds, Plane[] frustum, Vector3 eye, float maxReach)
     {
         Vector3 nearest = eye.Clamp(bounds.Position, bounds.End);
-        if (nearest.DistanceTo(eye) > ReachMetres)
+        if (nearest.DistanceTo(eye) > maxReach)
         {
             return false;
         }
 
-        for (int p = 0; p < frustum.Length; ++p)
-        {
-            Plane plane = frustum[p];
-            bool allOutside = true;
-            for (int c = 0; c < 8 && allOutside; ++c)
-            {
-                if (!plane.IsPointOver(bounds.GetEndpoint(c)))
-                {
-                    allOutside = false;
-                }
-            }
-
-            if (allOutside)
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return Refii.Core.Engine_VisibilityOracle.IsAabbInView(bounds, frustum, MirrorSeenFrustumMarginMetres);
     }
 
     /// <summary>

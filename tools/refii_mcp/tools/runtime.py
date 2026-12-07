@@ -53,12 +53,18 @@ def objects(args):
     )
 
 
+# Live levels, not counts: a rate of them means nothing.
+LEVELS = ("active_threads",)
+
+
 @tool(
     "refii_perf",
-    "The runtime's rex::perf counters — functions dispatched, active threads, APC depth, "
-    "critical-region contentions, XMA frames decoded, and more. Values are LIVE run totals "
-    "or gauges, never per-frame rates. Pass `interval` to sample twice and get per-second "
-    "deltas as well — that is how a counter becomes a rate.",
+    "The runtime's rex::perf counters that exist in this build — functions dispatched, "
+    "interrupt dispatches, XMA frames decoded, APCs queued: RUN TOTALS; "
+    "active_threads: a live level. `lastFrame` is the last host frame's counts. The counters "
+    "nothing writes here (the guest never draws, Godot hosts the audio) are not offered: "
+    "`absent` names each with why — Godot's own frame and draw numbers are refii_metrics. "
+    "Pass `interval` to sample twice and get per-second rates of the totals.",
     {
         "interval": {
             "type": "number",
@@ -81,7 +87,7 @@ def perf(args):
     after = second.get("counters", {})
     second["perSecond"] = {
         name: round((after[name] - before.get(name, 0)) / interval, 2)
-        for name in after
+        for name in after if name not in LEVELS
     }
     second["interval"] = interval
     return second

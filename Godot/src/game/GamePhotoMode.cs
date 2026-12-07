@@ -86,6 +86,12 @@ public partial class GamePhotoMode : Node
         "Start" => "F11", "Back" => "C", _ => null
     };
 
+    /// <summary>The refusal while a second player is in the game; the asking player is told so on screen.</summary>
+    public const string CoopRefusal = "co-op";
+
+    /// <summary>What the asking player is told when photo mode is refused for co-op.</summary>
+    public const string NotInCoopKey = "REFII_PHOTO_NOT_IN_COOP";
+
     /// <summary>
     /// Why photo mode would not open now, or null when it would: it holds the world still, which a
     /// co-op session (a joined peer, a client, two local players) cannot, nor a cutscene, a menu or
@@ -93,11 +99,14 @@ public partial class GamePhotoMode : Node
     /// </summary>
     public static string? OpenRefusal()
     {
-        // The title says whether its world is open to the player's own interactions (co-op,
-        // its own menus, its decorating and mirror modes); the shell adds its own gates.
-        if (!Engine_TitleGame.Active.WorldInteractionAllowed)
-            return "not now";
         if (!GameInput.Playing || GameDevMenu.WindowOpen || GameDevMenu.KeyboardCaptured)
+            return "not now";
+        Engine_TitleGame title = Engine_TitleGame.Active;
+        if (title.LocalCoop || title.OnlineClient || title.PeerJoined)
+            return CoopRefusal;
+        // The title says whether its world is open to the player's own interactions (its own
+        // menus, its decorating and mirror modes); the shell adds its own gates.
+        if (!title.WorldInteractionAllowed)
             return "not now";
         return null;
     }
@@ -113,11 +122,11 @@ public partial class GamePhotoMode : Node
         ulong now = Time.GetTicksUsec();
         float seconds = Math.Min((now - _lastUsec) / 1_000_000f, 0.05f);
         _lastUsec = now;
-        bool focused = GetWindow().HasFocus();
-        int pad = GameInput.JoypadForPad(0);
-        bool key = focused && GameInput.PhotoModeKeyHeld;
-        bool left = focused && Pad(pad, JoyButton.LeftStick);
-        bool right = focused && Pad(pad, JoyButton.RightStick);
+        int pad = GameInput.LiveJoypadForPad(0);
+        bool live = GameInput.DevicesLive || GameInput.KeysLive || pad >= 0;
+        bool key = GameInput.KeysLive && GameInput.PhotoModeKeyHeld;
+        bool left = Pad(pad, JoyButton.LeftStick);
+        bool right = Pad(pad, JoyButton.RightStick);
         bool toggle = _settings.TogglePressed(key, PadComboOpens && left, PadComboOpens && right);
         bool requested = _openRequested;
         _openRequested = false;
@@ -129,7 +138,11 @@ public partial class GamePhotoMode : Node
             {
                 if (OpenRefusal() is { } refusal)
                 {
-                    if (requested) GD.Print($"[photo-mode] refused: {refusal}");
+                    GD.Print($"[photo-mode] refused: {refusal}");
+                    // Told to this machine's own player (an online joiner's is player two), who asked.
+                    if (refusal == CoopRefusal)
+                        Engine_UiNotices.Post(0u, Refii.Mods.ModInput.PadPlayer(1), string.Empty,
+                            Refii.Text.Engine_OwnWords.Say(NotInCoopKey), 0f);
                 }
                 else
                 {
@@ -145,7 +158,7 @@ public partial class GamePhotoMode : Node
             return;
         }
         if (toggle) _closeRequested = true;
-        uint buttons = focused ? ReadActions(pad) : 0;
+        uint buttons = live ? ReadActions(pad) : 0;
         uint pressed = buttons & ~_held;
         _held = buttons;
         if ((pressed & 2) != 0 && _nativeControls?.HelpOpen != true) _closeRequested = true;
@@ -154,7 +167,7 @@ public partial class GamePhotoMode : Node
             if (!key && !left && !right && buttons == 0 && !_capturing) Close();
             return;
         }
-        if (!focused)
+        if (!live)
         {
             Input.MouseMode = Input.MouseModeEnum.Visible;
             _mouseLook = Vector2.Zero;
@@ -215,7 +228,8 @@ public partial class GamePhotoMode : Node
 
     private void MoveCamera(int pad, float seconds, bool fast)
     {
-        bool looking = Input.IsMouseButtonPressed(MouseButton.Right);
+        bool looking = GameInput.PointerLive && Input.IsMouseButtonPressed(MouseButton.Right);
+        if (!GameInput.PointerLive) _mouseLook = Vector2.Zero;
         var mouse = looking ? Input.MouseModeEnum.Captured : Input.MouseModeEnum.Visible;
         if (Input.MouseMode != mouse) Input.MouseMode = mouse;
         Vector2 turn = new(Axis(pad, JoyAxis.RightX), Axis(pad, JoyAxis.RightY));
@@ -507,12 +521,12 @@ public partial class GamePhotoMode : Node
             byte[] png = photo.SavePngToBuffer();
             if (png.Length == 0) throw new IOException("PNG could not be encoded.");
             File.WriteAllBytes(path, png);
-            _nativeControls?.SetStatus("Photo saved");
+            _nativeControls?.SetStatus(Refii.Text.Engine_OwnWords.Say("REFII_PHOTO_SAVED"));
             GD.Print($"[photo-mode] {path}");
         }
         catch (Exception exception)
         {
-            if (Active && generation == _generation) _nativeControls?.SetStatus("Photo could not be saved");
+            if (Active && generation == _generation) _nativeControls?.SetStatus(Refii.Text.Engine_OwnWords.Say("REFII_PHOTO_NOT_SAVED"));
             GD.PushWarning($"[photo-mode] {exception.Message}");
         }
         finally
@@ -527,7 +541,7 @@ public partial class GamePhotoMode : Node
         }
     }
 
-    private static bool Held(Key key) => Input.IsPhysicalKeyPressed(key);
+    private static bool Held(Key key) => GameInput.KeysLive && Input.IsPhysicalKeyPressed(key);
     private static float KeyAxis(Key negative, Key positive) => (Held(positive) ? 1f : 0f) - (Held(negative) ? 1f : 0f);
     private static bool Pad(int pad, JoyButton button) => pad >= 0 && Input.IsJoyButtonPressed(pad, button);
     private static float Trigger(int pad, JoyAxis axis) => pad >= 0 ? Math.Max(0, Input.GetJoyAxis(pad, axis)) : 0;
@@ -554,6 +568,6 @@ public partial class GamePhotoMode : Node
         if (Held(Key.Bracketleft)) buttons |= 1024;
         if (Held(Key.Bracketright)) buttons |= 2048;
         if (Held(Key.C) || Pad(pad, JoyButton.Back)) buttons |= ControlsButton;
-        return buttons | TouchDPad();
+        return buttons | (GameInput.DevicesLive ? TouchDPad() : 0);
     }
 }

@@ -29,7 +29,11 @@ public class ModPadBindingsTests
         AssertThat(Read(root, "skate", "input.json")).NotContains("\"help");
         string script = Read(root, "skate", "godot", "skate.gd");
         AssertThat(script).NotContains("show_controls").NotContains("skate.help");
-        AssertThat(script).Contains("if not host.touch_mode():\n\t\t_draw_controls(scale)");
+        // Off a touchscreen the panel is always drawn while riding, placed below the score it is laid out after.
+        int pad = script.IndexOf("\tif not host.touch_mode():\n\t\t# Clear of the HUD as it stands", System.StringComparison.Ordinal);
+        AssertThat(pad > 0).IsTrue();
+        string block = script[pad..script.IndexOf("\n\tif mirrored:", pad, System.StringComparison.Ordinal)];
+        AssertThat(block).Contains("\n\t\t_draw_controls(scale, box)");
     }
 
     /// <summary>A prompt a mod draws uses the game's own button pictures, from the paths the game names.</summary>
@@ -56,16 +60,20 @@ public class ModPadBindingsTests
         AssertThat(input).Contains("\"fire_blue\": { \"label\": \"{PORTAL_GUN_INPUT_FIRE_BLUE}\", \"buttons\": [\"LT\"] }");
         AssertThat(input).Contains("\"fire_orange\": { \"label\": \"{PORTAL_GUN_INPUT_FIRE_ORANGE}\", \"buttons\": [\"RT\"] }");
         string script = Read(root, "portal_gun", "godot", "portal_gun.gd");
-        AssertThat(script).Contains("func _pad_fire(which: int) -> void:\n\tif not pad_aim or pad_rearm > 0.0:\n\t\treturn");
+        AssertThat(script).Contains("func _pad_fire(which: int) -> void:\n\tif not pad_aim or shot_wait > 0.0 or pending != 0:\n\t\treturn\n\t_ask_shot(which)");
         AssertThat(script).Contains("elif name == \"portal_gun.fire_blue\":\n\t\t_pad_fire(1)");
         AssertThat(script).Contains("elif name == \"portal_gun.fire_orange\":\n\t\t_pad_fire(2)");
-        AssertThat(script).Contains("(left_held or right_held or pad_aim)");
+        AssertThat(script).Contains("(left_held or right_held or pad_aim or touch_held)");
 
-        // Y holds the game's own aim; letting go of it without a trigger opens nothing.
-        AssertThat(script).Contains("host.press(player, \"Y\", 1 if left_held or right_held or (pad_aim and pad_rearm <= 0.0) else 0)");
-        AssertThat(script).Contains("if not pressed and pad_rearm <= 0.0:\n\t\tshot_void_left = TAP_AIM_SECONDS");
-        AssertThat(script).Contains("if shot_void_left > 0.0:\n\t\t\t\tshot_void_left = 0.0\n\t\t\telse:\n\t\t\t\t_fire(colour)");
-        AssertThat(Read(root, "portal_gun", "mod", "camera.lua")).Contains("return NARROW_CONE");
+        // Y holds the game's own aim; letting go of it without a trigger opens nothing. A shot asked for is let go
+        // once the game states the aim (ranged_aim_ready), and the button stays up until the shot or its refusal.
+        AssertThat(script).Contains("var down := (left_held or right_held or pad_aim or pending != 0) and shot_wait <= 0.0");
+        AssertThat(script).Contains("if not pressed and shot_wait <= 0.0 and pending == 0:\n\t\tshot_void_left = TAP_AIM_SECONDS");
+        AssertThat(script).Contains("elif shot_void_left > 0.0:\n\t\t\t\tshot_void_left = 0.0\n\t\t\t\tprint(\"portal_gun: player %d's shot went off without a trigger: no portal\" % player)\n\t\t\telse:\n\t\t\t\t_fire(colour)");
+        AssertThat(script).Contains("host.ranged_aim_ready.connect(_on_aim_ready)");
+        AssertThat(script).Contains("host.ranged_declined.connect(_on_declined)");
+        AssertThat(script.Contains("TAP_SECONDS")).OverrideFailureMessage("a fixed hold before the shot is back").IsFalse();
+        AssertThat(Read(root, "portal_gun", "mod", "camera.lua")).Contains("ranged_tightness = 0.1");
     }
 
     /// <summary>On a controller melee and magic stay the game's, and the triggers are the gun's only while Y aims.</summary>

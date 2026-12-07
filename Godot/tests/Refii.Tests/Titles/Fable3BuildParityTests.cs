@@ -18,6 +18,8 @@ public class Fable3BuildParityTests
 	{
 		("Fable3/src/hooks/src/display_box_hooks.cpp", 0x820B9A54u,
 			"TU3-only vtable (DisplayNonInteractiveMessageBox, stored at 0x82545FF8); the disc has no such class and tests it only on TU3"),
+		("Fable3/src/hooks/src/character_binding_hooks.cpp", 0x822FF470u,
+			"TU3-only return address of the GUI component's continue walk listing its saves (sub_822FF2D0 `bl sub_822F5388` 0x822FF46C); the disc's enumeration has no such caller, and the source compares it only on TU3"),
 	};
 
 	/// <summary>Names bound in one build's config only, each proven from the binaries; the functions are weak in source.</summary>
@@ -25,10 +27,18 @@ public class Fable3BuildParityTests
 	{
 		("rex_Splash_Accept", true,
 			"TU3 moved the START accept out of the input into sub_82319C38, also called by the Startup update (0x82319788); the disc's is inline"),
+		("rex_OptionsBox_SaveBusy", true,
+			"TU3's COptionsMenuBox slot 8 sub_825F4DD0 (`stw r11,0x70(r3)` 0x825F4DDC, vtable 0x820A0B30); the disc's vtable 0x8209D230 ends at slot 7"),
 		("RefiiF3TopBoxAnswered", true,
-			"TU3's TopBox answers post through the generic sub_824D1BC0 (0x824D1A0C, 0x824D1BA0); the disc has rex_TopBox_Answer"),
+			"TU3's TopBox press answer posts through the generic sub_824D1BC0 (0x824D1BA0); the disc has rex_TopBox_Answer"),
 		("rex_TopBox_Answer", false,
 			"disc sub_824B70E0(M, answer): TU3 has no counterpart (its callers call sub_824D1BC0 instead)"),
+		("RefiiF3BotFlushBlocks", false,
+			"disc 0x821AD4EC: TU3 already takes the blocking enter at these four sites (its own `bne loc_82460688`, 0x82460620)"),
+		("RefiiF3BotFlushLocked", false,
+			"disc 0x821AD540, the proof line of the forced flush; TU3 runs Lionhead's own code there"),
+		("RefiiF3PathfinderUnqueued", false,
+			"disc 0x8238FB94: TU3's worker has the live-queue test itself (0x823AE3A8..0x823AE3D8)"),
 	};
 
 	private static readonly string[] Native = { ".cpp", ".h", ".hpp", ".cc", ".c", ".inc" };

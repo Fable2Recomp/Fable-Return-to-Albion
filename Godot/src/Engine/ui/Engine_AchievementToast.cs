@@ -159,6 +159,23 @@ public sealed partial class Engine_AchievementToast : Node3D
 		_pending.Enqueue(Resolve(achievementId));
 	}
 
+	/// <summary>Whether the toast on screen now is a notice (<see cref="Notify"/>), not an unlock.</summary>
+	public bool ShowingNotice => _current is { } shown && shown.AchievementId >= 0x80000000u;
+
+	/// <summary>Keys the notices' layouts apart from every achievement's and from each other.</summary>
+	private uint _noticeKey = 0x80000000u;
+
+	/// <summary>
+	/// Queues a NOTICE in the same toast, behind any unlock already waiting: <paramref name="headline"/> alone
+	/// for the first phase, then <paramref name="detail"/> over it for the second (the unlock's two phases,
+	/// with no icon and no gamerscore). Used by the Multiplayer flow: an ask to join, an invitation.
+	/// </summary>
+	public void Notify(string headline, string detail)
+	{
+		_noticeKey = _noticeKey == uint.MaxValue ? 0x80000000u : _noticeKey + 1u;
+		_pending.Enqueue(new Queued(_noticeKey, headline, detail, 0u, null));
+	}
+
 	private void Poll()
 	{
 		foreach (uint achievementId in Refii.Achievements.Engine_Achievements.TakeNewUnlocks())
@@ -334,8 +351,11 @@ public sealed partial class Engine_AchievementToast : Node3D
 		_headline ??= Attach("Headline");
 		_subtitle ??= Attach("Subtitle");
 
-		string first = showingDescription ? toast.Description : toast.Name;
-		string second = showingDescription
+		// A notice with no detail keeps its headline through both phases.
+		bool notice = toast.AchievementId >= 0x80000000u;
+		bool described = showingDescription && !(notice && toast.Description.Length == 0);
+		string first = described ? toast.Description : toast.Name;
+		string second = described
 			? toast.Name
 			: toast.Gamerscore == 0 ? string.Empty : $"{toast.Gamerscore} G";
 

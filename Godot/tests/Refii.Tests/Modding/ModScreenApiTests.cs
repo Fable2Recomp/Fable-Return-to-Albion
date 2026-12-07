@@ -224,7 +224,12 @@ public class ModScreenApiTests
 		AssertThat(map.Contains("!quest.Primary && Engine_UiMinimapPage.Place(info, Vector2.Zero, quest.ObjectiveEntity, extent)", StringComparison.Ordinal)).IsTrue();
 		AssertThat(map.Contains("said[\"quests\"] = quests;", StringComparison.Ordinal)).IsTrue();
 		string gd = File.ReadAllText(Path.Combine(root, "Fable2", "mods-src", "minimap", "godot", "minimap.gd"));
-		AssertThat(gd.Contains("for place in state.get(\"quests\", []):", StringComparison.Ordinal)).OverrideFailureMessage("the minimap mod draws the other quests").IsTrue();
+		AssertThat(gd.Contains("for place in m.state.get(\"quests\", []):", StringComparison.Ordinal)).OverrideFailureMessage("the minimap mod draws the other quests").IsTrue();
+		// One map per drawn view, each player's own: their view, their marks, their own camera's heading.
+		AssertThat(gd.Contains("var view: Rect2 = host.camera_view(p)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(gd.Contains("var key := \"minimap.%d.\" % who", StringComparison.Ordinal)).IsTrue();
+		AssertThat(gd.Contains("var pose: Dictionary = host.camera_pose(p)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(gd.Contains("get_camera_3d()", StringComparison.Ordinal)).OverrideFailureMessage("the minimap reads the window's camera").IsFalse();
 		AssertThat(gd.Contains("const OTHER_QUEST := Color(0.25, 0.68, 0.38)", StringComparison.Ordinal)).IsTrue();
 		foreach (string gone in new[] { "\"merchants\"", "state.quest", "\"quest_here\"" })
 		{
@@ -252,10 +257,13 @@ public class ModScreenApiTests
 		}
 
 		string Read(params string[] parts) => File.ReadAllText(Path.Combine(new[] { root }.Concat(parts).ToArray()));
-		string bridge = Read("Fable2", "src", "hostbridge", "src", "host_bridge.cpp");
+		string bridge = string.Concat(Directory.EnumerateFiles(
+			Path.Combine(root, "Fable2", "src", "hostbridge", "src"),
+			"*.cpp").Select(File.ReadAllText));
 		AssertThat(bridge.Contains("REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPlayerInventory(int32_t player, uint32_t* words,", StringComparison.Ordinal)).IsTrue();
 		AssertThat(bridge.Contains("return refii_bridge_player_inventory_snapshot(player, words, word_capacity);", StringComparison.Ordinal)).IsTrue();
-		string binding = Read("Godot", "src", "Titles", "Fable2", "host", "Fable2Bridge.cs");
+		string binding = RepoSourceHelper.ReadGodotPartials(
+			"src/Titles/Fable2/host", "Fable2Bridge");
 		AssertThat(binding.Contains("private static extern uint RefiiHostGetPlayerInventory(int player, uint[]? outWords, uint wordCapacity);", StringComparison.Ordinal)).IsTrue();
 		string pump = Read("Fable2", "src", "vfs", "src", "hooks", "guest_tick_pump.cpp");
 		AssertThat(pump.Contains("const uint32_t hero = refii_mod_player_hero(base, player);", StringComparison.Ordinal)).IsTrue();

@@ -172,15 +172,100 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
 
     /// <summary>
     /// The screen's pieces both players read on split screen: the quest/info box (tutorials,
-    /// quest offers, the co-op notices) and the subtitles. They speak of the one shared world, and
+    /// quest offers, the co-op notices) and the subtitles' fader. They speak of the one shared world, and
     /// each half shows them from the same feed. The targeted villager, the experience gains and the
     /// d-pad are each player's own (<see cref="EachPlayerOnSplit"/>); the rest of the screen's
-    /// pieces are the guest's for the local player only.
+    /// pieces are the guest's for the local player only. The subtitle line itself is drawn ONCE for
+    /// the window (<see cref="TextBlock"/>).
     /// </summary>
     public override bool SharedOnSplit(Piece piece) =>
         piece.Id == "group.QuestBox.TopBox" ||
-        piece.Id == "text.Subtitles.Text" ||
-        piece.Id == "slidefader2.Subtitles.Subtitles";
+        piece.Id == "slidefader2.Subtitles.Subtitles" ||
+        IsCornerBox(piece) ||
+        piece.Id.StartsWith("group.JobMultiplier.", System.StringComparison.Ordinal) ||
+        piece.Value is "GenericMeter" or "CrucibleMeter" or "PriceWidget";
+
+    /// <summary>
+    /// THE CORNER BOX (`Layer/CornerBox`): its root (`CornerBox`, riding the subtitle toggle and height), the box
+    /// (`Corner`, `CornerX`, `CornerY`) and its four lines (`Counter1..4`, `CounterFlash1..4`). ONE CHUDCornerCounter for
+    /// the screen states every record (`Lua_GUI_SetCounter` → `sub_823CB878(*(*(GUI+32)+84), Fnv1(name), text, n, m)`,
+    /// TU1 0x82305570 / disc 0x82907198): no player, so both halves show it — except while a job is worked
+    /// (<see cref="IsJobPiece"/>).
+    /// </summary>
+    private static bool IsCornerBox(Piece piece) =>
+        piece.Art == "CornerBox" ||
+        piece.Value is "Corner" or "CornerX" or "CornerY" ||
+        (piece.Value.StartsWith("Counter", System.StringComparison.Ordinal) && piece.Value.Length > 7 &&
+            (char.IsAsciiDigit(piece.Value[7]) || piece.Value.StartsWith("CounterFlash", System.StringComparison.Ordinal)));
+
+    /// <summary>
+    /// The job's pieces: the corner box (the job's readouts — "Gold until promotion", "Gold Multiplier", "Current Gold"
+    /// — are its counters, `GUI.SetCounter` from the job sign's thread) and the job multiplier. While the core Lua states
+    /// who works the running job (`Refii._job_worker`, the sign's thread's own worker) they stand on that player's screen
+    /// only; the job's bar fill (the timing meter's mode 3) follows the same statement (GameUi).
+    /// </summary>
+    public override bool IsJobPiece(Piece piece) =>
+        IsCornerBox(piece) || piece.Id.StartsWith("group.JobMultiplier.", System.StringComparison.Ordinal);
+
+    /// <summary>
+    /// THE TEXT BOXES GODOT LAYS (Engine_HudTextBlock), each a text group the guest fits to an expandable box:
+    /// <list type="bullet">
+    /// <item>THE SUBTITLE LINE (`Layer/Subtitles/Group/Text`, TextName `Subtitles`, box `Subtitles`): the guest has ONE
+    /// subtitler for the whole screen (the GUI manager's +0x44, `lwz r3, 0x44(r31)` 0x82293b48), so a split screen draws
+    /// one line for the window, at its bottom centre.</item>
+    /// <item>THE CORNER BOX'S COUNTERS (`Layer/CornerBox/Text/Counter1..4/Counter/Text`, TextNames `Counter1..4`, text
+    /// group and box `Corner`, `sub_8324D2B0`): CHUDCornerCounter states each shown counter as one item of the group
+    /// (`sub_823CB638`: the record's text, a timer appended where it runs; `sub_823CC098` 0x823cc188), the job readouts
+    /// ("Gold until promotion: 74") and a trade item's info. It is ticked beside the subtitler by the GUI manager
+    /// (`sub_823CBFC0` from `sub_822939B0`) and names no player: each view lays it at its bottom right (a mirrored half at
+    /// its bottom left), in both halves, or the job worker's alone (<see cref="IsJobPiece"/>).</item>
+    /// </list>
+    /// </summary>
+    public override Engine_HudTextBlock.Rule? TextBlock(Piece piece) =>
+        piece.Id == "text.Subtitles.Text" ? Engine_HudTextBlock.Subtitle
+        : piece.Id.StartsWith("text.Counter", System.StringComparison.Ordinal) &&
+          piece.Id.EndsWith(".Text", System.StringComparison.Ordinal) ? Engine_HudTextBlock.Corner
+        : null;
+
+    /// <summary>
+    /// The LT look-at prompt (`Layer/LookAt`) stands at the bottom centre and in the file rides the
+    /// subtitles' height meter (`meter.SubtitlesY.LookAt` inside its group); our runtime's box
+    /// calibrates to one size, so the guest never states that meter (`sub_823FE638` writes it only when
+    /// the box's two extents differ, 0x823fe674). It is raised past the subtitle block instead.
+    /// </summary>
+    public override bool RidesSubtitle(Piece piece) => piece.Id == "group.LookAt.LookAt";
+
+    /// <summary>
+    /// The shared couch screen has player one's readout, spells column and d-pad at the left edge and
+    /// player two's readout (`CoopHealth`, `SpellCharging2`) at the right: a side-by-side half for
+    /// player two mirrors player one's.
+    /// </summary>
+    public override bool MirrorsSideBySide => true;
+
+    /// <summary>The d-pad keeps its slots' order when it moves to the right edge.</summary>
+    public override bool KeepsReadingOrder(Piece piece) => IsDpad(piece);
+
+    /// <summary>
+    /// The pictures in a turned readout or spells column: the readout's `Icon` (orb and heart, or a copy's
+    /// mana drop and stamina bolt) and each pip's spell `Icon`. hud.bgf's own player-two copies state
+    /// them upright: `CoopHealth` grows its bar leftward by pivot (+50 against `PlayerHealth`'s -50) with
+    /// its `Icon` subtree at positive scale, and `SpellCharging2` is `SpellCharging` moved, not turned.
+    /// </summary>
+    public override bool ReadsUpright(string element) => element == "Icon";
+
+    /// <summary>
+    /// The quest / info box: the guest's boxes (quest offers, tutorials, the objective) and Refii's notices
+    /// all stand in it, one at a time (Engine_UiHudTopBox, GameUiModBoxes). The boss bar (`Layer/ShardHealth`: trolls,
+    /// banshees, the Shard, the Crucible's bosses) is drawn once for the window too, where the shared screen has it:
+    /// shipped Lua states it by name for the one HUD (`GUI.FadeElementIn("ShardHealth")` →
+    /// `sub_823C5638(*(*(GUI+32)+108), Fnv1(name))`, TU1 0x82306854), fading it in for the nearer of the two heroes
+    /// (ai/combatinfo.lua's HealthBarScript).
+    /// </summary>
+    public override bool OnceForTheWindow(Piece piece) =>
+        piece.Id == "group.QuestBox.TopBox" || piece.Value == "ShardHealth";
+
+    /// <summary>Only the quest box is addressed to one player (a Refii notice); the boss bar is always the window's.</summary>
+    public override bool TakesAddressedNotice(Piece piece) => piece.Id == "group.QuestBox.TopBox";
 
     /// <summary>
     /// The timing meter, whose owner changes with each use: one meter, three pips — the hero's,
@@ -276,10 +361,7 @@ public sealed partial class Fable2HudLayout : Engine_HudTitleLayout
 
             // The quest banner's two lines, which the file parks together at the group origin.
 
-            // The subtitle line is NOT here: the guest writes its position as an absolute
-            // presentation position onto the Text element itself (`sub_823FC8F0`, per line), so
-            // it is placed by the stated delta alone — an anchor here was added on top of it and
-            // put the line off the bottom of the screen.
+            // The subtitle line and the counters are NOT here: Engine_HudTextBlock places them (TextBlock).
         };
 
     /// <summary>

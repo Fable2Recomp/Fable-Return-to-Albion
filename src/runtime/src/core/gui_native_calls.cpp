@@ -1,6 +1,8 @@
 #include "core/gui_native_calls.h"
+#include "core/queue_put_back.h"
 
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -42,6 +44,8 @@ std::mutex& PendingMutex() {
 }
 
 std::atomic<uint64_t> g_intercepted{0};
+std::atomic<uint32_t> g_pending_count{0};
+std::atomic<uint32_t> g_named_count{0};
 
 /// Ceiling: the host drains once a frame and a script storm outruns that. The oldest is
 /// dropped — the newest call is the screen's current state.
@@ -69,6 +73,7 @@ extern "C" void refii_bridge_note_gui_native_registration(uint32_t implementatio
     }
 
     names.push_back(std::move(name));
+    g_named_count.store(static_cast<uint32_t>(Names().size()), std::memory_order_release);
     if (names.size() > 1u) {
         std::string all;
         for (const std::string& bound : names) {
@@ -208,7 +213,42 @@ extern "C" void refii_bridge_note_gui_native_entry(uint32_t implementation) {
 
 extern "C" uint32_t refii_bridge_current_gui_native_entry() { return t_entry; }
 
+// A capture on this thread (refii_bridge_gui_capture_begin): each call posted while it is open is kept,
+// flattened, instead of going to this machine's host — the statements another machine will make its own
+// (Fable 2's villager card for an online joiner, coop_villager_use.cpp).
+namespace {
+thread_local std::vector<uint8_t>* t_capture = nullptr;
+}
+
+extern "C" void refii_bridge_gui_capture_begin(void) {
+    delete t_capture;
+    t_capture = new std::vector<uint8_t>();
+}
+
+extern "C" int32_t refii_bridge_gui_capturing(void) { return t_capture != nullptr ? 1 : 0; }
+
+extern "C" uint32_t refii_bridge_gui_capture_end(uint8_t* out, uint32_t capacity) {
+    if (t_capture == nullptr) {
+        return 0u;
+    }
+    const uint32_t size = static_cast<uint32_t>(t_capture->size());
+    if (out != nullptr && capacity >= size && size != 0u) {
+        std::memcpy(out, t_capture->data(), size);
+    }
+    delete t_capture;
+    t_capture = nullptr;
+    return size;
+}
+
 extern "C" void refii_bridge_post_gui_native_call(const uint8_t* data, size_t length) {
+    if (t_capture != nullptr) {
+        if (data != nullptr && length != 0u && length <= 0xFFFFu) {
+            t_capture->push_back(static_cast<uint8_t>(length & 0xFFu));
+            t_capture->push_back(static_cast<uint8_t>(length >> 8));
+            t_capture->insert(t_capture->end(), data, data + length);
+        }
+        return;
+    }
     GuiNativeCall call;
     if (!blob::ReadCall(data, length, call)) {
         return;
@@ -221,13 +261,27 @@ extern "C" void refii_bridge_post_gui_native_call(const uint8_t* data, size_t le
         Pending().erase(Pending().begin());
     }
     Pending().push_back(std::move(call));
+    g_pending_count.store(static_cast<uint32_t>(Pending().size()), std::memory_order_release);
 }
 
 std::vector<GuiNativeCall> TakeGuiNativeCalls() {
+    if (g_pending_count.load(std::memory_order_acquire) == 0u) {
+        return {};
+    }
     std::vector<GuiNativeCall> taken;
     std::lock_guard<std::mutex> lock(PendingMutex());
     taken.swap(Pending());
+    g_pending_count.store(0u, std::memory_order_release);
     return taken;
+}
+
+void PutBackGuiNativeCalls(std::vector<GuiNativeCall>& taken, std::size_t from) {
+    if (from >= taken.size()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(PendingMutex());
+    PutBackFront(Pending(), taken, from);
+    g_pending_count.store(static_cast<uint32_t>(Pending().size()), std::memory_order_release);
 }
 
 void GuiNativeCounters(uint64_t* out_intercepted, uint32_t* out_pending, uint32_t* out_named) {
@@ -235,12 +289,10 @@ void GuiNativeCounters(uint64_t* out_intercepted, uint32_t* out_pending, uint32_
         *out_intercepted = g_intercepted.load(std::memory_order_relaxed);
     }
     if (out_pending != nullptr) {
-        std::lock_guard<std::mutex> lock(PendingMutex());
-        *out_pending = static_cast<uint32_t>(Pending().size());
+        *out_pending = g_pending_count.load(std::memory_order_acquire);
     }
     if (out_named != nullptr) {
-        std::lock_guard<std::mutex> lock(NamesMutex());
-        *out_named = static_cast<uint32_t>(Names().size());
+        *out_named = g_named_count.load(std::memory_order_acquire);
     }
 }
 

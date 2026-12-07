@@ -317,6 +317,11 @@ public class Engine_TitleRig
 	/// <summary>The top record's share at or below which the guest keeps the partner alone.</summary>
 	public virtual float CrossfadePartnerAlone => 0f;
 
+	/// <summary>
+	/// Whether the title's bridge states aim/look post-ops alongside blend leaves.
+	/// </summary>
+	public virtual bool StatesPostOps => !StatesPartnerSet;
+
 	// ---------------------------------------------------------------- the pose check
 
 	/// <summary>

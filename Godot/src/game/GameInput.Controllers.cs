@@ -42,27 +42,9 @@ public partial class GameInput
 			return known;
 		}
 
-		int vendor = 0, product = 0;
-		Godot.Collections.Dictionary info = Input.GetJoyInfo(joypad);
-		try
-		{
-			if (info.TryGetValue("vendor_id", out Variant v) && v.VariantType == Variant.Type.Int)
-			{
-				vendor = v.AsInt32();
-			}
-
-			if (info.TryGetValue("product_id", out Variant p) && p.VariantType == Variant.Type.Int)
-			{
-				product = p.AsInt32();
-			}
-		}
-		finally
-		{
-			info.Dispose();
-		}
-
-		string name = Input.GetJoyName(joypad);
-		ControllerFamily family = Engine_ControllerFamily.Classify(name, Input.GetJoyGuid(joypad), vendor, product);
+		(int vendor, int product) = Engine_Joypads.Ids(joypad);
+		string name = Engine_Joypads.Name(joypad);
+		ControllerFamily family = Engine_ControllerFamily.Classify(name, Engine_Joypads.Guid(joypad), vendor, product);
 		_families[joypad] = family;
 		GD.Print($"[input] joypad {joypad} '{name}' is a {family} controller");
 		return family;
@@ -78,26 +60,27 @@ public partial class GameInput
 	private static int PlayerOfJoypad(int joypad)
 	{
 		int pad = System.Array.IndexOf(_padDevice, joypad);
-		return pad > 0 && Engine_TitleGame.Active.Input.ModPlayer(pad) == 2 ? 2 : 1;
+		return pad >= 0 && Engine_TitleGame.Active.Input.ModPlayer(pad) == 2 ? 2 : 1;
 	}
 
-	/// <summary>The guest pad <paramref name="player"/> plays on: pad 0 for player one, the title's for player two, −1 for none.</summary>
+	/// <summary>
+	/// The guest pad <paramref name="player"/> plays on, the first the title gives that player (<c>ModPlayer</c>):
+	/// pad 0 for player one when the title gives player one none, −1 for a player two with none.
+	/// </summary>
 	public static int PadOfPlayer(int player)
 	{
-		if (player != 2)
+		if (player is 1 or 2)
 		{
-			return 0;
-		}
-
-		for (int pad = 1; pad < MaxControllers; ++pad)
-		{
-			if (Engine_TitleGame.Active.Input.ModPlayer(pad) == 2)
+			for (int pad = 0; pad < MaxControllers; ++pad)
 			{
-				return pad;
+				if (Engine_TitleGame.Active.Input.ModPlayer(pad) == player)
+				{
+					return pad;
+				}
 			}
 		}
 
-		return -1;
+		return player == 2 ? -1 : 0;
 	}
 
 	/// <summary>
@@ -124,10 +107,10 @@ public partial class GameInput
 	{
 		switch (@event)
 		{
-			case InputEventJoypadButton { Pressed: true } button when Input.IsJoyKnown(button.Device):
+			case InputEventJoypadButton { Pressed: true } button when Engine_Joypads.Known(button.Device):
 				_lastJoypad = button.Device;
 				break;
-			case InputEventJoypadMotion motion when Input.IsJoyKnown(motion.Device) && Mathf.Abs(motion.AxisValue) > 0.5f:
+			case InputEventJoypadMotion motion when Engine_Joypads.Known(motion.Device) && Mathf.Abs(motion.AxisValue) > 0.5f:
 				_lastJoypad = motion.Device;
 				break;
 		}
@@ -153,22 +136,15 @@ public partial class GameInput
 	}
 
 	/// <summary>
-	/// The prompts' device, once per frame: the player whose menu is open on split screen, else the
-	/// player whose joypad was used last; that player's controller family and remap.
+	/// The prompts' devices, once per frame. The shared set: on split screen the open menu's owner, else
+	/// player one; on one screen the player whose joypad was used last (Engine_ControllerFamily.PromptPlayer)
+	/// — that player's controller family and remap. Player two's own set: player two's controller
+	/// (Engine_UiKeyGlyphs.PadFamilyTwo), for the surfaces that are theirs alone.
 	/// </summary>
 	private static void UpdateGlyphDevice()
 	{
-		int player = 1;
-		int owner = Engine_TitleGame.Active.MenuPlayer;
-		if (Engine_Views.Split && owner is 1 or 2)
-		{
-			player = owner;
-		}
-		else if (_lastJoypad >= 0)
-		{
-			player = PlayerOfJoypad(_lastJoypad);
-		}
-
+		int player = Engine_ControllerFamily.PromptPlayer(
+			Engine_Views.Split, Engine_TitleGame.Active.OpenMenuPlayer, _lastJoypad >= 0 ? PlayerOfJoypad(_lastJoypad) : 0);
 		int joypad = PadOfPlayer(player) is >= 0 and var pad ? JoypadForPad(pad) : -1;
 		if (joypad < 0 && _lastJoypad >= 0 && PlayerOfJoypad(_lastJoypad) == player)
 		{
@@ -177,6 +153,7 @@ public partial class GameInput
 
 		Engine_UiKeyGlyphs.GlyphPlayer = player;
 		Engine_UiKeyGlyphs.PadFamily = FamilyOfJoypad(joypad);
+		Engine_UiKeyGlyphs.PadFamilyTwo = PadOfPlayer(2) is >= 0 and var two ? FamilyOfJoypad(JoypadForPad(two)) : ControllerFamily.Unknown;
 	}
 
 	/// <summary>The controller family the player with the input is holding, as the prompts draw it.</summary>

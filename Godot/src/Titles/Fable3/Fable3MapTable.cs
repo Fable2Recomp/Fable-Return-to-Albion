@@ -28,6 +28,14 @@ using Refii.Models;
 /// The input is the guest's: the map's Lua (WorldMap:ProcessGameAction) moves the camera and the
 /// pieces, and this view follows. The keyboard and mouse reach it as the pad does, by the PC
 /// build's map bindings (<see cref="Fable3Input.MapUp"/>).
+///
+/// THE CLOSE IS THE GUEST'S TOO. B (the right button, Escape) is the map's cancel: its Lua steps
+/// out one view at a time, asks its own questions and at the top calls WorldMap.Exit; START is its
+/// exit to the game. Both stand behind the map's own gates (the back-out ability among them). The
+/// host's own close request is the guest tick action `world-map:close:&lt;p&gt;`
+/// (Fable3/src/hooks/src/world_map_close.cpp), that same WorldMap.Exit on the map's mode. Never
+/// GUI.ToggleWorldMap: with the map up it only pops the mode, and the scene stays presented with
+/// no input left to reach it.
 /// </remarks>
 public partial class Fable3MapTable : SubViewportContainer
 {
@@ -42,6 +50,11 @@ public partial class Fable3MapTable : SubViewportContainer
 		public required MeshInstance3D Node;
 		public uint Model;
 		public long Seen;
+		public bool HasVisualState;
+		public Transform3D LastTransform;
+		public bool LastVisible;
+		public float LastTransparency;
+		public Vector4 LastTint;
 	}
 
 	private readonly uint[] _words = new uint[HeaderWords + MaxRows * RowWords];
@@ -61,6 +74,13 @@ public partial class Fable3MapTable : SubViewportContainer
 	/// the map has the pad — B backs out (GAME_ACTION_WORLD_MAP_CANCEL), so the keys take their menu meanings.
 	/// </summary>
 	public static bool Presented { get; private set; }
+
+	/// <summary>
+	/// A world map scene still presented after its game mode left (<see cref="Fable3WorldMapMode.Stranded"/>):
+	/// nothing of the guest's reads the map's input any more, so the keys go back to the game under it.
+	/// </summary>
+	public static bool Stranded => Fable3WorldMapMode.Stranded(Presented);
+
 	private uint _serial = uint.MaxValue;
 	private long _frames;
 	private bool _bridgeMissing;
@@ -121,21 +141,35 @@ public partial class Fable3MapTable : SubViewportContainer
 			Size = cover;
 		}
 
+		bool anyMeshLoaded = !_loaded.IsEmpty;
 		while (_loaded.TryDequeue(out (uint Hash, Mesh? Mesh) done))
 		{
 			_loading.Remove(done.Hash);
 			_meshes[done.Hash] = done.Mesh;
 		}
 
+		if (_frames > 0 &&
+			Refii.Core.Engine_GuestFrame.Frame != 0u &&
+			!Refii.Core.Engine_GuestFrame.Changed)
+		{
+			Present(_holder != 0u);
+			return;
+		}
+
 		uint words = Read();
 		uint holder = words >= HeaderWords ? _words[0] : 0u;
 		if (holder == 0u)
 		{
+			if (_frames == 0)
+			{
+				_frames = 1;
+			}
 			Present(false);
 			return;
 		}
 
-		if (holder != _holder)
+		bool holderChanged = holder != _holder;
+		if (holderChanged)
 		{
 			Clear();
 			_holder = holder;
@@ -148,9 +182,15 @@ public partial class Fable3MapTable : SubViewportContainer
 			PlaceCamera();
 		}
 
+		bool serialChanged = _words[12] != _serial;
+		if (!serialChanged && !anyMeshLoaded && !holderChanged && _pieces.Count > 0)
+		{
+			return;
+		}
+
 		++_frames;
 		int rows = Math.Min(Math.Min((int)_words[13], MaxRows), (int)((words - HeaderWords) / RowWords));
-		if (_words[12] != _serial)
+		if (serialChanged)
 		{
 			_serial = _words[12];
 			GD.Print($"[map-table] holder {holder:X8}: {rows} meshes, camera {(_words[1] != 0u ? "stated" : "not stated")}");
@@ -183,7 +223,7 @@ public partial class Fable3MapTable : SubViewportContainer
 		}
 		try
 		{
-			return RefiiHostGetFable3MapTable(_words, (uint)_words.Length);
+			return Fable3Bridge.GetMapTableWords(_words);
 		}
 		catch (EntryPointNotFoundException)
 		{
@@ -200,6 +240,7 @@ public partial class Fable3MapTable : SubViewportContainer
 		}
 		Visible = on;
 		Presented = on;
+		Fable3WorldMapMode.ScenePresented(on);
 		_viewport.RenderTargetUpdateMode = on ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
 		GD.Print(on ? $"[map-table] holder {_holder:X8} presented" : $"[map-table] holder {_holder:X8} no longer presented");
 	}
@@ -303,16 +344,41 @@ public partial class Fable3MapTable : SubViewportContainer
 			ToGodot(Guest(new Vector3(0f, -1f, 0f))) - origin);
 		if (!origin.IsFinite())
 		{
-			piece.Node.Visible = false;
+			if (!piece.HasVisualState || piece.LastVisible)
+			{
+				piece.Node.Visible = false;
+				piece.LastVisible = false;
+				piece.HasVisualState = true;
+			}
 			return;
 		}
-		piece.Node.Transform = new Transform3D(basis, origin);
 
+		var targetTransform = new Transform3D(basis, origin);
 		float alpha = Math.Clamp(F(at + 17), 0f, 1f);
-		piece.Node.Visible = alpha > 0f;
-		piece.Node.Transparency = alpha < 0.99609375f ? 1f - alpha : 0f;
-		piece.Node.SetInstanceShaderParameter(Engine_ClassicMaterial.Active ? ClassicTint : ModernTint,
-			new Vector4(F(at + 13), F(at + 14), F(at + 15), F(at + 16)));
+		bool wantVisible = alpha > 0f;
+		float wantTransparency = alpha < 0.99609375f ? 1f - alpha : 0f;
+		var wantTint = new Vector4(F(at + 13), F(at + 14), F(at + 15), F(at + 16));
+		if (!piece.HasVisualState || !piece.LastTransform.IsEqualApprox(targetTransform))
+		{
+			piece.Node.Transform = targetTransform;
+			piece.LastTransform = targetTransform;
+		}
+		if (!piece.HasVisualState || piece.LastVisible != wantVisible)
+		{
+			piece.Node.Visible = wantVisible;
+			piece.LastVisible = wantVisible;
+		}
+		if (!piece.HasVisualState || MathF.Abs(piece.LastTransparency - wantTransparency) > 1e-4f)
+		{
+			piece.Node.Transparency = wantTransparency;
+			piece.LastTransparency = wantTransparency;
+		}
+		if (!piece.HasVisualState || !piece.LastTint.IsEqualApprox(wantTint))
+		{
+			piece.Node.SetInstanceShaderParameter(Engine_ClassicMaterial.Active ? ClassicTint : ModernTint, wantTint);
+			piece.LastTint = wantTint;
+		}
+		piece.HasVisualState = true;
 	}
 
 	/// <summary>The model a resource id names, through the props index and the shared loader, built
@@ -353,8 +419,5 @@ public partial class Fable3MapTable : SubViewportContainer
 		return null;
 	}
 
-	private static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
-
-	[DllImport(HostBridge.Library)]
-	private static extern uint RefiiHostGetFable3MapTable([Out] uint[] words, uint capacity);
+	private static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 }

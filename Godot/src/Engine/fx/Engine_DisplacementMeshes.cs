@@ -32,10 +32,40 @@ public static class Engine_DisplacementMeshes
         public bool Visible;
         /// <summary>A body's displacement parts: skinned on the body's skeleton, each surface on its own material.</summary>
         public bool Skinned;
+        public int OracleSlot = -1;
     }
 
     private static readonly List<Held> Meshes = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<uint, byte> Records = new();
     private static Shader? _shader;
+
+    /// <summary>A `.save` record whose static mesh states UseDisplacement (level prop build). Any thread.</summary>
+    public static void NoteRecord(uint record) => Records[record] = 0;
+
+    /// <summary>Whether the level build noted <paramref name="record"/> as a displacement mesh.</summary>
+    public static bool IsNoted(uint record) => record != 0u && Records.ContainsKey(record);
+
+    /// <summary>Drops region-scoped displacement material/record caches on region unload.</summary>
+    public static void Clear()
+    {
+        for (int i = Meshes.Count - 1; i >= 0; i--)
+        {
+            Held held = Meshes[i];
+            if (!GodotObject.IsInstanceValid(held.Node) || !held.Node.IsInsideTree())
+            {
+                held.Instance?.Free();
+                if (held.OracleSlot >= 0)
+                {
+                    Refii.Core.Engine_VisibilityOracle.Unregister(held.OracleSlot);
+                    held.OracleSlot = -1;
+                }
+                Meshes.RemoveAt(i);
+            }
+        }
+        Records.Clear();
+        PartMaterials.Clear();
+        MeshMaterials.Clear();
+    }
 
     /// <summary>
     /// Takes <paramref name="node"/> into the displacement layer when it draws a noted record.
@@ -43,7 +73,7 @@ public static class Engine_DisplacementMeshes
     /// </summary>
     public static bool Adopt(uint record, MeshInstance3D node, Mesh mesh)
     {
-        if (Refii.Models.Engine_ClassicMaterial.Active || !Refii.Models.Engine_ClassicDisplacement.IsNoted(record))
+        if (Refii.Core.Engine_RendererMode.ClassicActive || !IsNoted(record))
         {
             return false;
         }
@@ -63,6 +93,32 @@ public static class Engine_DisplacementMeshes
     {
         Engine_FxDisplacement.Ensure(body);
         Meshes.Add(new Held { Node = body, Mesh = parts, Skinned = true });
+    }
+
+    /// <summary>
+    /// Detaches and frees all skinned displacement part instances previously adopted for
+    /// <paramref name="body"/>. Called before re-attaching on composite re-dress so stale
+    /// distortion meshes never accumulate. Main thread.
+    /// </summary>
+    public static int DetachParts(MeshInstance3D body)
+    {
+        int detached = 0;
+        for (int i = Meshes.Count - 1; i >= 0; i--)
+        {
+            Held held = Meshes[i];
+            if (held.Skinned && ReferenceEquals(held.Node, body))
+            {
+                held.Instance?.Free();
+                if (held.OracleSlot >= 0)
+                {
+                    Refii.Core.Engine_VisibilityOracle.Unregister(held.OracleSlot);
+                    held.OracleSlot = -1;
+                }
+                Meshes.RemoveAt(i);
+                ++detached;
+            }
+        }
+        return detached;
     }
 
     private static readonly Dictionary<ulong, ShaderMaterial> PartMaterials = new();
@@ -90,54 +146,23 @@ public static class Engine_DisplacementMeshes
     /// </summary>
     public const float FrustumSlack = 1f;
 
-    /// <summary>
-    /// Whether <paramref name="local"/> under <paramref name="placed"/> can touch the volume inside
-    /// ALL of <paramref name="planes"/> (outward-facing, <see cref="Camera3D.GetFrustum"/>), within
-    /// <see cref="FrustumSlack"/>. Conservative: the world box of a rotated box only grows.
-    /// </summary>
-    public static bool BoxTouchesFrustum(Aabb local, Transform3D placed, Plane[] planes)
-    {
-        Aabb world = placed * local;
-        Vector3 centre = world.GetCenter();
-        Vector3 half = world.Size * 0.5f;
-        foreach (Plane plane in planes)
-        {
-            Vector3 n = plane.Normal;
-            float reach = Mathf.Abs(n.X) * half.X + Mathf.Abs(n.Y) * half.Y + Mathf.Abs(n.Z) * half.Z;
-            if (plane.DistanceTo(centre) - reach > FrustumSlack)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static readonly Plane[] Frustum = new Plane[6];
     private static readonly System.Func<Camera3D, bool> SeenBy = AnyStaticShownIn;
 
     /// <summary>
     /// Whether a shown static mesh, as this frame's pump left its instance, touches the frustum of
-    /// <paramref name="camera"/> (a layer view's own camera). True when the frustum cannot be read.
+    /// active shared views via <see cref="Refii.Core.Engine_VisibilityOracle"/>. Zero allocations.
     /// </summary>
     private static bool AnyStaticShownIn(Camera3D camera)
     {
-        Godot.Collections.Array<Plane> planes = camera.GetFrustum();
-        // Freed here, not left to the finalizer: one array a frame while a static mesh stands.
-        using (var handle = (Godot.Collections.Array)planes)
+        if (Refii.Core.Engine_VisibilityOracle.ViewCount == 0)
         {
-            if (planes.Count != Frustum.Length)
-            {
-                return true;
-            }
-            for (int i = 0; i < Frustum.Length; i++)
-            {
-                Frustum[i] = planes[i];
-            }
+            Refii.Core.Engine_VisibilityOracle.BeginFrame(0, camera);
         }
+
         foreach (Held held in Meshes)
         {
             if (!held.Skinned && held.Instance is not null && held.Visible &&
-                BoxTouchesFrustum(held.Bounds, held.Placed, Frustum))
+                Refii.Core.Engine_VisibilityOracle.IsAabbInAnyView(held.Placed * held.Bounds, FrustumSlack))
             {
                 return true;
             }
@@ -167,6 +192,11 @@ public static class Engine_DisplacementMeshes
             if (!GodotObject.IsInstanceValid(held.Node) || !held.Node.IsInsideTree())
             {
                 held.Instance?.Free();
+                if (held.OracleSlot >= 0)
+                {
+                    Refii.Core.Engine_VisibilityOracle.Unregister(held.OracleSlot);
+                    held.OracleSlot = -1;
+                }
                 Meshes.RemoveAt(i);
                 continue;
             }
@@ -182,17 +212,52 @@ public static class Engine_DisplacementMeshes
                 {
                     RenderingServer.InstanceAttachSkeleton(held.Instance.Rid, skin.GetSkeleton());
                 }
+                if (!held.Skinned)
+                {
+                    Aabb world = held.Placed * held.Bounds;
+                    held.OracleSlot = Refii.Core.Engine_VisibilityOracle.Register(
+                        Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Fx,
+                        world.GetCenter(),
+                        world.Size * 0.5f,
+                        nearGuardMetres: 1.5f,
+                        farDistanceMetres: Refii.Core.Engine_VisibilityOracle.DefaultFarDistanceMetres);
+                }
             }
             if (held.Instance is not null)
             {
                 // Written only when they change: a placement stands still.
                 Transform3D placed = held.Node.GlobalTransform;
-                if (placed != held.Placed)
+                bool transformChanged = placed != held.Placed;
+                if (transformChanged)
                 {
                     held.Placed = placed;
                     held.Instance.SetTransform(placed);
+                    if (!held.Skinned && held.OracleSlot >= 0)
+                    {
+                        Aabb world = held.Placed * held.Bounds;
+                        Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+                            held.OracleSlot, world.GetCenter(), world.Size * 0.5f);
+                    }
                 }
                 bool visible = held.Node.IsVisibleInTree();
+                if (!held.Skinned && visible)
+                {
+                    ulong nodeId = held.Node.GetInstanceId();
+                    if (Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(nodeId))
+                    {
+                        visible = false;
+                    }
+                    else if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && held.OracleSlot >= 0)
+                    {
+                        Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+                            Refii.Core.Engine_VisibilityOracle.Query(held.OracleSlot);
+                        if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                            or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
+                        {
+                            visible = false;
+                        }
+                    }
+                }
                 if (visible != held.Visible)
                 {
                     held.Visible = visible;

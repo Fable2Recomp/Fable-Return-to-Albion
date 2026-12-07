@@ -20,3 +20,4 @@ PORTAL_GUN_SETTING_QUALITY_DESCRIPTION,Разрешение вида через 
 PORTAL_GUN_SETTING_VIEW_RANGE,Дальность вида
 PORTAL_GUN_SETTING_VIEW_RANGE_DESCRIPTION,Дальше этого числа метров портал перестаёт показывать вид.
 PORTAL_GUN_EQUIP_A_GUN,Сначала возьмите огнестрельное оружие
+PORTAL_GUN_TAKEN,Портальной пушкой сейчас пользуется другой игрок.

@@ -222,7 +222,7 @@ public class TitleBoundaryTests
 			.Concat(CSharpUnder(Path.Combine(src, "host")));
 		string animation = Path.Combine(src, "Engine", "animation") + Path.DirectorySeparatorChar;
 		string entities = Path.Combine(src, "Engine", "entities") + Path.DirectorySeparatorChar;
-		string entityWalk = Path.Combine(src, "game", "GameEntities.cs");
+		string entityWalk = Path.Combine(src, "game", "GameEntities");
 		var exempt = new HashSet<string>(
 			RigLiteralExemptions.Select(e => e.Split(':')[0].Trim().Replace('/', Path.DirectorySeparatorChar)),
 			StringComparer.Ordinal);
@@ -241,7 +241,7 @@ public class TitleBoundaryTests
 			++files;
 			bool rigCode = file.StartsWith(animation, StringComparison.Ordinal) ||
 				file.StartsWith(entities, StringComparison.Ordinal) ||
-				string.Equals(file, entityWalk, StringComparison.Ordinal);
+				(string.Equals(file, entityWalk + ".cs", StringComparison.Ordinal) || file.StartsWith(entityWalk + ".", StringComparison.Ordinal));
 			rigFiles += rigCode ? 1 : 0;
 			string[] lines = File.ReadAllLines(file);
 			for (int i = 0; i < lines.Length; i++)
@@ -301,7 +301,7 @@ public class TitleBoundaryTests
 	}
 
 	/// <summary>
-	/// THE SHELL BINDS ONE ABI. Every export the shared HostBridge declares is answered by every
+	/// THE SHELL BINDS ONE ABI. Every export the shared HostBridge and NetBridge declare is answered by every
 	/// title's bridge — by the core, or by the title's own feeds — so a title switch never meets
 	/// an entry point that is not there. And Fable 3's "nothing stated" answers are only for
 	/// exports the shell still binds: one the shell dropped is deleted, not kept.
@@ -313,11 +313,15 @@ public class TitleBoundaryTests
 		AssertThat(root).OverrideFailureMessage("repo root not found").IsNotNull();
 
 		var bound = new HashSet<string>(StringComparer.Ordinal);
-		string bridge = File.ReadAllText(Path.Combine(root!, "Godot", "src", "host", "HostBridge.cs"));
-		foreach (Match match in ManagedImport.Matches(bridge))
+		foreach (string bridgeFile in Directory.EnumerateFiles(Path.Combine(root!, "Godot", "src", "host"), "*.cs")
+			.Where(f => !Path.GetFileName(f).Equals("HostTracy.cs", StringComparison.OrdinalIgnoreCase)))
 		{
-			Match entry = Regex.Match(match.Groups["args"].Value, @"EntryPoint\s*=\s*""(\w+)""");
-			bound.Add(entry.Success ? entry.Groups[1].Value : match.Groups["name"].Value);
+			string bridge = File.ReadAllText(bridgeFile);
+			foreach (Match match in ManagedImport.Matches(bridge))
+			{
+				Match entry = Regex.Match(match.Groups["args"].Value, @"EntryPoint\s*=\s*""(\w+)""");
+				bound.Add(entry.Success ? entry.Groups[1].Value : match.Groups["name"].Value);
+			}
 		}
 
 		AssertThat(bound.Count > 200).OverrideFailureMessage($"only {bound.Count} shell imports parsed").IsTrue();
@@ -332,9 +336,10 @@ public class TitleBoundaryTests
 			offenders.AddRange(bound.Where(name => !answered.Contains(name)).Select(name => title + " lacks " + name));
 		}
 
-		HashSet<string> unstated = ExportsIn(new[] { Path.Combine(root!, "Fable3", "src", "hostbridge", "src", "unstated_feeds.cpp") });
-		offenders.AddRange(unstated.Where(name => !bound.Contains(name)).Select(name => "Fable3 answers unbound " + name));
-		offenders.AddRange(unstated.Where(core.Contains).Select(name => "Fable3 shadows the core's " + name));
+		string unstatedPath = Path.Combine(root!, "Fable3", "src", "hostbridge", "src", "unstated_feeds.cpp");
+		AssertThat(File.Exists(unstatedPath)).OverrideFailureMessage("Fable3 unstated_feeds.cpp should remain deleted").IsFalse();
+		AssertThat(File.Exists(Path.Combine(root!, "Fable3", "src", "hostbridge", "src", "hud_feed.cpp"))).IsFalse();
+		AssertThat(File.Exists(Path.Combine(root!, "Fable3", "src", "hostbridge", "src", "options_feed.cpp"))).IsFalse();
 
 		AssertThat(offenders.Count)
 			.OverrideFailureMessage("the shell's ABI is not answered alike: " + string.Join(", ", offenders.Take(20)))

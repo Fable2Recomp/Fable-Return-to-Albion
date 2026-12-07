@@ -57,6 +57,8 @@ public static class Engine_ClassicCasters
         public Rid Cast;
         /// <summary>The drawn node's visibility in the tree, kept by its `visibility_changed` (emitted on descendants too).</summary>
         public bool Visible = true;
+        /// <summary>Hidden only in the main view by Hi-Z while still permitted to cast classic sun-cascade shadows.</summary>
+        public bool HiZSuppressed;
         /// <summary>The cascades this caster joins (Engine_ClassicShadows.CasterLayers).</summary>
         public uint Layers;
         /// <summary>Its place in a cell of still casters (Engine_ClassicCasterCells), while it holds still.</summary>
@@ -98,6 +100,24 @@ public static class Engine_ClassicCasters
         Engine_ClassicMaterial.Active &&
         node.HasMeta(CastingMeta) && (node.GetMeta(CastingMeta).AsInt32() &
             (Engine_ClassicShadows.CastsNear | Engine_ClassicShadows.CastsFar)) == 0;
+
+    /// <summary>
+    /// Marks a classic caster as hidden in the main view by GPU Hi-Z alone so its sun-cascade
+    /// shadow survives onto visible ground while its geometry stops drawing into the main pass.
+    /// </summary>
+    public static void SetHiZSuppressed(GeometryInstance3D? node, bool suppressed)
+    {
+        if (!Engine_ClassicMaterial.Active || node is null || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        if (ByNode.TryGetValue(node.GetInstanceId(), out Entry? entry) && entry.HiZSuppressed != suppressed)
+        {
+            entry.HiZSuppressed = suppressed;
+            Touched.Add(entry);
+        }
+    }
 
     /// <summary>States how a node casts, for <see cref="Register"/> to read once its mesh is in.</summary>
     public static void Mark(Node node, byte casting, float reach)
@@ -234,7 +254,7 @@ public static class Engine_ClassicCasters
         foreach (Entry entry in Entries)
         {
             // A hidden body casts nothing and is not followed until its node is shown again.
-            if (entry.Dynamic && (entry.Visible || entry.Shown))
+            if (entry.Dynamic && (entry.Visible || entry.HiZSuppressed || entry.Shown))
             {
                 Follow(entry, eye);
             }
@@ -421,8 +441,10 @@ public static class Engine_ClassicCasters
         }
 
         // Nothing the drawn node does not draw casts (a hidden prop, a twin its entity replaced,
-        // a batched entity's node); such a node is not placed until it draws again.
-        bool shown = entry.Visible && baseRid.IsValid;
+        // a batched entity's node); Hi-Z / Freeze hidden casters whose sun shadows reach view stay on.
+        bool shown = (entry.Visible || entry.HiZSuppressed ||
+                      Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId())) &&
+                     baseRid.IsValid;
         if (shown)
         {
             Transform3D world = node.GlobalTransform;

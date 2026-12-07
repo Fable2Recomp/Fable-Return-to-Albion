@@ -83,5 +83,22 @@ jobs:
           chmod +x "$godot_bin"
           echo "GODOT_BIN=$godot_bin" >> "$GITHUB_ENV"
 
+      - name: Build refii_luadec
+        run: |
+          mkdir -p Godot/build/x86_64/bin _luadec_obj
+          LUADEC_DIR="Fable2/src/lua/src/tools/luadec"
+          LUA512_INC="Fable2/src/lua/thirdparty/lua512/src"
+          COMMON_FLAGS=(-std=c++23 -O2 -fPIC -fvisibility=hidden -DLUA_USE_LINUX -I"$LUADEC_DIR" -I"$LUA512_INC")
+          g++ "${COMMON_FLAGS[@]}" -w -c "$LUADEC_DIR/luadec_oracle.cpp" -o _luadec_obj/luadec_oracle.o
+          g++ "${COMMON_FLAGS[@]}" -c "$LUADEC_DIR/luadec_chunk.cpp" -o _luadec_obj/luadec_chunk.o
+          g++ "${COMMON_FLAGS[@]}" -c "$LUADEC_DIR/luadec.cpp" -o _luadec_obj/luadec.o
+          g++ "${COMMON_FLAGS[@]}" -c "$LUADEC_DIR/luadec_c_api.cpp" -o _luadec_obj/luadec_c_api.o
+          g++ -shared -o Godot/build/x86_64/bin/librefii_luadec.so \
+            _luadec_obj/luadec_oracle.o \
+            _luadec_obj/luadec_chunk.o \
+            _luadec_obj/luadec.o \
+            _luadec_obj/luadec_c_api.o
+          rm -rf _luadec_obj
+
       - name: Run Refii.Tests
         run: xvfb-run -a dotnet test Godot/tests/Refii.Tests/Refii.Tests.csproj -p:TreatWarningsAsErrors=true --logger "console;verbosity=normal"

@@ -68,7 +68,7 @@ public partial class Engine_ClassicMist : Node
             {
                 var image = Image.CreateEmpty(16, 16, false, Image.Format.Rgba8);
                 image.Fill(Colors.White);
-                _flatHeight = ImageTexture.CreateFromImage(image);
+                _flatHeight = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
             }
             return _flatHeight;
         }
@@ -314,7 +314,7 @@ public partial class Engine_ClassicMist : Node
             float p = Permutation[i] / 255f;
             perm.SetPixel(i, 0, new Color(p, p, p, 1f));
         }
-        _permutation = ImageTexture.CreateFromImage(perm);
+        _permutation = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(perm);
 
         var grad = Image.CreateEmpty(16, 1, false, Image.Format.Rgbaf);
         for (int k = 0; k < 16; k++)
@@ -323,7 +323,7 @@ public partial class Engine_ClassicMist : Node
             Vector3 next = Gradients[(k + 1) % 16];
             grad.SetPixel(k, 0, new Color(g.X, g.Y, g.Z, next.X));
         }
-        _gradients = ImageTexture.CreateFromImage(grad);
+        _gradients = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(grad);
     }
 
     private static readonly int[] Permutation =

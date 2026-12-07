@@ -363,50 +363,12 @@ public partial class Engine_ClothBody : MeshInstance3D
 
     private Aabb _bounds;
 
-    /// <summary>Whether the guest states this body's pose (<see cref="Refii.Host.HostBridge.ClothStated"/>).</summary>
-    private bool _stated;
-
     /// <summary>Whether this cloth body casts its own shadow rather than delegating garment shadows to the parent's shadow proxy.</summary>
     private bool _castsOwnShadow;
-
-    /// <summary>Per piece, the guest's stated pose as last read, in the stated mode.</summary>
-    private readonly List<StatedPose> _statedPoses = new();
-
-    /// <summary>The surfaces of the pieces the guest draws as cloth now, in the stated mode.</summary>
-    private UInt128 _statedDrawn;
-
-    /// <summary>Whether this body logged the guest's statement: its first drawn piece, an unjoined one.</summary>
-    private bool _statedLogged;
-
-    private bool _unjoinedLogged;
-
-    private static Refii.Host.HostBridge.GuestClothPiece[] _statedRows =
-        new Refii.Host.HostBridge.GuestClothPiece[32];
 
     /// <summary>The entity a body's parent stands for: GameEntities' meta on the entity node.</summary>
     private static StringName? _entityAddressMeta;
     private static StringName EntityAddressMeta => _entityAddressMeta ??= "entity_address";
-
-    /// <summary>One piece's stated poses: the published buffers newest first, the guest frame each
-    /// was posed for, the pair last drawn and the drawn arrays.</summary>
-    private sealed class StatedPose
-    {
-        public uint Model;
-        public uint Key;
-        public uint Sequence;
-        public float Fraction = -1.0f;
-        public int Older = -1;
-        public int Newer = -1;
-        public bool Drawn;
-        public readonly float[][] Poses = { Array.Empty<float>(), Array.Empty<float>(), Array.Empty<float>(), Array.Empty<float>() };
-        public readonly double[] Frames = new double[4];
-        public int PoseCount;
-        public PhysVec4[] Positions = Array.Empty<PhysVec4>();
-        public PhysVec4[] Normals = Array.Empty<PhysVec4>();
-        public PhysVec4[] Tangents = Array.Empty<PhysVec4>();
-        public PhysVec4 Min;
-        public PhysVec4 Max;
-    }
 
     [Export]
     public bool Simulate { get; set; } = true;
@@ -420,9 +382,13 @@ public partial class Engine_ClothBody : MeshInstance3D
     /// <summary>Whether the parent's mesh is one this body was bound to.</summary>
     public bool Bound(Mesh? mesh) => _source is not null && ReferenceEquals(_source, mesh);
 
-    /// <summary>The body under <paramref name="node"/>, or null.</summary>
+    private static readonly Dictionary<Node, Engine_ClothBody> ByParent = new();
+
+    /// <summary>The body under <paramref name="node"/>, or null (zero-alloc cached parent lookup).</summary>
     public static Engine_ClothBody? Of(Node node) =>
-        node.GetNodeOrNull<Engine_ClothBody>(NodeName);
+        ByParent.TryGetValue(node, out Engine_ClothBody? body) && GodotObject.IsInstanceValid(body)
+            ? body
+            : null;
 
     /// <summary>
     /// Gives <paramref name="node"/> a cloth body for <paramref name="mesh"/> when any of the
@@ -448,10 +414,8 @@ public partial class Engine_ClothBody : MeshInstance3D
 
         // A morphed model carries no cloth definition in Fable 2's guest (its record copies drop
         // the pointer), so its garments draw GPU-skinned; the same here, for a title whose guest
-        // does that (Engine_TitleGame.MorphedModelsKeepCloth). A title whose guest states its cloth
-        // says itself which pieces it draws.
-        bool stated = Refii.Host.HostBridge.ClothStated;
-        if (!stated && !Refii.Core.Engine_TitleGame.Active.MorphedModelsKeepCloth &&
+        // does that (Engine_TitleGame.MorphedModelsKeepCloth).
+        if (!Refii.Core.Engine_TitleGame.Active.MorphedModelsKeepCloth &&
             source.HasMeta(Refii.Hero.Engine_HeroBodyMorph.MorphedMeta))
         {
             return null;
@@ -508,8 +472,9 @@ public partial class Engine_ClothBody : MeshInstance3D
             VisibilityRangeFadeMode = node.VisibilityRangeFadeMode,
         };
 
-        body.Bind(source, pieces, patch, stated);
+        body.Bind(source, pieces, patch);
         node.AddChild(body);
+        ByParent[node] = body;
         body.Owner = node.Owner ?? node;
         if (!rigged)
         {
@@ -520,8 +485,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         // Under classic the cloth casts into the guest's cascades with the body it is part of.
         Refii.Models.Engine_ClassicCasters.Register(body, dynamic: true);
 
-        // A stated body drives no surface until the guest draws a piece as cloth.
-        Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(node, stated ? UInt128.Zero : patch.DrivenMask, castsOwnShadow);
+        Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(node, patch.DrivenMask, castsOwnShadow);
         return body;
     }
 
@@ -534,45 +498,26 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
 
         Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(node, UInt128.Zero);
+        ByParent.Remove(node);
         body.Collect();
         node.RemoveChild(body);
         body.QueueFree();
     }
 
-    private void Bind(ArrayMesh source, List<ClothPiece> pieces, ClothPatch patch, bool stated)
+    private void Bind(ArrayMesh source, List<ClothPiece> pieces, ClothPatch patch)
     {
         _source = source;
         _patch = patch;
-        _stated = stated;
         _pieces.Clear();
         _instances.Clear();
         _drawn.Clear();
         _inverseRest.Clear();
         _usedBones.Clear();
-        _statedPoses.Clear();
-        _statedDrawn = UInt128.Zero;
-
-        if (stated)
-        {
-            foreach (ClothPiece piece in pieces)
-            {
-                int count = piece.Asset.VertexCount;
-                _pieces.Add(piece);
-                _statedPoses.Add(new StatedPose
-                {
-                    Model = Refii.Level.Engine_PropModelIndex.PathHash(piece.ModelPath),
-                    Positions = new PhysVec4[count],
-                    Normals = new PhysVec4[count],
-                    Tangents = new PhysVec4[count],
-                });
-            }
-
-            Mesh = patch.Built;
-            Visible = false;
-            GD.Print($"[cloth] {source.ResourceName}: {_pieces.Count} piece(s) bound to the guest's own cloth " +
-                $"(no host solve), standing in for {PopCount(patch.DrivenMask)} body surface(s) while it draws them");
-            return;
-        }
+        _cachedDistanceParent = null;
+        _cachedEntityAddress = 0u;
+        _cachedStatedMaxDistance = DefaultMaxClothDistance;
+        _lastDistanceMetaCheckFrame = ulong.MaxValue;
+        _hasOracleBounds = false;
 
         foreach (ClothPiece piece in pieces)
         {
@@ -697,7 +642,21 @@ public partial class Engine_ClothBody : MeshInstance3D
 
     public override void _ExitTree()
     {
+        if (GetParent() is { } parent &&
+            ByParent.TryGetValue(parent, out Engine_ClothBody? current) &&
+            ReferenceEquals(current, this))
+        {
+            ByParent.Remove(parent);
+        }
         Collect();
+        if (_clothVisibilitySlot >= 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.Unregister(_clothVisibilitySlot);
+            _clothVisibilitySlot = -1;
+        }
+        _hasOracleBounds = false;
+        _cachedDistanceParent = null;
+        _lastDistanceMetaCheckFrame = ulong.MaxValue;
         lock (Registry)
         {
             Registry.RemoveAll(r => !r.TryGetTarget(out Engine_ClothBody? b) || ReferenceEquals(b, this));
@@ -722,19 +681,12 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
     }
 
+    public static bool ShouldRemainVisible(bool parentVisibleInTree, bool frozenHidden) =>
+        !frozenHidden && parentVisibleInTree;
+
     public override void _Process(double delta)
     {
         long mainFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-
-        if (_stated)
-        {
-            if (_patch is not null && GetParent() is MeshInstance3D statedParent)
-            {
-                DrawStated(statedParent);
-            }
-
-            return;
-        }
 
         if (_patch is null || _instances.Count == 0 || GetParent() is not MeshInstance3D parent)
         {
@@ -754,17 +706,52 @@ public partial class Engine_ClothBody : MeshInstance3D
         if (!Bound(Refii.Entities.Engine_BodyVariants.SourceMesh(parent)))
         {
             // The entity changed model; the owner re-attaches on that path. Draw nothing stale.
-            Visible = false;
+            if (Visible)
+            {
+                Visible = false;
+            }
             return;
         }
 
-        Visible = parent.IsVisibleInTree();
-        if (!Visible)
+        bool wantVisible = ShouldRemainVisible(
+            parent.IsVisibleInTree(),
+            Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(GetInstanceId()));
+        if (Visible != wantVisible)
+        {
+            Visible = wantVisible;
+        }
+        if (wantVisible)
+        {
+            float parentRangeEnd = parent.VisibilityRangeEnd;
+            if (parentRangeEnd > 0.0f)
+            {
+                if (!Mathf.IsEqualApprox(VisibilityRangeEnd, parentRangeEnd))
+                {
+                    VisibilityRangeEnd = parentRangeEnd;
+                    VisibilityRangeEndMargin = parent.VisibilityRangeEndMargin;
+                }
+            }
+            else if (_skeleton is null && _hasStaticWorldCache)
+            {
+                float far = EffectiveMaxDistance(StatedMaxDistance(parent), ClothDistanceScale) + 6.0f;
+                if (far > 0.0f && !Mathf.IsEqualApprox(VisibilityRangeEnd, far))
+                {
+                    VisibilityRangeEnd = far;
+                    VisibilityRangeEndMargin = 2.0f;
+                }
+            }
+        }
+        if (!wantVisible)
         {
             return;
         }
 
         EnsureSkeleton(parent);
+        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && _wasCulledByOracle)
+        {
+            System.Threading.Interlocked.Increment(ref _slept);
+            return;
+        }
         bool inView = true;
         float weight = Simulate ? FadeWeight(parent, out inView) : 0.0f;
         bool step = weight > 0.0f;
@@ -789,12 +776,34 @@ public partial class Engine_ClothBody : MeshInstance3D
             _farFrames = 0;
         }
 
-        PhysMat4 world = Engine_PhysicsMatrix.FromTransform3D(parent.GlobalTransform);
+        PhysMat4 world;
+        if (_skeleton is null)
+        {
+            EnsureStaticWorldCache(parent);
+            world = _staticPhysWorld;
+        }
+        else
+        {
+            world = Engine_PhysicsMatrix.FromTransform3D(parent.GlobalTransform);
+        }
         Vector3 wind = Refii.Level.Engine_Weather.WindWorld;
+        bool windBlowing = wind.LengthSquared() > 0.01f;
+        if (_skeleton is null)
+        {
+            _staticWindTime += Refii.Core.Engine_DrawAdvance.Seconds(delta);
+            if (windBlowing)
+            {
+                wind = ComputeStaticBannerWind(wind, _staticPhysWorld, _staticBannerTraits, _staticWindTime);
+            }
+        }
 
         if (_sleeping)
         {
-            if (!Woken(world, wind))
+            if (_skeleton is null && windBlowing)
+            {
+                _sleeping = false;
+            }
+            else if (!Woken(world, wind))
             {
                 System.Threading.Interlocked.Increment(ref _slept);
                 return;
@@ -803,8 +812,23 @@ public partial class Engine_ClothBody : MeshInstance3D
             _sleeping = false;
         }
 
+        float simDelta = (float)delta;
+        if (step && _skeleton is null)
+        {
+            _staticStepAccum += simDelta;
+            float interval = StaticBannerStepIntervalSeconds(_lastMinEyeDistanceSq);
+            if (_staticHasSteppedOnce && _staticStepAccum < interval)
+            {
+                System.Threading.Interlocked.Increment(ref _slept);
+                return;
+            }
+            simDelta = _staticHasSteppedOnce ? _staticStepAccum : simDelta;
+            _staticStepAccum = _staticHasSteppedOnce ? 0.0f : ComputeStaticBannerStepStagger(_staticBannerTraits, interval);
+            _staticHasSteppedOnce = true;
+        }
+
         // dt = min(frame, 0.2) / max(1, ceil(dt * 20)), one step (sub_821E3180).
-        float dt = Math.Clamp((float)delta, 0.0f, FrameDtClamp);
+        float dt = Math.Clamp(simDelta, 0.0f, FrameDtClamp);
         float parts = MathF.Max(1.0f, MathF.Ceiling(dt * SubstepRate));
         float subDt = dt / parts;
 
@@ -825,209 +849,15 @@ public partial class Engine_ClothBody : MeshInstance3D
         System.Threading.Interlocked.Add(ref _mainTicks, System.Diagnostics.Stopwatch.GetTimestamp() - mainFrom);
     }
 
-    /// <summary>
-    /// The stated mode's frame: the guest's pieces for this body's entity, each matched to a body
-    /// piece by its model hash, record and vertex count; a piece the guest drew as cloth is blended
-    /// at the draw tick and packed, one the guest did not leaves its surfaces to the parent.
-    /// Main thread; nothing runs off it.
-    /// </summary>
-    private void DrawStated(MeshInstance3D parent)
-    {
-        if (!Bound(Refii.Entities.Engine_BodyVariants.SourceMesh(parent)))
-        {
-            // The mesh this body was built for is gone: give its surfaces back to the parent.
-            Visible = false;
-            if (_statedDrawn != UInt128.Zero)
-            {
-                _statedDrawn = UInt128.Zero;
-                Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(parent, UInt128.Zero);
-            }
-
-            return;
-        }
-
-        uint entity = parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u;
-        int rows = entity != 0u ? Refii.Host.HostBridge.GetEntityClothPieces(entity, _statedRows) : 0;
-        double drawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
-
-        UInt128 drawn = UInt128.Zero;
-        bool packed = false;
-        int joined = 0;
-        Span<double> stamps = stackalloc double[4];
-        for (int i = 0; i < _pieces.Count; i++)
-        {
-            ClothPiece piece = _pieces[i];
-            StatedPose pose = _statedPoses[i];
-            int row = -1;
-            for (int r = 0; r < rows; r++)
-            {
-                Refii.Host.HostBridge.GuestClothPiece candidate = _statedRows[r];
-                if (candidate.Model == pose.Model && candidate.VertexCount == piece.Asset.VertexCount &&
-                    Engine_ClothStated.Record(candidate.Skinned, candidate.Slot, piece.RigidRecords) == piece.Record)
-                {
-                    row = r;
-                    break;
-                }
-            }
-
-            joined += row >= 0 ? 1 : 0;
-            pose.Drawn = row >= 0 && _statedRows[row].Drawn &&
-                ((pose.Key == _statedRows[row].Key && pose.Sequence != 0u) || Fetch(pose, _statedRows[row]));
-            if (!pose.Drawn)
-            {
-                continue;
-            }
-
-            Refii.Host.HostBridge.GuestClothPiece stated = _statedRows[row];
-            bool fresh = (stated.Key != pose.Key || stated.Sequence != pose.Sequence) && Fetch(pose, stated);
-
-            // Sampled at the draw point between the two poses stamped around it, as a body's ring is.
-            for (int p = 0; p < pose.PoseCount; p++)
-            {
-                stamps[p] = Refii.Core.Engine_TickClock.StampOfGuestFrame(pose.Frames[p]);
-            }
-
-            (int older, int newer, float t) = Engine_ClothStated.Locate(stamps[..pose.PoseCount], drawTick);
-            if (newer >= 0 && (fresh || t != pose.Fraction || older != pose.Older || newer != pose.Newer))
-            {
-                int floats = piece.Asset.VertexCount * Refii.Host.HostBridge.ClothVertexFloats;
-                ReadOnlySpan<float> from = older != newer ? pose.Poses[older].AsSpan(0, floats) : ReadOnlySpan<float>.Empty;
-                (pose.Min, pose.Max) = Engine_ClothStated.Blend(
-                    from, pose.Poses[newer], older != newer ? t : 1.0f, piece.Asset.VertexCount,
-                    pose.Positions, pose.Normals, pose.Tangents);
-                _patch!.Pack(i, pose.Positions, pose.Normals, pose.Tangents);
-                pose.Fraction = t;
-                pose.Older = older;
-                pose.Newer = newer;
-                packed = true;
-            }
-
-            drawn |= piece.HiddenSurfaces;
-        }
-
-        if (joined < rows && !_unjoinedLogged)
-        {
-            _unjoinedLogged = true;
-            for (int r = 0; r < rows; r++)
-            {
-                Refii.Host.HostBridge.GuestClothPiece p = _statedRows[r];
-                GD.Print($"[cloth] {_source?.ResourceName}: entity 0x{entity:X8} states piece model 0x{p.Model:X8} " +
-                    $"{(p.Skinned ? "skinned" : "rigid")} slot {p.Slot}, {p.VertexCount} verts — " +
-                    $"{joined} of {rows} joined to the body's {_pieces.Count} block(s)");
-            }
-        }
-
-        if (drawn != UInt128.Zero && !_statedLogged)
-        {
-            _statedLogged = true;
-            int count = 0;
-            foreach (StatedPose pose in _statedPoses)
-            {
-                count += pose.Drawn ? 1 : 0;
-            }
-
-            GD.Print($"[cloth] {_source?.ResourceName}: the guest states {rows} piece(s) for entity 0x{entity:X8}, " +
-                $"{count} drawn as cloth from its own simulation");
-        }
-
-        if (drawn != _statedDrawn)
-        {
-            _statedDrawn = drawn;
-            Refii.Entities.Engine_HiddenClusters.SetClothSurfaces(parent, drawn, _castsOwnShadow);
-        }
-
-        if (packed)
-        {
-            _patch!.Upload();
-            ApplyStatedBounds();
-        }
-
-        Visible = drawn != UInt128.Zero && parent.IsVisibleInTree();
-        SyncCollapse();
-    }
-
-    /// <summary>Reads a piece's published poses, newest first; false when the bridge no longer has them.</summary>
-    private static bool Fetch(StatedPose pose, in Refii.Host.HostBridge.GuestClothPiece stated)
-    {
-        int floats = stated.VertexCount * Refii.Host.HostBridge.ClothVertexFloats;
-        int wanted = Math.Min(stated.PoseCount, pose.Poses.Length);
-        int count = 0;
-        for (int p = 0; p < wanted; p++)
-        {
-            if (pose.Poses[p].Length < floats)
-            {
-                pose.Poses[p] = new float[floats];
-            }
-
-            if (Refii.Host.HostBridge.GetClothPieceVertices(stated.Key, p, pose.Poses[p], out double frame) != stated.VertexCount)
-            {
-                break;
-            }
-
-            pose.Frames[p] = frame;
-            count++;
-        }
-
-        if (count == 0)
-        {
-            return false;
-        }
-
-        pose.PoseCount = count;
-        pose.Key = stated.Key;
-        pose.Sequence = stated.Sequence;
-        pose.Fraction = -1.0f;
-        pose.Older = -1;
-        pose.Newer = -1;
-        return true;
-    }
-
-    /// <summary>The stated mode's bounds: the drawn pieces' positions, in the model's space.</summary>
-    private void ApplyStatedBounds()
-    {
-        bool any = false;
-        var min = Vector3.Zero;
-        var max = Vector3.Zero;
-        foreach (StatedPose pose in _statedPoses)
-        {
-            if (!pose.Drawn)
-            {
-                continue;
-            }
-
-            var lo = new Vector3(pose.Min.X, pose.Min.Y, pose.Min.Z);
-            var hi = new Vector3(pose.Max.X, pose.Max.Y, pose.Max.Z);
-            if (!lo.IsFinite() || !hi.IsFinite() || lo.X > hi.X)
-            {
-                continue;
-            }
-
-            min = any ? min.Min(lo) : lo;
-            max = any ? max.Max(hi) : hi;
-            any = true;
-        }
-
-        if (!any)
-        {
-            return;
-        }
-
-        var bounds = new Aabb(min, (max - min).Max(new Vector3(0.01f, 0.01f, 0.01f)));
-        if (_bounds.Size != Vector3.Zero && _bounds.Encloses(bounds))
-        {
-            return;
-        }
-
-        _bounds = bounds.Grow(0.25f);
-        CustomAabb = _bounds;
-    }
-
     /// <summary>The whole step for every piece, on a worker: pure C# over this body's own arrays.</summary>
     private void Solve()
     {
         long from = System.Diagnostics.Stopwatch.GetTimestamp();
         long allocFrom = System.GC.GetAllocatedBytesForCurrentThread();
-        bool still = _jobStepped && _skeleton is null;
+        bool windActiveForBanner = _instances.Count > 0 && _instances[0].WindDirWorld.X * _instances[0].WindDirWorld.X +
+            _instances[0].WindDirWorld.Y * _instances[0].WindDirWorld.Y +
+            _instances[0].WindDirWorld.Z * _instances[0].WindDirWorld.Z > 0.01f;
+        bool still = _jobStepped && _skeleton is null && !windActiveForBanner;
 
         for (int i = 0; i < _instances.Count; i++)
         {
@@ -1161,32 +991,208 @@ public partial class Engine_ClothBody : MeshInstance3D
         CustomAabb = _bounds;
     }
 
-    /// <summary>Each view's frustum, read once per drawn frame (a view is a slot of Engine_Views.Cameras).</summary>
-    private static readonly ulong[] _frustumFrame = { ulong.MaxValue, ulong.MaxValue };
-    private static readonly ulong[] _frustumCamera = new ulong[2];
-    private static readonly Plane[][] _frustum = { Array.Empty<Plane>(), Array.Empty<Plane>() };
+    private bool _wasCulledByOracle;
+    private int _clothVisibilitySlot = -1;
+    private bool _hasOracleBounds;
+    private Vector3 _lastOracleCenter;
+    private Vector3 _lastOracleHalfExtents;
+    private float _lastOracleFar;
+    private MeshInstance3D? _cachedDistanceParent;
+    private uint _cachedEntityAddress;
+    private float _cachedStatedMaxDistance = DefaultMaxClothDistance;
+    private ulong _lastDistanceMetaCheckFrame = ulong.MaxValue;
+    private bool _hasStaticWorldCache;
+    private MeshInstance3D? _staticWorldParent;
+    private PhysMat4 _staticPhysWorld;
+    private Vector3 _staticWorldCenter;
+    private Vector3 _staticWorldHalf;
+    private float _staticStepAccum;
+    private bool _staticHasSteppedOnce;
+    private float _lastMinEyeDistanceSq;
+    private StaticBannerWindTraits _staticBannerTraits;
+    private double _staticWindTime;
 
-    private static Plane[] FrameFrustum(Camera3D camera, int view)
+    /// <summary>Cached deterministic per-banner wind turbulence traits derived from world position and orientation.</summary>
+    public readonly record struct StaticBannerWindTraits(float U0, float U1, float U2, float U3);
+
+    private static uint AvalancheHash(uint x)
     {
-        ulong frame = Engine.GetProcessFrames();
-        ulong id = camera.GetInstanceId();
-        if (frame != _frustumFrame[view] || id != _frustumCamera[view])
+        x ^= x >> 16;
+        x *= 0x7FEB352Du;
+        x ^= x >> 15;
+        x *= 0x846CA68Bu;
+        x ^= x >> 16;
+        return x;
+    }
+
+    /// <summary>
+    /// Computes deterministic, orientation- and 3D-position-sensitive turbulence traits for a static banner
+    /// so paired/mirrored banners on opposite sides of a road never share aliased phases or identical frequencies.
+    /// </summary>
+    public static StaticBannerWindTraits ComputeStaticBannerTraits(in PhysMat4 world)
+    {
+        unchecked
         {
-            Godot.Collections.Array<Plane> planes = camera.GetFrustum();
-            if (_frustum[view].Length != planes.Count) _frustum[view] = new Plane[planes.Count];
-            for (int i = 0; i < planes.Count; i++) _frustum[view][i] = planes[i];
-            _frustumFrame[view] = frame;
-            _frustumCamera[view] = id;
+            int qx = (int)MathF.Round(world.R3.X * 2.0f);
+            int qy = (int)MathF.Round(world.R3.Y * 2.0f);
+            int qz = (int)MathF.Round(world.R3.Z * 2.0f);
+            int fx = (int)MathF.Round(world.R2.X * 4.0f);
+            int fz = (int)MathF.Round(world.R2.Z * 4.0f);
+            int rx = (int)MathF.Round(world.R0.X * 4.0f);
+            int rz = (int)MathF.Round(world.R0.Z * 4.0f);
+
+            uint h = 0x9E3779B9u;
+            h = AvalancheHash(h ^ (uint)qx);
+            h = AvalancheHash(h ^ ((uint)qy * 0x85EBCA6Bu));
+            h = AvalancheHash(h ^ ((uint)qz * 0xC2B2AE35u));
+            h = AvalancheHash(h ^ ((uint)fx * 0x27D4EB2Fu));
+            h = AvalancheHash(h ^ ((uint)fz * 0x165667B1u));
+            h = AvalancheHash(h ^ ((uint)rx * 0x9E3779B1u));
+            h = AvalancheHash(h ^ ((uint)rz * 0xD3A2646Cu));
+
+            const float Inv24 = 1.0f / 16777216.0f;
+            uint h0 = AvalancheHash(h ^ 0xA511E9B3u);
+            uint h1 = AvalancheHash(h ^ 0x63D83595u);
+            uint h2 = AvalancheHash(h ^ 0xB5297A4Du);
+            uint h3 = AvalancheHash(h ^ 0x1B56C4E9u);
+            return new StaticBannerWindTraits(
+                (h0 & 0x00FFFFFFu) * Inv24,
+                (h1 & 0x00FFFFFFu) * Inv24,
+                (h2 & 0x00FFFFFFu) * Inv24,
+                (h3 & 0x00FFFFFFu) * Inv24);
+        }
+    }
+
+    /// <summary>Deterministic initial step-accumulator stagger in <c>[0, intervalSec)</c> so nearby banners do not step in lock-step.</summary>
+    public static float ComputeStaticBannerStepStagger(in PhysMat4 world, float intervalSec) =>
+        ComputeStaticBannerStepStagger(ComputeStaticBannerTraits(world), intervalSec);
+
+    /// <summary>Deterministic initial step-accumulator stagger in <c>[0, intervalSec)</c> from cached traits.</summary>
+    public static float ComputeStaticBannerStepStagger(in StaticBannerWindTraits traits, float intervalSec) =>
+        intervalSec > 0.0f ? traits.U3 * intervalSec : 0.0f;
+
+    /// <summary>
+    /// Computes desynchronized, wind-advected per-banner world wind from <paramref name="baseWind"/>
+    /// and pause-aware simulation time <paramref name="simTimeSec"/>.
+    /// </summary>
+    public static Vector3 ComputeStaticBannerWind(Vector3 baseWind, in PhysMat4 world, double simTimeSec) =>
+        ComputeStaticBannerWind(baseWind, world, ComputeStaticBannerTraits(world), simTimeSec);
+
+    /// <summary>
+    /// Computes desynchronized, wind-advected per-banner world wind using precomputed <paramref name="traits"/>.
+    /// </summary>
+    public static Vector3 ComputeStaticBannerWind(
+        Vector3 baseWind, in PhysMat4 world, in StaticBannerWindTraits traits, double simTimeSec)
+    {
+        float horizSq = (baseWind.X * baseWind.X) + (baseWind.Z * baseWind.Z);
+        if (horizSq <= 1e-6f && baseWind.LengthSquared() <= 0.01f)
+        {
+            return baseWind;
         }
 
-        return _frustum[view];
+        const float TwoPi = MathF.PI * 2.0f;
+        float t = (float)simTimeSec;
+
+        float horizLen = MathF.Sqrt(MathF.Max(horizSq, 1e-6f));
+        float dirX = horizSq > 1e-6f ? baseWind.X / horizLen : 1.0f;
+        float dirZ = horizSq > 1e-6f ? baseWind.Z / horizLen : 0.0f;
+        float alongWind = (world.R3.X * dirX) + (world.R3.Z * dirZ);
+        float acrossWind = (-world.R3.X * dirZ) + (world.R3.Z * dirX);
+
+        float phi1 = traits.U0 * TwoPi;
+        float phi2 = traits.U1 * TwoPi;
+        float phi3 = traits.U2 * TwoPi;
+        float phiEnv = traits.U3 * TwoPi;
+
+        // Per-banner incommensurate frequencies so paired banners never lock back into phase.
+        float w1 = 1.35f + (0.95f * traits.U0);
+        float w2 = 2.40f + (1.45f * traits.U1);
+        float w3 = 1.70f + (1.25f * traits.U2);
+        float wEnv = 0.55f + (0.35f * traits.U3);
+
+        // Advect macro-gust downwind while preserving independent local eddy phases.
+        float p1 = (t * w1) - (alongWind * 0.22f) + (acrossWind * 0.17f) + phi1;
+        float p2 = (t * w2) - (alongWind * 0.31f) - (acrossWind * 0.23f) + phi2;
+        float p3 = (t * w3) + (acrossWind * 0.29f) - (alongWind * 0.14f) + phi3;
+
+        float env = 0.72f + (0.28f * MathF.Sin((t * wEnv) + phiEnv));
+        float gust = Math.Clamp(env + (0.38f * MathF.Sin(p1)) + (0.20f * MathF.Cos(p2)), 0.32f, 1.62f);
+
+        float crossTerm = (0.32f * MathF.Sin(p3)) + (0.14f * MathF.Cos((p3 * 1.61f) + phi1));
+        float updraft = horizLen * (0.10f * MathF.Sin((p2 * 0.83f) + phi3));
+
+        return new Vector3(
+            (baseWind.X * gust) - (baseWind.Z * crossTerm),
+            (baseWind.Y * gust) + updraft,
+            (baseWind.Z * gust) + (baseWind.X * crossTerm));
+    }
+
+    public static float StaticBannerStepIntervalSeconds(float minDistanceSq) =>
+        minDistanceSq >= 400.0f ? (1.0f / 15.0f) : (1.0f / 30.0f);
+
+    private void EnsureStaticWorldCache(MeshInstance3D parent)
+    {
+        if (_hasStaticWorldCache && ReferenceEquals(_staticWorldParent, parent))
+        {
+            return;
+        }
+
+        Transform3D world = parent.GlobalTransform;
+        _staticPhysWorld = Engine_PhysicsMatrix.FromTransform3D(world);
+        _staticBannerTraits = ComputeStaticBannerTraits(_staticPhysWorld);
+        ComputeWorldBounds(parent, out _staticWorldCenter, out _staticWorldHalf, world);
+        _staticWorldParent = parent;
+        _hasStaticWorldCache = true;
+    }
+
+    private void DampVelocitiesOnWake()
+    {
+        for (int i = 0; i < _instances.Count; i++)
+        {
+            ClothInstance inst = _instances[i];
+            int len = Math.Min(inst.PosCur.Length, inst.PosPrev.Length);
+            if (len > 0)
+            {
+                Array.Copy(inst.PosCur, inst.PosPrev, len);
+            }
+
+            inst.XformPrev = inst.XformCur;
+        }
+    }
+
+    /// <summary>Computes tight world bounds from cloth instances' spheres for Oracle registration.</summary>
+    private void ComputeWorldBounds(MeshInstance3D parent, out Vector3 center, out Vector3 halfExtents) =>
+        ComputeWorldBounds(parent, out center, out halfExtents, parent.GlobalTransform);
+
+    private void ComputeWorldBounds(MeshInstance3D parent, out Vector3 center, out Vector3 halfExtents, in Transform3D world)
+    {
+        float scale = world.Basis.Scale.Length() * 0.577350269f;
+        Aabb? merged = null;
+        for (int i = 0; i < _instances.Count; i++)
+        {
+            PhysVec4 sphere = _instances[i].BoundsSphere;
+            Vector3 c = world * new Vector3(sphere.X, sphere.Y, sphere.Z);
+            float r = MathF.Max(sphere.W * scale, 0.35f);
+            var box = new Aabb(c - new Vector3(r, r, r), new Vector3(r * 2f, r * 2f, r * 2f));
+            merged = merged.HasValue ? merged.Value.Merge(box) : box;
+        }
+
+        if (merged is { } wb)
+        {
+            center = wb.GetCenter();
+            halfExtents = (wb.Size * 0.5f).Max(new Vector3(0.35f, 0.35f, 0.35f));
+            return;
+        }
+
+        center = world.Origin;
+        halfExtents = new Vector3(0.5f, 0.5f, 0.5f);
     }
 
     /// <summary>
     /// <c>sub_821E34B0</c>: d = |twin+0x150 translation − view+0x50 eye|; 0 when d is at or beyond
     /// the twin's distance (<c>lfs f31, 0x128(r30)</c> / <c>fcmpu f30, f31</c> / <c>bge</c>) or the
-    /// pieces' sphere is outside the frustum (<c>sub_821FF138</c>), 1 within 85% of it, a ramp
-    /// between. Every view counts: in view is in any view's frustum, d is to the nearest eye.
+    /// pieces are occluded/out of frustum via <see cref="Refii.Core.Engine_VisibilityOracle"/>, 1 within 85% of it, a ramp
+    /// between. Every view counts: in view is in any view's frustum &amp; unoccluded, d is to the nearest eye.
     /// </summary>
     private float FadeWeight(MeshInstance3D parent, out bool inView)
     {
@@ -1197,11 +1203,10 @@ public partial class Engine_ClothBody : MeshInstance3D
             return 0.0f;
         }
 
-        inView = true;
-        IReadOnlyList<Camera3D> cameras = Refii.Core.Engine_Views.Cameras(GetViewport()?.GetCamera3D());
-        if (cameras.Count == 0)
+        if (Refii.Core.Engine_VisibilityOracle.ViewCount == 0)
         {
-            return 1.0f;
+            Refii.Core.Engine_VisibilityOracle.BeginFrame(
+                0, Refii.Core.Engine_Views.Primary(GetViewport()?.GetCamera3D()));
         }
 
         float max = EffectiveMaxDistance(StatedMaxDistance(parent), scale);
@@ -1211,15 +1216,100 @@ public partial class Engine_ClothBody : MeshInstance3D
             return 0.0f;
         }
 
-        Vector3 origin = parent.GlobalPosition;
-        float minDistanceSq = float.MaxValue;
-        int views = Math.Min(cameras.Count, _frustum.Length);
-        for (int v = 0; v < views; v++)
+        float outerCutoff = max + 6.0f;
+        Vector3 clothCenter;
+        Vector3 clothHalf;
+        if (_skeleton is null)
         {
-            minDistanceSq = MathF.Min(minDistanceSq, origin.DistanceSquaredTo(cameras[v].GlobalPosition));
+            EnsureStaticWorldCache(parent);
+            clothCenter = _staticWorldCenter;
+            clothHalf = _staticWorldHalf;
+        }
+        else
+        {
+            ComputeWorldBounds(parent, out clothCenter, out clothHalf);
+        }
+        if (_clothVisibilitySlot < 0)
+        {
+            _clothVisibilitySlot = Refii.Core.Engine_VisibilityOracle.Register(
+                Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Cloth,
+                clothCenter,
+                clothHalf,
+                nearGuardMetres: 1.0f,
+                farDistanceMetres: outerCutoff);
+            _lastOracleCenter = clothCenter;
+            _lastOracleHalfExtents = clothHalf;
+            _lastOracleFar = outerCutoff;
+            _hasOracleBounds = true;
+        }
+        else if (!_hasOracleBounds ||
+            _lastOracleCenter.DistanceSquaredTo(clothCenter) > 1e-8f ||
+            _lastOracleHalfExtents.DistanceSquaredTo(clothHalf) > 1e-8f ||
+            MathF.Abs(_lastOracleFar - outerCutoff) > 1e-4f)
+        {
+            Refii.Core.Engine_VisibilityOracle.UpdateBounds(
+                _clothVisibilitySlot, clothCenter, clothHalf, nearGuardMetres: 1.0f, farDistanceMetres: outerCutoff);
+            _lastOracleCenter = clothCenter;
+            _lastOracleHalfExtents = clothHalf;
+            _lastOracleFar = outerCutoff;
+            _hasOracleBounds = true;
         }
 
-        float outerCutoff = max + 6.0f;
+        bool justWokeUp = false;
+        if (_clothVisibilitySlot >= 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.VisibilityTier clothTier =
+                Refii.Core.Engine_VisibilityOracle.Query(_clothVisibilitySlot, out justWokeUp);
+            if (clothTier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled
+                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar)
+            {
+                _wasCulledByOracle = clothTier != Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar;
+                inView = false;
+                return 0.0f;
+            }
+        }
+
+        uint entity = _cachedEntityAddress;
+        int oracleSlot = entity != 0u ? Refii.Game.GameEntities.TryGetVisibilitySlot(entity) : -1;
+        if (oracleSlot >= 0)
+        {
+            Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
+                Refii.Core.Engine_VisibilityOracle.Query(oracleSlot, out bool parentWokeUp);
+            justWokeUp |= parentWokeUp;
+            if (tier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+                or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled)
+            {
+                _wasCulledByOracle = true;
+                inView = false;
+                return 0.0f;
+            }
+        }
+
+        if (justWokeUp || _wasCulledByOracle)
+        {
+            _wasCulledByOracle = false;
+            DampVelocitiesOnWake();
+        }
+
+        inView = true;
+        int views = Refii.Core.Engine_VisibilityOracle.ViewCount;
+        if (views == 0)
+        {
+            return 1.0f;
+        }
+
+        Vector3 origin = _skeleton is null ? clothCenter : parent.GlobalPosition;
+        float minDistanceSq = float.MaxValue;
+        for (int v = 0; v < 2; v++)
+        {
+            if (Refii.Core.Engine_VisibilityOracle.TryGetViewEye(v, out Vector3 eye))
+            {
+                minDistanceSq = MathF.Min(minDistanceSq, origin.DistanceSquaredTo(eye));
+            }
+        }
+        _lastMinEyeDistanceSq = minDistanceSq;
+
         if (minDistanceSq >= outerCutoff * outerCutoff)
         {
             inView = false;
@@ -1227,8 +1317,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
 
         float distance = MathF.Sqrt(minDistanceSq);
-        inView = InView(cameras, views, parent);
-        if (!inView || distance >= max)
+        if (distance >= max)
         {
             return 0.0f;
         }
@@ -1240,48 +1329,39 @@ public partial class Engine_ClothBody : MeshInstance3D
     /// <summary>
     /// The guest's twin+0x128 for this body's entity (<see cref="Refii.Host.HostBridge.GetEntityClothDistance"/>);
     /// <see cref="DefaultMaxClothDistance"/>, the twin constructor's own, where none is stated.
+    /// Cached once per bound parent so display frames never cross Godot meta or P/Invoke repeatedly.
     /// </summary>
-    private static float StatedMaxDistance(MeshInstance3D parent)
+    private float StatedMaxDistance(MeshInstance3D parent)
     {
-        uint entity = parent.HasMeta(EntityAddressMeta) ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64() : 0u;
-        return entity != 0u && Refii.Host.HostBridge.GetEntityClothDistance(entity, out float stated)
-            ? stated
-            : DefaultMaxClothDistance;
-    }
-
-    /// <summary>The union of the pieces' bounding spheres against every view's frustum.</summary>
-    private bool InView(IReadOnlyList<Camera3D> cameras, int views, MeshInstance3D parent)
-    {
-        Transform3D world = parent.GlobalTransform;
-        float scale = world.Basis.Scale.Length() * 0.577350269f;
-        bool anyVisible = false;
-        for (int v = 0; v < views; v++)
+        if (ReferenceEquals(_cachedDistanceParent, parent))
         {
-            Camera3D camera = cameras[v];
-            Plane[] planes = FrameFrustum(camera, v);
-            foreach (ClothInstance inst in _instances)
+            if (_cachedEntityAddress != 0u)
             {
-                PhysVec4 sphere = inst.BoundsSphere;
-                Vector3 center = world * new Vector3(sphere.X, sphere.Y, sphere.Z);
-                float radius = MathF.Max(sphere.W * scale, 0.5f);
-                bool inside = true;
-                for (int p = 0; p < planes.Length; p++)
-                {
-                    if (planes[p].DistanceTo(center) > radius)
-                    {
-                        inside = false;
-                        break;
-                    }
-                }
-
-                if (inside)
-                {
-                    anyVisible = true;
-                }
+                return _cachedStatedMaxDistance;
+            }
+            ulong guestFrame = Refii.Core.Engine_GuestFrame.Frame;
+            if (guestFrame == _lastDistanceMetaCheckFrame)
+            {
+                return _cachedStatedMaxDistance;
+            }
+            _lastDistanceMetaCheckFrame = guestFrame;
+            if (!parent.HasMeta(EntityAddressMeta))
+            {
+                return _cachedStatedMaxDistance;
             }
         }
 
-        return anyVisible;
+        _cachedDistanceParent = parent;
+        _lastDistanceMetaCheckFrame = Refii.Core.Engine_GuestFrame.Frame;
+        _cachedEntityAddress = parent.HasMeta(EntityAddressMeta)
+            ? (uint)parent.GetMeta(EntityAddressMeta).AsInt64()
+            : 0u;
+        _cachedStatedMaxDistance = _cachedEntityAddress != 0u &&
+            Refii.Host.HostBridge.GetEntityClothDistance(_cachedEntityAddress, out float stated) &&
+            stated > 0f
+            ? stated
+            : DefaultMaxClothDistance;
+        return _cachedStatedMaxDistance;
     }
 
     private bool _skeletonChecked;
@@ -1293,19 +1373,20 @@ public partial class Engine_ClothBody : MeshInstance3D
     public void RefreshSkeleton(MeshInstance3D parent)
     {
         _skeletonChecked = false;
+        _skeleton = null;
+        _cachedDistanceParent = null;
+        _cachedEntityAddress = 0u;
+        _cachedStatedMaxDistance = DefaultMaxClothDistance;
+        _lastDistanceMetaCheckFrame = ulong.MaxValue;
+        _hasOracleBounds = false;
         EnsureSkeleton(parent);
     }
 
     private void EnsureSkeleton(MeshInstance3D parent)
     {
-        if (_skeleton is not null && IsInstanceValid(_skeleton))
+        if (_skeleton is not null && IsInstanceValid(_skeleton) && _skeleton.IsInsideTree())
         {
-            using NodePath currentPath = parent.Skeleton;
-            Skeleton3D? current = currentPath.IsEmpty ? null : parent.GetNodeOrNull<Skeleton3D>(currentPath);
-            if (ReferenceEquals(current, _skeleton))
-            {
-                return;
-            }
+            return;
         }
 
         if (_skeletonChecked && _skeleton is null && (Refii.Core.Engine_FramePhases.FrameIndex & 31) != 0)
@@ -1431,8 +1512,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         for (int s = 0; s < _patch.SurfaceCount && s < _pieces.Count && s < 128; s++)
         {
             UInt128 mine = _pieces[s].HiddenSurfaces;
-            bool hide = (mine != UInt128.Zero && (collapsed & mine) == mine) ||
-                (_stated && !_statedPoses[s].Drawn);
+            bool hide = mine != UInt128.Zero && (collapsed & mine) == mine;
             if (hide)
             {
                 hidden |= UInt128.One << s;
@@ -1460,12 +1540,6 @@ public partial class Engine_ClothBody : MeshInstance3D
 
     public void ResetToSkinned()
     {
-        if (_stated)
-        {
-            // The guest resets its own pieces; the next publish carries the reset pose.
-            return;
-        }
-
         Collect();
         foreach (ClothInstance instance in _instances)
         {
@@ -1515,15 +1589,6 @@ public partial class Engine_ClothBody : MeshInstance3D
                 float residual = 0f;
                 float weight = 0f;
                 var models = new List<string>();
-                int statedDrawn = 0;
-                for (int i = 0; i < body._statedPoses.Count; i++)
-                {
-                    bodyVerts += body._pieces[i].Asset.VertexCount;
-                    statedDrawn += body._statedPoses[i].Drawn ? 1 : 0;
-                    string leaf = body._pieces[i].ModelPath;
-                    int slash = leaf.LastIndexOf('/');
-                    models.Add(slash < 0 ? leaf : leaf[(slash + 1)..]);
-                }
 
                 for (int i = 0; i < body._instances.Count; i++)
                 {
@@ -1549,8 +1614,6 @@ public partial class Engine_ClothBody : MeshInstance3D
                     ["node"] = body.GetParent()?.Name.ToString() ?? string.Empty,
                     ["models"] = models,
                     ["pieces"] = body._pieces.Count,
-                    ["stated"] = body._stated,
-                    ["statedDrawn"] = statedDrawn,
                     ["vertices"] = bodyVerts,
                     ["visible"] = body.Visible,
                     ["rigged"] = body._skeleton is not null,
@@ -1638,13 +1701,6 @@ public partial class Engine_ClothBody : MeshInstance3D
         }
 
         ClothAsset asset = _pieces[index - 1].Asset;
-        if (_stated)
-        {
-            StatedPose pose = _statedPoses[index - 1];
-            return $"{asset.VertexCount} verts, record {_pieces[index - 1].Record}, stated by the guest, " +
-                (pose.Drawn ? $"drawn as cloth (publish {pose.Sequence}, {pose.PoseCount} pose(s), newest at guest frame {pose.Frames[0]:0.00})" : "drawn skinned by the body");
-        }
-
         ClothInstance instance = _instances[index - 1];
 
         return $"{asset.VertexCount} verts, {asset.EdgeCount} edges, sim [{asset.SimBegin}..{asset.SimEnd}), " +

@@ -7,11 +7,10 @@ using Refii.Host;
 namespace Refii.Game;
 
 /// <summary>
-/// Mirrors the runtime effects the guest is playing (spells, impacts, auras); ambient level
-/// effects come from the GDB via <see cref="Refii.Level.Engine_LevelFx"/>. The particle update
-/// is on the sim path (`sub_82319BE8` -> `sub_821DC270` -> `sub_821DFDD0` -> `sub_83234C38` ->
-/// per instance `sub_8322D988`), so it runs with no GPU. Must be a sibling of the region, not a
-/// child: the feed is guest world space and carries the guest-to-Godot map itself.
+/// Mirrors the runtime effects the guest is playing (spells, impacts, auras) via the unified
+/// push-driven FX event bus (<see cref="HostBridge.DrainFxEvents"/>) across both Fable 2 and
+/// Fable 3. Ambient level effects are host-owned via <see cref="Refii.Level.Engine_LevelFx"/> in
+/// Modern mode. Must be a sibling of the region, not a child.
 /// </summary>
 public partial class GameFx : Node3D
 {
@@ -21,28 +20,96 @@ public partial class GameFx : Node3D
     /// <summary>Whether to log the census. Off by default.</summary>
     public const string ReportSettingKey = "fx_live_report";
 
-    private sealed class BeamSplineEntry
+    /// <summary>Invoked when a guest <c>ENTITY_FX_ACTIVE</c> toggle event arrives (Step P3.5 / <c>Engine_LevelFx</c>).</summary>
+    public static event Action<uint, uint, bool>? LevelEntityFxActiveChanged;
+
+    internal sealed class BeamSplineEntry
     {
         public uint EntityId;
         public int Count;
         public readonly Vector3[] Points = new Vector3[512];
     }
 
+    internal static BeamSplineEntry ResolveBeamSplineSlot(
+        List<BeamSplineEntry> entries, ref int activeCount, uint emitterId)
+    {
+        BeamSplineEntry? entry = null;
+        for (int s = 0; s < activeCount; s++)
+        {
+            BeamSplineEntry candidate = entries[s];
+            if (candidate.EntityId == emitterId || (emitterId == 0u && s == 0 && candidate.EntityId == 0u))
+            {
+                entry = candidate;
+                break;
+            }
+        }
+        if (entry is null)
+        {
+            if (activeCount < entries.Count)
+            {
+                entry = entries[activeCount++];
+            }
+            else if (activeCount < 16)
+            {
+                entry = new BeamSplineEntry();
+                entries.Add(entry);
+                activeCount++;
+            }
+            else
+            {
+                entry = entries[activeCount - 1];
+            }
+        }
+        entry.EntityId = emitterId;
+        return entry;
+    }
+
+    internal static int ResolveBeamSplineOccurrence(IReadOnlyList<BeamSplineEntry> entries, int index)
+    {
+        uint emitterId = entries[index].EntityId;
+        int occurrence = 0;
+        for (int prev = 0; prev < index; prev++)
+        {
+            if (entries[prev].EntityId == emitterId)
+            {
+                occurrence++;
+            }
+        }
+        return occurrence;
+    }
+
     /// <summary>
-    /// Single persisted state record per live guest effect handle (<c>rootKey</c>), consolidating
-    /// node ownership, timeline smoothing, attachment targets, and weapon spline latch state so
-    /// retirement and handle recycling always clean up every field together.
+    /// Persisted state record per live guest effect handle, keyed by monotonic 64-bit <c>uid</c>
+    /// from the native event bus so recycled guest handle addresses never alias.
     /// </summary>
     private sealed class TrackedEffect
     {
+        public ulong Uid;
+        public uint Handle;
         public FableFx Node = null!;
+        public ulong InstanceId;
+        public bool? CachedVisible;
         public uint EffectHash;
-        public readonly HashSet<uint> KnownInstances = new();
+        public uint Scene;
         public uint Owner;
         public uint Attached;
-        public bool WasEmitting;
-        public bool SawGuestEmitting;
-        public int Absences;
+        public uint OwnerRecordHash;
+        public bool CheckedLevelFxDedup;
+        public bool HasRoot;
+        public bool HasPendingOrient;
+        public bool HasAttachedLocalOffset;
+        public uint AttachedLocalOffsetTarget;
+        public Transform3D AttachedLocalOffset = Transform3D.Identity;
+        public bool WasEmitting = true;
+        public bool SawGuestEmitting = true;
+        public float Scale = 1f;
+        public float Fade = 1f;
+        public float FadeDuration;
+        public double FadeStartTick;
+        public float Intensity = 1f;
+        public Color StatedColour = Colors.White;
+        public uint StatedFlushes;
+        public bool SaturationMask;
         public Vector3 StatedGuestPos;
         public Transform3D LastRootTransform = Transform3D.Identity;
         public bool LastRootIdentity;
@@ -59,202 +126,18 @@ public partial class GameFx : Node3D
         public readonly List<BeamSplineEntry> BeamSplines = new();
         public int BeamSplineCount;
         public bool HasBeamSplines;
-        public Transform3D[]? WorldRoots;
-        public Transform3D[]? LocalRootsScratch;
-        public int WorldRootsCount;
-        public bool HasChainRoots;
-        public bool HasDoubleTrailSpan;
-        public bool HasStatedDoubleSpan;
-        public Vector3 StatedDoubleSpanA;
-        public Vector3 StatedDoubleSpanB;
-        public readonly Engine_FxSystem.DoubleTrailRingPoint[] DoubleTrailRing = new Engine_FxSystem.DoubleTrailRingPoint[64];
-        public int DoubleTrailRingCount;
-        public bool HasDoubleTrailRing;
-        public bool HasRingTipHistory;
-        public Vector3 RingPrevTipA;
-        public Vector3 RingPrevTipB;
-        public Vector3 RingCurrTipA;
-        public Vector3 RingCurrTipB;
-        public double RingPrevStamp;
-        public double RingCurrStamp;
         public uint DoubleTrailWeaponTarget;
-        public bool DoubleTrailWeaponSwapped;
         public bool IsDoubleTrailHostLatched;
-        public uint TrailRingTail;
-        public uint TrailRingCount;
-        public bool HasStatedSingleHead;
-        public Vector3 StatedSingleHead;
-        public bool HasSingleTrailHead;
-        public bool IsGuestSingleTrail;
+        public bool HasDoubleTrailSpan;
+        public bool WasSuppressedOriginal;
+        public bool DirtyAppearance = true;
+        public bool DirtyPlacement = true;
     }
-
-    /// <summary>Pooled per-walk snapshot gathered from the guest's active node vector before lifecycle/placement decisions.</summary>
-    private sealed class WalkEffectSnapshot
-    {
-        public bool HasRoot;
-        public Transform3D RootTransform = Transform3D.Identity;
-        public bool RootIdentity;
-        public Vector3 RootGuestPos;
-        public readonly List<Transform3D> Roots = new();
-        public bool HasAliveNode;
-        public bool HasEmitterIntensity;
-        public uint EffectHash;
-        public uint ObservedOwner;
-        public uint ObservedAttached;
-        public bool AnyEmitting;
-        public bool AnyGuestDrawn;
-        public bool HasStatedSpline;
-        public bool GuestSpline;
-        public Vector3[] StatedSpline = new Vector3[512];
-        public int StatedSplineCount;
-        public readonly List<BeamSplineEntry> BeamSplines = new();
-        public int BeamSplineCount;
-        public bool HasStatedDoubleSpan;
-        public Vector3 StatedDoubleSpanA;
-        public Vector3 StatedDoubleSpanB;
-        public readonly Engine_FxSystem.DoubleTrailRingPoint[] DoubleTrailRing = new Engine_FxSystem.DoubleTrailRingPoint[64];
-        public int DoubleTrailRingCount;
-        public bool HasStatedSingleHead;
-        public Vector3 StatedSingleHead;
-        public bool HasTrailReset;
-        public uint TrailRingTail;
-        public uint TrailRingCount;
-        public bool HasEmitterState;
-        public float Scale = 1f;
-        public float Fade = 1f;
-        public float Intensity = 1f;
-        public Color StatedColour = Colors.White;
-        public uint StatedFlushes;
-        public bool SaturationMask;
-        public readonly List<uint> AliveInstances = new();
-
-        public void Reset()
-        {
-            HasRoot = false;
-            RootTransform = Transform3D.Identity;
-            RootIdentity = false;
-            RootGuestPos = Vector3.Zero;
-            Roots.Clear();
-            HasAliveNode = false;
-            HasEmitterIntensity = false;
-            EffectHash = 0u;
-            ObservedOwner = 0u;
-            ObservedAttached = 0u;
-            AnyEmitting = false;
-            AnyGuestDrawn = false;
-            HasStatedSpline = false;
-            GuestSpline = false;
-            StatedSplineCount = 0;
-            BeamSplineCount = 0;
-            HasStatedDoubleSpan = false;
-            StatedDoubleSpanA = Vector3.Zero;
-            StatedDoubleSpanB = Vector3.Zero;
-            DoubleTrailRingCount = 0;
-            HasStatedSingleHead = false;
-            StatedSingleHead = Vector3.Zero;
-            HasTrailReset = false;
-            TrailRingTail = 0u;
-            TrailRingCount = 0u;
-            HasEmitterState = false;
-            Scale = 1f;
-            Fade = 1f;
-            Intensity = 1f;
-            StatedColour = Colors.White;
-            StatedFlushes = 0u;
-            SaturationMask = false;
-            AliveInstances.Clear();
-        }
-    }
-
-    /// <summary>Tracked live effect handles, keyed by guest handle pointer.</summary>
-    private readonly Dictionary<uint, TrackedEffect> _tracked = new();
-
-    /// <summary>The guest's sim tick as of this frame's walk, read once.</summary>
-    private double _tickNow;
-
-    private readonly HashSet<uint> _seen = new();
-
-    /// <summary>Per-walk snapshots keyed by <c>rootKey</c>; pooled to avoid per-frame allocations.</summary>
-    private readonly Dictionary<uint, WalkEffectSnapshot> _walkSnapshots = new();
-    private readonly Stack<WalkEffectSnapshot> _snapshotPool = new();
-    private readonly List<uint> _deadKeys = new();
-
-    /// <summary>Maps each live particle-system instance pointer (<c>fx.Instance</c>) to its effect key.</summary>
-    private readonly Dictionary<uint, uint> _keyByInstance = new();
-
-    /// <summary>
-    /// Bone-attached effects resolved directly onto their host character/weapon pose this display frame
-    /// (in proper <c>SO(3)</c> entity-mesh space), keyed by effect handle.
-    /// </summary>
-    private readonly Dictionary<uint, (Transform3D StatedEntityRoot, Transform3D BoneEntityRoot, bool Unrotated)> _boneRoots = new();
-
-    private readonly Vector3[] _guestSplineRead = new Vector3[512];
-    private readonly HostBridge.GuestDoubleTrailPoint[] _guestDoubleRingRead = new HostBridge.GuestDoubleTrailPoint[64];
-    private readonly Engine_FxSystem.DoubleTrailRingPoint[] _localDoubleRingScratch = new Engine_FxSystem.DoubleTrailRingPoint[64];
-    private readonly int[] _spellSlotsScratch = { -1, -1, -1, -1, -1 };
-
-    private static readonly uint PlayerSpellChargerHash = Refii.Core.Engine_GameHash.Fnv1("PlayerSpellCharger");
-
-    private static readonly uint[] PlayerSpellChargeHashes =
-    {
-        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge1"),
-        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge2"),
-        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge3"),
-        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge4"),
-        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge5"),
-    };
-
-    /// <summary>Drawn Godot world-space spline override points resolved onto the live host weapon/entity this frame.</summary>
-    private readonly Dictionary<uint, Vector3[]> _drawnSplineByKey = new();
-
-    /// <summary>
-    /// Keys the census has already counted this frame. Separate from <see cref="_seen"/>, which
-    /// is what <see cref="Retire"/> keeps alive: an effect must be counted ONCE however many of
-    /// its nodes we walk, but kept only if one of them actually handed us a usable transform.
-    /// </summary>
-    private readonly HashSet<uint> _counted = new();
-
-    /// <summary>Scratch buffer for transforming world-space spline override endpoints into node-local space.</summary>
-    private readonly Vector3[] _localSplineScratch = new Vector3[512];
-
-    /// <summary>Every effect hash the guest has played, and how many instances carried it.</summary>
-    private readonly Dictionary<uint, int> _census = new();
-
-    private readonly HashSet<uint> _unresolved = new();
-
-    private bool _draw;
-
-    private bool _report;
-
-    /// <summary>Whether the guest has ever reported a live effect.</summary>
-    private bool _everSawAny;
-
-    private readonly List<(FableFx Node, double RetireTime)> _retiringNodes = new();
-    private bool _weaponHookInstalled;
-
-    /// <summary>Roughly ten seconds at 60fps.</summary>
-    private const int SilenceTicks = 600;
-
-    private int _ticks;
-
-    private int _peakLive;
-
-    private int _lastReportedDistinct = -1;
-
-    /// <summary>Whether the buffer-full warning has been printed; it would otherwise be per-frame.</summary>
-    private bool _warnedSaturated;
-
-    /// <summary>
-    /// How many refreshed walks an effect must be absent from before its node is freed: enough to
-    /// ride out the buffer cut moving with the guest's swap-with-last retirement, short enough
-    /// (100 ms at the 30 Hz step) not to hold a dead effect on screen.
-    /// </summary>
-    private const int AbsentWalksBeforeRetire = 3;
 
     /// <summary>
     /// Live guest effects do not use <see cref="FableFx"/>'s synthetic 1.5s preview replay loop:
     /// continuous guest effects loop via their authored emitter lifetimes, while one-shot effects
-    /// (footsteps, splashes) must play once and stop.
+    /// (footsteps, splashes) play once and stop.
     /// </summary>
     public const bool LiveFxDefaultLoop = false;
 
@@ -264,38 +147,62 @@ public partial class GameFx : Node3D
     /// </summary>
     public const double RetireGraceTicks = 22.5;
 
-    /// <summary>
-    /// Returns true once an effect absent from recent walks should retire: immediately (1 absence)
-    /// when host-guest telemetry is healthy, or after <see cref="AbsentWalksBeforeRetire"/> walks
-    /// only when <paramref name="activeFxSaturated"/> indicates swap-with-last overflow churn.
-    /// </summary>
-    public static bool ShouldRetireOnAbsence(int absences, bool activeFxSaturated) =>
-        absences >= (activeFxSaturated ? AbsentWalksBeforeRetire : 1);
-
-    /// <summary>
-    /// Returns true when a retiring effect still holds live particles that should drain asynchronously
-    /// (soft-stopped in guest, or carrying detached world-space particles); hard-destroyed
-    /// <c>AttachToRoot</c>-only bursts recycle immediately so absorbed FX do not linger.
-    /// </summary>
     public static bool ShouldDrainOnRetire(bool wasEmitting, bool hasDetachedParticles, int debugAlive) =>
         debugAlive > 0 && (!wasEmitting || hasDetachedParticles);
 
-    /// <summary>
-    /// Resolves the updated attachment target for an effect handle: latches a non-zero
-    /// <paramref name="incomingAttached"/> target, retains <paramref name="currentAttached"/> if a
-    /// temporary emitter entity was destroyed (<paramref name="owner"/> == 0), and clears it when
-    /// a live emitter component (<paramref name="owner"/> != 0) explicitly states
-    /// <paramref name="incomingAttached"/> == 0.
-    /// </summary>
+    public const float HostOwnedLevelFxMatchRadiusMetres = 0.75f;
+
+    public static bool IsSpellChargerSlideActive(int? reg2Slide, int? reg3Slide, int? reg9Slide) =>
+        reg2Slide == 2 || reg3Slide == 2 || reg9Slide == 2;
+
+    public static bool ShouldObserveTrackedMagicCircle(
+        bool wasEmitting,
+        float fadeDuration,
+        float fade,
+        float effectiveIntensity,
+        bool hudChargerActive)
+    {
+        if (!wasEmitting && fadeDuration <= 0f)
+        {
+            return false;
+        }
+
+        if (!hudChargerActive && effectiveIntensity <= 0.001f)
+        {
+            return false;
+        }
+
+        return float.IsFinite(fade) && fade > 0.004f &&
+            float.IsFinite(effectiveIntensity) && effectiveIntensity > 0.001f;
+    }
+
+    public static bool ShouldSuppressAsHostOwnedLevelFx(
+        uint effectHash,
+        uint attachedEntity,
+        uint ownerRecordHash,
+        bool hasWorldOrigin,
+        Vector3 worldOrigin,
+        bool attachedIsDynamic,
+        bool ownerIsDynamic)
+    {
+        if (attachedEntity == 0u && ownerRecordHash != 0u &&
+            Refii.Level.Engine_LevelFx.OwnsRecordEffect(ownerRecordHash, effectHash))
+        {
+            return true;
+        }
+
+        return hasWorldOrigin &&
+            !attachedIsDynamic &&
+            !ownerIsDynamic &&
+            Refii.Level.Engine_LevelFx.TryMatchActiveHostOwnedEffect(
+                effectHash, worldOrigin, HostOwnedLevelFxMatchRadiusMetres, out _);
+    }
+
     public static uint ResolveAttachedTarget(uint currentAttached, uint owner, uint incomingAttached) =>
         incomingAttached != 0u
             ? incomingAttached
             : (owner != 0u ? 0u : currentAttached);
 
-    /// <summary>
-    /// Updates the persisted attachment target for <paramref name="rootKey"/> using
-    /// <see cref="ResolveAttachedTarget"/>.
-    /// </summary>
     public static void TrackAttachedTarget(
         Dictionary<uint, uint> attachedByKey, uint rootKey, uint owner, uint attached)
     {
@@ -311,32 +218,6 @@ public partial class GameFx : Node3D
         }
     }
 
-    /// <summary>
-    /// Returns true when an already-tracked guest handle (<c>rootKey</c>) has been recycled for a
-    /// new effect allocation — either because the effect hash changed, or (when the active FX
-    /// buffer is not saturated) all live child <c>fx.Instance</c> pointers are disjoint from
-    /// previously seen instances of this handle, or emission re-armed
-    /// (<c>!wasEmitting &amp;&amp; incomingAnyEmitting</c>).
-    /// </summary>
-    public static bool ShouldRecycleTracked(
-        uint trackedEffect,
-        uint incomingEffect,
-        bool hasKnownInstances,
-        bool hasInstanceOverlap,
-        bool wasEmitting,
-        bool incomingAnyEmitting,
-        bool bufferSaturated = false) =>
-        trackedEffect != incomingEffect ||
-        (!bufferSaturated &&
-            ((hasKnownInstances && !hasInstanceOverlap) ||
-             (!wasEmitting && incomingAnyEmitting)));
-
-    /// <summary>
-    /// Computes the continuous <c>[0, 1]</c> interpolation fraction for an unlatched <c>Mode == 3</c>
-    /// double-trail ring tip on <see cref="Refii.Entities.Engine_DrawnFrame.DrawTick"/> across both
-    /// 30 Hz (<c>span = 1</c>) and 15 Hz (<c>span = 2</c>) guest particle groups so the leading edge
-    /// advances monotonically without stalling at <c>1.0</c> on intermediate 30 Hz ticks.
-    /// </summary>
     public static float ComputeDoubleTrailTipAlpha(double drawTick, double prevStamp, double currStamp)
     {
         double spanTicks = currStamp - prevStamp;
@@ -350,27 +231,13 @@ public partial class GameFx : Node3D
         return (float)Math.Clamp((drawTick - startTick) / clampedSpan, 0.0, 1.0);
     }
 
-    /// <summary>
-    /// Resolves whether a live <see cref="FableFx"/> node should keep emission open on this walk.
-    /// If the guest already closed a short/instant burst's emission window before the host node
-    /// stepped once (<c>!sawGuestEmitting &amp;&amp; debugSpawned == 0</c>), keep emission open
-    /// until the initial burst spawns so <c>InitialNum</c> is not cleared before frame 1.
-    /// </summary>
     public static bool ResolveNodeEmitting(
         bool incomingAnyEmitting, bool sawGuestEmitting, int debugSpawned) =>
         incomingAnyEmitting || (!sawGuestEmitting && debugSpawned == 0);
 
-    /// <summary>
-    /// Returns true when a latched weapon spline no longer matches the effect's current attachment
-    /// target (detached to <c>0</c> or re-attached to a different entity).
-    /// </summary>
     public static bool ShouldClearWeaponSpline(uint currentAttached, uint weaponSplineTarget) =>
         weaponSplineTarget != 0u && currentAttached != weaponSplineTarget;
 
-    /// <summary>
-    /// Converts stated world-space spline override endpoints into <paramref name="targetStated"/>'s
-    /// local space, rejecting degenerate or non-finite target transforms.
-    /// </summary>
     public static bool TryLatchLocalSpline(
         Transform3D targetStated, ReadOnlySpan<Vector3> worldPoints, out Vector3[] localPoints)
     {
@@ -402,8 +269,174 @@ public partial class GameFx : Node3D
         return true;
     }
 
-    /// <summary>The feed in the tree, for the debug channel.</summary>
+    /// <summary>
+    /// Latches the immutable local offset (<c>targetStated^-1 * effectStated</c>) once on the host
+    /// for non-bone attached effects so they follow the live target on Godot without per-tick guest transforms.
+    /// </summary>
+    public static bool TryLatchAttachedLocalOffset(
+        in Transform3D targetStated, in Transform3D effectStated, out Transform3D localOffset)
+    {
+        float det = targetStated.Basis.Determinant();
+        if (!targetStated.Origin.IsFinite() ||
+            !effectStated.Origin.IsFinite() ||
+            !float.IsFinite(det) ||
+            Mathf.Abs(det) <= 1e-6f)
+        {
+            localOffset = Transform3D.Identity;
+            return false;
+        }
+
+        Transform3D latched = targetStated.AffineInverse() * effectStated;
+        if (!latched.Origin.IsFinite() || !float.IsFinite(latched.Basis.Determinant()))
+        {
+            localOffset = Transform3D.Identity;
+            return false;
+        }
+
+        localOffset = latched;
+        return true;
+    }
+
+    /// <summary>Computes the live display-rate placement from a target's drawn transform and a latched host-local offset.</summary>
+    public static Transform3D ComputeLatchedAttachedTransform(in Transform3D targetDrawn, in Transform3D localOffset) =>
+        targetDrawn * localOffset;
+
+    /// <summary>Immutable snapshot for pure split transform merges (<see cref="MergeEventTransform"/>).</summary>
+    public readonly record struct EventTransformState(
+        bool HasRoot,
+        bool HasPendingOrient,
+        Vector3 StatedGuestPos,
+        Transform3D LastRootTransform,
+        bool LastRootIdentity);
+
+    /// <summary>
+    /// Merges sparse <see cref="HostBridge.FxEvent"/> transform flags, preserving the existing origin when
+    /// only orientation arrives (<c>HasOrient</c>) and preserving the existing basis when only position arrives (<c>HasPos</c>).
+    /// </summary>
+    public static bool MergeEventTransform(
+        in EventTransformState current,
+        bool hasPos,
+        Vector3 guestPos,
+        bool hasOrient,
+        float orientX,
+        float orientY,
+        float orientZ,
+        float orientW,
+        bool identityRotFlag,
+        out EventTransformState next,
+        out bool nonFinite,
+        out bool outOfReach)
+    {
+        nonFinite = false;
+        outOfReach = false;
+        if (!hasPos && !hasOrient)
+        {
+            next = current;
+            return false;
+        }
+
+        Vector3 nextGuestPos = current.StatedGuestPos;
+        Vector3 nextOrigin = current.LastRootTransform.Origin;
+        bool hasRoot = current.HasRoot;
+        if (hasPos)
+        {
+            if (!guestPos.IsFinite())
+            {
+                nonFinite = true;
+                next = current;
+                return false;
+            }
+            if (guestPos.Length() >= MaxFxReach)
+            {
+                outOfReach = true;
+                next = current;
+                return false;
+            }
+            nextGuestPos = guestPos;
+            nextOrigin = ToGodot(guestPos);
+            hasRoot = true;
+        }
+
+        Basis nextBasis = (current.HasRoot || current.HasPendingOrient)
+            ? current.LastRootTransform.Basis
+            : GuestIdentity;
+        bool nextIdentity = (current.HasRoot || current.HasPendingOrient) ? current.LastRootIdentity : true;
+        bool hasPendingOrient = current.HasPendingOrient;
+        if (hasOrient)
+        {
+            nextIdentity = identityRotFlag;
+            Transform3D rotTf = ToGodotFromQuaternion(
+                Vector3.Zero, orientX, orientY, orientZ, orientW, !identityRotFlag);
+            nextBasis = rotTf.Basis;
+            if (!hasRoot)
+            {
+                hasPendingOrient = true;
+            }
+        }
+        if (hasRoot)
+        {
+            hasPendingOrient = false;
+        }
+
+        next = new EventTransformState(
+            hasRoot,
+            hasPendingOrient,
+            nextGuestPos,
+            new Transform3D(nextBasis, nextOrigin),
+            nextIdentity);
+        return true;
+    }
+
     public static GameFx? Current { get; private set; }
+
+    private const int EventBufferCapacity = 2048;
+    private const int PointBufferCapacity = 32768;
+
+    private readonly Dictionary<ulong, TrackedEffect> _trackedByUid = new();
+    private readonly Dictionary<uint, ulong> _uidByHandle = new();
+    private readonly Dictionary<uint, (Transform3D StatedEntityRoot, Transform3D BoneEntityRoot, bool Unrotated)> _boneRoots = new();
+    private readonly Dictionary<uint, Vector3[]> _drawnSplineByKey = new();
+    private readonly List<(FableFx Node, double RetireTime)> _retiringNodes = new();
+    private readonly List<ulong> _sceneKillScratch = new();
+    private readonly List<ulong> _levelFxDupScratch = new();
+    private readonly HostBridge.FxEvent[] _eventBuffer = new HostBridge.FxEvent[EventBufferCapacity];
+    private readonly float[] _pointBuffer = new float[PointBufferCapacity];
+    private readonly Vector3[] _localSplineScratch = new Vector3[512];
+    private readonly int[] _spellSlotsScratch = { -1, -1, -1, -1, -1 };
+
+    private static readonly uint PlayerSpellChargerHash = Refii.Core.Engine_GameHash.Fnv1("PlayerSpellCharger");
+    private static readonly uint[] PlayerSpellChargeHashes =
+    {
+        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge1"),
+        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge2"),
+        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge3"),
+        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge4"),
+        Refii.Core.Engine_GameHash.Fnv1("PlayerSpellcharge5"),
+    };
+
+    private readonly Dictionary<uint, int> _census = new();
+    private readonly HashSet<uint> _unresolved = new();
+    private bool _draw;
+    private bool _report;
+    private bool _everSawAny;
+    private int _ticks;
+    private int _peakLive;
+    private int _lastReportedDistinct = -1;
+    private double _tickNow;
+
+    public int NodesRead { get; private set; }
+    public int DrawnCount => _trackedByUid.Count;
+
+    public static long StatedPlacements;
+    public static long WalkedPlacements;
+    public static int NonFiniteFx;
+    public static int OutOfReachFx;
+    public static int UnrootedFx;
+
+    private const float MaxFxReach = 1_000_000f;
+    private const float AttachedTeleportMetres = 4f;
+    private const float UnattachedTeleportMetres = 1.5f;
+    private static readonly Basis GuestIdentity = new(new Vector3(-1f, 0f, 0f), Vector3.Up, Vector3.Back);
 
     public override void _EnterTree()
     {
@@ -417,15 +450,7 @@ public partial class GameFx : Node3D
             Current = null;
         }
 
-        foreach (TrackedEffect tracked in _tracked.Values)
-        {
-            if (IsInstanceValid(tracked.Node))
-            {
-                tracked.Node.QueueFree();
-            }
-        }
-        _tracked.Clear();
-
+        ClearTrackedImmediate();
         foreach (var (rNode, _) in _retiringNodes)
         {
             if (IsInstanceValid(rNode))
@@ -434,41 +459,69 @@ public partial class GameFx : Node3D
             }
         }
         _retiringNodes.Clear();
-
-        ReleaseWalkSnapshots();
-        Engine_RemasterMagicCircle.ClearAll();
-        _keyByInstance.Clear();
-        _boneRoots.Clear();
-        _drawnSplineByKey.Clear();
     }
 
-    /// <summary>
-    /// The drawn effects nearest <paramref name="eye"/>, one line each: handle, effect, distance,
-    /// position, the guest's intensity, and what our simulation holds for it.
-    /// </summary>
+    private void ClearTrackedImmediate()
+    {
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
+        {
+            if (IsInstanceValid(tracked.Node))
+            {
+                tracked.Node.QueueFree();
+            }
+        }
+        _trackedByUid.Clear();
+        _uidByHandle.Clear();
+        _boneRoots.Clear();
+        _drawnSplineByKey.Clear();
+        Engine_RemasterMagicCircle.ClearAll();
+    }
+
+    public override void _Ready()
+    {
+        if (Refii.Core.Engine_RendererMode.ClassicActive)
+        {
+            _draw = false;
+            GD.Print("[game-fx] disabled in classic renderer mode (Engine_ClassicParticles owns FX)");
+            return;
+        }
+
+        IReadOnlyDictionary<string, string> config = Refii.Core.Engine_RefiiConfig.Read(out string path);
+        _draw = Engine_LiveFx.Draws(config);
+        _report = Refii.Core.Engine_RefiiConfig.Bool(config, ReportSettingKey, false);
+        Engine_FxFastPaths.Configure(config);
+        Engine_RemasterMagicCircle.Configure(config);
+
+        string sourceLabel = path.Length != 0 ? path : "refii.toml";
+        GD.Print($"[game-fx] push-driven FX event bus up; drawing is {(_draw ? "ON" : "OFF")} ({DrawSettingKey} in {sourceLabel})");
+
+        AddChild(new Engine_FxDriver { Name = "FxDriver" });
+
+        if (_draw)
+        {
+            FableFx.PrefetchTextures();
+        }
+    }
+
     public List<string> Describe(Vector3 eye, int take)
     {
         FxBank? bank = FableFx.SharedBank();
-        var rows = new List<(float Distance, uint Key, TrackedEffect Tracked)>();
-        foreach ((uint key, TrackedEffect tracked) in _tracked)
+        var rows = new List<(float Distance, uint Key, TrackedEffect Tracked)>(_trackedByUid.Count);
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
             if (IsInstanceValid(tracked.Node) && tracked.Node.IsInsideTree())
             {
-                rows.Add((eye.DistanceTo(tracked.Node.GlobalPosition), key, tracked));
+                rows.Add((eye.DistanceTo(tracked.Node.GlobalPosition), tracked.Handle, tracked));
             }
         }
 
         rows.Sort((a, b) => a.Distance.CompareTo(b.Distance));
         var described = new List<string>();
-        foreach ((float distance, uint key, TrackedEffect tracked) in rows.GetRange(0, System.Math.Min(take, rows.Count)))
+        foreach ((float distance, uint key, TrackedEffect tracked) in rows.GetRange(0, Math.Min(take, rows.Count)))
         {
             FableFx node = tracked.Node;
             Vector3 p = node.GlobalPosition;
             uint effect = tracked.EffectHash;
-
-            // The guest's stated position beside where we put the node: zero here means the
-            // bridge's transform walk produced nothing; non-zero with an origin node means this
-            // feed dropped it.
             Vector3 g = tracked.StatedGuestPos;
             string stated = g != Vector3.Zero
                 ? $" guest=({g.X:0.0},{g.Y:0.0},{g.Z:0.0})"
@@ -486,17 +539,10 @@ public partial class GameFx : Node3D
         return described;
     }
 
-    public int DrawnCount => _tracked.Count;
-
-    /// <summary>
-    /// Live effects that a LEVEL-spawned node (<see cref="Refii.Level.Engine_LevelFx"/>) of the same
-    /// effect also stands within <paramref name="radius"/> of — one effect drawn twice. Returns the
-    /// count and up to <paramref name="take"/> of them.
-    /// </summary>
     public (int Doubles, int LevelNodes, List<string> Rows) DescribeLevelDoubles(float radius, int take)
     {
-        var mine = new HashSet<FableFx>(_tracked.Count);
-        foreach (TrackedEffect tracked in _tracked.Values)
+        var mine = new HashSet<FableFx>(_trackedByUid.Count);
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
             mine.Add(tracked.Node);
         }
@@ -520,7 +566,7 @@ public partial class GameFx : Node3D
 
         int doubles = 0;
         var rows = new List<string>();
-        foreach ((uint key, TrackedEffect tracked) in _tracked)
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
             FableFx node = tracked.Node;
             if (!IsInstanceValid(node) || !node.IsInsideTree())
@@ -536,9 +582,8 @@ public partial class GameFx : Node3D
                     ++doubles;
                     if (rows.Count < take)
                     {
-                        rows.Add($"{key:X8} {node.EffectName} at=({at.X:0.0},{at.Y:0.0},{at.Z:0.0}) level={other.Name} d={other.GlobalPosition.DistanceTo(at):0.00}");
+                        rows.Add($"{tracked.Handle:X8} {node.EffectName} at=({at.X:0.0},{at.Y:0.0},{at.Z:0.0}) level={other.Name} d={other.GlobalPosition.DistanceTo(at):0.00}");
                     }
-
                     break;
                 }
             }
@@ -547,11 +592,10 @@ public partial class GameFx : Node3D
         return (doubles, level.Count, rows);
     }
 
-    /// <summary>Every drawn effect's lights, nearest <paramref name="eye"/> first.</summary>
     public List<string> DescribeLights(Vector3 eye, int take)
     {
         var rows = new List<(float Distance, string Row)>();
-        foreach (TrackedEffect tracked in _tracked.Values)
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
             FableFx node = tracked.Node;
             if (!IsInstanceValid(node) || !node.IsInsideTree())
@@ -566,48 +610,14 @@ public partial class GameFx : Node3D
         }
 
         rows.Sort((a, b) => a.Distance.CompareTo(b.Distance));
-        return rows.GetRange(0, System.Math.Min(take, rows.Count)).ConvertAll(r => r.Row);
+        return rows.GetRange(0, Math.Min(take, rows.Count)).ConvertAll(r => r.Row);
     }
 
-    /// <summary>Particle nodes the last walk handed over, against the buffer cap.</summary>
-    public int NodesRead { get; private set; }
-
-    /// <summary>The stated transform per instance, refreshed from the hook each walk.</summary>
-    private readonly Dictionary<uint, (float P1, float P2, float P3)> _stated = new();
-
-    private readonly List<Refii.Host.HostBridge.GuestStatedFx> _statedRows = new();
-
-    /// <summary>
-    /// How many placements the transform hook also covered, and how many it did not. Neither
-    /// decides the placement (that is the composed matrix at <c>node + 0x20</c>); the hook sees
-    /// only the two setters, not the two per-tick writers or the authored load.
-    /// </summary>
-    public static long StatedPlacements;
-
-    public static long WalkedPlacements;
-
-    /// <summary>Pulls the stated transforms in for this walk when diagnostic reporting is enabled.</summary>
-    private void RefreshStated()
-    {
-        _stated.Clear();
-        if (!_report || Refii.Host.HostBridge.GetStatedFx(_statedRows) == 0)
-        {
-            return;
-        }
-
-        foreach (Refii.Host.HostBridge.GuestStatedFx row in _statedRows)
-        {
-            _stated[row.Instance] = (row.P1, row.P2, row.P3);
-        }
-    }
-
-    /// <summary>
-    /// Where the walk placed one particle instance, for comparison against the transform the
-    /// guest stated for the same instance. Null when the walk has no node for it.
-    /// </summary>
     public float[]? DescribePlacement(uint instance)
     {
-        if (!_tracked.TryGetValue(instance, out TrackedEffect? tracked) || !IsInstanceValid(tracked.Node))
+        if (!_uidByHandle.TryGetValue(instance, out ulong uid) ||
+            !_trackedByUid.TryGetValue(uid, out TrackedEffect? tracked) ||
+            !IsInstanceValid(tracked.Node))
         {
             return null;
         }
@@ -616,83 +626,735 @@ public partial class GameFx : Node3D
         return new[] { at.X, at.Y, at.Z };
     }
 
-    private readonly GameFxSpawnQueue _spawns = new();
-
-    /// <summary>Effects waiting for a node, for the debug channel.</summary>
-    public int SpawnsWaiting => _spawns.Waiting;
-
-    /// <summary>Requests the per-walk limit has put off so far. Run total.</summary>
-    public long SpawnsDeferred => _spawns.Deferred;
-
-    private void ConfigureSpawns(IReadOnlyDictionary<string, string> config) =>
-        _spawns.Limit = GameFxSpawns.Resolve(config);
-
-    private bool SpawnDeferred(uint key) => !_spawns.TryAdmit(key);
-
-    public override void _Ready()
+    public override void _Process(double delta)
     {
-        System.Collections.Generic.IReadOnlyDictionary<string, string> config =
-            Refii.Core.Engine_RefiiConfig.Read(out string path);
-
-        _draw = Engine_LiveFx.Draws(config);
-        _report = Refii.Core.Engine_RefiiConfig.Bool(config, ReportSettingKey, false);
-        Refii.Fx.Engine_FxFastPaths.Configure(config);
-        Refii.Fx.Engine_RemasterMagicCircle.Configure(config);
-        ConfigureSpawns(config);
-
-        // Under classic the title's particle path (Engine_ClassicParticles) draws every live
-        // effect with its own shaders; drawing them here as well drew each one twice.
-        bool classic = Refii.Models.Engine_ClassicMaterial.Active;
-        _draw &= !classic;
-
-        GD.Print(
-            $"[game-fx] live effect feed up; drawing is {(_draw ? "ON" : "OFF")} " +
-            (classic ? "(classic renderer: the title's particles draw them)"
-                : $"({DrawSettingKey} in {(path.Length != 0 ? path : Refii.Core.Engine_Title.Active.ConfigFileName)})"));
-
-        // A child, so its step follows this node's _Process in tree order — after the live
-        // nodes are placed — and leaves with it on a level change; see Engine_FxDriver.
-        AddChild(new Engine_FxDriver { Name = "FxDriver" });
-
-        // The bank's textures decoded off-thread now, so a spell or impact that first names one
-        // mid-play does not read and decode it on the frame it appears.
-        if (_draw)
+        if (Refii.Core.Engine_RendererMode.ClassicActive)
         {
-            FableFx.PrefetchTextures();
+            return;
+        }
+        using var _framePhase = Refii.Core.Engine_FramePhases.Measure("gamefx");
+        if (HostBridge.TryGetAbiVersion() is null)
+        {
+            return;
+        }
+
+        _ticks++;
+        _tickNow = Refii.Core.Engine_TickClock.GuestGameTick;
+
+        for (int i = _retiringNodes.Count - 1; i >= 0; i--)
+        {
+            var (rNode, rTime) = _retiringNodes[i];
+            if (!IsInstanceValid(rNode) || rNode.DebugAlive == 0 || _tickNow < rTime || (_tickNow - rTime) > RetireGraceTicks)
+            {
+                if (IsInstanceValid(rNode))
+                {
+                    rNode.QueueFree();
+                }
+                _retiringNodes.RemoveAt(i);
+            }
+        }
+
+        int eventCount = HostBridge.DrainFxEvents(_eventBuffer, _pointBuffer, out int pointCount);
+        NodesRead = eventCount;
+        bool refreshed = eventCount > 0 || Refii.Core.Engine_GuestFrame.Changed;
+        if (!refreshed)
+        {
+            StepIntermediateDisplayFrame();
+            Report();
+            return;
+        }
+
+        FxBank? bank = (_draw || _report) ? FableFx.SharedBank() : null;
+        if (eventCount > 0)
+        {
+            ApplyDrainedEvents(eventCount, pointCount, bank);
+        }
+
+        if (_trackedByUid.Count > _peakLive)
+        {
+            _peakLive = _trackedByUid.Count;
+        }
+
+        bool hudChargerActive = IsHudSpellChargerActive();
+        if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+        {
+            Report();
+            return;
+        }
+        if (!_draw || (_trackedByUid.Count == 0 && !hudChargerActive))
+        {
+            Engine_RemasterMagicCircle.ClearAll();
+            Report();
+            return;
+        }
+
+        GameEntities? entities = GameEntities.Current;
+        _levelFxDupScratch.Clear();
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
+        {
+            if (!tracked.HasRoot || tracked.CheckedLevelFxDedup)
+            {
+                continue;
+            }
+            tracked.CheckedLevelFxDedup = true;
+            bool attachedDyn = entities?.IsDynamicEntity(tracked.Attached) == true;
+            bool ownerDyn = entities?.IsDynamicEntity(tracked.Owner) == true;
+            if (ShouldSuppressAsHostOwnedLevelFx(
+                    tracked.EffectHash,
+                    tracked.Attached,
+                    tracked.OwnerRecordHash,
+                    tracked.HasRoot,
+                    tracked.LastRootTransform.Origin,
+                    attachedDyn,
+                    ownerDyn))
+            {
+                _levelFxDupScratch.Add(tracked.Uid);
+            }
+        }
+        for (int i = 0; i < _levelFxDupScratch.Count; i++)
+        {
+            RetireTrackedByUid(_levelFxDupScratch[i]);
+        }
+
+        if (_trackedByUid.Count == 0 && !hudChargerActive)
+        {
+            Engine_RemasterMagicCircle.ClearAll();
+            Report();
+            return;
+        }
+
+        Engine_FxRecipes.Begin();
+        Engine_RemasterMagicCircle.BeginWalk();
+        _drawnSplineByKey.Clear();
+        _boneRoots.Clear();
+
+        float maxMagicWaveIntensity = 0f;
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
+        {
+            if (tracked.EffectHash == Engine_RemasterMagicCircle.MagicCircleWaveEffectHash &&
+                float.IsFinite(tracked.Intensity) &&
+                tracked.Intensity > maxMagicWaveIntensity)
+            {
+                maxMagicWaveIntensity = tracked.Intensity;
+            }
+        }
+        bool observedMagicCircle = false;
+
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
+        {
+            if (!IsInstanceValid(tracked.Node))
+            {
+                continue;
+            }
+
+            UpdateFadeOut(tracked);
+            FableFx node = tracked.Node;
+
+            bool hasAttachment = tracked.Owner != 0u || tracked.Attached != 0u;
+            bool hasWeaponSpline = tracked.WeaponSplineLocal is { Length: >= 2 } || tracked.LastStatedSplineCount >= 2;
+            bool hasTimeline = tracked.Timeline is { Settled: false };
+            bool hasDoubleTrail = tracked.IsDoubleTrailHostLatched || (node.IsWeaponDoubleTrail && (hasAttachment || tracked.DoubleTrailWeaponTarget != 0u));
+            bool refreshedPlacement = tracked.DirtyPlacement || hasAttachment || hasWeaponSpline || hasTimeline || hasDoubleTrail;
+
+            if (refreshedPlacement)
+            {
+                ReadOnlySpan<Vector3> statedSpline = tracked.LastStatedSpline is not null && tracked.LastStatedSplineCount >= 2
+                    ? tracked.LastStatedSpline.AsSpan(0, tracked.LastStatedSplineCount)
+                    : ReadOnlySpan<Vector3>.Empty;
+
+                ReadOnlySpan<Vector3> drawnSpline = ReadOnlySpan<Vector3>.Empty;
+                if (entities is not null)
+                {
+                    if (statedSpline.Length >= 2 &&
+                        (tracked.WeaponSplineLocal is null ||
+                         tracked.WeaponSplineTarget != tracked.Attached ||
+                         tracked.WeaponSplineLocal.Length != tracked.LastStatedSplineCount))
+                    {
+                        if (tracked.Attached != 0u &&
+                            entities.TryGetStatedAndDrawnTransform(tracked.Attached, out Transform3D targetStated, out _) &&
+                            TryLatchLocalSpline(targetStated, statedSpline, out Vector3[] localPts))
+                        {
+                            tracked.WeaponSplineTarget = tracked.Attached;
+                            tracked.WeaponSplineUnowned = false;
+                            tracked.WeaponSplineLocal = localPts;
+                        }
+                        else if (tracked.Attached == 0u &&
+                            entities.TryMatchWeaponEntityForSpline(statedSpline, out uint matchedWeapon, out Vector3[] matchedLocal))
+                        {
+                            tracked.WeaponSplineTarget = matchedWeapon;
+                            tracked.WeaponSplineUnowned = true;
+                            tracked.WeaponSplineLocal = matchedLocal;
+                        }
+                    }
+
+                    if (ResolveDrawnWeaponSpline(tracked, entities, tracked.Handle, out Vector3[]? dSpline) &&
+                        dSpline is { Length: >= 2 })
+                    {
+                        drawnSpline = dSpline;
+                    }
+                }
+
+                bool hasBone = false;
+                var bonePlacement = default((Transform3D StatedEntityRoot, Transform3D BoneEntityRoot, bool Unrotated));
+                if (drawnSpline.Length < 2 && hasAttachment && entities is not null &&
+                    (tracked.HasRoot || tracked.Attached != 0u))
+                {
+                    hasBone = ResolveBoneRoot(
+                        entities,
+                        tracked,
+                        out bonePlacement);
+                }
+
+                if (tracked.HasRoot || hasBone || drawnSpline.Length >= 2)
+                {
+                    ApplyNodePlacement(
+                        tracked,
+                        statedSpline,
+                        drawnSpline,
+                        hasBone,
+                        bonePlacement,
+                        tracked.LastRootTransform,
+                        refreshed: tracked.DirtyPlacement);
+                    ++StatedPlacements;
+                }
+                else
+                {
+                    ++UnrootedFx;
+                }
+
+                tracked.DirtyPlacement = false;
+            }
+
+            bool suppressOriginalCircle = Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(tracked.EffectHash);
+            if (tracked.WasSuppressedOriginal != suppressOriginalCircle)
+            {
+                tracked.WasSuppressedOriginal = suppressOriginalCircle;
+                tracked.DirtyAppearance = true;
+            }
+            bool frozenHidden = Refii.Core.Engine_CullingAudit.FreezeFreeCamActive &&
+                Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId());
+            if (suppressOriginalCircle)
+            {
+                if (tracked.CachedVisible != false || node.Visible)
+                {
+                    node.Visible = false;
+                    tracked.CachedVisible = false;
+                }
+                if (node.Emitting)
+                {
+                    node.Emitting = false;
+                }
+                if (!node.SuppressLights)
+                {
+                    node.SuppressLights = true;
+                }
+            }
+            else if (!frozenHidden)
+            {
+                bool targetVisible = tracked.HasRoot || tracked.Owner != 0u || tracked.Attached != 0u;
+                if (tracked.CachedVisible != targetVisible || node.Visible != targetVisible)
+                {
+                    node.Visible = targetVisible;
+                    tracked.CachedVisible = targetVisible;
+                }
+            }
+
+            if (tracked.DirtyAppearance)
+            {
+                node.Emitting = !suppressOriginalCircle &&
+                    ResolveNodeEmitting(tracked.WasEmitting, tracked.SawGuestEmitting, node.DebugSpawned);
+                node.SuppressLights = suppressOriginalCircle;
+                node.Intensity = tracked.Intensity * tracked.Fade;
+                node.LightFade = tracked.Fade;
+                node.SizeScale = tracked.Scale / AuthoredScale(tracked.EffectHash);
+                node.StatedColour = tracked.StatedColour;
+                node.StatedFlushes = tracked.StatedFlushes;
+                node.StatedSaturationMask = tracked.SaturationMask;
+                tracked.DirtyAppearance = false;
+            }
+
+            Engine_FxRecipes.Apply(node, tracked.EffectHash, tracked.Owner, tracked.Attached, tracked.Handle);
+
+            if (tracked.EffectHash == Engine_RemasterMagicCircle.MagicCircleEffectHash)
+            {
+                ReadOnlySpan<Vector3> splinePts = ReadOnlySpan<Vector3>.Empty;
+                int bestSplineCount = 0;
+                for (int s = 0; s < tracked.BeamSplineCount; s++)
+                {
+                    BeamSplineEntry entry = tracked.BeamSplines[s];
+                    if (entry.Count >= 8 && entry.Count > bestSplineCount)
+                    {
+                        bestSplineCount = entry.Count;
+                        splinePts = entry.Points.AsSpan(0, entry.Count);
+                    }
+                }
+                bool isFadingOrReleased = !hudChargerActive || tracked.FadeDuration > 0f || !tracked.WasEmitting;
+                bool isAimed = false;
+                if (splinePts.Length >= 8 && GameEntities.HeroPosition is { } heroAt)
+                {
+                    Vector3 p0 = splinePts[0];
+                    Vector3 pHalf = splinePts[splinePts.Length / 2];
+                    if (p0.IsFinite() && pHalf.IsFinite())
+                    {
+                        float cx = 0.5f * (p0.X + pHalf.X);
+                        float cz = 0.5f * (p0.Z + pHalf.Z);
+                        float dx = cx - heroAt.X;
+                        float dz = cz - heroAt.Z;
+                        isAimed = ((dx * dx) + (dz * dz)) > (1.75f * 1.75f);
+                    }
+                }
+                int chargeLevel = ResolveLiveMagicCircleChargeLevel(splinePts, hudChargerActive, isAimed);
+                ReadOnlySpan<int> spellSlots = ReadAssignedSpellSlots();
+                float effectiveIntensity = tracked.Intensity;
+                if (maxMagicWaveIntensity > 0.001f)
+                {
+                    effectiveIntensity = MathF.Max(effectiveIntensity, maxMagicWaveIntensity * 1.5f);
+                }
+                if (effectiveIntensity <= 0.001f && hudChargerActive && tracked.Fade > 0.01f)
+                {
+                    effectiveIntensity = Engine_RemasterMagicCircle.AuthoredMaxIntensity;
+                }
+
+                if (ShouldObserveTrackedMagicCircle(
+                        tracked.WasEmitting,
+                        tracked.FadeDuration,
+                        tracked.Fade,
+                        effectiveIntensity,
+                        hudChargerActive))
+                {
+                    if (splinePts.Length >= 8)
+                    {
+                        Engine_RemasterMagicCircle.Observe(
+                            this,
+                            tracked.Handle,
+                            tracked.EffectHash,
+                            splinePts,
+                            effectiveIntensity,
+                            tracked.Fade,
+                            tracked.StatedColour,
+                            node.Tint,
+                            chargeLevel,
+                            spellSlots,
+                            GameEntities.HeroPosition,
+                            lockChargeState: isFadingOrReleased);
+                        observedMagicCircle = true;
+                    }
+                    else
+                    {
+                        Vector3? hostCenter = (tracked.HasRoot || tracked.Owner != 0u || tracked.Attached != 0u) &&
+                            node.Placed.Origin.IsFinite() &&
+                            node.Placed.Origin.LengthSquared() > 1e-4f
+                            ? node.Placed.Origin
+                            : GameEntities.HeroPosition;
+                        if (hostCenter is { } center)
+                        {
+                            Engine_RemasterMagicCircle.ObserveHostDriven(
+                                this,
+                                tracked.Handle,
+                                center,
+                                effectiveIntensity,
+                                tracked.Fade,
+                                tracked.StatedColour,
+                                node.Tint,
+                                chargeLevel,
+                                spellSlots,
+                                GameEntities.HeroPosition,
+                                lockChargeState: isFadingOrReleased);
+                            observedMagicCircle = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!observedMagicCircle && hudChargerActive && GameEntities.HeroPosition is { } heroPos)
+        {
+            const uint HostFallbackMagicCircleKey = 0xDADA0001u;
+            int chargeLevel = ResolveLiveMagicCircleChargeLevel(ReadOnlySpan<Vector3>.Empty, hudChargerActive);
+            ReadOnlySpan<int> spellSlots = ReadAssignedSpellSlots();
+            float effectiveIntensity = maxMagicWaveIntensity > 0.001f
+                ? MathF.Max(Engine_RemasterMagicCircle.AuthoredMaxIntensity, maxMagicWaveIntensity * 1.5f)
+                : Engine_RemasterMagicCircle.AuthoredMaxIntensity;
+            Engine_RemasterMagicCircle.ObserveHostDriven(
+                this,
+                HostFallbackMagicCircleKey,
+                heroPos,
+                effectiveIntensity,
+                1.0f,
+                Colors.White,
+                Colors.White,
+                chargeLevel,
+                spellSlots,
+                heroPos);
+        }
+
+        Engine_RemasterMagicCircle.EndWalk();
+        Report();
+    }
+
+    private void ApplyDrainedEvents(int count, int pointCount, FxBank? bank)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            HostBridge.FxEvent ev = _eventBuffer[i];
+            switch (ev.Kind)
+            {
+                case HostBridge.FxEventKind.ResyncBegin:
+                    ClearTrackedImmediate();
+                    break;
+
+                case HostBridge.FxEventKind.ResyncDone:
+                    break;
+
+                case HostBridge.FxEventKind.EntityFxActive:
+                {
+                    bool active = (ev.Flags & HostBridge.FxEventFlags.EntityActive) != 0;
+                    Refii.Level.Engine_LevelFx.SetRecordFxActive(ev.NameHash, active);
+                    LevelEntityFxActiveChanged?.Invoke(
+                        ev.NameHash,
+                        ev.OwnerEntity,
+                        active);
+                    break;
+                }
+
+                case HostBridge.FxEventKind.SceneKill:
+                    _sceneKillScratch.Clear();
+                    foreach (KeyValuePair<ulong, TrackedEffect> kv in _trackedByUid)
+                    {
+                        if (kv.Value.Scene == ev.Scene)
+                        {
+                            _sceneKillScratch.Add(kv.Key);
+                        }
+                    }
+                    for (int k = 0; k < _sceneKillScratch.Count; k++)
+                    {
+                        RetireTrackedByUid(_sceneKillScratch[k]);
+                    }
+                    break;
+
+                case HostBridge.FxEventKind.Kill:
+                    RetireTrackedByUid(ev.Uid);
+                    break;
+
+                case HostBridge.FxEventKind.Create:
+                    HandleCreate(in ev, bank);
+                    break;
+
+                case HostBridge.FxEventKind.Transform:
+                    if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? tfTracked))
+                    {
+                        ApplyEventTransform(tfTracked, in ev);
+                    }
+                    break;
+
+                case HostBridge.FxEventKind.Attach:
+                    if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? atTracked))
+                    {
+                        uint nextAttached = ResolveAttachedTarget(atTracked.Attached, ev.OwnerEntity, ev.AttachedEntity);
+                        if (nextAttached == 0u && ev.Reserved != 0u &&
+                            Refii.Level.Engine_LevelFx.OwnsRecordEffect(ev.Reserved, atTracked.EffectHash))
+                        {
+                            RetireTrackedByUid(ev.Uid);
+                            break;
+                        }
+                        if (ev.Reserved != 0u)
+                        {
+                            atTracked.OwnerRecordHash = ev.Reserved;
+                        }
+                        if (atTracked.Attached != nextAttached)
+                        {
+                            atTracked.HasAttachedLocalOffset = false;
+                            atTracked.AttachedLocalOffsetTarget = 0u;
+                            atTracked.CheckedLevelFxDedup = false;
+                        }
+                        atTracked.Owner = ev.OwnerEntity;
+                        atTracked.Attached = nextAttached;
+                        if (!atTracked.WeaponSplineUnowned &&
+                            ShouldClearWeaponSpline(atTracked.Attached, atTracked.WeaponSplineTarget))
+                        {
+                            atTracked.WeaponSplineTarget = 0u;
+                            atTracked.WeaponSplineLocal = null;
+                        }
+                        atTracked.DirtyPlacement = true;
+                    }
+                    break;
+
+                case HostBridge.FxEventKind.Color:
+                    if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? cTracked))
+                    {
+                        cTracked.StatedColour = new Color(ev.ColorR, ev.ColorG, ev.ColorB, cTracked.StatedColour.A);
+                        cTracked.DirtyAppearance = true;
+                    }
+                    break;
+
+                case HostBridge.FxEventKind.Alpha:
+                    if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? aTracked))
+                    {
+                        float alpha = float.IsFinite(ev.Scalar) ? Math.Clamp(ev.Scalar, 0f, 16f) : 1f;
+                        aTracked.Intensity = alpha;
+                        aTracked.DirtyAppearance = true;
+                    }
+                    break;
+
+                case HostBridge.FxEventKind.Scale:
+                    if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? sTracked))
+                    {
+                        if (float.IsFinite(ev.Scalar) && ev.Scalar > 0f && ev.Scalar < 1000f)
+                        {
+                            sTracked.Scale = ev.Scalar;
+                            sTracked.DirtyAppearance = true;
+                        }
+                    }
+                    break;
+
+                case HostBridge.FxEventKind.Spline:
+                    if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? spTracked))
+                    {
+                        ApplyEventSpline(spTracked, in ev, pointCount);
+                    }
+                    break;
+
+                case HostBridge.FxEventKind.Fade:
+                    if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? fTracked))
+                    {
+                        fTracked.WasEmitting = false;
+                        fTracked.SawGuestEmitting = false;
+                        fTracked.Node.Emitting = false;
+                        fTracked.FadeDuration = MathF.Max(0f, ev.Scalar);
+                        fTracked.FadeStartTick = _tickNow;
+                        // Keep Fade = 1 on zero-frame kill fades so live flourish ribbon particles
+                        // naturally age out and dissolve rather than snapping ClearSurfaces() on frame 0.
+                        fTracked.DirtyAppearance = true;
+                    }
+                    break;
+
+                case HostBridge.FxEventKind.Flush:
+                    if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? flTracked))
+                    {
+                        ++flTracked.StatedFlushes;
+                        flTracked.DirtyAppearance = true;
+                    }
+                    break;
+
+                case HostBridge.FxEventKind.SaturationMask:
+                    if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? smTracked))
+                    {
+                        smTracked.SaturationMask = true;
+                        smTracked.DirtyAppearance = true;
+                    }
+                    break;
+            }
         }
     }
 
-    /// <summary>The per-frame effects list, reused.</summary>
-    private readonly List<HostBridge.ActiveFx> _liveFx = new();
-
-    private WalkEffectSnapshot GetOrRentSnapshot(uint rootKey)
+    private void HandleCreate(in HostBridge.FxEvent ev, FxBank? bank)
     {
-        if (_walkSnapshots.TryGetValue(rootKey, out WalkEffectSnapshot? existing))
+        if (ev.NameHash == 0u)
         {
-            return existing;
+            return;
+        }
+        if (ev.AttachedEntity == 0u && ev.Reserved != 0u &&
+            Refii.Level.Engine_LevelFx.OwnsRecordEffect(ev.Reserved, ev.NameHash))
+        {
+            RetireTrackedByUid(ev.Uid);
+            return;
         }
 
-        WalkEffectSnapshot snap = _snapshotPool.Count != 0 ? _snapshotPool.Pop() : new WalkEffectSnapshot();
-        snap.Reset();
-        _walkSnapshots[rootKey] = snap;
-        return snap;
-    }
-
-    private void ReleaseWalkSnapshots()
-    {
-        foreach (WalkEffectSnapshot snap in _walkSnapshots.Values)
+        if (!_everSawAny)
         {
-            snap.Reset();
-            _snapshotPool.Push(snap);
+            _everSawAny = true;
+            GD.Print("[game-fx] first contact: push-driven FX event bus active");
         }
 
-        _walkSnapshots.Clear();
+        if (_report)
+        {
+            _census[ev.NameHash] = _census.TryGetValue(ev.NameHash, out int prevCount) ? prevCount + 1 : 1;
+            if (bank is not null && bank.FindByHash(ev.NameHash) is null)
+            {
+                _unresolved.Add(ev.NameHash);
+            }
+        }
+
+        if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? existing))
+        {
+            existing.EffectHash = ev.NameHash;
+            if (ev.OwnerEntity != 0u) existing.Owner = ev.OwnerEntity;
+            if (ev.AttachedEntity != 0u) existing.Attached = ev.AttachedEntity;
+            if (ev.Reserved != 0u) existing.OwnerRecordHash = ev.Reserved;
+            existing.CheckedLevelFxDedup = false;
+            existing.Scene = ev.Scene;
+            existing.DirtyAppearance = true;
+            existing.DirtyPlacement = true;
+            return;
+        }
+
+        if (!_draw)
+        {
+            return;
+        }
+
+        long madeFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool suppressOriginal = Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(ev.NameHash);
+        var newNode = new FableFx
+        {
+            EffectName = $"FX_{ev.NameHash:X8}",
+            Loop = LiveFxDefaultLoop,
+            Emitting = !suppressOriginal,
+            SuppressLights = suppressOriginal,
+            RequireDoubleTrailSpan = true,
+            RequireBeamSpline = true,
+            Visible = false,
+        };
+        AddChild(newNode);
+        Refii.Core.Engine_SpikeNotes.Since(Refii.Core.Engine_SpikeNotes.Kind.FxNode, madeFrom);
+
+        var tracked = new TrackedEffect
+        {
+            Uid = ev.Uid,
+            Handle = ev.Handle,
+            Node = newNode,
+            InstanceId = newNode.GetInstanceId(),
+            CachedVisible = false,
+            WasSuppressedOriginal = suppressOriginal,
+            EffectHash = ev.NameHash,
+            Scene = ev.Scene,
+            Owner = ev.OwnerEntity,
+            Attached = ev.AttachedEntity,
+            OwnerRecordHash = ev.Reserved,
+            StatedColour = new Color(ev.ColorR, ev.ColorG, ev.ColorB, ev.ColorA > 0f ? ev.ColorA : 1f),
+            Scale = ev.Scalar > 0f ? ev.Scalar : 1f,
+            Intensity = ev.ColorA > 0f ? ev.ColorA : 1f,
+        };
+        _trackedByUid[ev.Uid] = tracked;
+        _uidByHandle[ev.Handle] = ev.Uid;
+
+        if ((ev.Flags & (HostBridge.FxEventFlags.HasPos | HostBridge.FxEventFlags.HasOrient)) != 0)
+        {
+            ApplyEventTransform(tracked, in ev);
+        }
     }
 
-    private void RetireTracked(uint key, TrackedEffect tracked)
+    private static void ApplyEventTransform(TrackedEffect tracked, in HostBridge.FxEvent ev)
     {
-        _tracked.Remove(key);
-        Engine_RemasterMagicCircle.Remove(key);
+        bool hasPos = (ev.Flags & HostBridge.FxEventFlags.HasPos) != 0;
+        bool hasOrient = (ev.Flags & HostBridge.FxEventFlags.HasOrient) != 0;
+        bool identityRot = (ev.Flags & HostBridge.FxEventFlags.IdentityRot) != 0;
+        var current = new EventTransformState(
+            tracked.HasRoot,
+            tracked.HasPendingOrient,
+            tracked.StatedGuestPos,
+            tracked.LastRootTransform,
+            tracked.LastRootIdentity);
+
+        if (!MergeEventTransform(
+                in current,
+                hasPos,
+                new Vector3(ev.PosX, ev.PosY, ev.PosZ),
+                hasOrient,
+                ev.OrientX,
+                ev.OrientY,
+                ev.OrientZ,
+                ev.OrientW,
+                identityRot,
+                out EventTransformState next,
+                out bool nonFinite,
+                out bool outOfReach))
+        {
+            if (nonFinite) ++NonFiniteFx;
+            else if (outOfReach) ++OutOfReachFx;
+            return;
+        }
+
+        if (!tracked.HasRoot && next.HasRoot)
+        {
+            tracked.CheckedLevelFxDedup = false;
+        }
+        tracked.HasRoot = next.HasRoot;
+        tracked.HasPendingOrient = next.HasPendingOrient;
+        tracked.StatedGuestPos = next.StatedGuestPos;
+        tracked.LastRootTransform = next.LastRootTransform;
+        tracked.LastRootIdentity = next.LastRootIdentity;
+        if (next.HasRoot)
+        {
+            tracked.DirtyPlacement = true;
+        }
+    }
+
+    private void ApplyEventSpline(TrackedEffect tracked, in HostBridge.FxEvent ev, int pointCount)
+    {
+        uint ptOffset = ev.PointOffset;
+        uint ptCount = ev.PointCount;
+        if (ptCount < 2u || ptOffset + ptCount * 3u > (uint)pointCount)
+        {
+            return;
+        }
+
+        if ((ev.Flags & HostBridge.FxEventFlags.SplineBeam) != 0)
+        {
+            int n = Math.Min((int)ptCount, 512);
+            BeamSplineEntry entry = ResolveBeamSplineSlot(tracked.BeamSplines, ref tracked.BeamSplineCount, ev.SplineEmitterId);
+            int valid = 0;
+            for (int i = 0; i < n; i++)
+            {
+                int idx = (int)ptOffset + i * 3;
+                var raw = new Vector3(_pointBuffer[idx], _pointBuffer[idx + 1], _pointBuffer[idx + 2]);
+                if (!raw.IsFinite() || raw.Length() >= MaxFxReach)
+                {
+                    return;
+                }
+                entry.Points[valid++] = ToGodot(raw);
+            }
+            entry.Count = valid;
+            tracked.DirtyPlacement = true;
+            return;
+        }
+
+        int spCount = Math.Min((int)ptCount, 512);
+        if (tracked.LastStatedSpline is null || tracked.LastStatedSpline.Length < spCount)
+        {
+            tracked.LastStatedSpline = new Vector3[spCount];
+        }
+        for (int i = 0; i < spCount; i++)
+        {
+            int idx = (int)ptOffset + i * 3;
+            var raw = new Vector3(_pointBuffer[idx], _pointBuffer[idx + 1], _pointBuffer[idx + 2]);
+            if (!raw.IsFinite() || raw.Length() >= MaxFxReach)
+            {
+                return;
+            }
+            tracked.LastStatedSpline[i] = ToGodot(raw);
+        }
+        tracked.LastStatedSplineCount = spCount;
+        tracked.DirtyPlacement = true;
+    }
+
+    private void UpdateFadeOut(TrackedEffect tracked)
+    {
+        if (tracked.FadeDuration <= 0f)
+        {
+            return;
+        }
+
+        double elapsedSec = Math.Max(0.0, (_tickNow - tracked.FadeStartTick) / 30.0);
+        float nextFade = Math.Clamp(1f - (float)(elapsedSec / tracked.FadeDuration), 0f, 1f);
+        if (MathF.Abs(nextFade - tracked.Fade) > 1e-3f)
+        {
+            tracked.Fade = nextFade;
+            tracked.DirtyAppearance = true;
+        }
+    }
+
+    private void RetireTrackedByUid(ulong uid)
+    {
+        if (!_trackedByUid.Remove(uid, out TrackedEffect? tracked))
+        {
+            return;
+        }
+        if (_uidByHandle.TryGetValue(tracked.Handle, out ulong mappedUid) && mappedUid == uid)
+        {
+            _uidByHandle.Remove(tracked.Handle);
+        }
+        Engine_RemasterMagicCircle.Remove(tracked.Handle);
         RetireTrackedNode(tracked);
     }
 
@@ -717,846 +1379,9 @@ public partial class GameFx : Node3D
         }
     }
 
-    public override void _Process(double delta)
-    {
-        using var _framePhase = Refii.Core.Engine_FramePhases.Measure("gamefx");
-        if (HostBridge.TryGetAbiVersion() is null)
-        {
-            return;
-        }
-
-        _ticks++;
-        _tickNow = Refii.Core.Engine_TickClock.GuestGameTick;
-
-        if (!_weaponHookInstalled && HostBridge.IsGuestUp)
-        {
-            _weaponHookInstalled = HostBridge.InstallWeaponAugmentHook();
-        }
-
-        // Clean up retired nodes that have completed particle decay (or if the tick clock reset backwards on load)
-        for (int i = _retiringNodes.Count - 1; i >= 0; i--)
-        {
-            var (rNode, rTime) = _retiringNodes[i];
-            if (!IsInstanceValid(rNode) || rNode.DebugAlive == 0 || _tickNow < rTime || (_tickNow - rTime) > RetireGraceTicks)
-            {
-                if (IsInstanceValid(rNode))
-                {
-                    rNode.QueueFree();
-                }
-                _retiringNodes.RemoveAt(i);
-            }
-        }
-
-        // On the guest's frame: the effect list is the guest's statement and only moves when
-        // the guest does; between two, the last list stands and only host-attached bone/weapon
-        // effects and unsettled moving world effects need display-rate transform updates.
-        bool refreshed = Refii.Core.Engine_GuestFrame.Changed || _liveFx.Count == 0;
-        if (!refreshed)
-        {
-            StepIntermediateDisplayFrame();
-            Report();
-            return;
-        }
-
-        List<HostBridge.ActiveFx> live = HostBridge.GetActiveFx(_liveFx);
-        NodesRead = live.Count;
-        if (live.Count > _peakLive)
-        {
-            _peakLive = live.Count;
-        }
-
-        // Logged unconditionally: an empty list is indistinguishable from nothing playing.
-        if (live.Count != 0 && !_everSawAny)
-        {
-            _everSawAny = true;
-            GD.Print($"[game-fx] first contact: the guest reports {live.Count} live effect node(s)");
-        }
-        else if (!_everSawAny && _ticks == SilenceTicks)
-        {
-            GD.Print(
-                "[game-fx] the guest has reported NO live effect nodes at all. Either nothing is " +
-                "playing, or the walk is not reading the guest's list — check the vector at " +
-                "0x8349E48C and the pointer validity range in RefiiHostGetActiveFx.");
-        }
-
-        FxBank? bank = FableFx.SharedBank();
-        Engine_FxRecipes.Begin();
-        Engine_RemasterMagicCircle.BeginWalk();
-        _seen.Clear();
-        _counted.Clear();
-        _spawns.BeginWalk();
-        RefreshStated();
-
-        // SEPARATION OF CONCERNS BETWEEN MODERN AND CLASSIC PARTICLE SYSTEMS:
-        // - Modern mode (`!Engine_ClassicMaterial.Active`) uses `FableFx` + `Engine_FxSystem`
-        //   exclusively for all billboard, ribbon, trail, displacement, and light effects across
-        //   0..200m (`GuestDrawn = false`). `GameSession._Process` already pumps `Engine_ClassicViews`
-        //   and `Engine_FxMeshTwins` once per frame before `GameFx._Process`.
-        // - Classic mode (`Engine_ClassicMaterial.Active`) uses `Engine_ClassicParticles` exclusively
-        //   (pumped from `Engine_ClassicPath.Pump`), while sharing pure static math/table helpers
-        //   on `Engine_FxSystem`.
-        HashSet<uint>? classicOwners = Refii.Models.Engine_ClassicMaterial.Active
-            ? Refii.Models.Engine_ClassicParticles.DrawnOwners
-            : null;
-
-        // Stage 1: Gather per-handle walk snapshots (root transform, alive non-root nodes,
-        // owner/attachment targets, active spline overrides, and Classic drawn-owner state).
-        // Non-root rows with `fx.Alive == false` are skipped so pooled/dying guest nodes cannot
-        // pollute snapshots or resurrect stale attachments.
-        ReleaseWalkSnapshots();
-        _keyByInstance.Clear();
-        _boneRoots.Clear();
-        _drawnSplineByKey.Clear();
-        uint cachedEmitterHash = 0u;
-        FxEmitter? cachedEmitter = null;
-        foreach (HostBridge.ActiveFx fx in live)
-        {
-            uint rootKey = fx.Handle != 0 ? fx.Handle : fx.Instance;
-            if (fx.Instance != 0)
-            {
-                _keyByInstance[fx.Instance] = rootKey;
-            }
-
-            WalkEffectSnapshot snap = GetOrRentSnapshot(rootKey);
-            if (classicOwners is { Count: > 0 } && classicOwners.Contains(fx.Instance))
-            {
-                snap.AnyGuestDrawn = true;
-            }
-
-            if (fx.Root)
-            {
-                // A root nobody has positioned is identity at the origin: the node ctor
-                // `sub_8322A228` seeds +0x20 with `sub_8223BDB0` (identity).
-                if (fx.Position.IsFinite() && fx.Position.Length() < MaxFxReach &&
-                    fx.Position != Vector3.Zero)
-                {
-                    Transform3D rootTf = ToGodot(fx.Position, fx.Rows);
-                    snap.Roots.Add(rootTf);
-                    if (!snap.HasRoot)
-                    {
-                        snap.HasRoot = true;
-                        snap.RootTransform = rootTf;
-                        snap.RootIdentity = IsExactGuestIdentityRows(fx.Rows);
-                        snap.RootGuestPos = fx.Position;
-                    }
-                }
-
-                continue;
-            }
-
-            if (!fx.Alive)
-            {
-                continue;
-            }
-
-            if (fx.Instance != 0)
-            {
-                snap.AliveInstances.Add(fx.Instance);
-            }
-
-            FxEmitter? emitterDef;
-            if (fx.NamesEffect || bank is null)
-            {
-                emitterDef = null;
-            }
-            else
-            {
-                if (fx.NameHash != cachedEmitterHash)
-                {
-                    cachedEmitterHash = fx.NameHash;
-                    cachedEmitter = bank.EmitterForType(cachedEmitterHash);
-                }
-                emitterDef = cachedEmitter;
-            }
-            if (fx.NamesEffect || emitterDef is { TypeId: 0 or 7 or 8 or 9 })
-            {
-                snap.AnyEmitting |= fx.Emitting;
-            }
-            if (fx.Owner != 0u && snap.ObservedOwner == 0u)
-            {
-                snap.ObservedOwner = fx.Owner;
-            }
-
-            if (fx.Attached != 0u && snap.ObservedAttached == 0u)
-            {
-                snap.ObservedAttached = fx.Attached;
-            }
-
-            // Runtime spline override endpoints on a Type 5 `CParticleSplineNode` (`sub_8322E858`),
-            // exported by `RefiiHostGetActiveFx` with flag 32 (`fx.SplineOverride`) in `fx.Rows[0..count-1]`
-            // and `fx.Scale = count`. Requiring `fx.SplineOverride` prevents regular Type 5 rotation
-            // matrices from ever being misread as world-space spline points.
-            if (fx.SplineOverride &&
-                emitterDef is { TypeId: 5 } &&
-                float.IsFinite(fx.Scale) && fx.Scale is >= 2f and <= 3.5f &&
-                !snap.HasStatedSpline)
-            {
-                int spCount = Math.Clamp((int)MathF.Round(fx.Scale), 2, 3);
-                bool finitePts = fx.Rows.Length >= spCount;
-                for (int p = 0; p < spCount && finitePts; p++)
-                {
-                    if (!fx.Rows[p].IsFinite() || fx.Rows[p].Length() >= MaxFxReach)
-                    {
-                        finitePts = false;
-                    }
-                }
-
-                if (finitePts)
-                {
-                    for (int p = 0; p < spCount; p++)
-                    {
-                        snap.StatedSpline[p] = ToGodot(fx.Rows[p]);
-                    }
-
-                    snap.HasStatedSpline = true;
-                    snap.GuestSpline = false;
-                    snap.StatedSplineCount = spCount;
-                }
-            }
-
-            // Current-frame double-trail endpoints on a `Mode == 3` double-trail emitter node,
-            // exported by `RefiiHostGetActiveFx` with flag 512 (`fx.DoubleTrailSpan`) in
-            // `fx.Rows[0]` (EdgeA) and `fx.Rows[1]` (EdgeB) in raw guest world coordinates.
-            if (fx.DoubleTrailSpan && !snap.HasStatedDoubleSpan && fx.Rows.Length >= 2)
-            {
-                Vector3 rawA = fx.Rows[0];
-                Vector3 rawB = fx.Rows[1];
-                if (rawA.IsFinite() && rawB.IsFinite() &&
-                    rawA.Length() < MaxFxReach && rawB.Length() < MaxFxReach)
-                {
-                    snap.StatedDoubleSpanA = ToGodot(rawA);
-                    snap.StatedDoubleSpanB = ToGodot(rawB);
-                    snap.HasStatedDoubleSpan = true;
-                    snap.TrailRingCount = fx.TrailRingMeta & 0xFFFFu;
-                    snap.TrailRingTail = fx.TrailRingTail;
-                }
-            }
-
-            // Full guest `Mode == 3` double-trail ring (`(EdgeA, EdgeB, KeyTime)`, oldest to newest),
-            // exported when flag 4096 (`fx.DoubleTrailRing`) is set so fast-moving unlatched trails
-            // (such as flying Blades swords, `FX_B2848F7C`) match the guest's exact taper and fade.
-            if (fx.DoubleTrailRing && snap.DoubleTrailRingCount == 0)
-            {
-                uint ringQueryId = fx.Instance != 0u ? fx.Instance : fx.Handle;
-                int rawCount = HostBridge.GetFxDoubleTrailRing(ringQueryId, _guestDoubleRingRead);
-                int validCount = 0;
-                for (int r = 0; r < rawCount && validCount < snap.DoubleTrailRing.Length; r++)
-                {
-                    HostBridge.GuestDoubleTrailPoint pt = _guestDoubleRingRead[r];
-                    if (pt.EdgeA.IsFinite() && pt.EdgeB.IsFinite() && float.IsFinite(pt.KeyTime) &&
-                        pt.EdgeA.Length() < MaxFxReach && pt.EdgeB.Length() < MaxFxReach)
-                    {
-                        snap.DoubleTrailRing[validCount++] = new Engine_FxSystem.DoubleTrailRingPoint(
-                            ToGodot(pt.EdgeA), ToGodot(pt.EdgeB), pt.KeyTime);
-                    }
-                }
-
-                if (validCount >= 2)
-                {
-                    snap.DoubleTrailRingCount = validCount;
-                    if (!snap.HasStatedDoubleSpan)
-                    {
-                        snap.StatedDoubleSpanA = snap.DoubleTrailRing[validCount - 1].EdgeA;
-                        snap.StatedDoubleSpanB = snap.DoubleTrailRing[validCount - 1].EdgeB;
-                        snap.HasStatedDoubleSpan = true;
-                        snap.TrailRingCount = (uint)validCount;
-                    }
-                }
-            }
-
-            // Current-frame head point on a guest-driven `Mode == 2` single-trail emitter node
-            // (e.g., `FX_DAD44F56`), exported with flag 1024 (`fx.SingleTrailHead`) in `fx.Rows[0]`.
-            if (fx.SingleTrailHead && !snap.HasStatedSingleHead && fx.Rows.Length >= 1)
-            {
-                Vector3 rawHead = fx.Rows[0];
-                if (rawHead.IsFinite() && rawHead.Length() < MaxFxReach)
-                {
-                    snap.StatedSingleHead = ToGodot(rawHead);
-                    snap.HasStatedSingleHead = true;
-                    snap.TrailRingCount = fx.TrailRingMeta & 0xFFFFu;
-                    snap.TrailRingTail = fx.TrailRingTail;
-                }
-            }
-
-            if (fx.TrailReset && emitterDef is not { TypeId: 9 })
-            {
-                snap.HasTrailReset = true;
-            }
-
-            // A spline setter's points: Type 9 `CParticleSplineEmitterNode` beams/spell circles in
-            // Fable 2 (up to 512 world points per beam emitter via `fx.Instance`), or handle-level
-            // stated splines in Fable 3.
-            if (fx.SplineStated)
-            {
-                uint splineQueryId = emitterDef is { TypeId: 9 } && fx.Instance != 0u ? fx.Instance : fx.Handle;
-                int count = HostBridge.GetFxSpline(splineQueryId, _guestSplineRead);
-                bool usable = count >= 2 && count <= _guestSplineRead.Length;
-                for (int p = 0; p < count && usable; p++)
-                {
-                    usable = _guestSplineRead[p].IsFinite() && _guestSplineRead[p].Length() < MaxFxReach;
-                }
-
-                if (usable)
-                {
-                    if (emitterDef is { TypeId: 9 })
-                    {
-                        BeamSplineEntry entry;
-                        if (snap.BeamSplineCount < snap.BeamSplines.Count)
-                        {
-                            entry = snap.BeamSplines[snap.BeamSplineCount];
-                        }
-                        else
-                        {
-                            entry = new BeamSplineEntry();
-                            snap.BeamSplines.Add(entry);
-                        }
-                        snap.BeamSplineCount++;
-                        entry.EntityId = fx.NameHash;
-                        entry.Count = count;
-                        for (int p = 0; p < count; p++)
-                        {
-                            entry.Points[p] = ToGodot(_guestSplineRead[p]);
-                        }
-                    }
-                    else if (!snap.HasStatedSpline && count <= snap.StatedSpline.Length)
-                    {
-                        for (int p = 0; p < count; p++)
-                        {
-                            snap.StatedSpline[p] = ToGodot(_guestSplineRead[p]);
-                        }
-
-                        snap.HasStatedSpline = true;
-                        snap.GuestSpline = true;
-                        snap.StatedSplineCount = count;
-                    }
-                }
-            }
-
-            // Element alpha/intensity (`node + 408` on Type 0 and Type 9 emitters) takes priority
-            // over any preceding helper node's `handle + 52` fallback.
-            if (!snap.HasEmitterIntensity &&
-                (fx.NamesEffect || emitterDef is { TypeId: 0 or 9 }) &&
-                float.IsFinite(fx.Intensity))
-            {
-                snap.HasEmitterIntensity = true;
-                snap.Intensity = fx.Intensity;
-            }
-
-            // Scale and fade live on the element, and only a standard emitter's slots mean
-            // anything (a spline or light node's +412 holds something else). The bank says which
-            // type a node is. A row that names its effect carries the effect's own stated values.
-            if (!snap.HasEmitterState &&
-                (fx.NamesEffect || emitterDef is { TypeId: 0 or 9 }) &&
-                float.IsFinite(fx.Scale) && fx.Scale > 0f && fx.Scale < 100f &&
-                float.IsFinite(fx.Fade))
-            {
-                snap.HasEmitterState = true;
-                snap.Scale = fx.Scale;
-                snap.Fade = Math.Clamp(fx.Fade, 0f, 1f);
-            }
-
-            // The instance names its type, not its effect; the bank holds the type->effect join.
-            uint effect = fx.NamesEffect ? fx.NameHash : bank?.EffectForType(fx.NameHash) ?? 0u;
-            bool known = effect != 0 && bank?.FindByHash(effect) is not null;
-            if (!known)
-            {
-                // The synthetic per-type-vector root belongs to no effect; not a miss.
-                if (fx.NameHash != FxBank.ReservedRootType)
-                {
-                    // The list holds every particle node (emitters, attractors, splines), not only
-                    // effects; counted, not warned.
-                    _unresolved.Add(fx.NameHash);
-                }
-                continue;
-            }
-
-            if (_counted.Add(rootKey))
-            {
-                _census[effect] = _census.TryGetValue(effect, out int n) ? n + 1 : 1;
-            }
-
-            if (!_draw)
-            {
-                continue;
-            }
-
-            // Positions are three raw words with no publish barrier; a NaN render depth hangs
-            // Godot's render-list sort. Tested before the node exists so an effect with no good
-            // position yet is not parked at the world origin.
-            bool finite = fx.Position.IsFinite();
-            if (!finite || fx.Position.Length() >= MaxFxReach)
-            {
-                if (finite)
-                {
-                    ++OutOfReachFx;
-                }
-                else
-                {
-                    ++NonFiniteFx;
-                }
-                continue;
-            }
-
-            if (!snap.HasAliveNode)
-            {
-                snap.HasAliveNode = true;
-                snap.EffectHash = effect;
-                if (!snap.HasEmitterIntensity)
-                {
-                    snap.Intensity = fx.Intensity;
-                }
-                snap.StatedColour = fx.StatedColour ?? Colors.White;
-                snap.StatedFlushes = fx.StatedFlushes;
-                snap.SaturationMask = fx.SaturationMask;
-            }
-        }
-
-        // Stage 2: Detect recycled guest handles BEFORE attachment resolution or placement so an
-        // incoming allocation never inherits stale owners, weapon splines, timelines, or FableFx nodes.
-        if (_draw)
-        {
-            foreach ((uint key, WalkEffectSnapshot snap) in _walkSnapshots)
-            {
-                if (!snap.HasAliveNode || !_tracked.TryGetValue(key, out TrackedEffect? tracked))
-                {
-                    continue;
-                }
-
-                if (!IsInstanceValid(tracked.Node))
-                {
-                    _tracked.Remove(key);
-                    continue;
-                }
-
-                bool hasOverlap = false;
-                if (tracked.KnownInstances.Count > 0)
-                {
-                    for (int i = 0; i < snap.AliveInstances.Count; i++)
-                    {
-                        if (tracked.KnownInstances.Contains(snap.AliveInstances[i]))
-                        {
-                            hasOverlap = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (ShouldRecycleTracked(
-                        tracked.EffectHash,
-                        snap.EffectHash,
-                        tracked.KnownInstances.Count > 0,
-                        hasOverlap,
-                        tracked.WasEmitting,
-                        snap.AnyEmitting,
-                        HostBridge.ActiveFxSaturated))
-                {
-                    RetireTracked(key, tracked);
-                }
-            }
-
-            // Stage 3a: Spawn or refresh tracked handles that have both an alive node and a valid root.
-            foreach ((uint key, WalkEffectSnapshot snap) in _walkSnapshots)
-            {
-                if (!snap.HasAliveNode)
-                {
-                    continue;
-                }
-
-                if (!snap.HasRoot)
-                {
-                    ++UnrootedFx;
-                    continue;
-                }
-
-                if (!_tracked.TryGetValue(key, out TrackedEffect? tracked))
-                {
-                    // Over this walk's budget of new nodes (a phone's): built on a later walk, unseen till then.
-                    if (SpawnDeferred(key))
-                    {
-                        continue;
-                    }
-
-                    long madeFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-                    var newNode = new FableFx
-                    {
-                        // Hash token form: the guest stores only the FNV-1 of the name.
-                        EffectName = $"FX_{snap.EffectHash:X8}",
-                        Loop = LiveFxDefaultLoop,
-                        Emitting = true,
-                        RequireDoubleTrailSpan = true,
-                        RequireBeamSpline = true,
-                    };
-                    AddChild(newNode);
-                    Refii.Core.Engine_SpikeNotes.Since(Refii.Core.Engine_SpikeNotes.Kind.FxNode, madeFrom);
-
-                    tracked = new TrackedEffect
-                    {
-                        Node = newNode,
-                        EffectHash = snap.EffectHash,
-                        SawGuestEmitting = snap.AnyEmitting,
-                    };
-                    _tracked[key] = tracked;
-                }
-
-                tracked.EffectHash = snap.EffectHash;
-                tracked.WasEmitting = snap.AnyEmitting;
-                tracked.SawGuestEmitting |= snap.AnyEmitting;
-                tracked.Absences = 0;
-                tracked.StatedGuestPos = snap.RootGuestPos;
-                tracked.LastRootTransform = snap.RootTransform;
-                tracked.LastRootIdentity = snap.RootIdentity;
-                for (int i = 0; i < snap.AliveInstances.Count; i++)
-                {
-                    tracked.KnownInstances.Add(snap.AliveInstances[i]);
-                }
-
-                tracked.Owner = snap.ObservedOwner;
-                tracked.Attached = ResolveAttachedTarget(tracked.Attached, snap.ObservedOwner, snap.ObservedAttached);
-                if (!tracked.WeaponSplineUnowned && ShouldClearWeaponSpline(tracked.Attached, tracked.WeaponSplineTarget))
-                {
-                    tracked.WeaponSplineTarget = 0u;
-                    tracked.WeaponSplineLocal = null;
-                }
-                else if (tracked.WeaponSplineUnowned && tracked.Attached != 0u && tracked.Attached != tracked.WeaponSplineTarget)
-                {
-                    tracked.WeaponSplineUnowned = false;
-                    tracked.WeaponSplineTarget = 0u;
-                    tracked.WeaponSplineLocal = null;
-                }
-
-                if (snap.Roots.Count > 1)
-                {
-                    bool distinctRoots = false;
-                    Transform3D firstRoot = snap.Roots[0];
-                    for (int r = 1; r < snap.Roots.Count; r++)
-                    {
-                        if (firstRoot.Origin.DistanceSquaredTo(snap.Roots[r].Origin) > 0.0025f ||
-                            !firstRoot.Basis.IsEqualApprox(snap.Roots[r].Basis))
-                        {
-                            distinctRoots = true;
-                            break;
-                        }
-                    }
-
-                    if (distinctRoots)
-                    {
-                        if (tracked.WorldRoots is null || tracked.WorldRoots.Length < snap.Roots.Count)
-                        {
-                            tracked.WorldRoots = new Transform3D[snap.Roots.Count];
-                        }
-                        for (int r = 0; r < snap.Roots.Count; r++)
-                        {
-                            tracked.WorldRoots[r] = snap.Roots[r];
-                        }
-                        tracked.WorldRootsCount = snap.Roots.Count;
-                    }
-                    else
-                    {
-                        tracked.WorldRootsCount = 0;
-                    }
-                }
-                else
-                {
-                    tracked.WorldRootsCount = 0;
-                }
-
-                tracked.BeamSplineCount = snap.BeamSplineCount;
-                for (int b = 0; b < snap.BeamSplineCount; b++)
-                {
-                    BeamSplineEntry src = snap.BeamSplines[b];
-                    BeamSplineEntry dst;
-                    if (b < tracked.BeamSplines.Count)
-                    {
-                        dst = tracked.BeamSplines[b];
-                    }
-                    else
-                    {
-                        dst = new BeamSplineEntry();
-                        tracked.BeamSplines.Add(dst);
-                    }
-                    dst.EntityId = src.EntityId;
-                    dst.Count = src.Count;
-                    Array.Copy(src.Points, dst.Points, src.Count);
-                }
-
-                if (snap.HasStatedSpline && snap.StatedSplineCount >= 2)
-                {
-                    if (tracked.LastStatedSpline is null || tracked.LastStatedSpline.Length != snap.StatedSplineCount)
-                    {
-                        tracked.LastStatedSpline = new Vector3[snap.StatedSplineCount];
-                    }
-                    Array.Copy(snap.StatedSpline, tracked.LastStatedSpline, snap.StatedSplineCount);
-                    tracked.LastStatedSplineCount = snap.StatedSplineCount;
-                }
-                else
-                {
-                    tracked.LastStatedSplineCount = 0;
-                }
-
-                if (snap.DoubleTrailRingCount >= 2)
-                {
-                    bool tornShrink = false;
-                    if (tracked.DoubleTrailRingCount >= 2 && snap.DoubleTrailRingCount < tracked.DoubleTrailRingCount)
-                    {
-                        Engine_FxSystem.DoubleTrailRingPoint newTip = snap.DoubleTrailRing[snap.DoubleTrailRingCount - 1];
-                        Engine_FxSystem.DoubleTrailRingPoint prevPenult = tracked.DoubleTrailRing[tracked.DoubleTrailRingCount - 2];
-                        tornShrink = newTip.EdgeA.DistanceSquaredTo(prevPenult.EdgeA) < 0.04f &&
-                                     newTip.EdgeB.DistanceSquaredTo(prevPenult.EdgeB) < 0.04f;
-                    }
-
-                    if (!tornShrink)
-                    {
-                        Array.Copy(snap.DoubleTrailRing, tracked.DoubleTrailRing, snap.DoubleTrailRingCount);
-                        tracked.DoubleTrailRingCount = snap.DoubleTrailRingCount;
-
-                        int lastIdx = tracked.DoubleTrailRingCount - 1;
-                        Vector3 newA = tracked.DoubleTrailRing[lastIdx].EdgeA;
-                        Vector3 newB = tracked.DoubleTrailRing[lastIdx].EdgeB;
-                        if (!tracked.HasRingTipHistory)
-                        {
-                            tracked.RingPrevTipA = tracked.DoubleTrailRing[lastIdx - 1].EdgeA;
-                            tracked.RingPrevTipB = tracked.DoubleTrailRing[lastIdx - 1].EdgeB;
-                            tracked.RingCurrTipA = newA;
-                            tracked.RingCurrTipB = newB;
-                            // Unlatched projectile double trails (e.g. `FX_B2848F7C`, `UpdateFrequency = 0`)
-                            // step every 2 guest 30 Hz ticks (15 Hz); seed a 2-tick span on first arrival.
-                            tracked.RingPrevStamp = _tickNow - 2.0;
-                            tracked.RingCurrStamp = _tickNow;
-                            tracked.HasRingTipHistory = true;
-                        }
-                        else
-                        {
-                            float moveSq = tracked.RingCurrTipA.DistanceSquaredTo(newA) +
-                                           tracked.RingCurrTipB.DistanceSquaredTo(newB);
-                            if (moveSq > 1e-6f && moveSq <= 72.0f)
-                            {
-                                tracked.RingPrevTipA = tracked.RingCurrTipA;
-                                tracked.RingPrevTipB = tracked.RingCurrTipB;
-                                tracked.RingPrevStamp = tracked.RingCurrStamp;
-                                tracked.RingCurrTipA = newA;
-                                tracked.RingCurrTipB = newB;
-                                tracked.RingCurrStamp = _tickNow;
-                            }
-                            else if (moveSq > 72.0f)
-                            {
-                                tracked.RingPrevTipA = tracked.DoubleTrailRing[lastIdx - 1].EdgeA;
-                                tracked.RingPrevTipB = tracked.DoubleTrailRing[lastIdx - 1].EdgeB;
-                                tracked.RingPrevStamp = _tickNow - 2.0;
-                                tracked.RingCurrTipA = newA;
-                                tracked.RingCurrTipB = newB;
-                                tracked.RingCurrStamp = _tickNow;
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    tracked.DoubleTrailRingCount = 0;
-                    tracked.HasRingTipHistory = false;
-                }
-
-                if (snap.HasStatedDoubleSpan)
-                {
-                    tracked.HasStatedDoubleSpan = true;
-                    tracked.StatedDoubleSpanA = snap.StatedDoubleSpanA;
-                    tracked.StatedDoubleSpanB = snap.StatedDoubleSpanB;
-                    tracked.TrailRingTail = snap.TrailRingTail;
-                    tracked.TrailRingCount = snap.TrailRingCount;
-                }
-                else
-                {
-                    tracked.HasStatedDoubleSpan = false;
-                }
-
-                if (snap.HasStatedSingleHead)
-                {
-                    tracked.IsGuestSingleTrail = true;
-                    tracked.HasStatedSingleHead = true;
-                    tracked.StatedSingleHead = snap.StatedSingleHead;
-                    tracked.TrailRingTail = snap.TrailRingTail;
-                    tracked.TrailRingCount = snap.TrailRingCount;
-                    tracked.Node.RequireSingleTrailHead = true;
-                }
-                else
-                {
-                    tracked.HasStatedSingleHead = false;
-                    if (snap.HasTrailReset && tracked.IsGuestSingleTrail)
-                    {
-                        tracked.Node.RequireSingleTrailHead = true;
-                    }
-                }
-
-                if (snap.HasTrailReset)
-                {
-                    bool noDouble = !snap.HasStatedDoubleSpan && snap.DoubleTrailRingCount < 2;
-                    if (noDouble && !snap.HasStatedSingleHead)
-                    {
-                        tracked.Node.ResetTrails();
-                        tracked.HasDoubleTrailRing = false;
-                        tracked.HasRingTipHistory = false;
-                        tracked.DoubleTrailWeaponTarget = 0u;
-                    }
-                    else if (noDouble)
-                    {
-                        tracked.Node.ResetTrails(modeFilter: 3);
-                        tracked.HasDoubleTrailRing = false;
-                        tracked.HasRingTipHistory = false;
-                        tracked.DoubleTrailWeaponTarget = 0u;
-                    }
-                    else if (!snap.HasStatedSingleHead)
-                    {
-                        tracked.Node.ResetTrails(modeFilter: 2);
-                    }
-                }
-
-                _seen.Add(key);
-            }
-        }
-
-        // Stage 3b: Resolve CECObjectAttachment bone mounts (also needed in Classic mode via `_boneRoots`)
-        // and multi-dummy weapon spline overrides directly against live entity poses.
-        UpdateAttachedPlacements();
-
-        // Stage 3c: Place nodes, update simulation state/recipes, and retire absent handles.
-        if (_draw)
-        {
-            float maxMagicWaveIntensity = 0f;
-            foreach ((uint key, WalkEffectSnapshot snap) in _walkSnapshots)
-            {
-                if (_seen.Contains(key) &&
-                    snap.EffectHash == Engine_RemasterMagicCircle.MagicCircleWaveEffectHash &&
-                    float.IsFinite(snap.Intensity) &&
-                    snap.Intensity > maxMagicWaveIntensity)
-                {
-                    maxMagicWaveIntensity = snap.Intensity;
-                }
-            }
-
-            bool hudChargerActive = IsHudSpellChargerActive();
-
-            foreach ((uint key, WalkEffectSnapshot snap) in _walkSnapshots)
-            {
-                if (!_seen.Contains(key) || !_tracked.TryGetValue(key, out TrackedEffect? tracked))
-                {
-                    continue;
-                }
-
-                if (_stated.ContainsKey(key))
-                {
-                    ++StatedPlacements;
-                }
-                else
-                {
-                    ++WalkedPlacements;
-                }
-
-                ReadOnlySpan<Vector3> statedSpline = snap.HasStatedSpline && snap.StatedSplineCount >= 2
-                    ? snap.StatedSpline.AsSpan(0, snap.StatedSplineCount)
-                    : ReadOnlySpan<Vector3>.Empty;
-                ReadOnlySpan<Vector3> drawnSpline = _drawnSplineByKey.TryGetValue(key, out Vector3[]? dSpline) && dSpline.Length >= 2
-                    ? dSpline
-                    : ReadOnlySpan<Vector3>.Empty;
-                bool hasBone = _boneRoots.TryGetValue(key, out var bonePlacement);
-
-                ApplyNodePlacement(
-                    tracked,
-                    statedSpline,
-                    drawnSpline,
-                    hasBone,
-                    bonePlacement,
-                    snap.RootTransform,
-                    refreshed: true);
-
-                FableFx node = tracked.Node;
-                float scale = snap.HasEmitterState ? snap.Scale : 1f;
-                float fade = snap.HasEmitterState ? snap.Fade : 1f;
-                bool suppressOriginalCircle = Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(snap.EffectHash);
-                if (node.Visible == suppressOriginalCircle)
-                {
-                    node.Visible = !suppressOriginalCircle;
-                }
-                node.Emitting = ResolveNodeEmitting(snap.AnyEmitting, tracked.SawGuestEmitting, node.DebugSpawned);
-                node.SuppressLights = suppressOriginalCircle;
-                node.Intensity = snap.Intensity * fade;
-                node.LightFade = fade;
-                // The guest's element scale carries a mod effect's authored scale (the instance hooks,
-                // Fable2/src/vfs/src/hooks/particle_dress.cpp); this node applies that factor itself
-                // (FxEffect.Scale, Engine_FxSystem), so the size it takes from the guest is the game's.
-                node.SizeScale = scale / AuthoredScale(snap.EffectHash);
-                node.StatedColour = snap.StatedColour;
-                node.StatedFlushes = snap.StatedFlushes;
-                node.StatedSaturationMask = snap.SaturationMask;
-                node.GuestDrawn |= snap.AnyGuestDrawn;
-                Engine_FxRecipes.Apply(node, snap.EffectHash, tracked.Owner, tracked.Attached, key);
-                if (snap.EffectHash == Engine_RemasterMagicCircle.MagicCircleEffectHash && snap.BeamSplineCount > 0)
-                {
-                    BeamSplineEntry circleSpline = snap.BeamSplines[0];
-                    ReadOnlySpan<Vector3> splinePts = circleSpline.Points.AsSpan(0, circleSpline.Count);
-                    int chargeLevel = ResolveLiveMagicCircleChargeLevel(splinePts);
-                    ReadOnlySpan<int> spellSlots = ReadAssignedSpellSlots();
-                    float effectiveIntensity = snap.Intensity;
-                    if (maxMagicWaveIntensity > 0.001f)
-                    {
-                        effectiveIntensity = MathF.Max(effectiveIntensity, maxMagicWaveIntensity * 1.5f);
-                    }
-                    if (effectiveIntensity <= 0.001f && hudChargerActive && fade > 0.01f)
-                    {
-                        effectiveIntensity = Engine_RemasterMagicCircle.AuthoredMaxIntensity;
-                    }
-
-                    Engine_RemasterMagicCircle.Observe(
-                        this,
-                        key,
-                        snap.EffectHash,
-                        splinePts,
-                        effectiveIntensity,
-                        fade,
-                        snap.StatedColour,
-                        node.Tint,
-                        chargeLevel,
-                        spellSlots,
-                        GameEntities.HeroPosition);
-                }
-            }
-
-            Engine_RemasterMagicCircle.EndWalk();
-            _spawns.EndWalk();
-
-            // One absence is not a retirement. A walk that fills its buffer stops at the cap, and the
-            // guest appends new nodes at the end of its vector and retires by swap-with-last, so
-            // which effects fall past the cut changes every tick and the missing ones may be the
-            // newest. Retirement waits AbsentWalksBeforeRetire absences.
-            //
-            // The grace is counted in refreshed walks, not display frames (the list only moves on the
-            // guest's frame). It is bounded: never retiring while saturated would leak a host node
-            // for every effect the guest drops.
-            Retire();
-        }
-        else
-        {
-            _spawns.EndWalk();
-        }
-
-        if (HostBridge.ActiveFxSaturated && !_warnedSaturated)
-        {
-            _warnedSaturated = true;
-            GD.PushWarning(
-                $"[game-fx] the effect walk filled its buffer ({live.Count} nodes) — the guest " +
-                "has more live particle nodes than are being read, so the newest effects are " +
-                "being cut. Raise HostBridge.MaxActiveFx.");
-        }
-
-        Report();
-    }
-
-    /// <summary>
-    /// Fast path for intermediate display frames (<c>!Engine_GuestFrame.Changed</c>): updates only
-    /// host-attached bone/weapon effects and unsettled moving world timelines without re-walking
-    /// the guest buffer or churning dictionaries.
-    /// </summary>
     private void StepIntermediateDisplayFrame()
     {
-        if (!_draw || _tracked.Count == 0)
+        if (!_draw || _trackedByUid.Count == 0)
         {
             return;
         }
@@ -1564,7 +1389,7 @@ public partial class GameFx : Node3D
         GameEntities? entities = GameEntities.Current;
         _drawnSplineByKey.Clear();
 
-        foreach ((uint rootKey, TrackedEffect tracked) in _tracked)
+        foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
             if (!IsInstanceValid(tracked.Node))
             {
@@ -1575,28 +1400,26 @@ public partial class GameFx : Node3D
             bool hasAttachment = tracked.Owner != 0u || tracked.Attached != 0u;
             bool hasTimeline = tracked.Timeline is { Settled: false };
             bool hasDoubleTrail = tracked.IsDoubleTrailHostLatched ||
-                tracked.HasDoubleTrailRing ||
                 (tracked.Node.IsWeaponDoubleTrail && (hasAttachment || tracked.DoubleTrailWeaponTarget != 0u));
             if (!hasWeaponSpline && !hasAttachment && !hasTimeline && !hasDoubleTrail)
             {
                 continue;
             }
 
-            ReadOnlySpan<Vector3> drawnSpline = entities is not null && ResolveDrawnWeaponSpline(tracked, entities, rootKey, out Vector3[]? dSpline) && dSpline is { Length: >= 2 }
+            ReadOnlySpan<Vector3> drawnSpline = entities is not null &&
+                ResolveDrawnWeaponSpline(tracked, entities, tracked.Handle, out Vector3[]? dSpline) &&
+                dSpline is { Length: >= 2 }
                 ? dSpline
                 : ReadOnlySpan<Vector3>.Empty;
 
             bool hasBone = false;
             var bonePlacement = default((Transform3D StatedEntityRoot, Transform3D BoneEntityRoot, bool Unrotated));
-            if (drawnSpline.Length < 2 && hasAttachment && entities is not null)
+            if (drawnSpline.Length < 2 && hasAttachment && entities is not null &&
+                (tracked.HasRoot || tracked.Attached != 0u))
             {
                 hasBone = ResolveBoneRoot(
                     entities,
-                    rootKey,
-                    tracked.Owner,
-                    tracked.Attached,
-                    tracked.LastRootTransform,
-                    tracked.LastRootIdentity,
+                    tracked,
                     out bonePlacement);
             }
 
@@ -1612,58 +1435,6 @@ public partial class GameFx : Node3D
                 bonePlacement,
                 tracked.LastRootTransform,
                 refreshed: false);
-        }
-    }
-
-    private void UpdateAttachedPlacements()
-    {
-        if (GameEntities.Current is not { } entities)
-        {
-            return;
-        }
-
-        foreach ((uint rootKey, WalkEffectSnapshot snap) in _walkSnapshots)
-        {
-            TrackedEffect? tracked = _tracked.TryGetValue(rootKey, out TrackedEffect? t) ? t : null;
-            uint owner = tracked?.Owner ?? snap.ObservedOwner;
-            uint attached = tracked?.Attached ?? snap.ObservedAttached;
-
-            if (tracked is not null &&
-                !snap.GuestSpline &&
-                snap.HasStatedSpline &&
-                snap.StatedSplineCount >= 2)
-            {
-                ReadOnlySpan<Vector3> statedPts = snap.StatedSpline.AsSpan(0, snap.StatedSplineCount);
-                if (attached != 0u &&
-                    (tracked.WeaponSplineLocal is null ||
-                     tracked.WeaponSplineTarget != attached ||
-                     tracked.WeaponSplineLocal.Length != snap.StatedSplineCount) &&
-                    entities.TryGetStatedAndDrawnTransform(attached, out Transform3D targetStated, out _) &&
-                    TryLatchLocalSpline(targetStated, statedPts, out Vector3[] localPts))
-                {
-                    tracked.WeaponSplineTarget = attached;
-                    tracked.WeaponSplineUnowned = false;
-                    tracked.WeaponSplineLocal = localPts;
-                }
-                else if (attached == 0u &&
-                    (tracked.WeaponSplineLocal is null || tracked.WeaponSplineLocal.Length != snap.StatedSplineCount) &&
-                    entities.TryMatchWeaponEntityForSpline(statedPts, out uint matchedWeapon, out Vector3[] matchedLocal))
-                {
-                    tracked.WeaponSplineTarget = matchedWeapon;
-                    tracked.WeaponSplineUnowned = true;
-                    tracked.WeaponSplineLocal = matchedLocal;
-                }
-            }
-
-            if (tracked is not null)
-            {
-                ResolveDrawnWeaponSpline(tracked, entities, rootKey, out _);
-            }
-
-            if (snap.HasRoot && (owner != 0u || attached != 0u))
-            {
-                ResolveBoneRoot(entities, rootKey, owner, attached, snap.RootTransform, snap.RootIdentity, out _);
-            }
         }
     }
 
@@ -1707,22 +1478,60 @@ public partial class GameFx : Node3D
 
     private bool ResolveBoneRoot(
         GameEntities entities,
-        uint rootKey,
-        uint owner,
-        uint attached,
-        Transform3D statedFxRoot,
-        bool unrotated,
+        TrackedEffect tracked,
         out (Transform3D StatedEntityRoot, Transform3D BoneEntityRoot, bool Unrotated) bonePlacement)
     {
-        Transform3D statedEntityRoot = Engine_FxSystem.FxToEntityMeshTransform(statedFxRoot);
-        if (entities.TryPlaceAttachedEffect(owner, attached, statedEntityRoot, out Transform3D placedEntityRoot))
+        Transform3D statedEntityRoot = Engine_FxSystem.FxToEntityMeshTransform(tracked.LastRootTransform);
+
+        // 1. Bone/dummy-attached effects (e.g. Hero Halo on Character.Focal.Mouth): resolved directly on
+        // the host skeleton via Engine_EntityAttachments, requiring zero per-tick guest transforms.
+        if (tracked.Owner != 0u &&
+            entities.TryPlaceAttachedEntity(tracked.Owner, statedEntityRoot, out Transform3D attachedBoneRoot))
         {
-            bonePlacement = (statedEntityRoot, placedEntityRoot, unrotated);
-            _boneRoots[rootKey] = bonePlacement;
+            tracked.HasAttachedLocalOffset = false;
+            tracked.AttachedLocalOffsetTarget = 0u;
+            bonePlacement = (statedEntityRoot, attachedBoneRoot, tracked.LastRootIdentity);
+            _boneRoots[tracked.Handle] = bonePlacement;
             return true;
         }
 
-        _boneRoots.Remove(rootKey);
+        // 2. Non-bone attached effects: latch initialTargetStated^-1 * initialEffectStated ONCE on
+        // the host, then compose targetDrawn * latchedLocal each display frame with zero guest polling.
+        if (tracked.Attached != 0u &&
+            entities.TryGetStatedAndDrawnTransform(tracked.Attached, out Transform3D targetStated, out Transform3D targetDrawn))
+        {
+            if (!tracked.HasAttachedLocalOffset || tracked.AttachedLocalOffsetTarget != tracked.Attached)
+            {
+                if (tracked.HasRoot &&
+                    TryLatchAttachedLocalOffset(in targetStated, in statedEntityRoot, out Transform3D localOffset))
+                {
+                    tracked.AttachedLocalOffset = localOffset;
+                    tracked.AttachedLocalOffsetTarget = tracked.Attached;
+                    tracked.HasAttachedLocalOffset = true;
+                }
+                else if (!tracked.HasRoot)
+                {
+                    tracked.AttachedLocalOffset = Transform3D.Identity;
+                    tracked.AttachedLocalOffsetTarget = tracked.Attached;
+                    tracked.HasAttachedLocalOffset = true;
+                }
+            }
+
+            if (tracked.HasAttachedLocalOffset)
+            {
+                Transform3D latchedPlaced = ComputeLatchedAttachedTransform(in targetDrawn, in tracked.AttachedLocalOffset);
+                bonePlacement = (statedEntityRoot, latchedPlaced, tracked.LastRootIdentity);
+                _boneRoots[tracked.Handle] = bonePlacement;
+                return true;
+            }
+
+            Transform3D fallbackPlaced = GameEntities.MapAttachedTargetTransform(targetStated, targetDrawn, statedEntityRoot);
+            bonePlacement = (statedEntityRoot, fallbackPlaced, tracked.LastRootIdentity);
+            _boneRoots[tracked.Handle] = bonePlacement;
+            return true;
+        }
+
+        _boneRoots.Remove(tracked.Handle);
         bonePlacement = default;
         return false;
     }
@@ -1747,27 +1556,16 @@ public partial class GameFx : Node3D
         else if (hasBonePlacement)
         {
             tracked.Timeline = null;
-            // Honour `OrientParticleToAttachmentPoint`: when the guest published an identity basis
-            // (`_rootIdentity` -> `Unrotated`), keep the flame upright (`GuestIdentity`) at the dummy's
-            // world position instead of tilting it by the wall bracket's bone rotation (`sub_821EC8A8`).
             smoothed = bonePlacement.Unrotated
                 ? new Transform3D(GuestIdentity, bonePlacement.BoneEntityRoot.Origin)
                 : Engine_FxSystem.EntityMeshToFxTransform(bonePlacement.BoneEntityRoot);
             activeWorldSpline = statedWorldSpline;
         }
-        else if (tracked.HasStatedDoubleSpan ||
-                 tracked.DoubleTrailRingCount >= 2 ||
-                 tracked.HasStatedSingleHead ||
-                 tracked.BeamSplineCount > 0 ||
-                 statedWorldSpline.Length >= 2 ||
-                 tracked.WorldRootsCount > 1)
+        else if (tracked.BeamSplineCount > 0 || statedWorldSpline.Length >= 2)
         {
             tracked.Timeline = null;
-            bool activeContinuousRing = (tracked.HasStatedDoubleSpan || tracked.DoubleTrailRingCount >= 2 || tracked.HasStatedSingleHead) &&
-                                        (tracked.TrailRingCount >= 2u || tracked.DoubleTrailRingCount >= 2);
-            float resetJumpThreshold = activeContinuousRing ? 8.5f : 4f;
             if (tracked.HasPreviousPlacedOrigin &&
-                tracked.PreviousPlacedOrigin.DistanceTo(placed.Origin) > resetJumpThreshold &&
+                tracked.PreviousPlacedOrigin.DistanceTo(placed.Origin) > AttachedTeleportMetres &&
                 IsInstanceValid(tracked.Node))
             {
                 tracked.Node.ResetTrails();
@@ -1791,47 +1589,9 @@ public partial class GameFx : Node3D
             node.Placed = smoothed;
         }
 
-        ApplyChainRoots(node, tracked, smoothed);
         ApplyWorldSplineOverride(node, tracked, smoothed, activeWorldSpline);
         ApplyBeamSplines(node, tracked, smoothed, refreshed);
-        ApplyDoubleTrailSpan(node, tracked, smoothed, refreshed);
-        ApplySingleTrailHead(node, tracked, smoothed, refreshed);
-    }
-
-    private static void ApplyChainRoots(FableFx node, TrackedEffect tracked, Transform3D nodePlaced)
-    {
-        if (tracked.WorldRootsCount > 1 && tracked.WorldRoots is { } worldRoots)
-        {
-            float det = nodePlaced.Basis.Determinant();
-            if (!float.IsFinite(det) || Mathf.Abs(det) <= 1e-6f)
-            {
-                return;
-            }
-
-            Transform3D toNodeLocal = nodePlaced.AffineInverse();
-            if (tracked.LocalRootsScratch is null || tracked.LocalRootsScratch.Length < tracked.WorldRootsCount)
-            {
-                tracked.LocalRootsScratch = new Transform3D[tracked.WorldRootsCount];
-            }
-
-            for (int r = 0; r < tracked.WorldRootsCount; r++)
-            {
-                Transform3D local = toNodeLocal * worldRoots[r];
-                if (!local.Origin.IsFinite())
-                {
-                    return;
-                }
-                tracked.LocalRootsScratch[r] = local;
-            }
-
-            node.SetChainRoots(tracked.LocalRootsScratch.AsSpan(0, tracked.WorldRootsCount));
-            tracked.HasChainRoots = true;
-        }
-        else if (tracked.HasChainRoots)
-        {
-            node.SetChainRoots(ReadOnlySpan<Transform3D>.Empty);
-            tracked.HasChainRoots = false;
-        }
+        ApplyDoubleTrailSpan(node, tracked, smoothed);
     }
 
     private void ApplyBeamSplines(FableFx node, TrackedEffect tracked, Transform3D nodePlaced, bool refreshed)
@@ -1850,51 +1610,43 @@ public partial class GameFx : Node3D
             }
 
             Transform3D toNodeLocal = nodePlaced.AffineInverse();
-            int totalBeams = node.BeamEmitterCount;
-            Span<bool> assigned = totalBeams > 0 && totalBeams <= 64 ? stackalloc bool[totalBeams] : Span<bool>.Empty;
-            for (int b = 0; b < tracked.BeamSplineCount; b++)
+            if (node.BeamEmitterCount > 0)
             {
-                BeamSplineEntry entry = tracked.BeamSplines[b];
-                int occurrence = 0;
-                for (int prev = 0; prev < b; prev++)
+                for (int s = 0; s < tracked.BeamSplineCount; s++)
                 {
-                    if (tracked.BeamSplines[prev].EntityId == entry.EntityId)
+                    BeamSplineEntry entry = tracked.BeamSplines[s];
+                    int count = Math.Min(entry.Count, _localSplineScratch.Length);
+                    if (count < 2)
                     {
-                        occurrence++;
+                        continue;
                     }
-                }
-
-                int count = Math.Min(entry.Count, _localSplineScratch.Length);
-                bool finite = count >= 2;
-                for (int i = 0; i < count && finite; i++)
-                {
-                    Vector3 local = toNodeLocal * entry.Points[i];
-                    if (!local.IsFinite())
+                    bool allFinite = true;
+                    for (int i = 0; i < count; i++)
                     {
-                        finite = false;
-                        break;
+                        Vector3 local = toNodeLocal * entry.Points[i];
+                        if (!local.IsFinite())
+                        {
+                            allFinite = false;
+                            break;
+                        }
+                        _localSplineScratch[i] = local;
                     }
-                    _localSplineScratch[i] = local;
-                }
-
-                if (finite)
-                {
-                    int matchedIdx = node.SetBeamSplineForType(entry.EntityId, occurrence, _localSplineScratch.AsSpan(0, count));
-                    if (matchedIdx >= 0 && matchedIdx < assigned.Length)
+                    if (!allFinite)
                     {
-                        assigned[matchedIdx] = true;
+                        continue;
+                    }
+
+                    if (entry.EntityId != 0u)
+                    {
+                        int occurrence = ResolveBeamSplineOccurrence(tracked.BeamSplines, s);
+                        node.SetBeamSplineForType(entry.EntityId, occurrence, _localSplineScratch.AsSpan(0, count));
+                    }
+                    else
+                    {
+                        node.SetBeamSpline(s, _localSplineScratch.AsSpan(0, count));
                     }
                 }
             }
-
-            for (int idx = 0; idx < assigned.Length; idx++)
-            {
-                if (!assigned[idx])
-                {
-                    node.SetBeamSpline(idx, ReadOnlySpan<Vector3>.Empty);
-                }
-            }
-
             tracked.HasBeamSplines = true;
         }
         else if (tracked.HasBeamSplines)
@@ -1904,180 +1656,49 @@ public partial class GameFx : Node3D
         }
     }
 
-    private void ApplyDoubleTrailSpan(FableFx node, TrackedEffect tracked, Transform3D nodePlaced, bool refreshed)
+    private void ApplyDoubleTrailSpan(FableFx node, TrackedEffect tracked, Transform3D nodePlaced)
     {
-        if (!tracked.HasStatedDoubleSpan && tracked.DoubleTrailRingCount < 2 && !node.HasDoubleTrail && tracked.DoubleTrailWeaponTarget == 0u)
+        if (!node.IsWeaponDoubleTrail)
         {
-            return;
-        }
-
-        bool isWeapon = node.IsWeaponDoubleTrail;
-        if (!isWeapon)
-        {
+            if (tracked.HasDoubleTrailSpan)
+            {
+                node.ClearDoubleTrailSpan();
+                tracked.HasDoubleTrailSpan = false;
+            }
             tracked.DoubleTrailWeaponTarget = 0u;
             tracked.IsDoubleTrailHostLatched = false;
-            if (!refreshed && tracked.DoubleTrailRingCount < 2)
-            {
-                return;
-            }
-        }
-        else if (!refreshed &&
-                 !tracked.IsDoubleTrailHostLatched &&
-                 tracked.DoubleTrailRingCount < 2 &&
-                 tracked.Owner == 0u &&
-                 tracked.Attached == 0u &&
-                 tracked.DoubleTrailWeaponTarget == 0u)
-        {
             return;
         }
 
+        GameEntities? entities = GameEntities.Current;
         bool haveWorldSpan = false;
-        bool hostLatched = false;
         Vector3 worldA = Vector3.Zero;
         Vector3 worldB = Vector3.Zero;
-        GameEntities? entities = isWeapon ? GameEntities.Current : null;
 
         if (entities is not null &&
             (tracked.Owner != 0u || tracked.Attached != 0u) &&
             entities.TryGetWeaponTrailSpan(tracked.Owner, tracked.Attached, out worldA, out worldB))
         {
             haveWorldSpan = true;
-            hostLatched = true;
         }
         else if (entities is not null &&
             tracked.DoubleTrailWeaponTarget != 0u &&
             entities.TryGetDrawnWeaponTrailSpanForEntity(
-                tracked.DoubleTrailWeaponTarget, tracked.DoubleTrailWeaponSwapped, out Vector3 latchedA, out Vector3 latchedB))
+                tracked.DoubleTrailWeaponTarget, false, out worldA, out worldB))
         {
-            // Keep the latched weapon across the full swing so fast 360-degree flourishes never
-            // drop back to 15/30 Hz guest coordinates mid-spin; only re-match if a newly stated
-            // guest span jumped > 4.5m to a different character across the scene.
-            bool jumpedAway = refreshed &&
-                tracked.HasStatedDoubleSpan &&
-                latchedA.DistanceSquaredTo(tracked.StatedDoubleSpanA) > 20.25f &&
-                latchedB.DistanceSquaredTo(tracked.StatedDoubleSpanA) > 20.25f;
-            if (!jumpedAway)
-            {
-                worldA = latchedA;
-                worldB = latchedB;
-                haveWorldSpan = true;
-                hostLatched = true;
-            }
-            else
-            {
-                tracked.DoubleTrailWeaponTarget = 0u;
-            }
+            haveWorldSpan = true;
+        }
+        else if (entities is not null &&
+            tracked.Owner == 0u &&
+            tracked.Attached == 0u &&
+            tracked.DoubleTrailWeaponTarget == 0u &&
+            entities.TryMatchDrawnWeaponByPoint(nodePlaced.Origin, out uint matchedWeapon, out worldA, out worldB))
+        {
+            tracked.DoubleTrailWeaponTarget = matchedWeapon;
+            haveWorldSpan = true;
         }
 
-        if (!haveWorldSpan && tracked.HasStatedDoubleSpan)
-        {
-            if (entities is not null &&
-                refreshed &&
-                entities.TryMatchDrawnWeaponTrailSpan(
-                    tracked.StatedDoubleSpanA, tracked.StatedDoubleSpanB,
-                    out uint matched, out bool swapped, out worldA, out worldB))
-            {
-                tracked.DoubleTrailWeaponTarget = matched;
-                tracked.DoubleTrailWeaponSwapped = swapped;
-                haveWorldSpan = true;
-                hostLatched = true;
-            }
-            else if (refreshed)
-            {
-                worldA = tracked.StatedDoubleSpanA;
-                worldB = tracked.StatedDoubleSpanB;
-                haveWorldSpan = true;
-                hostLatched = false;
-            }
-            else if (tracked.DoubleTrailRingCount < 2)
-            {
-                tracked.IsDoubleTrailHostLatched = false;
-                return;
-            }
-        }
-
-        tracked.IsDoubleTrailHostLatched = hostLatched;
-        if (!hostLatched && tracked.DoubleTrailRingCount >= 2)
-        {
-            float det = nodePlaced.Basis.Determinant();
-            if (!float.IsFinite(det) || Mathf.Abs(det) <= 1e-6f)
-            {
-                return;
-            }
-
-            Transform3D toNodeLocal = nodePlaced.AffineInverse();
-            int count = Math.Min(tracked.DoubleTrailRingCount, _localDoubleRingScratch.Length);
-            double drawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
-            float tipAlpha = tracked.HasRingTipHistory
-                ? ComputeDoubleTrailTipAlpha(drawTick, tracked.RingPrevStamp, tracked.RingCurrStamp)
-                : 1f;
-
-            // When `tipAlpha` is near 0 (start of a new 15 Hz interval), `DoubleTrailRing[count - 1]`
-            // was just pushed at `RingCurrTip` while `DoubleTrailRing[count - 2]` sits at `RingPrevTip`.
-            // Interpolate the newest point smoothly out from `RingPrevTip -> RingCurrTip` and slide
-            // `KeyTime` along with `tipAlpha` so there is zero zero-length duplicate pinch or age pop.
-            float keyStep = count >= 2
-                ? MathF.Max(0f, tracked.DoubleTrailRing[count - 2].KeyTime - tracked.DoubleTrailRing[count - 1].KeyTime)
-                : 0f;
-            float keyRewind = keyStep * (1f - tipAlpha);
-
-            int outCount = 0;
-            bool finite = count >= 2;
-            for (int i = 0; i < count && finite; i++)
-            {
-                Engine_FxSystem.DoubleTrailRingPoint wpt = tracked.DoubleTrailRing[i];
-                Vector3 worldEdgeA;
-                Vector3 worldEdgeB;
-                float adjustedKey;
-                if (i == count - 1 && tracked.HasRingTipHistory)
-                {
-                    if (tipAlpha <= 0.02f && count >= 3)
-                    {
-                        // At the exact boundary (`tipAlpha ~ 0`), `count - 2` already holds `RingPrevTip`;
-                        // skip the coincident nascent tip so Catmull-Rom tangents stay well-conditioned.
-                        continue;
-                    }
-                    Engine_FxSystem.InterpolateDoubleTrailSpan(
-                        tracked.RingPrevTipA, tracked.RingPrevTipB,
-                        tracked.RingCurrTipA, tracked.RingCurrTipB,
-                        tipAlpha, out worldEdgeA, out worldEdgeB);
-                    adjustedKey = wpt.KeyTime;
-                }
-                else
-                {
-                    worldEdgeA = wpt.EdgeA;
-                    worldEdgeB = wpt.EdgeB;
-                    adjustedKey = MathF.Max(0f, wpt.KeyTime - keyRewind);
-                }
-                Vector3 localA = toNodeLocal * worldEdgeA;
-                Vector3 localB = toNodeLocal * worldEdgeB;
-                if (!localA.IsFinite() || !localB.IsFinite() || !float.IsFinite(adjustedKey))
-                {
-                    finite = false;
-                    break;
-                }
-                _localDoubleRingScratch[outCount++] = new Engine_FxSystem.DoubleTrailRingPoint(localA, localB, adjustedKey);
-            }
-
-            if (finite && outCount >= 2)
-            {
-                node.SetDoubleTrailRing(_localDoubleRingScratch.AsSpan(0, outCount));
-                tracked.HasDoubleTrailRing = true;
-                if (tracked.HasDoubleTrailSpan)
-                {
-                    node.ClearDoubleTrailSpan();
-                    tracked.HasDoubleTrailSpan = false;
-                }
-                return;
-            }
-        }
-
-        if (tracked.HasDoubleTrailRing && (hostLatched || refreshed))
-        {
-            node.ClearDoubleTrailRing();
-            tracked.HasDoubleTrailRing = false;
-        }
-
+        tracked.IsDoubleTrailHostLatched = haveWorldSpan;
         if (haveWorldSpan)
         {
             float det = nodePlaced.Basis.Determinant();
@@ -2085,18 +1706,12 @@ public partial class GameFx : Node3D
             {
                 return;
             }
-
             Transform3D toNodeLocal = nodePlaced.AffineInverse();
             Vector3 localA = toNodeLocal * worldA;
             Vector3 localB = toNodeLocal * worldB;
             if (localA.IsFinite() && localB.IsFinite())
             {
-                node.SetDoubleTrailSpan(
-                    localA,
-                    localB,
-                    hasGuestCursor: !hostLatched,
-                    guestTail: tracked.TrailRingTail,
-                    guestCount: tracked.TrailRingCount);
+                node.SetDoubleTrailSpan(localA, localB, hasGuestCursor: false);
                 tracked.HasDoubleTrailSpan = true;
                 return;
             }
@@ -2106,125 +1721,6 @@ public partial class GameFx : Node3D
         {
             node.ClearDoubleTrailSpan();
             tracked.HasDoubleTrailSpan = false;
-        }
-    }
-
-    private ReadOnlySpan<int> ReadAssignedSpellSlots()
-    {
-        Refii.Ui.Engine_UiModel.SpellAssignState assign = HostBridge.GetSpellAssign();
-        for (int i = 0; i < _spellSlotsScratch.Length; i++)
-        {
-            _spellSlotsScratch[i] = assign.Known && i < assign.Assigned.Length
-                ? assign.Assigned[i]
-                : -1;
-        }
-
-        return _spellSlotsScratch;
-    }
-
-    private static bool IsHudSpellChargerActive()
-    {
-        Refii.Ui.Engine_HudValues? hudValues = Refii.Ui.Engine_HudView.Current?.Values;
-        if (hudValues is null)
-        {
-            return false;
-        }
-
-        if (hudValues.RegistrySlide(2, PlayerSpellChargerHash) == 2 ||
-            hudValues.RegistrySlide(3, PlayerSpellChargerHash) == 2 ||
-            hudValues.RegistrySlide(9, PlayerSpellChargerHash) == 2)
-        {
-            return true;
-        }
-
-        for (int i = 0; i < PlayerSpellChargeHashes.Length; i++)
-        {
-            if (hudValues.RegistrySlide(10, PlayerSpellChargeHashes[i]) == 4)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static int ResolveLiveMagicCircleChargeLevel(ReadOnlySpan<Vector3> worldPoints)
-    {
-        // Primary: guest HUD slide set (`sub_825E9D58`, registry 10) marks the active current
-        // charge tier as slide 4 (red) on `PlayerSpellcharge1..5`. Prefer slide 4 over stale
-        // cyan slide 3 pips left over on higher slots from a prior cast.
-        Refii.Ui.Engine_HudValues? hudValues = Refii.Ui.Engine_HudView.Current?.Values;
-        if (hudValues is not null)
-        {
-            int highestActiveTier = 0;
-            for (int i = 0; i < PlayerSpellChargeHashes.Length; i++)
-            {
-                if (hudValues.RegistrySlide(10, PlayerSpellChargeHashes[i]) == 4)
-                {
-                    highestActiveTier = i + 1;
-                }
-            }
-
-            if (highestActiveTier >= 1)
-            {
-                return highestActiveTier;
-            }
-        }
-
-        // Fallback when HUD is hidden, Henchman casts, or before the first slide transition:
-        // estimate tier 1..5 cleanly from the circle spline's horizontal diameter.
-        if (worldPoints.Length >= 8)
-        {
-            int half = worldPoints.Length / 2;
-            Vector3 p0 = worldPoints[0];
-            Vector3 p1 = worldPoints[half];
-            if (p0.IsFinite() && p1.IsFinite())
-            {
-                float dx = p0.X - p1.X;
-                float dz = p0.Z - p1.Z;
-                float r = 0.5f * MathF.Sqrt((dx * dx) + (dz * dz));
-                if (r >= 9.2f) return 5;
-                if (r >= 6.8f) return 4;
-                if (r >= 4.6f) return 3;
-                if (r >= 2.7f) return 2;
-            }
-        }
-
-        return 1;
-    }
-
-    private static void ApplySingleTrailHead(FableFx node, TrackedEffect tracked, Transform3D nodePlaced, bool refreshed)
-    {
-        if (tracked.HasStatedSingleHead)
-        {
-            if (!refreshed)
-            {
-                return;
-            }
-
-            float det = nodePlaced.Basis.Determinant();
-            if (!float.IsFinite(det) || Mathf.Abs(det) <= 1e-6f)
-            {
-                return;
-            }
-
-            Vector3 localHead = nodePlaced.AffineInverse() * tracked.StatedSingleHead;
-            if (localHead.IsFinite())
-            {
-                node.SetSingleTrailHead(
-                    localHead,
-                    hasGuestCursor: true,
-                    guestTail: tracked.TrailRingTail,
-                    guestCount: tracked.TrailRingCount);
-                tracked.HasSingleTrailHead = true;
-                return;
-            }
-        }
-
-        if (tracked.HasSingleTrailHead)
-        {
-            node.ClearSingleTrailHead();
-            tracked.HasSingleTrailHead = false;
         }
     }
 
@@ -2261,104 +1757,77 @@ public partial class GameFx : Node3D
         }
     }
 
-    /// <summary>
-    /// Drops the nodes whose guest instance is gone. Keyed on the instance pointer: the guest
-    /// retires by swap-and-pop, so vector indices are not stable.
-    /// </summary>
-    private void Retire()
+    private ReadOnlySpan<int> ReadAssignedSpellSlots()
     {
-        _deadKeys.Clear();
-        foreach ((uint key, TrackedEffect tracked) in _tracked)
-        {
-            if (_seen.Contains(key))
-            {
-                tracked.Absences = 0;
-                continue;
-            }
-
-            if (!ShouldRetireOnAbsence(++tracked.Absences, HostBridge.ActiveFxSaturated))
-            {
-                continue;
-            }
-
-            _deadKeys.Add(key);
-        }
-
-        for (int i = 0; i < _deadKeys.Count; i++)
-        {
-            uint key = _deadKeys[i];
-            if (_tracked.Remove(key, out TrackedEffect? tracked))
-            {
-                Engine_RemasterMagicCircle.Remove(key);
-                RetireTrackedNode(tracked);
-            }
-        }
+        HostBridge.TryGetSpellAssign(_spellSlotsScratch);
+        return _spellSlotsScratch;
     }
 
-    /// <summary>
-    /// The transform to draw an effect at: the stated one on the tick timeline, with the same
-    /// teleport rule as <see cref="GameEntities"/> — a jump over four metres or a gap of many
-    /// ticks restarts the timeline rather than blending across it.
-    /// </summary>
-    /// <summary>A mod effect's authored scale (1 for every shipped effect), from the bank this feed draws with.</summary>
+    private static bool IsHudSpellChargerActive()
+    {
+        Refii.Ui.Engine_HudView? hudView = Refii.Ui.Engine_HudView.Current;
+        if (hudView is null || hudView.Suppressed || hudView.Values is not { } hudValues)
+        {
+            return false;
+        }
+
+        return IsSpellChargerSlideActive(
+            hudValues.RegistrySlide(2, PlayerSpellChargerHash),
+            hudValues.RegistrySlide(3, PlayerSpellChargerHash),
+            hudValues.RegistrySlide(9, PlayerSpellChargerHash));
+    }
+
+    private static int ResolveLiveMagicCircleChargeLevel(
+        ReadOnlySpan<Vector3> worldPoints, bool hudChargerActive = true, bool isAimed = false)
+    {
+        if (!hudChargerActive)
+        {
+            return 0;
+        }
+
+        Refii.Ui.Engine_HudValues? hudValues = Refii.Ui.Engine_HudView.Current?.Values;
+        if (hudValues is not null)
+        {
+            int highestActiveTier = 0;
+            for (int i = 0; i < PlayerSpellChargeHashes.Length; i++)
+            {
+                if (hudValues.RegistrySlide(10, PlayerSpellChargeHashes[i]) == 4)
+                {
+                    highestActiveTier = i + 1;
+                }
+            }
+
+            if (highestActiveTier >= 1)
+            {
+                return highestActiveTier;
+            }
+        }
+
+        if (!isAimed && worldPoints.Length >= 8)
+        {
+            int half = worldPoints.Length / 2;
+            Vector3 p0 = worldPoints[0];
+            Vector3 p1 = worldPoints[half];
+            if (p0.IsFinite() && p1.IsFinite())
+            {
+                float dx = p0.X - p1.X;
+                float dz = p0.Z - p1.Z;
+                float r = 0.5f * MathF.Sqrt((dx * dx) + (dz * dz));
+                if (r >= 9.2f) return 5;
+                if (r >= 6.8f) return 4;
+                if (r >= 4.6f) return 3;
+                if (r >= 2.7f) return 2;
+            }
+        }
+
+        return 0;
+    }
+
     private static float AuthoredScale(uint effect) =>
         FableFx.SharedBank()?.FindByHash(effect) is { Scale: > 0.0001f } e ? e.Scale : 1f;
 
-    /// <summary>
-    /// Resolves a guest particle group's or trail's world transform (in entity-mesh <c>SO(3)</c> space)
-    /// directly onto its attached host bone/dummy pose when its effect is hung on a parent entity via
-    /// <c>CECObjectAttachment</c>. World-space emitters (<paramref name="exactIdentity4x4"/>) are
-    /// skipped because their particle positions are already baked in world space.
-    /// </summary>
-    public bool TryResolveBoneAttachedWorld(
-        uint ownerInstance,
-        Transform3D rawGroupEntityWorld,
-        bool rawIdentityBasis,
-        bool exactIdentity4x4,
-        out Transform3D resolvedEntityWorld)
-    {
-        resolvedEntityWorld = rawGroupEntityWorld;
-        if (exactIdentity4x4 ||
-            ownerInstance == 0u ||
-            !_keyByInstance.TryGetValue(ownerInstance, out uint rootKey) ||
-            !_boneRoots.TryGetValue(rootKey, out (Transform3D StatedEntityRoot, Transform3D BoneEntityRoot, bool Unrotated) bone))
-        {
-            return false;
-        }
-
-        // Guard against world-space groups whose origin sits near (0, 0, 0) far from the character:
-        // any local-space emitter group belonging to this effect sits within a few metres of its root.
-        if (rawGroupEntityWorld.Origin.DistanceSquaredTo(bone.StatedEntityRoot.Origin) > 16f)
-        {
-            return false;
-        }
-
-        // For any local-space (`AttachToRoot`) emitter node, `sub_8322F1E0` -> `sub_8322EEC8` writes
-        // `sub_832295F0(root_node)` directly into the render twin (`R + 320`, `rawGroupEntityWorld`),
-        // while `sub_8322D988` already bakes the emitter child's local offset into the particle
-        // vertices in root space. Because the 15 Hz particle step runs before `CECObjectAttachment`
-        // updates the child entity (`bone.StatedEntityRoot`), `rawGroupEntityWorld` is simply the
-        // stale root from the last 15 Hz particle step — never compose `StatedEntityRoot^-1 * rawGroupEntityWorld`
-        // or it will cancel out the character's movement since the last particle step.
-        resolvedEntityWorld = new Transform3D(
-            rawIdentityBasis || bone.Unrotated ? Engine_FxSystem.EntityGuestIdentity : bone.BoneEntityRoot.Basis,
-            bone.BoneEntityRoot.Origin);
-        return true;
-    }
-
-    private static bool IsExactGuestIdentityRows(Vector3[] rows) =>
-        rows.Length >= 3 &&
-        rows[0] == new Vector3(1f, 0f, 0f) &&
-        rows[1] == new Vector3(0f, 1f, 0f) &&
-        rows[2] == new Vector3(0f, 0f, 1f);
-
-    private const float AttachedTeleportMetres = 4f;
-    private const float UnattachedTeleportMetres = 1.5f;
-
     private Transform3D Smoothed(TrackedEffect tracked, Transform3D stated, bool refreshed)
     {
-        // Hold proper right-handed SO(3) (det = +1) transforms in Engine_TickTimeline so quaternion
-        // slerp never drops FableFx's axis-swap reflection (det = -1).
         Transform3D entityStated = Engine_FxSystem.FxToEntityMeshTransform(stated);
         if (tracked.Timeline is not { } timeline)
         {
@@ -2398,7 +1867,6 @@ public partial class GameFx : Node3D
         return Engine_FxSystem.EntityMeshToFxTransform(entityDrawn);
     }
 
-    /// <summary>The census, printed only when the distinct-effect count moves.</summary>
     private void Report()
     {
         if (!_report || _ticks % 300 != 0 || _census.Count == _lastReportedDistinct)
@@ -2410,64 +1878,32 @@ public partial class GameFx : Node3D
         GD.Print(
             $"[game-fx] guest effects: {_census.Count} distinct resolved in the bank, " +
             $"{_unresolved.Count} distinct hashes with no bank entry, " +
-            $"{_tracked.Count} drawn, peak {_peakLive} live node(s)");
+            $"{_trackedByUid.Count} drawn, peak {_peakLive} live node(s)");
     }
 
-    /// <summary>
-    /// Guest world space to Godot's, the same position map <see cref="GameEntities"/> uses (a
-    /// sibling of the region needs the X negation; the region's contents do not). Rows are
-    /// normalised guest axes: row 0 = local X, row 1 = Y, row 2 = Z.
-    /// </summary>
-    /// <remarks>
-    /// The basis is the simulation's, not a mesh's. <see cref="Engine_FxSystem"/> holds a guest
-    /// local (x, y, z) as node-local (x, z, y) — a swap, determinant -1 — so the node's columns
-    /// are the guest rows in that order: world = x·row0 + z·row2 + y·row1. The entity meshes are
-    /// converted (x, z, -y) and take `-row1` as their third column, which here would mirror the
-    /// effect along its local Y. `Engine_LevelFx` converts with diag(1, 1, -1) for the same reason.
-    /// </remarks>
-    private static Transform3D ToGodot(Vector3 position, Vector3[] rows)
+    private static Transform3D ToGodotFromQuaternion(
+        Vector3 guestPos, float qx, float qy, float qz, float qw, bool stated)
     {
-        if (rows.Length < 3 || rows[0].IsZeroApprox() || rows[2].IsZeroApprox())
+        float normSq = (qx * qx) + (qy * qy) + (qz * qz) + (qw * qw);
+        if (!stated || !float.IsFinite(normSq) || normSq < 1e-6f)
         {
-            return new Transform3D(GuestIdentity, ToGodot(position));
+            return new Transform3D(GuestIdentity, ToGodot(guestPos));
         }
 
-        var basis = new Basis(ToGodot(rows[0]), ToGodot(rows[2]), ToGodot(rows[1]));
+        float s = 2f / normSq;
+        var r0 = new Vector3(1f - s * (qy * qy + qz * qz), s * (qx * qy + qw * qz), s * (qx * qz - qw * qy));
+        var r1 = new Vector3(s * (qx * qy - qw * qz), 1f - s * (qx * qx + qz * qz), s * (qy * qz + qw * qx));
+        var r2 = new Vector3(s * (qx * qz + qw * qy), s * (qy * qz - qw * qx), 1f - s * (qx * qx + qy * qy));
+        var basis = new Basis(ToGodot(r0), ToGodot(r2), ToGodot(r1));
         float determinant = basis.Determinant();
-
-        // The range test is false for NaN, so a NaN or infinite basis needs its own check.
         if (!float.IsFinite(determinant) || determinant is < 0.01f and > -0.01f)
         {
-            return new Transform3D(GuestIdentity, ToGodot(position));
+            return new Transform3D(GuestIdentity, ToGodot(guestPos));
         }
-
-        return new Transform3D(basis, ToGodot(position));
+        return new Transform3D(basis, ToGodot(guestPos));
     }
 
-    /// <summary>The node basis of an unrotated guest placement: (-x, z, y) from the sim's (x, z, y).</summary>
-    private static readonly Basis GuestIdentity = new(new Vector3(-1f, 0f, 0f), Vector3.Up, Vector3.Back);
-
-    /// <summary>
-    /// An effect node's transform for an unrotated effect at <paramref name="guestPosition"/> (the
-    /// guest's world axes) — how a placement the guest states with no rows is drawn, and where a
-    /// mod's <c>play_fx</c> puts its effect (Engine_FxPlayer).
-    /// </summary>
     public static Transform3D UnrotatedAt(Vector3 guestPosition) => new(GuestIdentity, ToGodot(guestPosition));
-
-    /// <summary>A guest-axes vector (position or offset) in Godot's axes.</summary>
     public static Vector3 GuestToGodot(Vector3 guest) => ToGodot(guest);
-
-    /// <summary>Furthest an FX emitter may sit from the origin before its depth can overflow.</summary>
-    private const float MaxFxReach = 1_000_000f;
-
-    /// <summary>FX placements refused as not finite. Run total.</summary>
-    public static int NonFiniteFx;
-
-    /// <summary>Effects with a finite position beyond <see cref="MaxFxReach"/>. Run total.</summary>
-    public static int OutOfReachFx;
-
-    /// <summary>Effect sightings with no placed root to draw from. Run total.</summary>
-    public static int UnrootedFx;
-
-    private static Vector3 ToGodot(Vector3 guest) => new(-guest.X, guest.Z, guest.Y);
+    private static Vector3 ToGodot(Vector3 guest) => Refii.Core.Engine_GuestCoords.GuestToGodot(guest);
 }

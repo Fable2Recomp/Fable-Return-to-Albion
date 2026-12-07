@@ -92,4 +92,7 @@ public static class Engine_DepthPrepassMarker
         AttachedMarkers.Add(marker);
         parent.AddChild(marker);
     }
+
+    /// <summary>Clears tracked depth-prepass marker instances on region unload.</summary>
+    public static void ClearRegionCaches() => AttachedMarkers.Clear();
 }

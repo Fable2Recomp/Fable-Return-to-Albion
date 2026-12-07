@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -20,6 +21,13 @@
 #include <vector>
 
 namespace {
+
+// C++20 transparent hash/eq so string_view lookups in published/settings allocate zero std::string.
+struct TransparentStringHash {
+  using is_transparent = void;
+  size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
+  size_t operator()(const std::string& s) const noexcept { return std::hash<std::string_view>{}(s); }
+};
 
 // A key is "<mod>.<name>". Bounded so a hook passing a garbage length cannot make the host copy
 // megabytes on the guest thread.
@@ -33,8 +41,8 @@ struct InputEdge {
 
 struct ModValueTables {
   std::mutex mutex;
-  std::unordered_map<std::string, float> published;
-  std::unordered_map<std::string, float> settings;
+  std::unordered_map<std::string, float, TransparentStringHash, std::equal_to<>> published;
+  std::unordered_map<std::string, float, TransparentStringHash, std::equal_to<>> settings;
   // Events for the host, oldest first; bounded so a host that stops draining (a paused editor)
   // costs a fixed amount of memory and sees the newest events when it resumes.
   std::deque<std::pair<int32_t, std::string>> events;
@@ -65,6 +73,8 @@ constexpr size_t kMaxQueuedInputs = 256;
 constexpr size_t kMaxFieldsLength = 2048;
 /// The host's event mask, word w holding kinds 64w..64w+63 (core/mod_values.h kHostMaskWords).
 std::atomic<uint64_t> g_host_event_mask[refii::mods::kHostMaskWords] = {};
+std::atomic<size_t> g_event_count{0};
+std::atomic<size_t> g_error_count{0};
 
 ModValueTables& Tables() {
   static ModValueTables tables;
@@ -91,14 +101,19 @@ extern "C" void refii_bridge_mod_publish_f32(const char* key, size_t key_length,
   if (!ValidKey(key, key_length)) {
     return;
   }
+  const std::string_view key_sv(key, key_length);
   bool changed = false;
   {
     ModValueTables& tables = Tables();
     std::lock_guard lock(tables.mutex);
-    auto [at, added] = tables.published.try_emplace(std::string(key, key_length), value);
-    // Bitwise, so a NaN restated is no change and +0 / -0 are.
-    changed = added || std::memcmp(&at->second, &value, sizeof(value)) != 0;
-    at->second = value;
+    auto found = tables.published.find(key_sv);
+    if (found != tables.published.end()) {
+      changed = std::memcmp(&found->second, &value, sizeof(value)) != 0;
+      found->second = value;
+    } else {
+      tables.published.emplace(std::string(key_sv), value);
+      changed = true;
+    }
   }
   // THE CHANGE, for the host's value_changed: posted after the lock (the post takes it).
   if (changed && HostListening()) {
@@ -119,7 +134,7 @@ extern "C" int32_t refii_bridge_mod_value_f32(const char* key, size_t key_length
   }
   ModValueTables& tables = Tables();
   std::lock_guard lock(tables.mutex);
-  auto found = tables.published.find(std::string(key, key_length));
+  auto found = tables.published.find(std::string_view(key, key_length));
   if (found == tables.published.end()) {
     return 0;
   }
@@ -165,7 +180,13 @@ extern "C" void refii_bridge_mod_set_setting_f32(const char* key, size_t key_len
   }
   ModValueTables& tables = Tables();
   std::lock_guard lock(tables.mutex);
-  tables.settings[std::string(key, key_length)] = value;
+  const std::string_view key_sv(key, key_length);
+  auto found = tables.settings.find(key_sv);
+  if (found != tables.settings.end()) {
+    found->second = value;
+  } else {
+    tables.settings.emplace(std::string(key_sv), value);
+  }
 }
 
 extern "C" float refii_bridge_mod_setting_f32(const char* key, size_t key_length, float fallback) {
@@ -174,7 +195,7 @@ extern "C" float refii_bridge_mod_setting_f32(const char* key, size_t key_length
   }
   ModValueTables& tables = Tables();
   std::lock_guard lock(tables.mutex);
-  auto found = tables.settings.find(std::string(key, key_length));
+  auto found = tables.settings.find(std::string_view(key, key_length));
   return found == tables.settings.end() ? fallback : found->second;
 }
 
@@ -198,6 +219,7 @@ extern "C" void refii_bridge_mod_event_post(int32_t kind, const char* fields, si
     tables.events.erase(victim != tables.events.end() ? victim : tables.events.begin());
   }
   tables.events.emplace_back(kind, std::string(fields, length));
+  g_event_count.store(tables.events.size(), std::memory_order_relaxed);
 }
 
 extern "C" uint64_t refii_bridge_mod_host_event_mask_word(int32_t word) {
@@ -301,12 +323,13 @@ extern "C" void refii_bridge_mod_error_post(const char* text, size_t length) {
     tables.errors.pop_front();
   }
   tables.errors.push_back(std::move(line));
+  g_error_count.store(tables.errors.size(), std::memory_order_relaxed);
 }
 
 namespace refii::mods {
 
 size_t DrainErrorsForHost(char* out, size_t capacity) {
-  if (out == nullptr || capacity == 0) {
+  if (out == nullptr || capacity == 0 || g_error_count.load(std::memory_order_relaxed) == 0) {
     return 0;
   }
   ModValueTables& tables = Tables();
@@ -322,6 +345,7 @@ size_t DrainErrorsForHost(char* out, size_t capacity) {
     out[written++] = '\n';
     tables.errors.pop_front();
   }
+  g_error_count.store(tables.errors.size(), std::memory_order_relaxed);
   return written;
 }
 
@@ -338,7 +362,7 @@ void PostCommandFromHost(std::string_view line) {
 }
 
 size_t DrainEventsForHost(char* out, size_t capacity) {
-  if (out == nullptr || capacity == 0) {
+  if (out == nullptr || capacity == 0 || g_event_count.load(std::memory_order_relaxed) == 0) {
     return 0;
   }
   ModValueTables& tables = Tables();
@@ -359,6 +383,7 @@ size_t DrainEventsForHost(char* out, size_t capacity) {
     out[written++] = '\n';
     tables.events.pop_front();
   }
+  g_event_count.store(tables.events.size(), std::memory_order_relaxed);
   return written;
 }
 
@@ -376,6 +401,7 @@ void SetHostEventMaskWord(int32_t word, uint64_t mask) {
   ModValueTables& tables = Tables();
   std::lock_guard lock(tables.mutex);
   tables.events.clear();
+  g_event_count.store(0u, std::memory_order_relaxed);
 }
 
 void PostInputFromHost(std::string_view action, int32_t player, bool pressed) {

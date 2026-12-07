@@ -6,19 +6,13 @@ public static partial class RuntimeCVarsGodot
 {
     private static IEnumerable<RuntimeCVarDefinition> GraphicsDefinitions() =>
     [
-        new("materials_modernized", Category, RuntimeCVarType.Bool, "true",
-            "The remaster switch: modernized textures and materials, or the game exactly as "
-            + "it shipped. Off restores the original look — no upscaling, no occlusion, no "
-            + "metallic, no parallax. Everything below follows this unless set explicitly."),
-
         new("fx_remaster_magic_circle", Category, RuntimeCVarType.Bool, "true",
             "Enhance Will spell targeting and charge circles with counter-rotating arcane "
             + "rings, rising Will motes, and cyan ground light. Off keeps the original "
-            + "single-band circle. Follows materials_modernized unless set."),
+            + "single-band circle."),
 
         new("texture_upscaling_enabled", Category, RuntimeCVarType.Bool, Refii.AndroidRuntime.AndroidPhoneLauncher.TextureUpscalingDefault,
-            "Enhance textures at runtime. Off keeps the original assets exactly as shipped. "
-            + "Follows materials_modernized unless set."),
+            "Enhance textures at runtime. Off keeps the original assets exactly as shipped."),
 
         new("texture_upscaling_model", Category, RuntimeCVarType.String, "resample",
             "Which upscaler to use: 'resample' is the built-in classical filter, "
@@ -43,7 +37,7 @@ public static partial class RuntimeCVarsGodot
         new("texture_orm_enabled", Category, RuntimeCVarType.Bool, "true",
             "Modernized materials: occlusion, roughness, metallic and height packed into one "
             + "ORM texture, all four derived from the shipped maps. Off falls back to the "
-            + "original specular-only shading. Follows materials_modernized unless set. "
+            + "original specular-only shading. Modern lighting model only. "
             + "Applies at the next level load, not immediately.",
             ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
@@ -301,12 +295,14 @@ public static partial class RuntimeCVarsGodot
             + "0.25 is the subtle default; 0.0 affects indirect and ambient fill only."),
 
         new("lighting_model", LightingCategory, RuntimeCVarType.String, "modern",
-            "How the world is lit. 'modern' is the remaster: Godot's lighting, with the "
+            "How the world is lit. 'modern' is the remaster: Godot's lighting and modern materials, with the "
             + "ambient derived live from the sky dome blended with the region's authored "
             + "palette so every surface breathes with the visible sky. 'classic' is the "
             + "original: the game's own shaders, translated and drawn with the constants the "
-            + "game states each frame — built by Compile Shaders, or during install.",
-            "modern|Modern,classic|Classic"),
+            + "game states each frame — built by Compile Shaders, or during install. "
+            + "Locked at launch; changing takes effect on restart.",
+            "modern|Modern,classic|Classic",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("bloom_scale", LightingCategory, RuntimeCVarType.Double, "0.25",
             "Multiplier on the scene's bloom in the modern compositor. 0.25, the default, "

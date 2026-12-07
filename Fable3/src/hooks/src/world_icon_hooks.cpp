@@ -4,7 +4,9 @@
 // the guest's body unchanged: the icon objects and records stay alive and run — the hold fill
 // (disc sub_825EC530 posts message 116 at disc 0x825ECB20 and runs CECOnActionUse_Use at disc 0x825ECD64), the
 // choice commit (sub_826103E8 finds its icon through sub_82615168 at 0x826105D0) and every read-back
-// are the guest's. The drawing is Godot's.
+// are the guest's. The drawing is Godot's. A choice's press and release are Godot's lever
+// (emotion_choice_answer.cpp); a record is stated as its creator built it, so its action is the pressed
+// code it was added with.
 //
 // Every address is the Fable 3 TU3 IDB ("disc" marks one TU3 lacks); each offset names its base.
 //
@@ -67,6 +69,22 @@
 // The record's icon is the one sub_82615168(R, name, entity) finds: the record's Name and entity
 // (sub_8260FB48 queues it under rec+4 and the entity at rec+20, 0x8260FBD0), matched by
 // sub_82265BC0 on the icon's +16 and, when an entity is given, its +24.
+//
+// THE EMOTION ICON PLACES ITSELF ON THE GUEST'S SCREEN, through the registry's one camera
+// C = *(R+84) (copied once per icon tick, sub_82269840 at 0x8261397C):
+//   - its Update sub_829C20A0 first runs the anchor refresh sub_829C1348 (0x829C20D4, skipped while
+//     +240 is set): the target anchor T at +672 (the entity's sub_82205A60 point lifted by
+//     sub_8223AAB8, 0x829C13D8..0x829C1428; else the icon's +32, 0x829C1444) is projected through C
+//     by sub_82285C58 (0x829C146C) into the frame's r1+0x60 (`addi r3,r1,0x150+var_F0`): x, y in C's
+//     viewport pixels (+0x8C left, +0x90 top, +0x94 right, +0x98 bottom; y down, 0x82285D04..
+//     0x82285E34), and depth; behind the near plane it writes (0, 0, -1, 0) (0x82285CF0..0x82285CFC);
+//   - then its GetWorldPosition sub_829C2350 (`vt+48`, recomputed once the base Update dirties +72,
+//     0x8222E454) with +645 set projects T plus its orbit through C (0x829C265C), steps it from the
+//     last anchor's projection (0x829C26A4..0x829C26F4), keeps its box inside 5%..95% of the screen
+//     (0x829C2714..0x829C2888), pushes it off the target's dummies (0x829C29EC..0x829C2B4C), and
+//     unprojects that screen point (*r27, *r28) through C (`bl sub_822677F0` 0x829C2B80) into +112.
+// RefiiF3EmotionIconAnchor and RefiiF3EmotionIconPlaced state the two screen points, so a second
+// view places the icon from its own projection of T and the guest's offset from it.
 
 #include <atomic>
 #include <cstdint>
@@ -75,6 +93,8 @@
 
 #include <rex/logging.h>
 #include <rex/ppc.h>
+#include <rex/system/kernel_state.h>
+#include <rex/system/xmemory.h>
 
 #include "core/payload_bridge.h"
 #include "gui_statements.h"
@@ -88,7 +108,6 @@ REX_EXTERN(__imp__rex_IconRegistry_Erase);
 REX_EXTERN(__imp__rex_WorldIcon_Destroy);
 REX_EXTERN(__imp__rex_EmotionChoices_Add);
 REX_EXTERN(__imp__rex_EmotionChoice_Delete);
-REX_EXTERN(__imp__rex_EmotionChoices_Input);
 
 namespace {
 
@@ -208,7 +227,7 @@ void StateIcon(const uint8_t* base, uint32_t icon, int32_t visible) {
   }
 }
 
-/// The choice record as its creator built it or the input handler left it.
+/// The choice record as its creator built it.
 void StateChoice(const uint8_t* base, uint32_t record) {
   if (!Plausible(record)) {
     return;
@@ -236,6 +255,12 @@ void StateChoice(const uint8_t* base, uint32_t record) {
   text.push_back('\0');
   text += ReadCharString(base, record + 52u);
   refii_bridge_emotion_choice_stated(record, words, values, text.data(), static_cast<uint32_t>(text.size()));
+}
+
+uint8_t* GuestBase() {
+  rex::system::KernelState* state = rex::system::kernel_state();
+  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
+  return memory != nullptr ? memory->virtual_membase() : nullptr;
 }
 
 uint32_t ChoicesUp() { return refii_bridge_emotion_choices_read(nullptr, nullptr, nullptr, nullptr, 0u, kMaxChoices); }
@@ -321,34 +346,29 @@ REX_EXTERN(rex_EmotionChoice_Delete) {
   __imp__rex_EmotionChoice_Delete(ctx, base);
 }
 
-// (E, &event, player): the press and release handler; its writes are rec+0 and rec+62. A commit
-// can delete a record inside it (the deleter above runs first), so only the records still stated
-// after it are read.
-REX_EXTERN(rex_EmotionChoices_Input) {
-  uint32_t records[kMaxChoices];
-  uint32_t before[kMaxChoices * REFII_EMOTION_CHOICE_WORDS];
-  const uint32_t count = refii_bridge_emotion_choices_read(records, before, nullptr, nullptr, 0u, kMaxChoices);
-  __imp__rex_EmotionChoices_Input(ctx, base);
-  const uint32_t handled = ctx.r3.u32;
-  uint32_t live[kMaxChoices];
-  const uint32_t live_count = refii_bridge_emotion_choices_read(live, nullptr, nullptr, nullptr, 0u, kMaxChoices);
-  for (uint32_t i = 0; i < count; ++i) {
-    const uint32_t record = records[i];
-    bool still = false;
-    for (uint32_t j = 0; j < live_count && !still; ++j) {
-      still = live[j] == record;
-    }
-    if (!still) {
-      continue;
-    }
-    StateChoice(base, record);
-    const uint32_t* was = before + (i * REFII_EMOTION_CHOICE_WORDS);
-    const bool held = Byte(base, record + 62u) != 0u;
-    const bool was_held = (was[5] & REFII_EMOTION_CHOICE_HELD) != 0u;
-    if (held != was_held || LoadGuestU32(base, record) != was[0]) {
-      REXLOG_INFO("Refii emotion choices: '{}' {} (action {} -> {}, handler returned {})",
-                  ReadCharString(base, record + 4u), held ? "held" : "released", was[0], LoadGuestU32(base, record),
-                  handled);
-    }
+/// sub_829C1348 right after it projects the target anchor (`bl sub_82285C58` TU3 0x829C146C / disc
+/// 0x829788D4; the hook at the next `addi r8,r1,0x150+var_F0`, TU3 0x829C1470 / disc 0x829788D8): icon r30,
+/// the camera r28, the frame r1. T is still the icon's +672; the projection is r1+0x60 (x, y, depth); the
+/// camera's viewport is +0x90 (top) .. +0x98 (bottom) high.
+void RefiiF3EmotionIconAnchor(PPCRegister& icon, PPCRegister& camera, PPCRegister& stack) {
+  const uint8_t* base = GuestBase();
+  if (base == nullptr || !Plausible(icon.u32) || !Plausible(camera.u32)) {
+    return;
   }
+  const float target[3] = {LoadGuestF32(base, icon.u32 + 672u), LoadGuestF32(base, icon.u32 + 676u),
+                           LoadGuestF32(base, icon.u32 + 680u)};
+  const float screen[3] = {LoadGuestF32(base, stack.u32 + 0x60u), LoadGuestF32(base, stack.u32 + 0x64u),
+                           LoadGuestF32(base, stack.u32 + 0x68u)};
+  const float height = LoadGuestF32(base, camera.u32 + 0x98u) - LoadGuestF32(base, camera.u32 + 0x90u);
+  refii_bridge_world_icon_anchor_projected(icon.u32, target, screen, height);
+}
+
+/// sub_829C2350 at its unproject `bl sub_822677F0` (TU3 0x829C2B80 / disc `bl sub_82269260` 0x82979FE8): icon
+/// r31, the screen point it unprojects at *r27 (x) and *r28 (y) (`lfs f0,0(r27)` / `lfs f13,0(r28)` into r5).
+void RefiiF3EmotionIconPlaced(PPCRegister& icon, PPCRegister& x, PPCRegister& y) {
+  const uint8_t* base = GuestBase();
+  if (base == nullptr || !Plausible(icon.u32)) {
+    return;
+  }
+  refii_bridge_world_icon_screen_placed(icon.u32, LoadGuestF32(base, x.u32), LoadGuestF32(base, y.u32));
 }

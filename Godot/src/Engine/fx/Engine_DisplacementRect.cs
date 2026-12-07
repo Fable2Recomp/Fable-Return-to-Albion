@@ -131,7 +131,7 @@ public static class Engine_DisplacementRect
         Fit fit = Fit.Empty;
         foreach (Aabb box in boxes)
         {
-            if (!Engine_DisplacementMeshes.BoxTouchesFrustum(box, Transform3D.Identity, frustum)) continue;
+            if (!Refii.Core.Engine_VisibilityOracle.IsAabbInView(box, frustum, Engine_DisplacementMeshes.FrustumSlack)) continue;
             if (!AddBox(view, projection, box, ref min, ref max)) return Fit.Full;
             fit = Fit.Rect;
         }

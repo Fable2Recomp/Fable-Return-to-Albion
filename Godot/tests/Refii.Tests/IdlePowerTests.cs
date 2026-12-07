@@ -46,6 +46,8 @@ public sealed class IdlePowerTests
             .IsEqual(GameIdlePower.MenuFrameCap);
         AssertThat(GameWindow.ResolveEffectiveMaxFps(120, focused: false, loadCoverHeld: false, idleMenuCapped: true))
             .IsEqual(GameIdlePower.MenuFrameCap);
+        AssertThat(GameWindow.ResolveEffectiveMaxFps(120, focused: false, loadCoverHeld: false, idleMenuCapped: true, unfocusedMaxFps: 30))
+            .IsEqual(GameIdlePower.MenuFrameCap);
         AssertThat(GameWindow.ResolveEffectiveMaxFps(120, focused: true, loadCoverHeld: true, idleMenuCapped: true))
             .IsEqual(120);
 

@@ -36,6 +36,7 @@
 #include <unordered_map>
 
 #include "core/payload_bridge.h"
+#include "guest_span.h"
 #include "host_abi.h"
 #include "host_core.h"
 #include "presented_world.h"
@@ -44,8 +45,10 @@
 namespace {
 
 using refii::hostcore::GuestByteAt;
+using refii::hostcore::GuestReader;
 using refii::hostcore::GuestWord64At;
 using refii::hostcore::GuestWordAt;
+using refii::hostcore::ReadGuestWords;
 using refii::hostcore::SafeKernelMemory;
 
 const refii::guest::Addr kScenes{0x835A0070u};
@@ -104,8 +107,18 @@ float Float(const uint8_t* base, uint32_t address) {
 }
 
 void Floats(const uint8_t* base, uint32_t address, float* to, uint32_t count) {
-    for (uint32_t i = 0; i < count; ++i) {
-        to[i] = Float(base, address + i * 4u);
+    if (count == 0u || !Plausible(address)) {
+        std::memset(to, 0, count * sizeof(float));
+        return;
+    }
+    const GuestReader reader{base};
+    uint32_t words[64];
+    uint32_t offset = 0u;
+    while (offset < count) {
+        const uint32_t chunk = (count - offset) < 64u ? (count - offset) : 64u;
+        ReadGuestWords(reader, address + offset * 4u, words, chunk);
+        std::memcpy(to + offset, words, chunk * sizeof(float));
+        offset += chunk;
     }
 }
 
@@ -182,12 +195,14 @@ bool ManagerEntries(const uint8_t* base, uint32_t scene, uint32_t* out_entries, 
 /// 0x8223172C), which a draw's light group leaves out (sub_82214DF0 0x82214E20 `ld r11,0x28(r4)`,
 /// `andc`). Fable 2's bridge never sets bit4.
 float LightFlags(const uint8_t* base, uint32_t light) {
+    // 340..343 are adjacent in big-endian word at light + 340: [b340, b341, b342, b343].
+    const uint32_t b340 = Word(base, light + 340u);
     uint32_t flags = 0u;
-    flags |= GuestByteAt(base, light + 340u) != 0u ? 1u : 0u;
-    flags |= GuestByteAt(base, light + 341u) != 0u ? 2u : 0u;
-    flags |= GuestByteAt(base, light + 342u) != 0u ? 4u : 0u;
+    flags |= ((b340 >> 24) & 0xFFu) != 0u ? 1u : 0u;
+    flags |= ((b340 >> 16) & 0xFFu) != 0u ? 2u : 0u;
+    flags |= ((b340 >> 8) & 0xFFu) != 0u ? 4u : 0u;
     flags |= GuestByteAt(base, light + 484u) != 0u ? 8u : 0u;
-    flags |= GuestByteAt(base, light + 343u) != 0u ? 16u : 0u;
+    flags |= (b340 & 0xFFu) != 0u ? 16u : 0u;
     return static_cast<float>(flags);
 }
 
@@ -369,15 +384,18 @@ void TextureKey(const uint8_t* base, uint32_t entry, float* o) {
     if (!Plausible(key)) {
         return;
     }
+    uint32_t head_words[4];
+    ReadGuestWords(GuestReader{base}, key, head_words, 1u);
+    const uint32_t first4 = head_words[0];
     for (uint32_t c = 0; c < 4u; ++c) {
-        const uint8_t ch = GuestByteAt(base, key + c);
+        const uint8_t ch = static_cast<uint8_t>((first4 >> (24u - c * 8u)) & 0xFFu);
         if (ch < 0x20u || ch >= 0x7Fu) {
             return;
         }
     }
-    for (uint32_t w = 0; w < 16u; ++w) {
-        PutBits(o + 4 + w, Word(base, key + w * 4u));
-    }
+    uint32_t path_words[16];
+    ReadGuestWords(GuestReader{base}, key, path_words, 16u);
+    std::memcpy(o + 4, path_words, sizeof(path_words));
 }
 
 constexpr uint32_t kMaxStatedGroups = 4096u;
@@ -387,14 +405,41 @@ constexpr uint32_t kMaxStatedGroups = 4096u;
 const std::unordered_map<uint32_t, uint32_t>& StatedGroupTwins(const uint8_t* base) {
     static thread_local uint32_t ids[kMaxStatedGroups];
     static thread_local std::unordered_map<uint32_t, uint32_t> twins;
-    twins.clear();
+    static thread_local uint32_t cached_frame = 0xFFFFFFFFu;
+    static thread_local uint32_t cached_count = 0u;
+    static thread_local uint32_t cached_xor = 0u;
     const uint32_t count = refii_bridge_classic_particle_ids(ids, kMaxStatedGroups);
+    uint32_t ids_xor = 0u;
     for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t twin = TableEntry(base, kTwins, kTwinsEnd, ids[i]);
-        if (twin != 0u) {
+        ids_xor = (ids_xor * 16777619u) ^ ids[i];
+    }
+    const uint32_t frame = refii_bridge_guest_frame();
+    if (frame == cached_frame && count == cached_count && ids_xor == cached_xor &&
+        count > 0u && !twins.empty()) {
+        return twins;
+    }
+    twins.clear();
+    const uint32_t table_begin = Word(base, kTwins);
+    const uint32_t table_end = Word(base, kTwinsEnd);
+    if (!Plausible(table_begin) || table_end <= table_begin) {
+        cached_frame = frame;
+        cached_count = count;
+        cached_xor = ids_xor;
+        return twins;
+    }
+    const uint32_t table_count = (table_end - table_begin) / 4u;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (ids[i] >= table_count) {
+            continue;
+        }
+        const uint32_t twin = Word(base, table_begin + ids[i] * 4u);
+        if (Plausible(twin)) {
             twins[twin] = ids[i];
         }
     }
+    cached_frame = frame;
+    cached_count = count;
+    cached_xor = ids_xor;
     return twins;
 }
 
@@ -485,46 +530,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicFrame(float* out, uint32_t cap
     return floats;
 }
 
-/// CONTRACT: 15 slots x 17 words, Fable 2's layout: [0] the element count, then up to 8 (weight
-/// bits, hash) pairs in the vector's order. Each slot reads the Fable 3 header kThemeTextureSlots
-/// names (theme block scene+16, header +4 begin / +8 end, sub_821A8118); a slot Fable 3 lacks
-/// has count 0. Returns 255, or 0 when the scene is not up.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicThemeTextures(uint32_t* out, uint32_t capacity) {
-    constexpr uint32_t kSlots = 15u;
-    constexpr uint32_t kPairs = 8u;
-    constexpr uint32_t kStride = 1u + kPairs * 2u;
-    const uint8_t* base = GuestBase();
-    if (out == nullptr || capacity < kSlots * kStride || base == nullptr) {
-        return 0u;
-    }
-    const uint32_t scene = ClassicScene(base);
-    if (scene == 0u) {
-        return 0u;
-    }
-    std::memset(out, 0, kSlots * kStride * sizeof(uint32_t));
-    for (uint32_t slot = 0; slot < kSlots; ++slot) {
-        if (kThemeTextureSlots[slot] == 0u) {
-            continue;
-        }
-        uint32_t* row = out + slot * kStride;
-        const uint32_t header = scene + kTheme + kThemeTextureSlots[slot];
-        const uint32_t begin = Word(base, header + 4u);
-        const uint32_t end = Word(base, header + 8u);
-        if (!Plausible(begin) || end < begin || end - begin > 0x10000u) {
-            continue;
-        }
-        const uint32_t count = (end - begin) >> 3;
-        row[0] = count;
-        for (uint32_t i = 0; i < count && i < kPairs; ++i) {
-            row[1u + i * 2u] = Word(base, begin + i * 8u);
-            row[2u + i * 2u] = Word(base, begin + i * 8u + 4u);
-        }
-    }
-    return kSlots * kStride;
-}
-
-/// CONTRACT: 789 floats, Fable 2's layout: [0..775] Fable 2's 194 theme parameters x 4 lanes,
-/// remapped by name from Fable 3's packed block at scene+16 (kThemeSlots; a float in lane 0);
+/// Contract: Fable 2's layout.
 /// [776..779] the sky object's sun colour S+144, [780..783] its sun direction S+160, [784..787]
 /// its moon direction S+208, as sub_82250408 writes them each frame (0x8225088C `stvx128 v0`
 /// at 0x80 and 0x90: lerp((1, 1, 1, 0), T+192 sunset colour, t), 0x82250884 S+96 to 0xA0,
@@ -556,42 +562,12 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicTheme(float* out, uint32_t cap
     return kFloats;
 }
 
-/// CONTRACT: the light manager's live entries (scene+0x4F4; entries *(LM+8), 32 bytes, light at
-/// +16; mask LM+24, sub_82231588), 20 floats each as Fable 2's: [0..3] the entry's sphere
-/// (sub_82D017A0: (+288, +448 x +320), radius 1e10 for a directional), [4..16] LightRow, [17] the
-/// entry index, [18] the light's address (bits), [19] the colour's w +220, which every group
-/// packer copies with the colour (point 0x82222F08 `lvx128 v9,r3,r11` r11 = 0xD0; Fable 2's
-/// row has 0 there). Returns the lights written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicLights(float* out, uint32_t capacity) {
-    constexpr uint32_t kStride = 20u;
-    const uint8_t* base = GuestBase();
-    if (out == nullptr || capacity < kStride || base == nullptr) {
-        return 0u;
-    }
-    uint32_t entries = 0u;
-    uint64_t mask = 0u;
-    if (!ManagerEntries(base, ClassicScene(base), &entries, &mask) || mask == 0u) {
-        return 0u;
-    }
-    uint32_t written = 0u;
-    for (uint32_t index = 0; index < 64u && (written + 1u) * kStride <= capacity; ++index) {
-        if ((mask & (1ull << index)) == 0u) {
-            continue;
-        }
-        const uint32_t entry = entries + index * 32u;
-        const uint32_t light = Word(base, entry + 16u);
-        if (!Plausible(light)) {
-            continue;
-        }
-        float* o = out + written * kStride;
-        Floats(base, entry, o, 4u);
-        LightRow(base, light, o);
-        o[17] = static_cast<float>(index);
-        PutBits(o + 18, light);
-        o[19] = Float(base, light + 220u);
-        ++written;
-    }
-    return written;
+}  // extern "C"
+
+namespace refii::fable3::bridge {
+
+uint32_t Fable3ClassicScene(const uint8_t* base) {
+    return base != nullptr ? ClassicScene(base) : 0u;
 }
 
 /// CONTRACT: every light of the scene's category list (scene+1000, category nodes +20..+24 with
@@ -600,7 +576,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicLights(float* out, uint32_t ca
 /// [0..3] sphere +112, [4..16] LightRow, [17] 0, [18] the address (bits), [19] 0, [20..22]
 /// position +288, [23] fade distance +328, [24] fade range +332, [25] flicker brightness +224,
 /// [26] the flicker walk +432, [27..29] AABB min +80, [30..32] max +96. Returns the lights written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicSceneLights(float* out, uint32_t capacity) {
+uint32_t Fable3GetClassicSceneLights(float* out, uint32_t capacity) {
     constexpr uint32_t kStride = 36u;
     const uint8_t* base = GuestBase();
     if (out == nullptr || capacity < kStride || base == nullptr) {
@@ -652,178 +628,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicSceneLights(float* out, uint32
     return written;
 }
 
-/// CONTRACT: per live spot (type 9) of the manager: [0] entry index, [1] plane count (<= 16),
-/// [2..65] the planes at +560, count at +816. out[0] = spots; returns the floats written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSpotFrustums(float* out, uint32_t capacity) {
-    constexpr uint32_t kRecord = 66u;
-    if (out == nullptr || capacity < 1u) {
-        return 0u;
-    }
-    out[0] = 0.0f;
-    const uint8_t* base = GuestBase();
-    uint32_t entries = 0u;
-    uint64_t mask = 0u;
-    if (base == nullptr || !ManagerEntries(base, ClassicScene(base), &entries, &mask)) {
-        return 1u;
-    }
-    uint32_t used = 1u;
-    uint32_t spots = 0u;
-    for (uint32_t index = 0; index < 64u && used + kRecord <= capacity; ++index) {
-        if ((mask & (1ull << index)) == 0u) {
-            continue;
-        }
-        const uint32_t light = Word(base, entries + index * 32u + 16u);
-        if (!Plausible(light) || Word(base, light + 4u) != 9u) {
-            continue;
-        }
-        uint32_t count = Word(base, light + 816u);
-        count = count > 16u ? 16u : count;
-        float* f = out + used;
-        std::memset(f, 0, kRecord * sizeof(float));
-        f[0] = static_cast<float>(index);
-        f[1] = static_cast<float>(count);
-        Floats(base, light + 560u, f + 2, count * 4u);
-        used += kRecord;
-        ++spots;
-    }
-    out[0] = static_cast<float>(spots);
-    return used;
-}
-
-/// CONTRACT: the manager's points and spots, 16 floats each as Fable 2's: [0] entry index,
-/// [1..3] position +288, [4..6] direction +304, [7] has a map, [8] fovY 2 x +324, [9] near +272,
-/// [10] far +448 x +320 (the spot camera sub_82CBC118: `lfs 0x110`, `lfs 0x1C0` x `lfs 0x140`),
-/// [11] depth bias +264, [12] slope-scale bias +268. A spot has a map when its shadow object
-/// S = +176 is up (S+8), +340 is set and +342 is not (sub_82D13640; S+0x14 is the light,
-/// sub_82CEF650 0x82CEF660). Fable 3's group packers read three stated terms Fable 2's row has
-/// no slot for, so they go in its unused tail: [13] cone cos +420, [14] 1 / (1 - cos) +424
-/// (spot 0x82CBC01C / 0x82CBC024), [15] 1 / range +428 (point 0x82222F88, spot 0x82CBBF44),
-/// all three copied from the light's description (sub_82299C30 0x82299D50..0x82299D70 into
-/// L+0xC0). Returns the lights written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicLocalLights(float* out, uint32_t capacity) {
-    constexpr uint32_t kStride = 16u;
-    const uint8_t* base = GuestBase();
-    if (out == nullptr || capacity < kStride || base == nullptr) {
-        return 0u;
-    }
-    uint32_t entries = 0u;
-    uint64_t mask = 0u;
-    if (!ManagerEntries(base, ClassicScene(base), &entries, &mask)) {
-        return 0u;
-    }
-    uint32_t written = 0u;
-    for (uint32_t index = 0; index < 64u && (written + 1u) * kStride <= capacity; ++index) {
-        if ((mask & (1ull << index)) == 0u) {
-            continue;
-        }
-        const uint32_t light = Word(base, entries + index * 32u + 16u);
-        const uint32_t type = Plausible(light) ? Word(base, light + 4u) : 0u;
-        if (type != 8u && type != 9u) {
-            continue;
-        }
-        float* o = out + written * kStride;
-        std::memset(o, 0, kStride * sizeof(float));
-        o[0] = static_cast<float>(index);
-        Floats(base, light + 288u, o + 1, 3u);
-        Floats(base, light + 304u, o + 4, 3u);
-        const uint32_t shadow = Word(base, light + 176u);
-        const bool mapped = type == 9u && Plausible(shadow) && GuestByteAt(base, shadow + 8u) != 0u &&
-                            GuestByteAt(base, light + 340u) != 0u && GuestByteAt(base, light + 342u) == 0u;
-        o[7] = mapped ? 1.0f : 0.0f;
-        o[8] = 2.0f * Float(base, light + 324u);
-        o[10] = Float(base, light + 448u) * Float(base, light + 320u);
-        o[13] = Float(base, light + 420u);
-        o[14] = Float(base, light + 424u);
-        o[15] = Float(base, light + 428u);
-        if (mapped) {
-            o[9] = Float(base, light + 272u);
-            o[11] = Float(base, light + 264u);
-            o[12] = Float(base, light + 268u);
-        }
-        ++written;
-    }
-    return written;
-}
-
-/// CONTRACT: the type-36 objects of the scene's typed list (ctor disc 0x82C4AE10 `li r4,0x24`), 8 floats
-/// each as Fable 2's: [0..2] previous centre +176, [3] previous radius +224, [4..6] newest centre
-/// +192, [7] newest radius +228 (the shift sub_82CC1FA8 moves +192 -> +176 and +228 -> +224).
-/// Returns the spheres written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicShadowSpheres(float* out, uint32_t capacity) {
-    constexpr uint32_t kStride = 8u;
-    const uint8_t* base = GuestBase();
-    if (out == nullptr || capacity < kStride || base == nullptr) {
-        return 0u;
-    }
-    const uint32_t scene = ClassicScene(base);
-    if (scene == 0u) {
-        return 0u;
-    }
-    uint32_t written = 0u;
-    ForEachTyped(base, scene, kShadowSphere, [&](uint32_t begin, uint32_t end) {
-        for (uint32_t at = begin; at + 4u <= end && (written + 1u) * kStride <= capacity; at += 4u) {
-            const uint32_t sphere = Word(base, at);
-            if (!Plausible(sphere)) {
-                continue;
-            }
-            float* o = out + written * kStride;
-            Floats(base, sphere + 176u, o, 3u);
-            o[3] = Float(base, sphere + 224u);
-            Floats(base, sphere + 192u, o + 4, 3u);
-            o[7] = Float(base, sphere + 228u);
-            ++written;
-        }
-        return true;
-    });
-    return written;
-}
-
-/// CONTRACT: the type-27 objects of the scene's typed list (factory sub_82C71800), 36 floats each
-/// at Fable 2's offsets, which the binder sub_82C96D98 reads unchanged (+184, +192, +316, +320,
-/// +344, +352, +368): [0..2] bounds min +80, [3..5] max +96, [6..9] colour +192, [10] density
-/// +184, [11] noise offset +216, [12] time speed +220, [13..14] tiling +264, [15] +316, [16..19]
-/// +320, [20] global-strength weight +344, [21..24] +352, [25..28] +368, [29..31] extents +224,
-/// [32..34] origin +240, [35] 1 when the height texture +276 is set. Returns the mists written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicMists(float* out, uint32_t capacity) {
-    constexpr uint32_t kStride = 36u;
-    const uint8_t* base = GuestBase();
-    if (out == nullptr || capacity < kStride || base == nullptr) {
-        return 0u;
-    }
-    const uint32_t scene = ClassicScene(base);
-    if (scene == 0u) {
-        return 0u;
-    }
-    uint32_t written = 0u;
-    ForEachTyped(base, scene, kMist, [&](uint32_t begin, uint32_t end) {
-        for (uint32_t at = begin; at + 4u <= end && (written + 1u) * kStride <= capacity; at += 4u) {
-            const uint32_t mist = Word(base, at);
-            if (!Plausible(mist)) {
-                continue;
-            }
-            float* o = out + written * kStride;
-            Floats(base, mist + 80u, o, 3u);
-            Floats(base, mist + 96u, o + 3, 3u);
-            Floats(base, mist + 192u, o + 6, 4u);
-            o[10] = Float(base, mist + 184u);
-            o[11] = Float(base, mist + 216u);
-            o[12] = Float(base, mist + 220u);
-            Floats(base, mist + 264u, o + 13, 2u);
-            o[15] = Float(base, mist + 316u);
-            Floats(base, mist + 320u, o + 16, 4u);
-            o[20] = Float(base, mist + 344u);
-            Floats(base, mist + 352u, o + 21, 4u);
-            Floats(base, mist + 368u, o + 25, 4u);
-            Floats(base, mist + 224u, o + 29, 3u);
-            Floats(base, mist + 240u, o + 32, 3u);
-            o[35] = Plausible(Word(base, mist + 276u)) ? 1.0f : 0.0f;
-            ++written;
-        }
-        return false;
-    });
-    return written;
-}
-
 /// CONTRACT: the quad particle groups (R+240 == 1) of types 12 and 30 (ctors sub_822478E8 /
 /// sub_82C7EA70 `li r4,0xC` / `li r4,0x1E`) in Fable 2's layout: per group a 340-float header,
 /// then count x 12 floats. R = the render object, D = *(*(R+180)+4), M = *(D+48), all at Fable
@@ -835,7 +639,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicMists(float* out, uint32_t cap
 /// [2] count is that n. A group whose writer wrote nothing is left out, as the guest's draw skips
 /// it (R+432 == -1, sub_82C88688). [7] owner, [51..53] the lit ambient and [54] probes are 0.
 /// out[0] = groups, out[1] = floats used; returns the floats used, 0 when none.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicParticles(float* out, uint32_t capacity) {
+uint32_t Fable3GetClassicParticles(float* out, uint32_t capacity) {
     constexpr uint32_t kHeader = 340u;
     constexpr uint32_t kRecord = 12u;
     constexpr uint32_t kMaxRecords = 8192u;
@@ -932,7 +736,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicParticles(float* out, uint32_t
 /// writer wrote nothing is left out, as the guest's draw skips it. [6] closed is 0 (the writer
 /// made its own end points). [38] owner, [51..53] and [54] are 0. out[0] = groups, out[1] =
 /// floats used; returns the floats used, 0 when none.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicTrails(float* out, uint32_t capacity) {
+uint32_t Fable3GetClassicTrails(float* out, uint32_t capacity) {
     constexpr uint32_t kHeader = 288u;
     constexpr uint32_t kPoint = 8u;
     constexpr uint32_t kMaxPoints = 4096u;
@@ -1038,7 +842,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicTrails(float* out, uint32_t ca
 /// W+176+32i / W+192+32i); [72..79] their 1 / d at W+0x1B0; [80 + 8i ..] the manager's entries
 /// whose light has +192 == 1: position +288, range +320, colour +208, 0. The rain keeps the two
 /// nearest; the cut is the caller's. Returns the floats written, 0 when the scene is not up.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicWeather(float* out, uint32_t capacity) {
+uint32_t Fable3GetClassicWeather(float* out, uint32_t capacity) {
     constexpr uint32_t kHeader = 80u;
     constexpr uint32_t kLight = 8u;
     const uint8_t* base = GuestBase();
@@ -1100,4 +904,4 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetClassicWeather(float* out, uint32_t c
     return kHeader + lights * kLight;
 }
 
-}  // extern "C"
+}  // namespace refii::fable3::bridge

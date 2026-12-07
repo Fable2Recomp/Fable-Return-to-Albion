@@ -422,7 +422,7 @@ public partial class Engine_PostFxEffect
                 "ps_g_ToneMapSampler" => (_nearestSampler, _cLut),
                 "ps_g_BloomSampler" => (_linearSampler, _bloom[0]),
                 "ps_g_DepthSampler" => (_nearestSampler, depth),
-                "ps_g_DepthOfFieldBlurSampler" => (_linearSampler, _dof[1]),
+                "ps_g_DepthOfFieldBlurSampler" => (_linearSampler, _dof[1].IsValid ? _dof[1] : _exposureRd),
                 "ps_g_SaturationMaskSampler" => (_nearestSampler, _satMask?.Texture ?? _exposureRd),
                 "ps_g_DisplacementSampler" => (_linearSampler, _cDisplacement.IsValid ? _cDisplacement : _exposureRd),
                 _ => (_linearSampler, _exposureRd),

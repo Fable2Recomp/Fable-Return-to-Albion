@@ -11,34 +11,6 @@
 #include <rex/system/xvideo.h>
 #include "core/guest_build.h"
 
-namespace refii::renderer {
-// No-renderer shims.
-//
-// This hook's own work — tracking the guest's startup-video pump and keeping
-// the boot sequence moving — is renderer-independent; what it hands the
-// renderer is notifications. With no renderer built there is nothing to notify,
-// so these are the honest no-ops rather than ten scattered #ifs through 2,800
-// lines. Sibling hooks guard per-call-site because they have renderer logic to
-// omit; this file does not.
-//
-// The two predicates must answer FALSE, and that is a behavioural statement,
-// not a convenience: line ~1839 asks whether Plume owns the startup Bink draw
-// before declining to advance the pump itself. With no Plume, nobody else
-// advances it, so the hook must take the path where it does.
-inline void NotifyFableStartupVideoPumpInitComplete(uint32_t, uint32_t) {}
-inline void NotifyFableStartupVideoPumpDispatchComplete(uint32_t, uint32_t) {}
-inline void NotifyFableStartupVideoPumpRunComplete(uint32_t) {}
-
-inline bool QueryRendererHookThreadTelemetry(uint32_t, const char** last_symbol,
-                                             uint64_t* us_since_enter) {
-  // Leave the caller's defaults alone and report "no telemetry" — the caller
-  // logs these, and inventing values would put fiction in the log.
-  (void)last_symbol;
-  (void)us_since_enter;
-  return false;
-}
-}  // namespace refii::renderer
-
 namespace {
 struct CompactStartupVideoProgress {
   uint32_t update_guest = 0;
@@ -86,22 +58,6 @@ bool NativeStartupUpdateHasActiveMovie(uint8_t* base, uint32_t update_guest) {
   const uint32_t owner =
       game_state != 0 ? refii::vfs::LoadGuestU32(base, game_state + 40) : 0;
   return owner != 0 && refii::vfs::LoadGuestU32(base, owner + 4) != 0;
-}
-
-void NotifyRendererStartupVideoPumpInitIfNeeded(const char* label,
-                                                uint8_t* base,
-                                                uint32_t wrapper_guest) {
-  const std::string_view stage(label);
-  const uint32_t update_guest =
-      wrapper_guest != 0 ? refii::vfs::LoadGuestU32(base, wrapper_guest + 12)
-                         : 0;
-  if (stage == "StartupReadyRequest_Update_82378110") {
-    refii::renderer::NotifyFableStartupVideoPumpInitComplete(wrapper_guest,
-                                                             update_guest);
-  } else if (stage == "StartupReadyRequest_Dispatch_82378118") {
-    refii::renderer::NotifyFableStartupVideoPumpDispatchComplete(wrapper_guest,
-                                                                 update_guest);
-  }
 }
 
 std::string FormatNativeStartupMovieOwnerSlot(uint8_t* base) {
@@ -219,7 +175,6 @@ REX_EXTERN(rex_lhApp_RunStartupLoop) {
   }
 
   __imp__rex_lhApp_RunStartupLoop(ctx, base);
-  refii::renderer::NotifyFableStartupVideoPumpRunComplete(original_ctx.r3.u32);
 
   refii::vfs::RecordRefiiStartupUpdateSnapshot(base,
                                                original_ctx.r3.u32,
@@ -242,95 +197,6 @@ REX_EXTERN(rex_lhApp_RunStartupLoop) {
                 refii::vfs::FormatPostVideoBoundaryArgs(base, ctx));
   }
 }
-
-#define REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(function_name, imp_name,     \
-                                                label, log_after_state)       \
-  REX_EXTERN(function_name) {                                              \
-    REX_FUNC_PROLOGUE();                                                      \
-                                                                               \
-    const PPCContext original_ctx = ctx;                                       \
-    const uint32_t request_guest = original_ctx.r3.u32;                        \
-    const bool tracked_request =                                               \
-        refii::vfs::IsNativeVfsScheduledRequest(base, request_guest);      \
-    const bool trace =                                                         \
-        refii::vfs::VfsTracingEnabled() &&                                 \
-        tracked_request &&                                                     \
-        refii::vfs::RefiiPostVideoVfsHandoffTraceActive() &&               \
-        refii::vfs::ShouldLogRepeatedVfsTraceOperation(                    \
-            label, 96);                                                        \
-    std::string before_state;                                                  \
-    if (trace) {                                                               \
-      before_state = refii::vfs::FormatNativeVfsAsyncRequestState(         \
-          base, request_guest);                                                \
-      REXLOG_INFO("VFS trace native scheduled request enter " label            \
-                  " lr=0x{:08X} ctr=0x{:08X} r4=0x{:08X} state=[{}] "         \
-                  "handoff=[{}] main_menu=[{}]",                              \
-                  original_ctx.lr,                                             \
-                  original_ctx.ctr.u32,                                        \
-                  original_ctx.r4.u32,                                         \
-                  before_state,                                                \
-                  refii::vfs::FormatRefiiPostVideoHandoffTraceForLog(),    \
-                  refii::vfs::FormatRefiiMainMenuBlockerTraceForLog());    \
-    }                                                                          \
-                                                                               \
-    imp_name(ctx, base);                                                       \
-    NotifyRendererStartupVideoPumpInitIfNeeded(label, base, request_guest);    \
-                                                                               \
-    if (trace) {                                                               \
-      REXLOG_INFO("VFS trace native scheduled request exit " label             \
-                  " lr=0x{:08X} result=0x{:08X} before=[{}] after=[{}]",      \
-                  original_ctx.lr,                                             \
-                  ctx.r3.u32,                                                  \
-                  before_state,                                                \
-                  log_after_state                                              \
-                      ? refii::vfs::FormatNativeVfsAsyncRequestState(      \
-                            base, request_guest)                               \
-                      : std::string{"<skipped_after_destructor>"});           \
-    }                                                                          \
-  }
-
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhApp_ScalarDeletingDtor,
-                                         __imp__rex_lhApp_ScalarDeletingDtor,
-                                         "StartupReadyRequest_Dtor_82377E10",
-                                         false)
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhAppHolder_ScalarDeletingDtor,
-                                         __imp__rex_lhAppHolder_ScalarDeletingDtor,
-                                         "StartupReadyRequest_Dtor2_82378020",
-                                         false)
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhAppHolder_Initialise,
-                                         __imp__rex_lhAppHolder_Initialise,
-                                         "StartupReadyRequest_Update_82378110",
-                                         true)
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhAppHolder_Shutdown,
-                                         __imp__rex_lhAppHolder_Shutdown,
-                                         "StartupReadyRequest_Dispatch_82378118",
-                                         true)
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhFrontEndGame_ScalarDtor,
-                                         __imp__rex_lhFrontEndGame_ScalarDtor,
-                                         "FrontendRenderRequest_Dtor_8231A748",
-                                         false)
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhFrontEndState_ScalarDtor,
-                                         __imp__rex_lhFrontEndState_ScalarDtor,
-                                         "FrontendRenderRequest_Dtor2_8231A9A8",
-                                         false)
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhFrontEndState_Init,
-                                         __imp__rex_lhFrontEndState_Init,
-                                         "FrontendRenderRequest_Ready_8231AA98",
-                                         true)
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhFrontEndState_Shutdown,
-                                         __imp__rex_lhFrontEndState_Shutdown,
-                                         "FrontendRenderRequest_Run_8231AAA0",
-                                         true)
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhFrontEndState_Run,
-                                         __imp__rex_lhFrontEndState_Run,
-                                         "FrontendRenderRequest_Tick_8231AAA8",
-                                         true)
-REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE(rex_lhFrontEndState_AbortPendingStart,
-                                         __imp__rex_lhFrontEndState_AbortPendingStart,
-                                         "FrontendRenderRequest_Commit_8231AAD0",
-                                         true)
-
-#undef REFII_NATIVE_VFS_SCHEDULED_REQUEST_TRACE
 
 /// The command-stream drain, which headless spends its whole budget waiting for a GPU.
 ///
@@ -516,103 +382,6 @@ REX_EXTERN(rex_SwitchToThread) { // Lumen: SwitchToThread
     }
   }
 
-  // SPIN PROBE. The instrument the yield back-off is measured with, and the record of
-  // what the yields turned out to be.
-  //
-  // Run 011 (2026-08-19, 817.8 s): 2,359,000,000 yields, 2.88 M/s, from exactly two
-  // threads — 52.5% at lr=0x822DFF2C (the stream-drain wait in sub_822DFE08) and 46.2%
-  // at lr=0x82277348 (the "no game tick due yet" wait in the main loop sub_82276D10).
-  // At a measured 449 ns per sched_yield that is ~1.3 cores spent on nothing.
-  //
-  // BOTH ORIGINAL HYPOTHESES ARE DEAD, and the counters are what killed them:
-  // from_present_throttle stayed 0, so the two-frame Present throttle at 0x82B6F380 is
-  // not involved; and the pacing globals read back RefreshRate 60 / interval 2, so the
-  // +inf-budget unbounded spin of runs 437/439 is not happening either. These are
-  // ordinary waits that the 360 could afford to burn a hardware thread on and a host
-  // cannot.
-  //
-  // Counting by CALLER (lr), because "SwitchToThread is hot" on its own would not
-  // separate one waiting loop from another.
-  {
-    static std::atomic<uint64_t> total{0};
-    static std::atomic<uint64_t> from_present_throttle{0};
-    const uint32_t lr = ctx.lr;
-    const bool present_throttle = lr >= refii::guest::Address(0x82B6F380u) && lr <= refii::guest::Address(0x82B6F410u);
-    if (present_throttle) {
-      from_present_throttle.fetch_add(1, std::memory_order_relaxed);
-    }
-    const uint64_t n = total.fetch_add(1, std::memory_order_relaxed) + 1;
-    if ((n % 100000ull) == 0ull) {
-      REXLOG_INFO("Refii guest SwitchToThread spin probe total={} "
-                  "from_present_throttle={} backoff_sleeps={} last_lr=0x{:08X}",
-                  static_cast<unsigned long long>(n),
-                  static_cast<unsigned long long>(
-                      from_present_throttle.load(std::memory_order_relaxed)),
-                  static_cast<unsigned long long>(
-                      refii::vfs::GuestYieldBackoffSleepCount()),
-                  lr);
-      // Slot autopsy for the stream-drain spin (0x822DFF2C, inside
-      // sub_822DFE08): IDA-proven r31 = the command-stream slot being
-      // drained. The spin ends only when the OWNING guest thread (tid at
-      // slot+100) publishes its shared WPTR (slot[15], guarded by the CS at
-      // slot+72). Run 437 spent 51s here hostaging the GPU-access lock and
-      // the loading-screen fence (black logo videos) — this names the
-      // parked producer thread so we can see what OUR runtime has it
-      // blocked in. Fields: [1]=buffer, [3]=read cursor, [4]=WPTR snapshot,
-      // [15]=shared WPTR.
-      if (lr == refii::guest::Address(0x822DFF2Cu)) {
-        const uint32_t slot = ctx.r31.u32;
-        if (refii::vfs::LooksLikeGuestPointer(slot)) {
-          const uint32_t owner_tid =
-              refii::vfs::LoadGuestU32(base, slot + 100u);
-          const uint32_t read_cursor =
-              refii::vfs::LoadGuestU32(base, slot + 12u);
-          const uint32_t wptr_snapshot =
-              refii::vfs::LoadGuestU32(base, slot + 16u);
-          const uint32_t shared_wptr =
-              refii::vfs::LoadGuestU32(base, slot + 60u);
-          // Autopsy of the PARKED owner: its most recent hooked guest symbol
-          // and how long ago that hook entered (registry written on every
-          // hook enter; see NoteRendererHookThreadTelemetry). A stale
-          // symbol + large us_since pins where tid parked; "none" means the
-          // owner never passed through a renderer hook.
-          const char* owner_last_hook = "none";
-          uint64_t owner_hook_age_us = 0;
-          refii::renderer::QueryRendererHookThreadTelemetry(
-              owner_tid, &owner_last_hook, &owner_hook_age_us);
-          // Presents vs swap completions. The spin is bounded — `sub_822DFE08` gives up
-          // after one presentation period (timeout branch 0x822DFF24 into the epilogue at
-          // 0x822E1694) — so a hung run's yields are cumulative over many doomed calls.
-          // The drain's frame deadline comes from `sub_82B6FCE8` = `presented - completed + 1`;
-          // `Render_PresentFrame_INFERRED` bumps g_PresentFrameCount at 0x82B6F290 and only the
-          // swap-completion callback advances the completed count, so a widening gap means the
-          // deadline is running ahead of the stream clock.
-          //
-          // Read the record, not the selector: 0x83497124 is the frame-sync SLOT INDEX, 0 or 1
-          // (`Render_FrameCompletionCallback` 0x82B90160 publishes it one bit wide). The real
-          // count is `*(u32*)(0x83491D98 + 24*index + 0x10)`.
-          const uint32_t presented =
-              refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83497120u));
-          const uint32_t frame_sync_index =
-              refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83497124u));
-          const uint32_t completed =
-              frame_sync_index < 2u
-                  ? refii::vfs::LoadGuestU32(
-                        base, refii::guest::Address(0x83491D98u) + frame_sync_index * 24u + 0x10u)
-                  : 0u;
-          REXLOG_INFO(
-              "Refii guest stream-drain spin slot=0x{:08X} owner_tid=0x{:08X} "
-              "read=0x{:08X} wptr_snap=0x{:08X} shared_wptr=0x{:08X} "
-              "owner_last_hook={} owner_hook_age_us={} "
-              "presented={} completed={} skew={} sync_slot={}",
-              slot, owner_tid, read_cursor, wptr_snapshot, shared_wptr,
-              owner_last_hook, owner_hook_age_us, presented, completed,
-              static_cast<int32_t>(presented - completed), frame_sync_index);
-        }
-      }
-    }
-  }
-
   REFII_VFS_NATIVE_PASSTHROUGH(rex_SwitchToThread);
 }
 
@@ -655,7 +424,6 @@ namespace {
 // park. Behaviour is unchanged whenever the pulse is delivered. Kill switch:
 // REX_VFS_LH_HANDSHAKE_EMULATION=0 restores the original INFINITE waits.
 constexpr refii::guest::Addr kLhSuspendAckWaitLr{0x823889FCu};
-constexpr refii::guest::Addr kLhResumeKickWaitLr{0x823882E0u};
 constexpr refii::guest::Addr kLhResumeAckWaitLr{0x82388A6Cu};
 // THE WORLD UPDATE'S PRESENT GATE. rex_lhRenderer_SyncThread (sub_82A3EC50)
 // polls a present-completion event with a bounded 1000ms wait (lr 0x82A3ECB0,
@@ -666,7 +434,6 @@ constexpr refii::guest::Addr kLhResumeAckWaitLr{0x82388A6Cu};
 // the call site: signal the event and return signalled so the loop exits.
 constexpr refii::guest::Addr kPresentGateWaitLr{0x82A3ECB0u};
 constexpr uint32_t kLhEventSuspendAckEmbedOffset = 196u;
-constexpr uint32_t kLhEventResumeKickEmbedOffset = 328u;
 constexpr uint32_t kLhEventResumeAckEmbedOffset = 460u;
 constexpr uint32_t kLhSuspendAckFlagOffset = 193u;
 // sub_82B4F400 result mapping (generated/refii_recomp.83.cpp): 2 = signalled
@@ -674,9 +441,6 @@ constexpr uint32_t kLhSuspendAckFlagOffset = 193u;
 constexpr uint32_t kLhWaitResultSignalled = 2u;
 constexpr uint32_t kLhWaitResultTimeout = 0u;
 constexpr uint32_t kLhWaitSliceMs = 4u;
-
-std::atomic<uint64_t> g_lh_resume_kick_epoch{0};
-std::atomic<uint64_t> g_lh_resume_kick_consumed{0};
 
 bool LhHandshakeEmulationEnabled() {
   static const bool enabled = [] {
@@ -693,23 +457,19 @@ bool TryEmulateLhRendererHandshakeWait(PPCContext& ctx, uint8_t* base,
   if (!LhHandshakeEmulationEnabled()) {
     return false;
   }
-  // Only the three known INFINITE handshake waits; anything else (including
+  // Only the known INFINITE handshake waits; anything else (including
   // these sites with a finite timeout, which never ships) is untouched.
   if (original_ctx.r4.u32 != 0xFFFFFFFFu) {
     return false;
   }
   const uint32_t lr = static_cast<uint32_t>(original_ctx.lr);
-  enum class LhWaitKind { kSuspendAck, kResumeKick, kResumeAck };
+  enum class LhWaitKind { kSuspendAck, kResumeAck };
   LhWaitKind kind;
   uint32_t controller_guest = 0;
   switch (refii::guest::ToTu1(lr)) {
     case kLhSuspendAckWaitLr.tu1():
       kind = LhWaitKind::kSuspendAck;
       controller_guest = original_ctx.r3.u32 - kLhEventSuspendAckEmbedOffset;
-      break;
-    case kLhResumeKickWaitLr.tu1():
-      kind = LhWaitKind::kResumeKick;
-      controller_guest = original_ctx.r3.u32 - kLhEventResumeKickEmbedOffset;
       break;
     case kLhResumeAckWaitLr.tu1():
       kind = LhWaitKind::kResumeAck;
@@ -719,25 +479,9 @@ bool TryEmulateLhRendererHandshakeWait(PPCContext& ctx, uint8_t* base,
       return false;
   }
   const auto condition_satisfied = [&]() -> bool {
-    switch (kind) {
-      case LhWaitKind::kSuspendAck:
-        return refii::vfs::LoadGuestU8(
-                   base, controller_guest + kLhSuspendAckFlagOffset) != 0;
-      case LhWaitKind::kResumeAck:
-        return refii::vfs::LoadGuestU8(
-                   base, controller_guest + kLhSuspendAckFlagOffset) == 0;
-      case LhWaitKind::kResumeKick: {
-        const uint64_t epoch =
-            g_lh_resume_kick_epoch.load(std::memory_order_acquire);
-        if (epoch >
-            g_lh_resume_kick_consumed.load(std::memory_order_relaxed)) {
-          g_lh_resume_kick_consumed.store(epoch, std::memory_order_relaxed);
-          return true;
-        }
-        return false;
-      }
-    }
-    return false;
+    const uint8_t ack =
+        refii::vfs::LoadGuestU8(base, controller_guest + kLhSuspendAckFlagOffset);
+    return kind == LhWaitKind::kSuspendAck ? (ack != 0) : (ack == 0);
   };
   const auto t0 = std::chrono::steady_clock::now();
   uint32_t slices = 0;
@@ -756,14 +500,6 @@ bool TryEmulateLhRendererHandshakeWait(PPCContext& ctx, uint8_t* base,
     __imp__rex_lhSyncEvent_Wait(ctx, base);
     ++slices;
     if (ctx.r3.u32 != kLhWaitResultTimeout) {
-      // Real wake (or APC): original semantics, pass the result through. Keep
-      // the resume-kick ledger aligned — its pulse pre-incremented the epoch.
-      if (kind == LhWaitKind::kResumeKick &&
-          ctx.r3.u32 == kLhWaitResultSignalled) {
-        g_lh_resume_kick_consumed.store(
-            g_lh_resume_kick_epoch.load(std::memory_order_acquire),
-            std::memory_order_relaxed);
-      }
       break;
     }
   }
@@ -783,9 +519,7 @@ bool TryEmulateLhRendererHandshakeWait(PPCContext& ctx, uint8_t* base,
           "condition after a lost pulse — waited {}ms (slices={}) "
           "controller=0x{:08X} lr=0x{:08X}",
           count,
-          kind == LhWaitKind::kSuspendAck    ? "suspend ack"
-          : kind == LhWaitKind::kResumeKick  ? "resume kick"
-                                             : "resume ack",
+          kind == LhWaitKind::kSuspendAck ? "suspend ack" : "resume ack",
           waited_ms, slices, controller_guest, lr);
     }
   }
@@ -803,18 +537,29 @@ REX_EXTERN(rex_lhSyncEvent_Wait) {
   // hence keying on the caller rather than a call count. `r4 == -1` is INFINITE; bounded waits
   // are not reported.
   if (original_ctx.r4.u32 == 0xFFFFFFFFu) {
-    static std::mutex infinite_wait_mutex;
-    static std::unordered_set<uint32_t> infinite_wait_callers;
+    static std::atomic<uint32_t> infinite_wait_slots[64]{};
     const uint32_t caller = static_cast<uint32_t>(original_ctx.lr);
-    bool first = false;
-    {
-      std::lock_guard<std::mutex> lock(infinite_wait_mutex);
-      first = infinite_wait_callers.insert(caller).second;
-    }
-    if (first) {
-      REXLOG_INFO("Refii boot: INFINITE wait entered lr=0x{:08X} object=0x{:08X} "
-                  "— if the run stalls, this is a candidate for where",
-                  caller, original_ctx.r3.u32);
+    if (caller != 0u) {
+      bool first = false;
+      for (auto& slot : infinite_wait_slots) {
+        const uint32_t seen = slot.load(std::memory_order_relaxed);
+        if (seen == caller) {
+          break;
+        }
+        uint32_t expected = 0u;
+        if (seen == 0u && slot.compare_exchange_strong(expected, caller, std::memory_order_relaxed)) {
+          first = true;
+          break;
+        }
+        if (expected == caller) {
+          break;
+        }
+      }
+      if (first) {
+        REXLOG_INFO("Refii boot: INFINITE wait entered lr=0x{:08X} object=0x{:08X} "
+                    "— if the run stalls, this is a candidate for where",
+                    caller, original_ctx.r3.u32);
+      }
     }
   }
 
@@ -884,7 +629,29 @@ REX_EXTERN(rex_lhBinkPlayer_Dtor) {
   // player right after this returns (`sub_82389210`: close at 0x8238930C, free at 0x82389314,
   // manager slot nulled at 0x82389318). Retire the host's handle FIRST, before the passthrough
   // below, which returns straight out in a bank build.
-  refii::vfs::NoteBinkMovieClosed(ctx.r3.u32);
+  //
+  // THE GUEST'S SKIP. Every caller passes its movie object's player, `addi r3,rX,0xC` (TU1
+  // 0x82377D1C, 0x823891C8, 0x82389308, 0x82389390, 0x826E330C / disc 0x823787BC, 0x8236D060,
+  // 0x8236D1A0, 0x8236D228, 0x826C6598); both constructors (TU1 `sub_82389040` / disc
+  // `sub_8236CED8`, TU1 `sub_82388ED0` / disc `sub_8236CD68`) put the player at +0xC and clear the
+  // object's skip byte `stb r30,0xF4(r29)`, which is player+0xE8. `lhApp_OnSkipMovieInput` (TU1
+  // 0x82377E04 / disc 0x823788A4) and the title's attract skip set it; the holder frees the movie
+  // on it with the done byte player+0xDD clear
+  // (`lbz r11,0xF4(r11)` TU1 0x823892A4 / disc 0x8236D13C). Stated as the guest's stop, so the
+  // host ends its copy.
+  const uint32_t player = ctx.r3.u32;
+  if (player != 0u && refii::vfs::LoadGuestU8(base, player + 0xE8u) != 0u &&
+      refii::vfs::LoadGuestU8(base, player + 0xDDu) == 0u) {
+    const uint32_t movie = player - 0xCu;
+    REXLOG_INFO("Refii movie skipped by the guest: player=0x{:08X} at {:.2f} s of its {:.2f} s "
+                "threshold, caller 0x{:08X}",
+                player,
+                refii::vfs::RefiiGuestF32FromWord(refii::vfs::LoadGuestU32(base, movie + 8u)),
+                refii::vfs::RefiiGuestF32FromWord(refii::vfs::LoadGuestU32(base, movie + 4u)),
+                static_cast<uint32_t>(ctx.lr));
+    refii_bridge_movie_stopped(player);
+  }
+  refii::vfs::NoteBinkMovieClosed(player);
 
   REFII_VFS_NATIVE_PASSTHROUGH(rex_lhBinkPlayer_Dtor);
 }

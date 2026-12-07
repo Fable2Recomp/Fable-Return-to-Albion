@@ -20,22 +20,40 @@ public static class Engine_SkyOverlay
     private static uint _hash0 = uint.MaxValue, _hash1 = uint.MaxValue;
     private static float _blend = -1f;
 
+    /// <summary>Drops region-scoped sky overlay textures on region unload.</summary>
+    public static void Clear()
+    {
+        Textures.Clear();
+        _hash0 = uint.MaxValue;
+        _hash1 = uint.MaxValue;
+        _blend = -1f;
+    }
+
     /// <summary>Binds this frame's overlays. Main thread, once a frame, after the theme is read.</summary>
     public static void Pump()
     {
         uint hash0, hash1;
         float blend;
-        System.Span<(float Weight, uint Hash)> pair = stackalloc (float, uint)[2];
-        if (Refii.Models.Engine_ClassicTheme.TexturesLive)
+        if (Refii.Core.Engine_RendererMode.ClassicActive && Refii.Models.Engine_ClassicTheme.TexturesLive)
         {
+            System.Span<(float Weight, uint Hash)> pair = stackalloc (float, uint)[2];
             Refii.Models.Engine_ClassicTheme.Pick(Refii.Models.Engine_ClassicTheme.SlotSkyOverlay, pair);
             (hash0, hash1, blend) = (pair[0].Hash, pair[1].Hash, pair[1].Weight);
         }
         else
         {
             SkyTheme? theme = Engine_SkyEnvironmentNode.Current?.Theme;
-            hash0 = hash1 = theme is { HasSkyOverlayTexture: true } ? theme.SkyOverlayTextureHash : 0u;
-            blend = 0f;
+            if (theme is { HasSkyOverlayTexture: true })
+            {
+                hash0 = theme.SkyOverlayTextureHash;
+                hash1 = theme.SkyOverlayTextureHash1;
+                blend = theme.SkyOverlayBlend;
+            }
+            else
+            {
+                hash0 = hash1 = 0u;
+                blend = 0f;
+            }
         }
         if (hash0 != _hash0 || hash1 != _hash1)
         {
@@ -59,7 +77,7 @@ public static class Engine_SkyOverlay
         {
             Image image = Image.CreateEmpty(4, 4, false, Image.Format.Rgba8);
             image.Fill(new Color(0f, 0f, 0f, 0f));
-            _empty = ImageTexture.CreateFromImage(image);
+            _empty = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
         }
         return _empty;
     }

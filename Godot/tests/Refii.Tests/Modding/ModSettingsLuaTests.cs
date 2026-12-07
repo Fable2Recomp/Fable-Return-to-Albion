@@ -65,7 +65,7 @@ public class ModSettingsLuaTests
         AssertThat(settings.Contains("Set(key, value);\n\t\tSavePlayer();", StringComparison.Ordinal)).IsTrue();
         string host = File.ReadAllText(Path.Combine(root, "Godot", "src", "Engine", "mods", "Engine_RefiiHost.cs"));
         AssertThat(host.Contains("public void set_setting(string key, float value) => ModSettings.Set(key, value);", StringComparison.Ordinal)).IsTrue();
-        string debug = File.ReadAllText(Path.Combine(root, "Godot", "src", "game", "GameDebugServer.cs"));
+        string debug = RepoSourceHelper.ReadGodotPartials("src/game", "GameDebugServer");
         AssertThat(debug.Contains("Refii.Mods.ModSettings.Set(parts[1], setting);", StringComparison.Ordinal)).IsTrue();
         string preamble = File.ReadAllText(Path.Combine(root, "Godot", "src", "Engine", "mods", "Engine_ModLua.cs"));
         AssertThat(preamble.Contains("public static string RuntimePreamble() => RuntimePreamble(ModSettings.InForce);", StringComparison.Ordinal)).IsTrue();

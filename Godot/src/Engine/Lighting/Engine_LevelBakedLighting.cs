@@ -175,23 +175,49 @@ public static class Engine_LevelBakedLighting
 	/// </summary>
 	public static LightProbeField? CurrentProbes { get; set; }
 
+	private sealed class RuntimeProbeCache
+	{
+		public Vector4 R;
+		public Vector4 G;
+		public Vector4 B;
+		public Vector3 SampledAt;
+		public bool HasProbe;
+		public bool HasSampledAt;
+	}
+
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, RuntimeProbeCache> RuntimeProbes = new();
+
 	/// <summary>
 	/// Samples the probe field for a runtime entity at its current place and writes its
 	/// lighting. Re-samples once it has moved more than two metres from the last sample, and
 	/// always when it has none; the bake does not move, the entity does.
+	/// Stores the result in a managed <see cref="RuntimeProbeCache"/> to avoid per-relight
+	/// <c>Godot.Collections.Array</c> and <c>SetMeta</c>/<c>GetMeta</c> Variant allocations.
 	/// </summary>
 	public static void LightEntityAt(GeometryInstance3D node, Vector3 regionLocal, LightingFrame? frame)
 	{
 		LightProbeField? probes = CurrentProbes;
 		if (probes is not null && probes.HasData)
 		{
-			bool sampled = node.HasMeta(ProbeAtMetaName) &&
-				node.GetMeta(ProbeAtMetaName) is { VariantType: Variant.Type.Vector3 } at &&
-				at.AsVector3().DistanceSquaredTo(regionLocal) < 4f;
+			RuntimeProbeCache cache = RuntimeProbes.GetOrCreateValue(node);
+			bool sampled = cache.HasSampledAt && cache.SampledAt.DistanceSquaredTo(regionLocal) < 4f;
 			if (!sampled)
 			{
-				StoreProbeSample(node, regionLocal, probes);
-				node.SetMeta(ProbeAtMetaName, regionLocal);
+				var gamePosition = new Vector3(regionLocal.X, regionLocal.Z, regionLocal.Y);
+				ProbeSample sample = probes.Sample(gamePosition);
+				cache.SampledAt = regionLocal;
+				cache.HasSampledAt = true;
+				if (sample.R.LengthSquared() + sample.G.LengthSquared() + sample.B.LengthSquared() > 0f)
+				{
+					cache.R = sample.R;
+					cache.G = sample.G;
+					cache.B = sample.B;
+					cache.HasProbe = true;
+				}
+				else
+				{
+					cache.HasProbe = false;
+				}
 			}
 		}
 
@@ -1160,22 +1186,29 @@ public static class Engine_LevelBakedLighting
 
 		// The classic renderer lights per draw from the same seam: every lit instance passes here,
 		// and one with a transfer and a probe sample takes the title's AMB2 pair.
-		long from = System.Diagnostics.Stopwatch.GetTimestamp();
-		Refii.Models.Engine_ClassicLitInstances.Attach(node);
-		Refii.Models.Engine_ModernFur.Attach(node);
-		long attached = System.Diagnostics.Stopwatch.GetTimestamp();
-		long find = Refii.Models.Engine_ClassicMaterial.AmbientFindTicks, compose = Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks;
-		long duplicate = Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks, bind = Refii.Models.Engine_ClassicMaterial.AmbientBindTicks;
-		using (Refii.Core.Engine_FramePhases.Measure("classic.transfer"))
+		if (Refii.Core.Engine_RendererMode.ClassicActive)
 		{
-			Refii.Models.Engine_ClassicTransfer.Apply(node);
+			long from = System.Diagnostics.Stopwatch.GetTimestamp();
+			Refii.Models.Engine_ClassicLitInstances.Attach(node);
+			long attached = System.Diagnostics.Stopwatch.GetTimestamp();
+			long find = Refii.Models.Engine_ClassicMaterial.AmbientFindTicks, compose = Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks;
+			long duplicate = Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks, bind = Refii.Models.Engine_ClassicMaterial.AmbientBindTicks;
+			using (Refii.Core.Engine_FramePhases.Measure("classic.transfer"))
+			{
+				Refii.Models.Engine_ClassicTransfer.Apply(node);
+			}
+			long classicTransferred = System.Diagnostics.Stopwatch.GetTimestamp();
+			_split = new LightSplit(attached - from, classicTransferred - attached,
+				Refii.Models.Engine_ClassicMaterial.AmbientFindTicks - find,
+				Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks - compose,
+				Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks - duplicate,
+				Refii.Models.Engine_ClassicMaterial.AmbientBindTicks - bind, -1);
+			return;
 		}
-		long transferred = System.Diagnostics.Stopwatch.GetTimestamp();
-		_split = new LightSplit(attached - from, transferred - attached,
-			Refii.Models.Engine_ClassicMaterial.AmbientFindTicks - find,
-			Refii.Models.Engine_ClassicMaterial.AmbientComposeTicks - compose,
-			Refii.Models.Engine_ClassicMaterial.AmbientDuplicateTicks - duplicate,
-			Refii.Models.Engine_ClassicMaterial.AmbientBindTicks - bind, -1);
+
+		long modernFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+		Refii.Models.Engine_ModernFur.Attach(node);
+		_split = new LightSplit(0, 0, 0, 0, 0, 0, -1);
 
 		// HasMeta FIRST, AND IT IS NOT BELT-AND-BRACES. `GetMeta(name, default)` reads as a safe
 		// lookup with a fallback and is not one: Godot returns the fallback only when the fallback
@@ -1185,23 +1218,40 @@ public static class Engine_LevelBakedLighting
 		// The meta Variant and its Array are disposed here: left to their finalizers they survive
 		// a GC each, once per instance every time time of day moves.
 		bool probeValid = false;
-		using Variant probeMeta = node.HasMeta(ProbeMetaName) ? node.GetMeta(ProbeMetaName) : default;
-		if (probeMeta.VariantType == Variant.Type.Array)
+		if (!staticProp && RuntimeProbes.TryGetValue(node, out RuntimeProbeCache? cachedProbe))
 		{
-			using Godot.Collections.Array probe = probeMeta.AsGodotArray();
-			if (probe.Count == 3)
+			if (cachedProbe.HasProbe)
 			{
 				probeValid = true;
-				Vector4 r = probe[0].AsVector4(), g = probe[1].AsVector4(), b = probe[2].AsVector4();
-				// The remaster's ambient scale rides the L0 band only: scaling the directional
-				// L1 bands too would exaggerate the field's tilt, not its level.
 				float probeScale = AmbientScale;
 				Refii.Core.Engine_InstanceParams.Set(node, Param_probe_r,
-					new Vector4(r.X * probeScale, r.Y, r.Z, r.W));
+					new Vector4(cachedProbe.R.X * probeScale, cachedProbe.R.Y, cachedProbe.R.Z, cachedProbe.R.W));
 				Refii.Core.Engine_InstanceParams.Set(node, Param_probe_g,
-					new Vector4(g.X * probeScale, g.Y, g.Z, g.W));
+					new Vector4(cachedProbe.G.X * probeScale, cachedProbe.G.Y, cachedProbe.G.Z, cachedProbe.G.W));
 				Refii.Core.Engine_InstanceParams.Set(node, Param_probe_b,
-					new Vector4(b.X * probeScale, b.Y, b.Z, b.W));
+					new Vector4(cachedProbe.B.X * probeScale, cachedProbe.B.Y, cachedProbe.B.Z, cachedProbe.B.W));
+			}
+		}
+		else if (node.HasMeta(ProbeMetaName))
+		{
+			using Variant probeMeta = node.GetMeta(ProbeMetaName);
+			if (probeMeta.VariantType == Variant.Type.Array)
+			{
+				using Godot.Collections.Array probe = probeMeta.AsGodotArray();
+				if (probe.Count == 3)
+				{
+					probeValid = true;
+					Vector4 r = probe[0].AsVector4(), g = probe[1].AsVector4(), b = probe[2].AsVector4();
+					// The remaster's ambient scale rides the L0 band only: scaling the directional
+					// L1 bands too would exaggerate the field's tilt, not its level.
+					float probeScale = AmbientScale;
+					Refii.Core.Engine_InstanceParams.Set(node, Param_probe_r,
+						new Vector4(r.X * probeScale, r.Y, r.Z, r.W));
+					Refii.Core.Engine_InstanceParams.Set(node, Param_probe_g,
+						new Vector4(g.X * probeScale, g.Y, g.Z, g.W));
+					Refii.Core.Engine_InstanceParams.Set(node, Param_probe_b,
+						new Vector4(b.X * probeScale, b.Y, b.Z, b.W));
+				}
 			}
 		}
 
@@ -1244,7 +1294,7 @@ public static class Engine_LevelBakedLighting
 				? (float)storedAo.AsDouble()
 				: 1.0f;
 		Refii.Core.Engine_InstanceParams.Set(node, Param_instance_baked_ao, instanceAo);
-		_split = _split with { Params = System.Diagnostics.Stopwatch.GetTimestamp() - transferred };
+		_split = _split with { Params = System.Diagnostics.Stopwatch.GetTimestamp() - modernFrom };
 	}
 
 	/// <summary>
@@ -1267,18 +1317,32 @@ public static class Engine_LevelBakedLighting
 		probeG = Vector4.Zero;
 		probeB = Vector4.Zero;
 
-		using Variant probeMeta = node.HasMeta(ProbeMetaName) ? node.GetMeta(ProbeMetaName) : default;
-		if (probeMeta.VariantType == Variant.Type.Array)
+		if (!staticProp && RuntimeProbes.TryGetValue(node, out RuntimeProbeCache? cachedProbe))
 		{
-			using Godot.Collections.Array probe = probeMeta.AsGodotArray();
-			if (probe.Count == 3)
+			if (cachedProbe.HasProbe)
 			{
 				hasProbe = true;
-				Vector4 r = probe[0].AsVector4(), g = probe[1].AsVector4(), b = probe[2].AsVector4();
 				float probeScale = AmbientScale;
-				probeR = new Vector4(r.X * probeScale, r.Y, r.Z, r.W);
-				probeG = new Vector4(g.X * probeScale, g.Y, g.Z, g.W);
-				probeB = new Vector4(b.X * probeScale, b.Y, b.Z, b.W);
+				probeR = new Vector4(cachedProbe.R.X * probeScale, cachedProbe.R.Y, cachedProbe.R.Z, cachedProbe.R.W);
+				probeG = new Vector4(cachedProbe.G.X * probeScale, cachedProbe.G.Y, cachedProbe.G.Z, cachedProbe.G.W);
+				probeB = new Vector4(cachedProbe.B.X * probeScale, cachedProbe.B.Y, cachedProbe.B.Z, cachedProbe.B.W);
+			}
+		}
+		else if (node.HasMeta(ProbeMetaName))
+		{
+			using Variant probeMeta = node.GetMeta(ProbeMetaName);
+			if (probeMeta.VariantType == Variant.Type.Array)
+			{
+				using Godot.Collections.Array probe = probeMeta.AsGodotArray();
+				if (probe.Count == 3)
+				{
+					hasProbe = true;
+					Vector4 r = probe[0].AsVector4(), g = probe[1].AsVector4(), b = probe[2].AsVector4();
+					float probeScale = AmbientScale;
+					probeR = new Vector4(r.X * probeScale, r.Y, r.Z, r.W);
+					probeG = new Vector4(g.X * probeScale, g.Y, g.Z, g.W);
+					probeB = new Vector4(b.X * probeScale, b.Y, b.Z, b.W);
+				}
 			}
 		}
 

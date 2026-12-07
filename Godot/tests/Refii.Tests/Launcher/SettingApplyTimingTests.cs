@@ -12,12 +12,6 @@ public class SettingApplyTimingTests
     [TestCase]
     public void TestApplyTimingIsDeclaredDirectlyOnDefinitions()
     {
-        foreach (string key in new[] { "occlusion_culling", "occlusion_auto_metres", "occlusion_rays_per_thread", "occlusion_bvh_quality" })
-        {
-            AssertThat(SettingMetadata.NeedsRestart(key)).OverrideFailureMessage(key).IsTrue();
-            AssertThat(SettingMetadata.ApplyTimingOf(key)).IsEqual(SettingApplyTiming.NextLaunch);
-        }
-
         AssertThat(SettingMetadata.NeedsRestart(Refii.Models.Engine_ShaderVariant.Key)).IsTrue();
         AssertThat(SettingMetadata.NeedsRestart(Refii.Models.Engine_ShaderVariant.NormalMapsKey)).IsTrue();
         AssertThat(SettingMetadata.NeedsRestart("max_fps")).IsFalse();

@@ -59,6 +59,7 @@ public static class Engine_ModernFur
         public required MeshInstance3D Shell;
         public required ShaderMaterial[] Passes;
         public required ArrayMesh ShellMesh;
+        public ArrayMesh? LastSourceMesh;
         public ShaderMaterial? LastSkin;
         public required float Length;
         public int Linked = -1;
@@ -77,6 +78,8 @@ public static class Engine_ModernFur
         public bool Shown = true;
         /// <summary>The body's fade on the shell node (Engine_EntityAppearance.FadeOf).</summary>
         public float Transparency;
+        /// <summary>Cached local AABB of Source so hot Pump avoids re-fetching mesh AABB.</summary>
+        public Aabb LocalBounds;
         /// <summary>The body keeps its depth while faded: the chain draws the shells' depth first.</summary>
         public bool Depth;
         public bool LinkedDepth;
@@ -144,9 +147,10 @@ public static class Engine_ModernFur
             {
                 continue;
             }
-            // Drawn while its colour pass is built, else not at all (the title's gate).
-            bool shown = Refii.Entities.Engine_EntityAppearance.IsSubmitted(furred.Source);
-            if (furred.Shown != shown)
+            // Drawn while its colour pass is built, else not at all (the title's gate) — and never unhidden while frozen.
+            bool shown = Refii.Entities.Engine_EntityAppearance.IsSubmitted(furred.Source) &&
+                !Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(id);
+            if (furred.Shown != shown || furred.Shell.Visible != shown)
             {
                 furred.Shown = shown;
                 furred.Shell.Visible = shown;
@@ -168,7 +172,7 @@ public static class Engine_ModernFur
             }
             Aabb localBox = furred.Source.CustomAabb.Size != Vector3.Zero
                 ? furred.Source.CustomAabb
-                : (furred.Source.Mesh?.GetAabb() ?? default);
+                : furred.LocalBounds;
             Aabb box = furred.Source.GlobalTransform * localBox;
             float radius = box.Size.Length() * 0.5f;
             float d = MathF.Max((eye - box.GetCenter()).Length() - radius, camera.Near);
@@ -273,8 +277,10 @@ public static class Engine_ModernFur
             Shell = shell,
             Passes = passes,
             ShellMesh = shellMesh,
+            LastSourceMesh = source,
             LastSkin = skin,
             Length = fur[8],
+            LocalBounds = mesh.Mesh?.GetAabb() ?? default,
             Stagger = FurredById.Count % ShareFrames,
         };
         Share(furred);
@@ -356,9 +362,45 @@ public static class Engine_ModernFur
         pass.SetShaderParameter(PbrName, skin.GetShaderParameter(PbrName));
     }
 
+    /// <summary>Immediately synchronizes a furred instance's shells when its mesh or skin material changes.</summary>
+    public static void Refresh(MeshInstance3D? node)
+    {
+        if (Engine_ClassicMaterial.Active || node is null || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        if (FurredById.TryGetValue(node.GetInstanceId(), out Furred? furred))
+        {
+            if (GodotObject.IsInstanceValid(furred.Shell))
+            {
+                Share(furred);
+            }
+            return;
+        }
+
+        if (node.Mesh is ArrayMesh source && source.HasMeta(Engine_MdlMesh.FurMeta))
+        {
+            Attach(node);
+        }
+    }
+
     /// <summary>The source's ambient probe, bake mode, skin maps and tint, onto the shells without calling GetInstanceShaderParameter.</summary>
     private static void Share(Furred furred)
     {
+        if (furred.Source.Mesh is ArrayMesh currentSource &&
+            !ReferenceEquals(furred.LastSourceMesh, currentSource))
+        {
+            furred.LastSourceMesh = currentSource;
+            if (Engine_ClassicFur.Shells(currentSource) is { } newShell)
+            {
+                furred.ShellMesh = newShell;
+                furred.Shell.Mesh = newShell;
+                furred.Shell.Skin = furred.Source.Skin;
+            }
+            furred.LocalBounds = currentSource.GetAabb();
+        }
+
         ShaderMaterial? currentSkin = SkinOf(furred.Source, furred.ShellMesh);
         if (currentSkin is not null && !ReferenceEquals(currentSkin, furred.LastSkin))
         {
@@ -418,5 +460,14 @@ public static class Engine_ModernFur
         }
 
         furred.SharedOnce = true;
+    }
+
+    /// <summary>Drops all region-scoped Modern fur instances and queues on unload.</summary>
+    public static void ClearRegionCaches()
+    {
+        FurredById.Clear();
+        while (Pending.TryDequeue(out _)) { }
+        Gone.Clear();
+        _frame = 0;
     }
 }

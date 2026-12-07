@@ -5,6 +5,7 @@ using Godot;
 
 namespace Refii.Titles.Fable2;
 
+using Refii.Text;
 using Refii.Ui;
 
 public partial class Engine_UiDecorate : Node3D
@@ -42,8 +43,8 @@ public partial class Engine_UiDecorate : Node3D
         Rect2 bounds = Engine_UiPointer.CanvasBounds(_frame) ?? throw new InvalidOperationException("The native frame has no bounds.");
         _frameCenter = bounds.GetCenter() - new Vector2(GlobalPosition.X, GlobalPosition.Y);
         _frameSize = bounds.Size;
-        _title = Label("Decorate", 28, new Vector2(0, 270), 360, 1, Red);
-        _heading = Label("Furniture inventory", 19, new Vector2(0, 232), 360, 1);
+        _title = Label(W("TITLE"), 28, new Vector2(0, 270), 360, 1, Red);
+        _heading = Label(W("INVENTORY"), 19, new Vector2(0, 232), 360, 1);
         _body = new Node3D();
         AddChild(_body);
         for (int i = 0; i < PageSize; i++)
@@ -53,14 +54,14 @@ public partial class Engine_UiDecorate : Node3D
             _hits[i] = new Rect2(-185, y - 18, 370, 36);
         }
         _page = Label("", 15, new Vector2(0, -96), 360, 1);
-        _select = Action(PageSize, "a_img", "Select / place", new Vector2(-177, -143));
-        _back = Action(PageSize + 1, "b_img", "Deselect", new Vector2(18, -143));
-        Action(PageSize + 2, "x_img", "Inventory", new Vector2(-177, -185));
-        Action(PageSize + 7, "start.img", "Exit mode", new Vector2(18, -185));
-        Action(PageSize + 3, "back.img", "Controls", new Vector2(-177, -227));
-        Action(PageSize + 6, "right.img", "Hide UI", new Vector2(18, -227));
-        _collision = Action(PageSize + 8, "dpad.img", "Collision: Off", new Vector2(-177, -269));
-        Action(PageSize + 9, "y_img", "Put away", new Vector2(18, -269));
+        _select = Action(PageSize, "a_img", W("SELECT_PLACE"), new Vector2(-177, -143));
+        _back = Action(PageSize + 1, "b_img", W("DESELECT"), new Vector2(18, -143));
+        Action(PageSize + 2, "x_img", W("INVENTORY_SHORT"), new Vector2(-177, -185));
+        Action(PageSize + 7, "start.img", W("EXIT_MODE"), new Vector2(18, -185));
+        Action(PageSize + 3, "back.img", Engine_OwnWords.Say("REFII_SHOW_CONTROLS"), new Vector2(-177, -227));
+        Action(PageSize + 6, "right.img", Engine_OwnWords.Say("REFII_HIDE_UI"), new Vector2(18, -227));
+        _collision = Action(PageSize + 8, "dpad.img", W("COLLISION_OFF"), new Vector2(-177, -269));
+        Action(PageSize + 9, "y_img", W("PUT_AWAY"), new Vector2(18, -269));
         _actions[9]!.Visible = false;
         _help = Label("", 16, new Vector2(-178, 175), 356, parent: _body);
         _help.Visible = false;
@@ -136,22 +137,22 @@ public partial class Engine_UiDecorate : Node3D
         if (changed || _compact != compact || _controller == Engine_UiInputMode.KeyboardMouse) ResizePanel(compact);
         _rotationRow.Visible = placing && !HelpOpen;
         _actions[9]!.Visible = placing && !HelpOpen;
-        _headingText = HelpOpen ? "Controls" : placing ? "Preview only â€” confirm to place"
-            : room ? target.Length > 0 ? target : _controller ? "Aim at an object and press A" : Engine_UiInputMode.Touch ? TouchHint : "Click an object to select it"
-            : "Furniture inventory";
+        _headingText = HelpOpen ? Engine_OwnWords.Say("REFII_SHOW_CONTROLS") : placing ? W("PREVIEW")
+            : room ? target.Length > 0 ? target : _controller ? W("AIM") : Engine_UiInputMode.Touch ? TouchHint : W("CLICK")
+            : W("INVENTORY");
         PaintHeading();
         int first = selected / PageSize * PageSize;
         for (int i = 0; i < PageSize; i++)
         {
             _rows[i].Visible = !HelpOpen && !compact;
             string text = first + i < labels.Count ? labels[first + i] : "";
-            if (labels.Count == 0 && i == 0) text = room ? "No movable objects found" : "No furniture in your inventory";
+            if (labels.Count == 0 && i == 0) text = room ? W("NO_OBJECTS") : W("NO_FURNITURE");
             _theme.Paint(_rows[i], text, 17, room || placing ? Ink : first + i == selected ? Red : Ink, boxWidth: 356);
             _rows[i].Scale = Vector3.One * Math.Min(1, 356 / Math.Max(_rows[i].GetAabb().Size.X, 1));
         }
         _theme.Paint(_page, HelpOpen || room || placing ? "" : $"<    {first / PageSize + 1} / {Math.Max(1, (labels.Count + PageSize - 1) / PageSize)}    >", 15, Ink, horizontalAlign: 1, boxWidth: 360);
-        _theme.Paint(_select, placing ? _rotationEditing ? "Done" : "Confirm" : "Select", 16, Ink, boxWidth: 145);
-        _theme.Paint(_back, placing ? "Cancel" : HelpOpen || !room ? "Back" : "Deselect", 16, Ink, boxWidth: 145);
+        _theme.Paint(_select, placing ? _rotationEditing ? W("DONE") : W("CONFIRM") : Engine_OwnWords.Say("REFII_SELECT"), 16, Ink, boxWidth: 145);
+        _theme.Paint(_back, placing ? Engine_OwnWords.Say("REFII_CANCEL") : HelpOpen || !room ? Engine_OwnWords.Say("REFII_BACK") : W("DESELECT"), 16, Ink, boxWidth: 145);
     }
 
     public void Help(bool open)
@@ -159,18 +160,18 @@ public partial class Engine_UiDecorate : Node3D
         HelpOpen = open;
         _help.Visible = open;
         string text = Engine_UiInputMode.Touch ? TouchHelp : Engine_UiInputMode.KeyboardMouse
-            ? "Click / Enter   Select or confirm\nMouse   Move preview\nWASD   Camera   /   RMB   Look\nQ / E   Camera down / up\nWheel   Item up / down; otherwise zoom\nComma / period   Rotate 45 degrees\nZ / C   Rotate   /   F / R   Item height\nClick X / Y / Z   Edit rotation\nEnter   Accept angle   /   Esc   Cancel\nShift   Faster   /   Ctrl   Slower\nDelete   Put away\nTab   Furniture inventory\nK   Collision on / off\nU   Hide UI   /   H   Controls\nF10   Exit Decorate mode"
-            : "Left stick   Move camera\nRight stick   Look around\nLT / RT   Camera down / up\nA   Select / confirm   /   B   Cancel\nLB / RB   Rotate preview\nD-pad up / down   Push / pull item\nD-pad left   Collision on / off\nY   Put away   /   Hold L3   Faster\nX   Furniture inventory\nView   Controls   /   R3   Hide UI\nMenu   Exit Decorate mode";
+            ? W("HELP_KEYS")
+            : W("HELP_PAD");
         _theme.Paint(_help, text, 15, Ink, verticalAlign: 0, boxWidth: 356);
     }
 
-    public void Collision(bool enabled) => _theme.Paint(_collision, "Collision: " + (enabled ? "On" : "Off"), 16, Ink, boxWidth: 145);
+    public void Collision(bool enabled) => _theme.Paint(_collision, W(enabled ? "COLLISION_ON" : "COLLISION_OFF"), 16, Ink, boxWidth: 145);
     public void ShowRotation(string text, bool editing) => ShowRotation(text, editing, 1);
     public void ShowRotation(string text, bool editing, int axis)
     {
         if (_rotationTexts[axis] == text && _rotationEditing == editing && _rotationAxis == axis) return;
         _rotationTexts[axis] = text; _rotationEditing = editing; _rotationAxis = axis;
-        if (_placing) _theme.Paint(_select, editing ? "Done" : "Confirm", 16, Ink, boxWidth: 145);
+        if (_placing) _theme.Paint(_select, editing ? W("DONE") : W("CONFIRM"), 16, Ink, boxWidth: 145);
         _theme.Paint(_rotationValues[axis], text + (editing ? " |" : "°"), 18, editing ? Red : Ink, horizontalAlign: 1, boxWidth: 108);
     }
     public void ShowRotation(float degrees) => ShowRotation(new Vector3(0, degrees, 0));
@@ -185,6 +186,9 @@ public partial class Engine_UiDecorate : Node3D
             ShowRotation(rounded.ToString("0.0", CultureInfo.InvariantCulture), false, i);
         }
     }
+    /// <summary>Decorate mode's own word <c>REFII_F2_DECORATE_&lt;name&gt;</c> in the culture in force.</summary>
+    internal static string W(string name) => Engine_OwnWords.Say("REFII_F2_DECORATE_" + name);
+
     public void Status(string text)
     {
         if (_status == text) return;

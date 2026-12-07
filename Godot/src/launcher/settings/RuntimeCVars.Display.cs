@@ -34,6 +34,11 @@ public static partial class RuntimeCVarsGodot
             + "as it can. The SIMULATION is not affected: the guest advances on its own "
             + "fixed step and only the drawing rate changes."),
 
+        new("unfocused_max_fps", DisplayCategory, RuntimeCVarType.Int, "0",
+            "Frame rate cap while the game window is unfocused. 0 keeps the configured FPS "
+            + "uncapped even in the background; set e.g. 30 to save GPU power when alt-tabbed.",
+            Capabilities: SettingCapabilities.DesktopWindow),
+
         new(Refii.Game.GameFpsCounter.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Show the frame rate, small, in the top left corner of the screen."),
 

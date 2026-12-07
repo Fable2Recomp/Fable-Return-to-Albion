@@ -50,19 +50,6 @@ public partial class FableFx
 		return buffer;
 	}
 
-	/// <summary>
-	/// A mesh node whose particles the guest's twins draw: whether its drawn count is still to be
-	/// set to zero. The fast paths skip that call when their last one already did.
-	/// </summary>
-	private bool MeshBufferStandsDown(string path, bool fast)
-	{
-		MeshBuffer buffer = MeshBufferOf(path);
-		bool hide = !fast || buffer.Visible != 0;
-		buffer.Visible = fast ? 0 : -1;
-		buffer.Sent = false;
-		return hide;
-	}
-
 	/// <summary>The original path writes this node itself, so the fast paths' buffer no longer holds.</summary>
 	private void ForgetMeshBuffer(string path)
 	{
@@ -96,7 +83,8 @@ public partial class FableFx
 		for (int i = 0; i < count; i++)
 		{
 			(Transform3D transform, Color colour, Vector4 motion) = data.Instances[i];
-			Engine_FxFastPaths.WriteInstance(floatsOut, i, Between(transform, motion), colour);
+			Transform3D prevTf = i < data.PrevTransforms.Count ? data.PrevTransforms[i] : transform;
+			Engine_FxFastPaths.WriteInstance(floatsOut, i, BetweenMesh(prevTf, transform, motion), colour);
 		}
 
 		Engine_FxFastPaths.FillTail(floatsOut, count);
@@ -120,12 +108,13 @@ public partial class FableFx
 			for (int i = 0; i < drawn; i++)
 			{
 				(Transform3D transform, _, Vector4 motion) = data.Instances[i];
-				if (motion.X == 0f && motion.Y == 0f && motion.Z == 0f)
+				Transform3D prevTf = i < data.PrevTransforms.Count ? data.PrevTransforms[i] : transform;
+				if (prevTf == transform && motion.X == 0f && motion.Y == 0f && motion.Z == 0f)
 				{
 					continue;
 				}
 
-				Engine_FxFastPaths.WriteTransform(floats, i, Between(transform, motion));
+				Engine_FxFastPaths.WriteTransform(floats, i, BetweenMesh(prevTf, transform, motion));
 				moved = true;
 			}
 
@@ -188,7 +177,10 @@ public partial class FableFx
 				_stepSent[2] = _stepSent[3] = float.NaN;
 			}
 
-			PublishLayerStep(_addInstance, _system.MotionClasses(_addMesh), alpha, half, 2);
+			if (PublishLayerStep(_addInstance, _system.MotionClasses(_addMesh), alpha, half, 2))
+			{
+				Engine_FxAdditiveLayer.NotifyDirty();
+			}
 		}
 
 		if (_emitDispActive && _dispInstance is not null)
@@ -203,18 +195,23 @@ public partial class FableFx
 		}
 	}
 
-	private void PublishLayerStep(Engine_FxLayerInstance instance, int classes, float alpha, float half, int slot)
+	private bool PublishLayerStep(Engine_FxLayerInstance instance, int classes, float alpha, float half, int slot)
 	{
+		bool changed = false;
 		if ((classes & 1) != 0 && _stepSent[slot] != alpha)
 		{
 			instance.SetShaderParameter(StepAlphaParam, alpha);
 			_stepSent[slot] = alpha;
+			changed = true;
 		}
 
 		if ((classes & 2) != 0 && _stepSent[slot + 1] != half)
 		{
 			instance.SetShaderParameter(StepAlphaHalfParam, half);
 			_stepSent[slot + 1] = half;
+			changed = true;
 		}
+
+		return changed;
 	}
 }

@@ -7,6 +7,7 @@ SKATE_INPUT_FLIP,Fioritura
 SKATE_INPUT_GRAB,Presa
 SKATE_INPUT_NO_LOCK,"Aggancio, disattivato in skate"
 SKATE_TOUCH_TOGGLE,Skate
+SKATE_BOARD_TAKEN,L'altro giocatore sta già usando lo skateboard.
 SKATE_TOUCH_HOP,Salto
 SKATE_TOUCH_FLOURISH,Fioritura
 SKATE_TOUCH_GRAB,Presa

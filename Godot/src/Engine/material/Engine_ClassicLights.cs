@@ -334,8 +334,13 @@ public static class Engine_ClassicLights
 
         const int s = Refii.Host.HostBridge.ClassicSceneLightStride;
         Vector3 eye = second.GlobalPosition;
-        var guestEye = new Vector3(-eye.X, eye.Z, eye.Y);
-        Godot.Collections.Array<Plane> frustum = second.GetFrustum();
+        Vector3 guestEye = Refii.Core.Engine_GuestCoords.GodotToGuest(eye);
+        Plane[]? frustum = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(1);
+        if (frustum is null)
+        {
+            Refii.Core.Engine_VisibilityOracle.BeginFrame(1, second);
+            frustum = Refii.Core.Engine_VisibilityOracle.GetViewPlanes(1);
+        }
         _second.Clear();
         for (int i = 0; i < count; i++)
         {
@@ -365,7 +370,8 @@ public static class Engine_ClassicLights
             // The box in the view's planes, in Godot's axes: guest (x, y, z) is Godot (-x, z, y).
             var min = new Vector3(-_scene[at + 30], _scene[at + 29], _scene[at + 28]);
             var max = new Vector3(-_scene[at + 27], _scene[at + 32], _scene[at + 31]);
-            if (!BoxInView(frustum, min, max))
+            if (frustum is not null &&
+                !Refii.Core.Engine_VisibilityOracle.IsAabbInView(new Aabb(min, max - min), frustum))
             {
                 continue;
             }
@@ -399,21 +405,6 @@ public static class Engine_ClassicLights
                 (int)_scene[at + 15], BitConverter.SingleToUInt32Bits(_scene[at + 16]), index++));
         }
         SecondViewLights = index - SecondViewFirstIndex;
-    }
-
-    /// <summary>Whether a box meets every plane of a Godot frustum (planes face outward).</summary>
-    private static bool BoxInView(Godot.Collections.Array<Plane> frustum, Vector3 min, Vector3 max)
-    {
-        foreach (Plane plane in frustum)
-        {
-            Vector3 n = plane.Normal;
-            var nearest = new Vector3(n.X > 0f ? min.X : max.X, n.Y > 0f ? min.Y : max.Y, n.Z > 0f ? min.Z : max.Z);
-            if (plane.DistanceTo(nearest) > 0f)
-            {
-                return false;
-            }
-        }
-        return true;
     }
 
     /// <summary>The part of a pixel-layout light block the vertex stage has (c76..c107).</summary>

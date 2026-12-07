@@ -8,6 +8,10 @@ public sealed class DecodedPose
 
     public float[] BoneTrans { get; set; } = Array.Empty<float>();
 
+    public float[] BoneScales { get; set; } = Array.Empty<float>();
+
+    public bool HasScale { get; set; }
+
     public int BoneCount { get; set; }
 
     public bool Ok { get; set; }
@@ -19,7 +23,7 @@ public sealed class Engine_AnimDecoder
 
     private const float Q16Bias = -1.0f;
 
-    private const int FloatsPerBoneFrame = 7;
+    private const int FloatsPerBoneFrame = 10;
 
     private const int BlockStride = 8;
 
@@ -35,6 +39,8 @@ public sealed class Engine_AnimDecoder
         public uint BlockIndex;
 
         public uint BoneCount;
+
+        public bool HasScale;
 
         public float[] Data = Array.Empty<float>();
     }
@@ -333,9 +339,14 @@ public sealed class Engine_AnimDecoder
         {
             for (int f = 0; f < SamplesPerBlock; f++)
             {
-                outBlock.Data[((int)b * SamplesPerBlock + f) * FloatsPerBoneFrame + 3] = 1.0f;
+                int slotBase = ((int)b * SamplesPerBlock + f) * FloatsPerBoneFrame;
+                outBlock.Data[slotBase + 3] = 1.0f;
+                outBlock.Data[slotBase + 7] = 1.0f;
+                outBlock.Data[slotBase + 8] = 1.0f;
+                outBlock.Data[slotBase + 9] = 1.0f;
             }
         }
+        outBlock.HasScale = false;
 
         int bodyOffset = header.PackedBodyOffset;
         if (bodyOffset > clipLength)
@@ -384,11 +395,36 @@ public sealed class Engine_AnimDecoder
                 }
             }
 
-            for (uint e = 0; e < countSel && !aborted; e++)
+            if (countSel == 1u && !aborted)
             {
-                if (!DecodeChannel(header, ref reader, outBlock, blockIndex, uint.MaxValue, uint.MaxValue))
+                if (!DecodeChannel(header, ref reader, outBlock, blockIndex, b, 7u))
                 {
                     aborted = true;
+                }
+                else
+                {
+                    outBlock.HasScale = true;
+                    for (int f = 0; f < SamplesPerBlock; f++)
+                    {
+                        int slotBase = ((int)b * SamplesPerBlock + f) * FloatsPerBoneFrame;
+                        float uniformScale = outBlock.Data[slotBase + 7];
+                        outBlock.Data[slotBase + 8] = uniformScale;
+                        outBlock.Data[slotBase + 9] = uniformScale;
+                    }
+                }
+            }
+            else if (countSel >= 2u && !aborted)
+            {
+                for (uint axis = 0; axis < 3 && !aborted; axis++)
+                {
+                    if (!DecodeChannel(header, ref reader, outBlock, blockIndex, b, 7u + axis))
+                    {
+                        aborted = true;
+                    }
+                }
+                if (!aborted)
+                {
+                    outBlock.HasScale = true;
                 }
             }
 
@@ -732,7 +768,7 @@ public sealed class Engine_AnimDecoder
 
         uint cursorBits = segmentPos + currentSegment * (valueBits + 17u);
         int written = 0;
-        var frameWritten = new bool[SamplesPerBlock];
+        uint frameWrittenMask = 0u;
 
         while (currentSegment < segmentCount &&
                cursorBits + 17u <= finalPos &&
@@ -770,9 +806,10 @@ public sealed class Engine_AnimDecoder
                     block.Data[((int)bone * SamplesPerBlock + (int)f) * FloatsPerBoneFrame + channel] = value;
                 }
 
-                if (!frameWritten[f])
+                uint bit = 1u << (int)f;
+                if ((frameWrittenMask & bit) == 0u)
                 {
-                    frameWritten[f] = true;
+                    frameWrittenMask |= bit;
                     written++;
                 }
             }
@@ -791,7 +828,7 @@ public sealed class Engine_AnimDecoder
             for (uint f = 0; f < SamplesPerBlock; f++)
             {
                 uint absFrame = blockStart + f;
-                if (absFrame >= header.FrameCount || frameWritten[f])
+                if (absFrame >= header.FrameCount || (frameWrittenMask & (1u << (int)f)) != 0u)
                 {
                     continue;
                 }
@@ -817,6 +854,12 @@ public sealed class Engine_AnimDecoder
         if (pose.BoneTrans.Length != bones * 3)
         {
             pose.BoneTrans = new float[bones * 3];
+        }
+
+        pose.HasScale = block.HasScale;
+        if (block.HasScale && pose.BoneScales.Length != bones * 3)
+        {
+            pose.BoneScales = new float[bones * 3];
         }
 
         pose.BoneCount = bones;
@@ -869,6 +912,13 @@ public sealed class Engine_AnimDecoder
             pose.BoneTrans[b * 3 + 0] = block.Data[aBase + 4] * it + block.Data[bBase + 4] * t;
             pose.BoneTrans[b * 3 + 1] = block.Data[aBase + 5] * it + block.Data[bBase + 5] * t;
             pose.BoneTrans[b * 3 + 2] = block.Data[aBase + 6] * it + block.Data[bBase + 6] * t;
+
+            if (block.HasScale)
+            {
+                pose.BoneScales[b * 3 + 0] = block.Data[aBase + 7] * it + block.Data[bBase + 7] * t;
+                pose.BoneScales[b * 3 + 1] = block.Data[aBase + 8] * it + block.Data[bBase + 8] * t;
+                pose.BoneScales[b * 3 + 2] = block.Data[aBase + 9] * it + block.Data[bBase + 9] * t;
+            }
         }
     }
 }

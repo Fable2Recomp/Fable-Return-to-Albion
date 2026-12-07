@@ -12,56 +12,6 @@
 # first generator run on this executable reports what it still needs, as the disc's did.
 
 [functions]
-# Indirect callback reached after loading Bowerstone Castle on TU3.
-0x82459600 = {}
-# TU3 startup calls these short thunks indirectly. The scan misses these entries.
-0x828BD238 = { size = 0x10 } # Dispatch through vtable slot 0x68.
-# The remaining unregistered slots in the same run of four-instruction dispatchers.
-0x828BD248 = { size = 0x10 }
-0x828BD298 = { size = 0x10 }
-0x828BD2E8 = { size = 0x10 }
-0x828BD2F8 = { size = 0x10 }
-0x82DF1000 = { size = 0x10 } # Load the dispatcher and branch to 0x82DF7F70.
-0x82E83F08 = { size = 0x8 }  # Adjust this by -36 and branch to 0x82E873D8.
-
-# Other indirect callbacks referenced by TU3 read-only function tables.
-# These include 0x82E30758, reached during startup after 0x82DF1000.
-0x826BE548 = {}
-0x82734DA0 = {}
-0x827A0090 = {}
-0x827C3DA8 = {}
-0x82827F18 = {}
-0x82848A70 = {}
-0x8298F568 = {}
-0x82991D88 = {}
-0x82A12178 = {}
-0x82A35F90 = {}
-0x82C32EE8 = {}
-0x82C3A520 = {}
-0x82D97640 = {}
-0x82E30758 = {}
-0x82E425D8 = {}
-0x82E7C918 = {}
-0x82E83400 = {}
-0x82EAA0F8 = {}
-0x830603E0 = {}
-0x831433F0 = {}
-
-# Callback passed in r6 to 0x82328400 by the registration at 0x8231F5E0.
-0x8228A288 = {}
-
-# Script bindings build their callback addresses with lis/addi before storing them.
-# 0x8279F110 is called when Start advances past the title screen.
-0x826E4740 = {}
-0x8279F110 = {}
-0x8286ED28 = {}
-0x828C5B18 = {}
-0x828E20F0 = {}
-0x82A310F8 = {}
-0x82A428F8 = {}
-0x82A47B38 = {}
-0x82AE58E8 = {}
-
 # The ring-buffer initialiser (calls VdInitializeRingBuffer and VdEnableRingBufferRPtrWriteBack);
 # Fable3/src/hooks/src/boot_no_gpu.cpp arms the device's no-GPU bit as it returns.
 0x82D52788 = { name = "rex_D3DDevice_InitializeRingBuffer" }
@@ -71,10 +21,16 @@
 # The app object's idle wait (vtable 0x82002548 slot 3), the one unlocked point of the 3D Engine
 # loop; Fable3/src/hooks/src/present_pacing.cpp paces the present there.
 0x82D64560 = { name = "rex_App_IdleWaitForFlags" }
+# The video setup: its one write of the present interval and refresh (present_pacing.cpp).
+0x82D7C7E0 = { name = "rex_Video_SetPresentTiming" }
 # The app object's input tick (vtable 0x82002548 slot 5, a thunk to the input system at app+0x24),
 # called once per HF step by the game loop at 0x821CBE80; Fable3/src/hooks/src/game_tick_pump.cpp
 # drains the host's posted work there and times the step.
 0x82188640 = { name = "rex_App_TickInput" }
+# The game's input step (game component), called by the loop on a GameTick only; its pass of the
+# input map hands the frame's actions out. Fable3/src/hooks/src/interaction_mode_input.cpp hands the
+# players' stated sticks to the interaction mode after it, as that pass makes 26 / 27.
+0x821C58F8 = { name = "rex_Game_InputStep" }
 # The "Press START" splash's per-frame update (F); Fable3/src/hooks/src/splash_screen.cpp states
 # the transitions F's own build, timers and teardown make there to the host, which draws the screen.
 0x825324F8 = { name = "rex_Splash_Update" }
@@ -86,12 +42,47 @@
 0x82319C38 = { name = "rex_Splash_Accept" }
 0x82534560 = { name = "rex_Splash_BackToPrompt" }
 0x82534500 = { name = "rex_Splash_GoOn" }
-# The world view (Fable3/src/hooks/src/view_feed.cpp): the render camera's fill from the final
-# camera block, and the 3D Engine's preload gate the level load waits on.
-0x822607C8 = { name = "rex_View_SetRenderCamera" }
-0x821A8E58 = { name = "rex_Camera_Blend" }
+# The world view (Fable3/src/hooks/src/view_feed.cpp): the 3D Engine's preload gate the level load
+# waits on, and the high-frequency pass that marks a new guest frame.
 0x822E13B8 = { name = "rex_Engine_IsPreLoading" }
 0x82255CF0 = { name = "rex_GameLoop_HighFrequencyUpdate" }
+# The camera, stated (Fable3/src/hooks/src/camera_statements.cpp): the component's setters (the
+# direction bodies for SetDirection / SetTarget and their Cut form), the easing step and its
+# repulsion answer, the manager's block getter, push, settle pass and ActivateCamera.
+0x82177338 = { name = "rex_Camera_MoveTo" }
+0x826A02A8 = { name = "rex_Camera_MoveToCut" }
+0x82179AF8 = { name = "rex_Camera_SetDirection" }
+0x826A0578 = { name = "rex_Camera_SetDirectionCut" }
+0x826A0498 = { name = "rex_Camera_SetTarget" }
+0x826A0508 = { name = "rex_Camera_SetTargetCut" }
+0x826A0328 = { name = "rex_Camera_SetAngles" }
+0x826A03E8 = { name = "rex_Camera_SetAnglesCut" }
+0x82179BD8 = { name = "rex_Camera_SetFov" }
+0x826A0028 = { name = "rex_Camera_SetFovCut" }
+0x8217A0D0 = { name = "rex_Camera_SetRoll" }
+0x826A0060 = { name = "rex_Camera_SetRollCut" }
+0x82293C20 = { name = "rex_Camera_SetZoomLevel" }
+0x82293C98 = { name = "rex_Camera_SetDof" }
+0x826A0080 = { name = "rex_Camera_SetDofCut" }
+0x8218B200 = { name = "rex_Camera_AddShake" }
+0x826A0B68 = { name = "rex_Camera_SetShake", size = 0x8 }
+0x826A0B70 = { name = "rex_Camera_StopShake" }
+0x826A0A68 = { name = "rex_Camera_InterpolateFor" }
+0x8284EBB8 = { name = "rex_Camera_SetCutThisFrame" }
+0x82863A88 = { name = "rex_Camera_SetBlur" }
+0x826A0298 = { name = "rex_Camera_SetBlurCut" }
+0x826A0AA0 = { name = "rex_Camera_SetRepulsion" }
+0x821A2E70 = { name = "rex_Camera_Ease" }
+0x822895B8 = { name = "rex_Camera_Repulsion" }
+# A scene's camera on a hero, stated for the couch screen (camera_override_stated.cpp).
+0x8242F910 = { name = "rex_Player_SetOverrideCameraMode" }
+# The Player constructor (this, player, pad): each local player's pad, stated (player_pads_stated.cpp).
+0x8245ACD0 = { name = "rex_Player_Ctor" }
+0x8224F510 = { name = "rex_CameraManager_Block" }
+0x82252778 = { name = "rex_CameraManager_Push" }
+0x8256C3D8 = { name = "rex_CameraManager_Snap" }
+0x8256AE48 = { name = "rex_CameraManager_ActivateCamera" }
+0x8256EBB0 = { name = "rex_CameraManager_Destroy" }
 # The Bink object's open (B, source, audio, poolAlloc), rect setter (B, int rect[4], ...) and
 # close, every movie player's; and the startup logo player's constructor (P, owner, blob).
 # Fable3/src/hooks/src/movie_player.cpp states them for the host's native playback.
@@ -99,6 +90,12 @@
 0x82C71E78 = { name = "rex_BinkPlayer_SetDestRect" }
 0x82C71CF8 = { name = "rex_BinkPlayer_Close" }
 0x8230FDB0 = { name = "rex_StartupMoviePlayer_Ctor" }
+# The Bink object's per-frame decode (B): sets B+245 on the last frame; movie_player.cpp ends a
+# movie the host has finished there.
+0x82C71F58 = { name = "rex_BinkPlayer_Draw" }
+# The script movie manager's stop (M): state 3 -> 4 from START, the movie mode's exit and its other callers;
+# movie_player.cpp states it so the host's copy of the movie ends with the guest's.
+0x823628E8 = { name = "rex_MovieManager_Stop" }
 # The UI cut's seam (Fable3/src/hooks/src/gui_natives.cpp): the Lua C-precall every native call
 # passes through (&base_ci, L, nresults, funcTV, newTop, pc), and the namespace registration's
 # name hook (namespace slot, L, name) that binds each implementation to its `GUI.*` name.
@@ -131,14 +128,8 @@
 0x82876288 = { name = "rex_GuiElement_SetPosition" }
 0x82876BF8 = { name = "rex_GuiElement_SetTexture" }
 # The presentation's slide funnel (slides = pres+0x238, component, slide, flag) every slide change
-# reaches; the Gameface Lua methods' presentation getter (L), getElement (L) and setAttribute (L);
-# and the presentation's command executor (pres, &command) — the queued Lua goTo* and the .bgf's
-# authored actions (gui_element_hooks.cpp).
+# reaches (gui_element_hooks.cpp).
 0x82267158 = { name = "rex_GuiSlides_GoTo" }
-0x82265E20 = { name = "rex_GamefaceLua_Presentation" }
-0x82C589E8 = { name = "rex_GamefaceLua_GetElement" }
-0x82C59170 = { name = "rex_GamefaceLua_SetAttribute" }
-0x82C695D0 = { name = "rex_GamefacePresentation_Execute" }
 # XamShowKeyboardUI's one guest thunk (`b XamShowKeyboardUI`), called by the rename at 0x82970ED0;
 # keyboard_ui.cpp leaves the request pending for the host to answer.
 0x831314B8 = { name = "rex_Xam_ShowKeyboardUI" }
@@ -152,6 +143,11 @@
 # add (MB, &tag), enable (MB, index, enabled), highlight (MB, row) and select (MB), and the GUI
 # action mapping its input runs (ev*, pad).
 0x82623BF0 = { name = "rex_BoxQueue_Push" }
+# The message system's PostEvent (MS, event, ...): each record's event and serial
+# (Fable3/src/hooks/src/message_post_hooks.cpp).
+0x821CFA18 = { name = "rex_MessageSystem_PostEvent" }
+# Lua_Player_GetPlayerID (component 37): the player's pad, called by the box answers (session_boxes.cpp).
+0x82295B80 = { name = "rex_Player_GetPlayerId" }
 0x82285AE8 = { name = "rex_BoxQueue_Update" }
 0x826241C0 = { name = "rex_BoxVector_Erase" }
 0x82878F88 = { name = "rex_MessageBox_HandleInput" }
@@ -160,7 +156,28 @@
 0x8287A1B0 = { name = "rex_NumericAdjuster_HandleInput" }
 0x8287A8E8 = { name = "rex_QuestBox_HandleInput" }
 0x824C13F0 = { name = "rex_TutorialBox_HandleInput" }
-0x8287A3A0 = { name = "rex_NumericAdjuster_Answer" }
+# The info card (CAcceptHoldBox) and the button box: their pad handlers (box, ev*, player), Godot's
+# alone; the card's update (box), replaced without its hold step (the hold is Godot's clock); the
+# answer both post through, PostButtonAnswer (code). The intermission box's show, hide and update
+# (box), replaced without their element work and read-backs (display_box_stubs.cpp), and what they
+# keep calling: the info box's update (box), the base update (box), BoxShown and BoxHidden (box).
+0x82B8BD28 = { name = "rex_AcceptHoldBox_HandleInput" }
+0x82B8BC50 = { name = "rex_AcceptHoldBox_Update" }
+0x82B93850 = { name = "rex_ButtonBox_HandleInput" }
+0x824D1BC0 = { name = "rex_Box_PostButtonAnswer" }
+0x82B93580 = { name = "rex_IntermissionBox_Show" }
+0x82B93678 = { name = "rex_IntermissionBox_Hide" }
+0x82B93710 = { name = "rex_IntermissionBox_Update" }
+0x82B93500 = { name = "rex_InfoBox_Update" }
+0x82958160 = { name = "rex_DisplayBox_Update" }
+0x82958550 = { name = "rex_DisplayBox_Shown" }
+0x82958710 = { name = "rex_DisplayBox_Hidden" }
+# The targeted setter (targeted, byte, targeter): runs unchanged, then states who targets the thing
+# (target_statements.cpp). Disc sub_826C8FA8.
+0x826F6298 = { name = "rex_Targeted_SetTargetedByPlayer" }
+# The screen preload pass's row for screen 3, IntermissionBox.bgf (rows): replaced, the row is
+# always "not needed" so the pass never loads the presentation Godot draws (display_box_stubs.cpp).
+0x821A2C48 = { name = "rex_ScreenPreload_IntermissionRow" }
 0x825F9408 = { name = "rex_GuiManager_ScreenInput" }
 0x825FA150 = { name = "rex_GuiManager_ModalReset" }
 0x826220A8 = { name = "rex_MenuBox_Open" }
@@ -170,6 +187,9 @@
 0x82621E48 = { name = "rex_MenuBox_SetEnabled" }
 0x82621DC0 = { name = "rex_MenuBox_Highlight" }
 0x826226D8 = { name = "rex_MenuBox_Accept" }
+# The screen manager SM = *(GUI+0x1C)'s destructor (save menu +0x38, menu box +0x34, box manager +0x30),
+# from the GUI shutdown sub_823332D0 (0x82333360); disc sub_8232D740.
+0x82334A48 = { name = "rex_ScreenManager_Destroy" }
 0x82B51118 = { name = "rex_GuiInput_MenuAction" }
 # The options (Fable3/src/hooks/src/options_hooks.cpp): the audio appliers — sfx, voice, music
 # (A, f1) and the speaker mode (A, mode) — the Options screen's gamma applier (screen), the
@@ -185,14 +205,31 @@
 0x822F62B8 = { name = "rex_Profile_WriteSettings" }
 0x825F4408 = { name = "rex_OptionsBox_Show" }
 0x825F4F30 = { name = "rex_OptionsBox_HandleInput" }
+# The Options screen's row setters its own steps call: (screen, row) for pages 1 and 5, and for
+# page 2 (Fable3/src/hooks/src/options_hooks.cpp, the row lever).
+0x825F68A0 = { name = "rex_OptionsBox_SetListRow" }
+0x825F69B8 = { name = "rex_OptionsBox_SetSaveRow" }
+# TU3 alone: the Options screen's slot 8 (screen), Load blocked "not now" on page 2; the disc's
+# vtable has no slot 8.
+0x825F4DD0 = { name = "rex_OptionsBox_SaveBusy" }
+# The Options screen's row writer (screen), which its update runs after a move.
+0x825F4DE8 = { name = "rex_OptionsBox_Redraw" }
 # The Options screen's per-frame update (screen; vtable slot 5).
 0x825F4958 = { name = "rex_OptionsBox_Update" }
 # The epilogue's show (E, title, description, gold, image CCharString, flag) and hide (E), and the
 # screen manager's credits start and end (SM) (Fable3/src/hooks/src/end_screen_hooks.cpp).
 0x827A24D0 = { name = "rex_Epilogue_Show" }
 0x827A2A90 = { name = "rex_Epilogue_Hide" }
+# The epilogue's gold (gold) and item (E, name) bodies: their text writes are stated while they run.
+0x827A28E0 = { name = "rex_Epilogue_SetGold" }
+0x827A2A10 = { name = "rex_Epilogue_AddItem" }
 0x825FA1B0 = { name = "rex_ScreenManager_StartCredits" }
 0x825FA2F8 = { name = "rex_ScreenManager_EndCredits" }
+# The two end screens' pad handlers (screen, action, player), slot 5 of their vtables: Godot owns
+# their pad and runs them with its own press (end_screen_hooks.cpp). The epilogue's is no function in
+# IDA: 0x50 bytes, ending in the tail branch to the hide and a dead blr.
+0x827A2480 = { name = "rex_Epilogue_HandleInput", size = 0x50 }
+0x82B75188 = { name = "rex_CreditsScreen_HandleInput" }
 # The game state the shell reads (Fable3/src/hooks/src/game_state_hooks.cpp): the game mode
 # stack's push (S, shared_ptr<mode>*), pop (S, id) and per-update run (S); the GUI screen id's
 # writers — the screen set (G, id, quiet), ExitScreen (G), the download box (G, text, download) —
@@ -216,6 +253,36 @@
 # the registry-ref push (holder, L) that puts the mode's camera table on the stack, and the Lua
 # getfield/setfield (L, idx, name) the hook reads and writes the camera's fields with.
 0x822551E8 = { name = "rex_CameraManager_Update" }
+# Player two's own camera in couch co-op (Fable3/src/hooks/src/coop_camera_hooks.cpp): the holder update
+# (holder: the camera critical section, then CameraManager_Update of holder+4), "the" camera's selector
+# (player manager -> holder), and character movement (its entity the smart pointer at this+8).
+0x82268F38 = { name = "rex_CameraHolder_Update" }
+0x82208EA0 = { name = "rex_PlayerManager_CameraHolder" }
+0x829330D0 = { name = "rex_CInputProcessCharacterMovement_ProcessInput" }
+# Each couch player's camera for the sim's readers while split (Fable3/src/hooks/src/coop_camera_readers.cpp):
+# the stick jab (its entity the smart pointer at this+8), "the" camera's and the other screen's cached
+# blocks, and Kaim's two 50 m filters (r3 the filter, r5 the entity info).
+0x82934470 = { name = "rex_CInputProcessStickJabDetection_ProcessInput" }
+0x82221610 = { name = "rex_Camera_CachedBlock" }
+0x82560180 = { name = "rex_Camera_OtherScreenBlock" }
+0x8275ACF8 = { name = "rex_Kaim_CEntityInfoFilterF2Visibility_Filter" }
+0x8275AFA8 = { name = "rex_Kaim_CEntityInfoFilterF2Sight_Filter" }
+# The camera associated with a player (r3 the out vector, r4 the player's component 37):
+# player two's camera for player two's component while split (coop_camera_readers.cpp).
+0x82433938 = { name = "rex_Lua_Player_GetPositionOfCameraAssociatedWithPlayer" }
+0x82433990 = { name = "rex_Lua_Player_GetForwardOfCameraAssociatedWithPlayer" }
+# The particle system's level of detail answers either couch player's camera while split
+# (Fable3/src/hooks/src/coop_particle_view.cpp): the particle thread's frame (message, flag, view ids) and
+# one system's level of detail (holder, view).
+0x831BD0F8 = { name = "rex_ParticleThread_Frame" }
+0x831BFAA8 = { name = "rex_ParticleSystem_LevelOfDetail" }
+# Each split couch half's offscreen hero / partner marker (Fable3/src/hooks/src/coop_player_icons.cpp): the
+# view node's camera setter (node, block), one player-icon record's update (record, switch), and, called for
+# player two's node, the view node's constructor (node) and the screen block (block, holder).
+0x822607C8 = { name = "rex_View_SetRenderCamera" }
+0x82196548 = { name = "rex_Hud_PlayerIconRecord" }
+0x824F19F8 = { name = "rex_SceneView_Construct" }
+0x821CB2E0 = { name = "rex_Camera_ScreenBlock" }
 0x827A0DA8 = { name = "rex_CameraMode_ProcessGameAction" }
 0x82241C08 = { name = "rex_LuaRef_Push" }
 0x822A6118 = { name = "rex_lua_getfield" }
@@ -226,6 +293,12 @@
 0x828AE960 = { name = "rex_lhRangedAim_MoveCursor" }
 0x821B1390 = { name = "rex_Entity_RangedAimStats" }
 0x821B9D80 = { name = "rex_Player_HasPlayerMode" }
+# The mode's player (camera mode) and the player's CameraLookInverted (component 37), asked by the same
+# file as the receiver asks them; the aim reset and the aim update (aim), whose +0xCD it states after each.
+0x827A0D48 = { name = "rex_CameraMode_Player" }
+0x82ACA2E0 = { name = "rex_Player_IsCameraLookInverted" }
+0x828AC718 = { name = "rex_lhRangedAim_Reset" }
+0x828AC9D8 = { name = "rex_lhRangedAim_Update" }
 # The per-game-tick Lua GC driver (L holder, force); Fable3/src/hooks/src/lua_gc_slice.cpp runs
 # its time-boxed loop against the real clock.
 0x8226C488 = { name = "rex_lhLua_GcSliceStep" }
@@ -319,6 +392,8 @@
 0x821C5C80 = { name = "rex_CActionManager_ResolveHandle" }
 0x82931B08 = { name = "rex_CPlayerActionReceiver_ProcessAction" }
 0x829F7ED8 = { name = "rex_CECTargetingPlayer_SetTarget" }
+# The targeting component's force-lock setter, `stb r4,0x14(r3)` (mod_combat_hooks.cpp calls it).
+0x82A8FC60 = { name = "rex_CECTargeting_SetForceLock", size = 0x8 }
 0x829F7D78 = { name = "rex_CECTargetingPlayer_ClearTarget" }
 # The spell and control seams (mod_combat_hooks.cpp): the quick charge's CanStart (ability, entity,
 # request), the spell manager's ChargeLevelFromTime (mgr, f1 time, int* count, int* first), LaunchSlot (mgr,
@@ -349,6 +424,14 @@
 0x822F9318 = { name = "rex_lhSaveManager_WritePackage" }
 0x822F9608 = { name = "rex_lhSaveManager_WriteHeroPackage" }
 0x822F9108 = { name = "rex_lhSaveManager_WritePlayerTwo" }
+
+# Player two on the shared profile (Fable3/src/hooks/src/character_binding_hooks.cpp): the drop-in join's
+# hero setup (pad's user, ...), its qualify step for each listed save (manager, result, CCharString* save,
+# user) and the save adoption (manager, CCharString* save, user) — which save each user's hero comes from,
+# and never the save player one plays.
+0x82459A80 = { name = "rex_CoopJoin_SetupHero" }
+0x822FBA38 = { name = "rex_lhSaveManager_QualifyHeroSave" }
+0x822FCB20 = { name = "rex_lhSaveManager_AdoptHeroSave" }
 0x8241AA88 = { name = "rex_CECInventory_AddOneOfRecord" }
 0x8264A910 = { name = "rex_CECExpressionPerformer_Start" }
 0x823D8C00 = { name = "rex_CECStats_ModifyMorality" }
@@ -445,6 +528,9 @@
 0x825B5178 = { name = "rex_CECTalk_PlayLine" }
 0x82296358 = { name = "rex_lhPaintMap_DaySetAt" }
 0x82636270 = { name = "rex_CECSpellManager_SetSpellSlot" }
+# The spell manager state +0x80's two writers (mod_combat_hooks.cpp).
+0x82633010 = { name = "rex_CECSpellManager_SetState" }
+0x826305A8 = { name = "rex_CECSpellManager_Init" }
 0x8234CD40 = { name = "rex_Game_BuildStart" }
 # Sweeps of existing events (mod_events_hooks.cpp): the achievement unlock's network-replay entry (stats, hash),
 # the gnome capture and the collectable pickup (component of the collectable, hero) — they set a hero's one-time
@@ -553,6 +639,10 @@
 0x82299940 = { name = "rex_LHString_FromWide" }
 0x8228DA30 = { name = "rex_LHString_Copy" }
 0x8225D198 = { name = "rex_LHString_Dtor" }
+# Which game is presented (Fable3/src/hooks/src/presented_game_hooks.cpp): the make-current
+# (game) and the game's deleting destructor (game, flags).
+0x8234BFC0 = { name = "rex_Game_MakeCurrent" }
+0x8234F200 = { name = "rex_Game_Destroy" }
 # The world (Fable3/src/hooks/src/world_hooks.cpp): the level manager's post-load pass (mgr, run
 # by the loader sub_82348AD0 on its success at 0x82350674) and its unload (mgr, flag); the
 # particle command wrappers — create (int* handle, name hash), start (handle), scene (handle,
@@ -584,11 +674,40 @@
 # and the entity it attaches to (weak ref +0x1C, attachment sub_82715270 at 0x826ACDF8) — fx_owner_hooks.cpp.
 0x826AC3C8 = { name = "rex_ParticleEmitter_CreateEffect" }
 0x826ACC40 = { name = "rex_ParticleEmitter_AttachToEntity" }
+0x826AD1A0 = { name = "rex_ParticleEmitter_SetEnabled" }
 0x82C73BF8 = { name = "rex_Decal_ExecuteRenderCommand" }
 0x82CD46A8 = { name = "rex_RenderTwin_ReleaseDecals" }
 0x82CA79C8 = { name = "rex_Decal_ClearAll" }
 0x82256458 = { name = "rex_RenderScene_AddObject" }
 0x82C708C8 = { name = "rex_RenderScene_RemoveObject" }
+0x827CF990 = { name = "rex_CECGraphicAppearanceLight_SyncToRender" }
+0x82CC31B0 = { name = "rex_Weather_AddSnowPush" }
+# Modern PPC suppression (P5.0): draw passes, cloth dispatch, idle pose publish, particle sim, Bink software decode.
+# The draw (render_frame_hooks.cpp) and the passes (render_pass_hooks.cpp); the shadow cache is hooked on its
+# own function so its pre-warm and command-stream callers are cut too.
+0x8226F480 = { name = "rex_DrawScene", size = 0x158 }
+0x821E8820 = { name = "rex_Scene_UpdateTag34Fades", size = 0x134 }
+0x82272C18 = { name = "rex_Scene_CollectLightsAndVis", size = 0x2D8 }
+0x82190690 = { name = "rex_Scene_PrepareWorldPasses", size = 0x68 }
+0x82250408 = { name = "rex_Scene_EvalAtmosphere", size = 0x528 }
+0x82260A60 = { name = "rex_Scene_ShadowAtlas16", size = 0x94 }
+# The null frame's upkeep (render_frame_hooks.cpp): the view pre-warm (view, f1 now), forwarded and stated;
+# the draw post pass's own sequence, called in its order: unbind streams, poll the streamed-texture
+# completions, release the deferred vertex/index buffers, trim the resource heap (no arguments).
+0x82C8D540 = { name = "rex_lhRenderView_UpdatePrewarm", size = 0x360 }
+0x82D74418 = { name = "rex_lhRenderer_UnbindStreams", size = 0xAC }
+0x82C90A70 = { name = "rex_lhStreamedTexture_PollPendingCompletions", size = 0x9C }
+0x82C90C40 = { name = "rex_lhRenderer_ReleasePending", size = 0x120 }
+0x82C90518 = { name = "rex_lhRenderer_TrimHeap", size = 0x98 }
+0x821C68D8 = { name = "rex_lhClothSim_FrameDispatch", size = 0x3FC }
+0x821EF7E0 = { name = "rex_lhSkeleton_PublishPose", size = 0xF8 }
+0x822291C0 = { name = "rex_lhSkinning_BuildGpuPalette", size = 0x6C0 }
+0x831BAF90 = { name = "rex_ParticleEmitter_WriteStream", size = 0x70 }
+0x831BAA20 = { name = "rex_ParticleEmitter_Submit", size = 0x2AC }
+0x831B4200 = { name = "rex_CParticleEmitterInstance_vf9", size = 0xB0 }
+0x831BB648 = { name = "rex_CStandardParticleEmitterInstance_vf9", size = 0x4B4 }
+0x831B1C20 = { name = "rex_CSplineParticleEmitterInstance_vf9", size = 0xA4 }
+0x83279E28 = { name = "rex_ExpandBink", size = 0x3A0 }
 # The classic particle streams (Fable3/src/hooks/src/classic_particle_hooks.cpp): the particle
 # system's stream writers (W, D + 4, n; return the byte offset in the frame's vertex buffer, -1
 # when nothing was written) for quads, trails and double trails, and the render object message
@@ -605,8 +724,9 @@
 # Init (icon, request) every class reaches, CWorldIcon3D's Update (icon, visible, ctx; the emotion
 # icon's too), the HUD-element icon's Update (icon, visible, ctx), the emotion icon's ring tick
 # (icon), the registry's one icon erase (out, R, vector, iterator), CWorldIconBase's destructor
-# (icon); the choice list's add (E, shared_ptr*), the record deleter (record) and the press/release
-# handler (E, &event, player).
+# (icon); the choice list's add (E, shared_ptr*) and the record deleter (record). The choices'
+# press / release handler (E, action*, player) answers 0 for the guest's pad and runs for Godot's
+# `emotion:` lever (Fable3/src/hooks/src/emotion_choice_answer.cpp).
 0x82B87938 = { name = "rex_WorldIcon_Init" }
 0x82225AC8 = { name = "rex_WorldIcon3D_Update" }
 0x82B866C8 = { name = "rex_HudElementIcon_Update" }
@@ -616,6 +736,9 @@
 0x8260FF38 = { name = "rex_EmotionChoices_Add" }
 0x826131F0 = { name = "rex_EmotionChoice_Delete" }
 0x826103E8 = { name = "rex_EmotionChoices_Input" }
+# The icon registry's pad input (R, action*, player): answers 0 for the guest's pad and runs for
+# Godot's `worldicon:` lever (Fable3/src/hooks/src/world_icon_hold.cpp).
+0x82614968 = { name = "rex_WorldIcons_Input" }
 # The HUD registries and the screen fade (Fable3/src/hooks/src/hud_hooks.cpp): the registry map's
 # insert (registry, hash, element), the filer's unfile (registry, element, pres), the registries'
 # destructor body (registry); the text writer (registry, hash, LHString*), the meter's value writer
@@ -642,18 +765,24 @@
 0x824CD8D0 = { name = "rex_Hud_Reset" }
 0x82603B28 = { name = "rex_HudDpad_Slide" }
 0x82603980 = { name = "rex_HudDpad_Slot" }
+# The HUD d-pad's pad input (D, action*, player): answers 0 for the guest's pad and runs for Godot's
+# `dpad:` lever (Fable3/src/hooks/src/hud_dpad_use.cpp).
+0x826025D8 = { name = "rex_HudDpad_Input" }
 # The interaction mode (Fable3/src/hooks/src/interaction_hooks.cpp): its set (IM, mode, a3, a4,
 # table, a6), its close (IM, keepTarget) and the info panel's stager (mode object, id; the id
 # stated at entry).
 0x825EF1D8 = { name = "rex_InteractionMode_Set" }
 0x825F0CC8 = { name = "rex_InteractionMode_Close" }
+# The interaction manager's pad input (IM, action*, player): answers 0 for the guest's pad while the
+# mode up is the NPC's or the dog's, and runs for Godot's `interaction:` lever
+# (Fable3/src/hooks/src/interaction_mode_input.cpp).
+0x825F0860 = { name = "rex_InteractionMode_Input" }
 0x82971CC8 = { name = "rex_InteractionMode_SetPanel" }
-# The same file: the mode's tick (IM), whose flag edges write the root's slide, and its clear (IM),
-# which rests the root on slide 1 (it ends on a branch back into its body); the trigger and
-# bumper bars' show (bar, shown) and text commit (bar, LHString*; it ends on `b GuiTextBox_Commit`).
-0x825EE908 = { name = "rex_InteractionMode_Tick" }
+# The same file: the mode's clear (IM), every opener's first act (it ends on a branch back into its
+# body), and the trigger and bumper bars' text commit (bar, LHString*; it ends on `b
+# GuiTextBox_Commit`). The root's slide (the tick's and the clear's) and a bar's shown slide are
+# stated on their own SetState calls (RefiiF3InteractionRootState / …Cleared, RefiiF3OverlayBarState).
 0x825EED90 = { name = "rex_InteractionMode_Clear", size = 0x3C0 }
-0x82B73C40 = { name = "rex_OverlayBar_Show" }
 # The interaction button's hold icon (mode, button, hold): Icon and LeftSection on 2 / 1.
 0x8296FED0 = { name = "rex_InteractionButton_Hold" }
 0x82B73D50 = { name = "rex_OverlayBar_CommitText", size = 0x34 }
@@ -668,6 +797,24 @@
 0x82BDC5D8 = { name = "rex_InfoPane_SetText" }
 0x8296FF98 = { name = "rex_InteractionButton_Show" }
 0x82972A70 = { name = "rex_InteractionList_Write" }
+# The interaction list's input (list, ev*, player), run by the pointer's step lever with event 26, and
+# its hide (list), after which the lever holds no list (Fable3/src/hooks/src/interaction_list_step.cpp).
+0x82972ED8 = { name = "rex_InteractionList_Input" }
+# THE SANCTUARY'S MODE, CInteractionModeGUIWorld (Fable3/src/hooks/src/interaction_guiworld.cpp): the list
+# input above answers its class there; its table parser (mode, table), stated after it ran; vf0 (mode,
+# flags), stated; vf7 HandleInput (mode, action*, player), which answers the guest's pad without posting
+# and runs for Godot's `guiworld:` levers; the gesture poster (mode, code), withheld when the pad's vf7
+# calls it; the bumper and trigger bars' vf4 (bar, action*, player), which answer the pad while mode 3 is
+# up and run for the levers.
+0x8296A740 = { name = "rex_InteractionGuiWorld_Parse" }
+0x82964EC0 = { name = "rex_InteractionGuiWorld_Destroy" }
+0x829699E0 = { name = "rex_InteractionGuiWorld_Input" }
+0x82966EA0 = { name = "rex_InteractionGuiWorld_Gesture" }
+0x82B54FE8 = { name = "rex_OverlayBumper_Input" }
+0x82B55248 = { name = "rex_OverlayTrigger_Input" }
+# The partner's copy of the Sanctuary's table (mode, packet), stated like the parser.
+0x8296B890 = { name = "rex_InteractionGuiWorld_Receive" }
+0x82972920 = { name = "rex_InteractionList_Hide" }
 0x8296C650 = { name = "rex_InteractionMode_TitleDescription" }
 0x8296C150 = { name = "rex_InteractionMode_DyeBar" }
 0x8296BD10 = { name = "rex_InteractionMode_SidePanel" }
@@ -684,21 +831,73 @@
 0x828773E8 = { name = "rex_GuiElement_SetFlagActive" }
 # HEADLESS PRESENTATIONS (Fable3/src/hooks/src/headless_presentation_hooks.cpp, the shared core
 # core/headless_presentation.h): CGameface's maker (K, path) — vtable 0x82002A80 +28, its one
-# caller the load at 0x825F286C — its destroy (K, pres; +32) and per-frame pass (K, render; +40);
-# the element service's (vtable 0x82006E58) child-by-name (svc, hash, parent; +84) and child walk
-# (svc, parent, out, all; +92), both vtable slots outside every IDA function, sized by their flow
-# (0x82C6EC30..0x82C6EC78 `blr`, 0x82C6EC88..0x82C6ED4C `b __restgprlr_28`); SetParameterString
+# caller the load at 0x825F286C — and its destroy (K, pres; +32); the element service's (vtable 0x82006E58)
+# child-by-name (svc, hash, parent; +84) and child walk (svc, parent, collector, all; +92), both vtable
+# slots outside every IDA function, sized by their flow (0x82C6EC30..0x82C6EC78 `blr`, 0x82C6EC88..0x82C6ED4C
+# `b __restgprlr_28`), answered for the handles (stated_element_hooks.cpp); SetParameterString
 # (name, value, pres) and the presentation chunk runner (script, pres).
 0x82C558F8 = { name = "rex_CGameface_CreatePresentation" }
 0x82C55C40 = { name = "rex_CGameface_DestroyPresentation" }
+# THE GAMEFACE IS THE HOST'S (headless_presentation_hooks.cpp, THE GAMEFACE): its ctor (block, input,
+# render engine), dtor (K), loader vf +16 (K, path, bool*), the gameplan slots vf +20 / +24 (`lwz
+# r3,0x248(r3); b`, outside every IDA function), the per-frame pass vf +40 (K, byte) and the scene
+# manager's reset / draw vf +44 / +48 (`lwz r3,0x20C(r3)` … `bctr`, outside every IDA function).
+0x82C553C8 = { name = "rex_CGameface_Construct" }
+0x82C55610 = { name = "rex_CGameface_Destructor" }
+0x82C556B8 = { name = "rex_CGameface_Load" }
+0x82C558A8 = { name = "rex_CGameface_GameplanLoad", size = 0x8 }
+0x82C558B0 = { name = "rex_CGameface_GameplanFind" }
 0x82279AC8 = { name = "rex_CGameface_Update" }
+0x82290818 = { name = "rex_CGameface_ResetScenes", size = 0x14 }
+0x82179260 = { name = "rex_CGameface_RenderScenes", size = 0x14 }
 0x82C6EC30 = { name = "rex_GfService_ChildByName", size = 0x4C }
 0x82C6EC88 = { name = "rex_GfService_CollectChildren", size = 0xC8 }
 0x82B74698 = { name = "rex_GuiPresentation_SetParameterString" }
 # SetParameterFloat (name, f1 value, pres): the mini-game bar's Float1..3 (0x8271607C / 0x827160AC /
-# 0x827160E8, 0x82714430, 0x82714EEC / 0x82714F28), stated for a headless presentation.
+# 0x827160E8, 0x82714430, 0x82714EEC / 0x82714F28) and the thumbstick stores; both setters answered from the host store, stated.
 0x82B745D0 = { name = "rex_GuiPresentation_SetParameterFloat" }
+# CPresentation vtable +4 Update (pres, clock), called by the screen activation at 0x825F2DD4: nothing
+# runs on a headless block; vtable +24 (pres, event, element, &a, &b, b1, b2): the event record,
+# written host-side (no drain); +108 / +112, the event callback register / unregister (pres, element,
+# id, fn, ctx): kept host-side (headless_presentation_hooks.cpp, THE EVENT REGISTRATIONS).
+0x8225D9F0 = { name = "rex_CPresentation_Update" }
+0x82C69988 = { name = "rex_CPresentation_QueueEvent" }
+0x82C69360 = { name = "rex_CPresentation_RegisterEventCallback" }
+0x82C693C0 = { name = "rex_CPresentation_UnregisterEventCallback" }
 0x82877A48 = { name = "rex_GuiPresentation_RunScript" }
+# THE STATED ELEMENTS (Fable3/src/hooks/src/stated_element_hooks.cpp): the element service's +12
+# GetAttribute, +16 GetAttributeRecord, +72 Store, +76 TestFlags (`lhz; and; addic; subfe; blr`,
+# outside every IDA function), +80 Flags and +88 Parent (`lwz r3,0xC(r4); blr`, outside every IDA
+# function); the slide manager's (vtable 0x82002AC0) +44 SetTime and +60 SetPaused; the attribute record
+# lookup (element, id) and the owner walk (service, element); CHUDParticle's per-frame update
+# (particle, &changed), which makes no guest particle.
+0x82C6E8E0 = { name = "rex_GfService_GetAttribute" }
+0x82C6E880 = { name = "rex_GfService_GetAttributeRecord" }
+0x821C9F98 = { name = "rex_GfService_SetElementAttribute" }
+0x821D1C78 = { name = "rex_GfService_TestFlags", size = 0x14 }
+0x821C9C38 = { name = "rex_GfService_SetElementFlags" }
+0x82C6EC80 = { name = "rex_GfService_Parent", size = 0x8 }
+0x82C6EFE8 = { name = "rex_GuiSlides_SetTime" }
+0x82195608 = { name = "rex_GuiSlides_SetPaused" }
+0x821C9F40 = { name = "rex_GuiElement_FindAttribute" }
+0x8227E390 = { name = "rex_GuiElement_OwnerOf" }
+0x82BCEEA0 = { name = "rex_HudParticle_Update" }
+# The one-shot GUI particle at an element (name, element, f1 scale): stated as `@Ui.Particle`,
+# no guest instance (stated_element_hooks.cpp, THE ONE-SHOTS AT AN ELEMENT).
+0x823CE408 = { name = "rex_GuiParticle_AtElement" }
+# The one-shot GUI particle at a canvas point (name, f1..f3 point, f4 scale): `@Ui.Particle2d`, no
+# guest instance (stated_element_hooks.cpp, THE ONE-SHOTS AT A POINT).
+0x823CE480 = { name = "rex_GuiParticle_AtPoint" }
+# The readers of Gameface's per-frame runtime, answered from statements (Fable3/src/hooks/src/
+# ui_reader_hooks.cpp): CHUDExpandableBox vf+12 (box, f1 ms), the calibration whose extents Godot
+# states; GetCurrentSlide (elem, pres) from the slides the guest set; the world icons' fade timers
+# (the released slots and specials; record, visible) without the Hidden step Godot draws; the scroll
+# gate (elem, pres), the owner's Master end as Godot's playback states it.
+0x8227AEB0 = { name = "rex_HudExpandableBox_Tick" }
+0x8227E438 = { name = "rex_GuiElement_CurrentSlide" }
+0x821CAA98 = { name = "rex_WorldIcon_ReleasedTick" }
+0x82B873A0 = { name = "rex_WorldIcon_HiddenTick" }
+0x82878358 = { name = "rex_GuiElement_TimeReached" }
 # The HUD text boxes and the TopBox queue (Fable3/src/hooks/src/topbox_hooks.cpp): a box's lines
 # (R7, box hash, lines*, f1), the queue's post (M, channel, Msg*, broadcast, player), its
 # per-channel erase (channel, id), clear (M) and answer (M, answer).
@@ -706,6 +905,19 @@
 0x824D0CC8 = { name = "rex_TopBox_Post" }
 0x824D0470 = { name = "rex_TopBox_RemoveFromChannel" }
 0x824D14C0 = { name = "rex_TopBox_Clear" }
+# A timed message's end: the record's free, whose one caller is the TopBox countdown (sub_82272408)
+# when a lifetime runs out (record).
+0x824D0200 = { name = "rex_TopBox_ExpireRecord" }
+# The TopBox's pad input (M, ev*, player) and its press answer, which acts for Godot's presses
+# alone (Fable3/src/hooks/src/topbox_answer.cpp).
+0x824D0A18 = { name = "rex_TopBox_HandleInput" }
+0x824D1B08 = { name = "rex_TopBox_PressAnswer" }
+# The TopBox's hold step (f1 dt, held, &progress, meter name, answer), replaced: the progress is
+# Godot's fill and the answer the guest's poster (Fable3/src/hooks/src/topbox_answer.cpp).
+0x824D1910 = { name = "rex_TopBox_HoldStep" }
+# A HUD meter's target over a time (meters, name, f1 target 0..100, f2 time): the hold step's own
+# statement of the prompt's fill, called by its replacement.
+0x82975CF8 = { name = "rex_HudMeter_SetTarget" }
 # Screens and HUD widgets by their values (Fable3/src/hooks/src/screen_stated_hooks.cpp): the HUD
 # root's hide (H) and show (force) and the cutscene rules (rules, a2, a3); the save menu's open
 # (menu, allowed, entity), row writer (menu) and close (menu); the Options query (box, tag); the
@@ -714,12 +926,53 @@
 # multiplier (J, level, prefix); the quest summary row (box, row, quest, selected, isLast), the
 # stats page (box, page), the king's schedule ctor (box, table) and the promise ctor (box, entity,
 # tag, accepted).
+# The HUD's constructor (H), destructor (H) and HUD.bgf load (H): its objects as the ctor stores them,
+# dropped at the dtor, the target names as the load replaces them (screen_stated_hooks.cpp, hud_levers.h).
+0x824CBCA0 = { name = "rex_Hud_Ctor" }
+0x824CCB80 = { name = "rex_Hud_Dtor" }
 0x824CD7E8 = { name = "rex_Hud_Hide" }
 0x824CD860 = { name = "rex_Hud_Show" }
 0x823A5558 = { name = "rex_CutsceneRules_Apply" }
 0x829B4E18 = { name = "rex_SaveMenu_Open" }
 0x829B5350 = { name = "rex_SaveMenu_Row" }
+# The save menu's input (menu, ev*, player), run by the row lever with 72, and its two cursor
+# steps (menu) the lever calls (Fable3/src/hooks/src/save_menu_row.cpp).
+0x829B5160 = { name = "rex_SaveMenu_Input" }
+0x829B5480 = { name = "rex_SaveMenu_StepUp" }
+0x829B5540 = { name = "rex_SaveMenu_StepDown" }
 0x829B50A0 = { name = "rex_SaveMenu_Close" }
+# The save menu's accept (SV) and its per-tick answer poll (SV) (Fable3/src/hooks/src/save_menu_confirm.cpp):
+# the poll is replaced: the yes of a box the accept pushed runs that box's row, and no event record is read.
+0x829B55F8 = { name = "rex_SaveMenu_Accept" }
+0x82291780 = { name = "rex_SaveMenu_Poll" }
+# The real-estate mode's row handler (mode, row, player) and its two per-tick answer polls (mode)
+# (Fable3/src/hooks/src/real_estate_confirm.cpp): the polls run only on the answer of a box the row
+# handler pushed, never on another box's event 68 / 69.
+0x82B59320 = { name = "rex_RealEstate_OnMenuEvent" }
+0x82B5C270 = { name = "rex_RealEstate_Poll" }
+0x82B5C818 = { name = "rex_RealEstate_AdjusterPoll" }
+# The real-estate mode's slots (Fable3/src/hooks/src/real_estate_mode.cpp): vf7 input (mode, ev*,
+# player; the row lever's A by its id), vf8 the document's button show (replaced: nothing), vf11 the
+# populate and the row push it calls (vector, row*; shared with the crime populate), the relist that
+# empties the rows (mode) and vf2 the close (mode, a2).
+0x82B5BE30 = { name = "rex_RealEstate_Input" }
+0x82B570D8 = { name = "rex_RealEstate_ShowButtons" }
+0x82B56120 = { name = "rex_RealEstate_Populate" }
+0x82B5E868 = { name = "rex_RealEstate_PushRow" }
+0x82B58BC0 = { name = "rex_RealEstate_Relist" }
+0x82B55FB0 = { name = "rex_RealEstate_Close" }
+# The crime mode's vf11 populate (mode), whose pushes go through rex_RealEstate_PushRow too
+# (real_estate_mode.cpp): its rows are stated as crime's.
+0x82B68080 = { name = "rex_CrimeMode_Populate" }
+# The shop mode's vf2 close (mode, a2): `@Shop.Close` (Fable3/src/hooks/src/commerce_stated_stores.cpp).
+0x8295D0B8 = { name = "rex_ShopMode_Close" }
+# What the save menu's rows run once their confirmation says yes (the poll's own calls, made by
+# save_menu_confirm.cpp in its place): SaveGame (mgr, force, a3, a4, playerSave[, fromNet]), the quit
+# to the front end (GAME), the GUI cue (&handle, GUI, &id) and the cue handle's release (&handle).
+0x822F8940 = { name = "rex_SaveGame" }
+0x8234F698 = { name = "rex_QuitToFrontEnd" }
+0x823333B0 = { name = "rex_GuiSound_Play" }
+0x82E02BE8 = { name = "rex_SoundHandle_Release" }
 0x825F6D30 = { name = "rex_OptionsBox_Query" }
 0x8287C2C8 = { name = "rex_MoneyAlert_Change" }
 0x8287BFD8 = { name = "rex_MoneyAlert_Show" }
@@ -731,11 +984,12 @@
 0x82973E00 = { name = "rex_JobMultiplier_Set" }
 0x829BCA18 = { name = "rex_QuestSummary_Row" }
 0x829B73B0 = { name = "rex_StatsBox_Page" }
-0x829BB7C0 = { name = "rex_KingsSchedule_Ctor" }
 0x827DA738 = { name = "rex_PromiseBox_Ctor" }
-# The box screens' pad handlers (box, ev*, player), their moved cursor and choice fields stated
-# at return (screen_stated_hooks.cpp): join/visibility, orb chat, friends channel, treasury
-# statement, bed, wedding picker, co-op partners, divorce.
+# The box screens' pad handlers (box, ev*, player), all gated: Godot owns their pad and answers
+# through them — hero status, promise, king's schedule, quest summary, wedding picker, orb chat and
+# stats (display_box_hooks.cpp); join/visibility, friends channel, co-op partners
+# (session_boxes.cpp); treasury statement, bed, divorce, marriage proposal, food query
+# (family_boxes.cpp).
 0x829BF5E0 = { name = "rex_JoinOptionsBox_HandleInput" }
 0x829BB230 = { name = "rex_OrbChatBox_HandleInput" }
 0x829C0600 = { name = "rex_FriendsChannelBox_HandleInput" }
@@ -746,10 +1000,109 @@
 0x8297F5A8 = { name = "rex_DivorceBox_HandleInput" }
 0x827DAB30 = { name = "rex_PromiseBox_HandleInput" }
 0x829B6158 = { name = "rex_StatsBox_HandleInput" }
-# The co-op partners' row writer (box, row path, record) and the king's schedule row (box, row,
-# tick, tag) (screen_stated_hooks.cpp).
+0x829BE438 = { name = "rex_HeroStatusBox_HandleInput" }
+0x829BBE90 = { name = "rex_KingsSchedule_HandleInput" }
+0x829BD018 = { name = "rex_QuestSummary_HandleInput" }
+# The row writers Godot's cursor levers run (box): the quest summary's seven-row window and the
+# stats pages' three (display_box_hooks.cpp); named, called from C++.
+0x829BC888 = { name = "rex_QuestSummary_Rows" }
+0x829B7458 = { name = "rex_StatsBox_WriteCategories" }
+0x829B76A0 = { name = "rex_StatsBox_WriteStatistics" }
+0x829B8FC0 = { name = "rex_StatsBox_WriteFriends" }
+# THE STATS SCREEN, Godot's (Fable3/src/hooks/src/stats_screen_stubs.cpp): the three page writers
+# above are replaced and state their rows; the board line (box, element, gamertag*, score*, rank*,
+# line, highlighted, xuid*) is replaced and states its line; named, called from the replacements:
+# the board around the player, the friends' ranking, a statistic's name tag, value format and
+# leaderboard ids, the number text, the gamer record's builders and name, the world, a session
+# player's gamertag, the LHString append and assign.
+0x829B8C48 = { name = "rex_StatsBox_BoardLine" }
+0x829B8360 = { name = "rex_StatsBox_Board" }
+0x829B8188 = { name = "rex_StatsBox_Ranking" }
+0x823E4C90 = { name = "rex_Stats_NameTag" }
+0x823CE600 = { name = "rex_Stats_FormatValue" }
+0x823EAD78 = { name = "rex_Stats_LeaderboardIds" }
+0x82304950 = { name = "rex_Text_FromInt" }
+0x8242DF20 = { name = "rex_GamerRecord_FromComponent" }
+0x8218CAC8 = { name = "rex_GamerRecord_ForEntity" }
+0x8245F2A8 = { name = "rex_GamerRecord_Name" }
+0x8239FF30 = { name = "rex_Game_World" }
+0x823914A0 = { name = "rex_Net_GamerTag" }
+0x823CDA60 = { name = "rex_LHString_Append" }
+0x8226D528 = { name = "rex_LHString_Assign" }
+# The co-op partners' row writer (box, row path, record) (screen_stated_hooks.cpp).
 0x82B92638 = { name = "rex_PartnersBox_Row" }
-0x829BBD90 = { name = "rex_KingsSchedule_Row" }
+# The king's schedule's Show (box), replaced: its title, day and rows are stated and no presentation
+# is made for it (display_box_stubs.cpp); and the hero getter (player manager) it calls, named.
+0x829BBA40 = { name = "rex_KingsSchedule_Show" }
+0x823BB518 = { name = "rex_PlayerManager_Hero" }
+# The chat channel's Show and Update (box), replaced: the saved mute is stated, the picture and the
+# element writes are gone, and no presentation is made for it (display_box_stubs.cpp).
+0x829BADE0 = { name = "rex_OrbChatBox_Show" }
+0x829BB200 = { name = "rex_OrbChatBox_Update" }
+# THE SCREENS GODOT OWNS (Fable3/src/hooks/src/screen_cut_hooks.cpp): the screen loader (L, id),
+# which leaves an owned id unloaded, and its file map lookup (map, id*), named; Pres(box), which
+# answers an owned box type its token; Find(path, pres), which finds nothing under a token; and the
+# three path setters (path, pres, value) a token's writers call, stated (ui_stated_hooks.cpp).
+0x825F26E8 = { name = "rex_ScreenLoader_Load" }
+0x82355420 = { name = "rex_ScreenLoader_FileOf" }
+0x829588C8 = { name = "rex_DisplayBox_Presentation" }
+0x82877D40 = { name = "rex_GuiElement_Find" }
+0x82877898 = { name = "rex_GuiElement_SetVisibleAt" }
+0x82876F38 = { name = "rex_GuiElement_SetTextNameAt" }
+0x82877030 = { name = "rex_GuiElement_SetTextTagAt" }
+# The display box base ctor (box, name, text), wrapped: a box made where a token last named one gets
+# its document named again; the promise's Show (box), wrapped: its gamer name stated
+# (Fable3/src/hooks/src/screen_cut_hooks.cpp, owned_screen_texts.cpp).
+0x82958000 = { name = "rex_DisplayBox_Construct" }
+0x827DA840 = { name = "rex_PromiseBox_Show" }
+# THE CREDITS WITH NO DOCUMENT (Fable3/src/hooks/src/end_screen_hooks.cpp): the roll's init (screen),
+# wrapped, its rows' y seeded; the roll's update (screen), replaced by its own arithmetic and ending
+# itself; the screen base update (screen) it calls, named.
+0x82B74BA8 = { name = "rex_CreditsRoll_Init" }
+0x82B74F98 = { name = "rex_CreditsScreen_Update" }
+0x82B75330 = { name = "rex_GuiScreen_Update" }
+# The join mode's setter (CECPlayer comp37, mode 0..2), wrapped: the guest's body, then
+# `@Net.JoinMode(mode)` (session_boxes.cpp).
+0x82431AB0 = { name = "rex_JoinMode_Set" }
+# The session boxes (session_boxes.cpp): the join / visibility options' and the friends channel's
+# Show and Update (box), replaced — their setting stated, no presentation made; the in-live-game
+# test the friends channel's Show calls (TU3) and the bed's cancel calls; the partners' window
+# writer (box) the cursor levers run.
+0x829BF3E0 = { name = "rex_OnlineOptionsBox_Show" }
+0x829BF5B0 = { name = "rex_OnlineOptionsBox_Update" }
+0x829C04B0 = { name = "rex_FriendsChannelBox_Show" }
+0x829C0A50 = { name = "rex_FriendsChannelBox_Update" }
+0x82209460 = { name = "rex_Network_IsInLiveGame" }
+0x82B92300 = { name = "rex_PartnersBox_Rows" }
+# The family boxes (family_boxes.cpp): the bed menu's Show and Update (box), replaced — its titles
+# and options stated, no presentation made; the marriage proposal's and the food query's pad
+# handlers (box, ev*, player), gated; the divorce box's ctor (box, name, pad, recA, recB, mode,
+# reason, fee), stated at entry. The divorce confirmation (divorce_confirm.cpp): the box's accept
+# (box), wrapped so the box it pushes is known; the box manager's divorce poll (X = *(GUI+0x48)),
+# run only on its confirmation's own answer.
+0x82B8DB48 = { name = "rex_BedBox_Show" }
+0x82B8DEF0 = { name = "rex_BedBox_Update" }
+0x8287AFA0 = { name = "rex_MarriageBox_HandleInput" }
+0x82B8CC78 = { name = "rex_FoodBox_HandleInput" }
+0x8297EDB8 = { name = "rex_DivorceBox_Ctor" }
+0x829802A8 = { name = "rex_DivorceBox_Accept" }
+0x82297B40 = { name = "rex_DivorceConfirm_Poll" }
+# The world map's game mode (Fable3/src/hooks/src/map_input.cpp): its enter and leave (mode), stated
+# as @WorldMap.Entered / @WorldMap.Left; WorldMap.Exit (map[, arg]) and the close (map), logged.
+0x824EBF68 = { name = "rex_WorldMap_Enter" }
+0x824EC590 = { name = "rex_WorldMap_Leave" }
+0x824ED768 = { name = "rex_WorldMap_Exit" }
+0x824ED850 = { name = "rex_WorldMap_Close" }
+# The world map's two input forwarders, reached only from its receiver's two thunks: game actions
+# (map, action*) and raw records (map, raw*). With an owner stated the pad's button actions and raw
+# records are dropped there and Godot's levers run them (map_input.cpp).
+0x824ED9E8 = { name = "rex_WorldMap_ForwardAction" }
+0x824EDAC0 = { name = "rex_WorldMap_ForwardRaw" }
+# The pad's road into the GUI's input receivers, counted, observe only
+# (Fable3/src/hooks/src/gui_input_mask.cpp): the screen route (recv, action*) and the channel
+# dispatcher (D, action*, player).
+0x826019F0 = { name = "rex_GuiInput_Route" }
+0x825FC860 = { name = "rex_GuiInput_Dispatch" }
 # The map tables (Fable3/src/hooks/src/map_table_hooks.cpp): the scene holder's add (holder, msg;
 # returns the id), add-or-update (holder, int* id, msg), present (holder, on), destroy (holder),
 # and the render object command post (id, cmd, ring) the map entities move their objects with.
@@ -774,6 +1127,14 @@
 0x82305288 = { name = "rex_LoadingScreen_Destroy" }
 0x82307A30 = { name = "rex_LoadingScreen_ChooseArt" }
 0x823069C8 = { name = "rex_LoadingScreen_Close" }
+# The loading screen's text releasers (the same file), (ls) each: they empty the text groups
+# ls+0x108, +0x118 (the tip), +0x128 and +0x138 its text builder states lines into, and the
+# spinner's quad vector ls+0xF8.
+0x82308A18 = { name = "rex_LoadingScreen_ReleaseText108" }
+0x82308478 = { name = "rex_LoadingScreen_ReleaseTip" }
+0x82308508 = { name = "rex_LoadingScreen_ReleaseText128" }
+0x82308598 = { name = "rex_LoadingScreen_ReleaseText138" }
+0x82308988 = { name = "rex_LoadingScreen_ReleaseSpinner" }
 # Character appearance (Fable3/src/hooks/src/appearance_hooks.cpp): CECGraphicAppearanceMorph's
 # draw virtual (this = comp20+12, the entity at this-8), its part rebuild (comp20), the morph
 # descriptor's constructor (desc, flags, {model hash, weight} list, ...) and the serialisers of the
@@ -784,11 +1145,6 @@
 0x82C80340 = { name = "rex_MorphDescriptor_Ctor" }
 0x82C7FB48 = { name = "rex_TextureCommand_Serialise" }
 0x82C808B0 = { name = "rex_ColourMaskCommand_Serialise" }
-# Cloth (Fable3/src/hooks/src/cloth_hooks.cpp): the publish of one cloth piece's simulated pose to
-# its vertex buffer (item: waits for the step, lerps by the fade, builds normals and tangents,
-# writes the buffer) and the sim item's destroy (item).
-0x82267EE8 = { name = "rex_ClothItem_Publish" }
-0x82CE8480 = { name = "rex_ClothItem_Destroy" }
 # The CRT's double-precision math, answered by the host's libm (Fable3/src/hooks/src/crt_math.cpp;
 # each matched to Fable 2's routine by entry signature and size, see that file).
 0x821EED90 = { name = "rex_pow" }
@@ -812,9 +1168,14 @@
 # The Limited Collector's Edition licence (Fable3/src/hooks/src/unlock_hooks.cpp): the Lua
 # PackageManager.IsPackagePremium thunk (namespace r3, CCharString* r4).
 0x822EE0A0 = { name = "rex_PackageManager_IsPackagePremium" }
+# Each hero's leaderboard-sync gate (Fable3/src/hooks/src/leaderboard_sync_gate.cpp): CECStats'
+# "user ready for the Live leaderboard" (stats r3, int* user r4), answered not ready.
+0x8227D400 = { name = "rex_StatsSync_UserReady" }
 # Engine preloads (Fable3/src/hooks/src/preload_hooks.cpp): the type-46 preload instance's apply
-# (inst, prim), slot 5 of vtable 0x82005498; the handle at inst+0x50 is answered complete.
+# (inst, prim), slot 5 of vtable 0x82005498; the handle at inst+0x50 is answered complete,
+# and again after its slot 2 (inst, pass), the one writer of handle+8 on each traverse pass.
 0x82CB8940 = { name = "rex_PreloadInstance_Apply" }
+0x82194F30 = { name = "rex_PreloadInstance_Traverse" }
 # The file system (Fable3/src/hooks/src/vfs_hooks.cpp): the root CCompositeFileSystem's Open
 # (out, fs, name, mode; vtable 0x820FDC04 slot 4) and Exists (fs, name; slot 11), which every
 # named and hashed open reaches; the name object's hash (name; cached at +0x1C), the
@@ -877,6 +1238,110 @@
 0x823F9610 = { size = 0x8 }
 0x823FDA18 = { size = 0x1A0 }
 0x823FDBB8 = { size = 0x5C }
+# The first TU3 install (2026-11-25) against the built module's registered list (refii_init.cpp):
+# its unresolved targets (bl 0x8239EB50 from 0x8239E6E8 / 0x8239E720; b 0x82809A58 from the thunk
+# 0x8280A390), the boot fault 'Call to invalid or unregistered function at guest address 0x828BD238'
+# (a 16-byte vcall thunk `lwz r12,0(r3); lwz r11,0x68(r12); mtctr r11; bctr`, its neighbours
+# 0x828BD248 / 0x828BD298 / 0x828BD2E8 / 0x828BD2F8 likewise), and every other TU3 IDA function, .rdata/
+# .data word and code-formed pointer at code outside every generated function. Switch cases (IDA's
+# jumptable labels, inline tables in .text) and targets inside a generated function's own extent are
+# not functions and are left out. Each is sized by IDA's flow and ends on b / blr / bctr; nine stop at
+# the shared tail the generator already registered (0x8239C8C4 `b Lua_Cinematic_UnMountVFS`; seven
+# `li r3,0; blr`; 0x8296E8B4).
+0x8228A288 = { size = 0x1C }
+0x82295D7C = { size = 0x8 }
+0x82301770 = { size = 0x48 }
+0x823380C8 = { size = 0x28 }
+0x8238B708 = { size = 0x10 }
+0x8238D858 = { size = 0x10 }
+0x8239C3C0 = { size = 0x8 }
+0x8239C8A8 = { size = 0x1C }
+0x8239EB50 = { size = 0xE0 }
+0x823AAA58 = { size = 0xC }
+0x823F0CD0 = { size = 0x14 }
+0x823FB0D0 = { size = 0x8 }
+0x824473D8 = { size = 0x10 }
+0x824474E0 = { size = 0x14 }
+0x82448128 = { size = 0x10 }
+0x82459600 = { size = 0x14 }
+0x824C1CE8 = { size = 0x14 }
+0x824E6B60 = { size = 0x10 }
+0x824E6C78 = { size = 0x10 }
+0x824E7340 = { size = 0x10 }
+0x82504080 = { size = 0x8 }
+0x8254FD18 = { size = 0x50 }
+0x825BE910 = { size = 0x178 }
+0x825EC9E0 = { size = 0x10 }
+0x8261CEF0 = { size = 0x10 }
+0x8261CFF8 = { size = 0x10 }
+0x8261D100 = { size = 0xC }
+0x8262D4F0 = { size = 0x8 }
+0x826BE548 = { size = 0x4 }
+0x826D77B0 = { size = 0x14 }
+0x826D78C0 = { size = 0x18 }
+0x826D7CC8 = { size = 0x8 }
+0x826E4740 = { size = 0x110 }
+0x82722020 = { size = 0x10 }
+0x827225B8 = { size = 0xC }
+0x82734DA0 = { size = 0xC }
+0x827864C0 = { size = 0x48 }
+0x8279F110 = { size = 0x4C }
+0x827A0090 = { size = 0x8 }
+0x827C3DA8 = { size = 0x8 }
+0x827CABA8 = { size = 0x10 }
+0x82809A58 = { size = 0xF0 }
+0x8280AAB0 = { size = 0x10 }
+0x8280ABD0 = { size = 0xC }
+0x82827F18 = { size = 0x14 }
+0x82848A70 = { size = 0x14 }
+0x8286ED28 = { size = 0x54 }
+0x8288FC90 = { size = 0x10 }
+0x828BB5B0 = { size = 0x10 }
+0x828BD238 = { size = 0x10 }
+0x828BD248 = { size = 0x10 }
+0x828BD298 = { size = 0x10 }
+0x828BD2E8 = { size = 0x10 }
+0x828BD2F8 = { size = 0x10 }
+0x828C5B18 = { size = 0x54 }
+0x828E1EF8 = { size = 0x8 }
+0x828E20F0 = { size = 0x54 }
+0x828F0660 = { size = 0xC }
+0x82914FE0 = { size = 0x10 }
+0x82923DDC = { size = 0x8 }
+0x8292E4F0 = { size = 0x20 }
+0x8292E898 = { size = 0x8 }
+0x8296E068 = { size = 0x14 }
+0x8296E630 = { size = 0x14 }
+0x8296E878 = { size = 0x3C }
+0x8296E9D0 = { size = 0xC }
+0x8296EAD0 = { size = 0x4 }
+0x8298F568 = { size = 0x3C }
+0x82991D88 = { size = 0x8 }
+0x82A12178 = { size = 0x8 }
+0x82A14DF0 = { size = 0x8 }
+0x82A310F8 = { size = 0x118 }
+0x82A35F90 = { size = 0x8 }
+0x82A428F8 = { size = 0x54 }
+0x82A47B38 = { size = 0x54 }
+0x82AB9378 = { size = 0x8 }
+0x82AB9980 = { size = 0x10 }
+0x82AB9A80 = { size = 0x34 }
+0x82AE58E8 = { size = 0x4C }
+0x82B1ADF8 = { size = 0x14 }
+0x82C32EE8 = { size = 0x8 }
+0x82C3A520 = { size = 0x8 }
+0x82D97640 = { size = 0x8 }
+0x82DF1000 = { size = 0x10 }
+0x82E30758 = { size = 0xC }
+0x82E425D8 = { size = 0x1C }
+0x82E7C918 = { size = 0x8 }
+0x82E83400 = { size = 0x8 }
+0x82E83F08 = { size = 0x8 }
+0x82EAA0F8 = { size = 0x8 }
+0x82ECA240 = { size = 0x10 }
+0x830603E0 = { size = 0x40 }
+0x831433F0 = { size = 0x1C }
+0x8326F4C8 = { size = 0xC }
 0x82406FE0 = { size = 0x8 }
 0x82413018 = { size = 0x1A0 }
 0x824131B8 = { size = 0x5C }
@@ -907,7 +1372,7 @@
 0x825DCDD8 = { size = 0x10 }
 0x825DCDE8 = { size = 0x10 }
 0x827A0098 = { size = 0x10 }
-0x824CD3F8 = { size = 0x218 }
+0x824CD3F8 = { name = "rex_Hud_Load", size = 0x218 }
 0x824CD610 = { size = 0x40 }
 0x8260BCC0 = { size = 0xF8 }
 0x8260BDB8 = { size = 0x10 }
@@ -1316,7 +1781,83 @@ labels = [
 # THE TEXTS COMMITTED STRAIGHT TO A TEXT BOX (Fable3/src/hooks/src/headless_commit_hooks.cpp): each
 # hook sits on the commit's guard `lwz r11,4(rE)` before `bl sub_82B45268`, with the element and
 # the text (a register, or a stack LHString at r1 + the offset its name carries). Money alert, crime
-# timer, job multiplier, look-at, quest summary, stats, promise, divorce, food, bed and credits.
+# timer, job multiplier, look-at, quest summary, stats, promise, divorce, food and credits.
+
+# The quest summary's owner, the player index its ctor stores at box+0x38 (`stw r11,0x38(r24)`)
+# (Fable3/src/hooks/src/screen_stated_hooks.cpp).
+# The quest summary row writer's texts before its Pres: box r29, slot r30, quest r28, the frame r1
+# (Fable3/src/hooks/src/owned_screen_texts.cpp).
+# The epilogue with no document (Fable3/src/hooks/src/end_screen_hooks.cpp): its Show over the slot's
+# null test and the HUD attach to its screen set; its Hide past the detach when the slot is empty.
+[[midasm_hook]]
+name = "RefiiF3EpilogueNoDocument"
+address = 0x827A2528
+jump_address = 0x827A2540
+
+[[midasm_hook]]
+name = "RefiiF3EpilogueNoDetach"
+address = 0x827A2B30
+registers = ["r31"]
+jump_address_on_true = 0x827A2B3C
+
+# THE SAVE LIMIT, TEN (Fable3/src/hooks/src/save_limit_hooks.cpp): each of the guest's five compares of
+# the save count against its compiled 5, answered against ten; true takes the compare's at-limit branch.
+# create sub_822F85A8
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x822F85FC
+registers = ["r3"]
+jump_address_on_true = 0x822F8738
+jump_address_on_false = 0x822F8604
+
+# front end continue sub_82318D30
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x82318FDC
+registers = ["r3"]
+jump_address_on_true = 0x82318FE4
+jump_address_on_false = 0x823190B4
+
+# splash accept sub_82319C38
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x82319EA8
+registers = ["r3"]
+jump_address_on_true = 0x82319EB0
+jump_address_on_false = 0x82319D8C
+
+# Options A arm sub_825F60A8, New Game
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x825F63C4
+registers = ["r11"]
+jump_address_on_true = 0x825F63CC
+jump_address_on_false = 0x825F63E0
+
+# Options Show sub_825F4408, New Game dimmed
+[[midasm_hook]]
+name = "RefiiF3SaveLimitReached"
+address = 0x825F4700
+registers = ["r11"]
+jump_address_on_true = 0x825F4708
+jump_address_on_false = 0x825F471C
+
+[[midasm_hook]]
+name = "RefiiF3QuestRowTexts"
+address = 0x829BCB70
+registers = ["r29", "r30", "r28", "r1"]
+
+[[midasm_hook]]
+name = "RefiiF3QuestSummaryOwner"
+address = 0x829BC23C
+registers = ["r24", "r11"]
+
+# The stats screen's owner, the player index its Show caches at box+0x40 (`stw r11,0x40(r29)`)
+# (Fable3/src/hooks/src/stats_screen_stubs.cpp).
+[[midasm_hook]]
+name = "RefiiF3StatsOwner"
+address = 0x829B5EC0
+registers = ["r29", "r11"]
 
 [[midasm_hook]]
 name = "RefiiF3StateCommit"
@@ -1352,93 +1893,6 @@ registers = ["r11", "r4"]
 name = "RefiiF3StateCommit"
 address = 0x82973B68
 registers = ["r31", "r27"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommit"
-address = 0x829BCC0C
-registers = ["r3", "r29"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt54"
-address = 0x829BCC60
-registers = ["r3", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt58"
-address = 0x829BCCAC
-registers = ["r3", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt50"
-address = 0x829B75C0
-registers = ["r31", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt7C"
-address = 0x829B7D68
-registers = ["r3", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt64"
-address = 0x829B7DE4
-registers = ["r31", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommit"
-address = 0x829B7F30
-registers = ["r30", "r3"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt70"
-address = 0x829B7F68
-registers = ["r27", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt80"
-address = 0x829B7FD4
-registers = ["r30", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt84"
-address = 0x829B8018
-registers = ["r27", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommit"
-address = 0x829B8D20
-registers = ["r31", "r23"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommit"
-address = 0x829B8D94
-registers = ["r31", "r27"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommit"
-address = 0x829B8E08
-registers = ["r31", "r24"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt54"
-address = 0x829B9498
-# TU3 builds this text at r1+0x54 (0x829B94B0 `addi r4,r1,0x54`; the disc's is at +0x50).
-registers = ["r31", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt50"
-address = 0x829B9634
-# TU3 builds this text at r1+0x50 (0x829B964C `addi r4,r1,0x50`; the disc's is at +0x54).
-registers = ["r31", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommit"
-address = 0x829B968C
-registers = ["r31", "r3"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommit"
-address = 0x827DA8E0
-registers = ["r30", "r3"]
 
 [[midasm_hook]]
 name = "RefiiF3StateCommit"
@@ -1541,21 +1995,6 @@ name = "RefiiF3StateCommit"
 address = 0x82B8CA3C
 registers = ["r31", "r3"]
 
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt50"
-address = 0x82B8DF5C
-registers = ["r11", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt50"
-address = 0x82B74E18
-registers = ["r31", "r1"]
-
-[[midasm_hook]]
-name = "RefiiF3StateCommitAt50"
-address = 0x82B750B0
-registers = ["r30", "r1"]
-
 # The interaction modes that store their info panel IM+64 themselves, not through the stager
 # sub_82963040: `stw rX,0x40(r11)` with IM = `lwz r11,0x14(r31)` — decoration, sub_82B2AB28, the
 # shop and the pawn shop (Fable3/src/hooks/src/interaction_hooks.cpp).
@@ -1599,6 +2038,52 @@ name = "RefiiF3InteractionPanelStored"
 address = 0x82B6BB8C
 registers = ["r30"]
 
+# The interaction manager's own stores of the info panel IM+64, both the value 1: the clear's (`stw
+# r27,0x40(r29)` in sub_825EED90) and the close's (`stw r23,0x40(r30)` in sub_825F0CC8, on its one path to the end).
+[[midasm_hook]]
+name = "RefiiF3InteractionPanelStored"
+address = 0x825EEE9C
+registers = ["r27"]
+
+[[midasm_hook]]
+name = "RefiiF3InteractionPanelStored"
+address = 0x825F1358
+registers = ["r23"]
+
+# The interaction root's slide on the guest's own SetState calls (r4 the presentation, r5 the slide):
+# the tick's four (sub_825EE908) and the clear's one (Fable3/src/hooks/src/interaction_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3InteractionRootState"
+address = 0x825EEBA0
+registers = ["r4", "r5"]
+
+[[midasm_hook]]
+name = "RefiiF3InteractionRootState"
+address = 0x825EEBEC
+registers = ["r4", "r5"]
+
+[[midasm_hook]]
+name = "RefiiF3InteractionRootState"
+address = 0x825EEC1C
+registers = ["r4", "r5"]
+
+[[midasm_hook]]
+name = "RefiiF3InteractionRootState"
+address = 0x825EED58
+registers = ["r4", "r5"]
+
+[[midasm_hook]]
+name = "RefiiF3InteractionRootCleared"
+address = 0x825EEE8C
+registers = ["r4", "r5"]
+
+# A trigger / bumper bar's root slide on vf0's own SetState call (r3 the root element, r4 the
+# presentation, r5 the slide: 1 hidden, 2 TopBoxOn, 3 TopBoxOff).
+[[midasm_hook]]
+name = "RefiiF3OverlayBarState"
+address = 0x82B73D18
+registers = ["r3", "r4", "r5"]
+
 # The interaction text box's commit (sub_82BEF428): its guard `lwz r11,4(r30)` with the resolved
 # text child r30 (`+44` + "1", else `+44`, 0x82C20544 / 0x82C20564) and the text r26 (0x82C203DC)
 # (Fable3/src/hooks/src/headless_commit_hooks.cpp).
@@ -1607,10 +2092,6 @@ name = "RefiiF3StateCommit"
 address = 0x82C206E4
 registers = ["r30", "r26"]
 
-[[midasm_hook]]
-name = "RefiiF3StateCreditsLine"
-address = 0x82B75068
-registers = ["r30", "r31", "r11"]
 
 # The crime timer shown (2) or hidden (1) as the crime manager's tick decides it: each
 # `stw r9,0(r11)` into CT+0 (Fable3/src/hooks/src/screen_stated_hooks.cpp).
@@ -1738,34 +2219,33 @@ name = "RefiiF3InteractionRowEmptied"
 address = 0x82972E84
 registers = ["r30", "r1", "r24", "r29"]
 
-# The epilogue's screenshot texture hash, after sub_826EFBD8 wrote it to r1+0x58
+# The epilogue's screenshot texture hash, after sub_826EFBD8 wrote it to r1+0x58, and its path (r26)
 # (Fable3/src/hooks/src/end_screen_hooks.cpp).
 [[midasm_hook]]
 name = "RefiiF3EpilogueScreenshot"
 address = 0x827A27FC
-registers = ["r1"]
+registers = ["r1", "r26"]
 
-# The credits' positions at the roll's SetPosition calls (Fable3/src/hooks/src/headless_commit_hooks.cpp):
-# rows at init and tick, the logo sheet at init and as it scrolls.
+# The world map mode's enter: the receiver it is about to register, r4 at the instruction after the
+# choice of player one's or player two's (Fable3/src/hooks/src/map_input.cpp).
 [[midasm_hook]]
-name = "RefiiF3CreditsPosition"
-address = 0x82B74E78
-registers = ["r3", "r4", "f1", "f2", "f3"]
+name = "RefiiF3WorldMapReceiver"
+address = 0x824EC064
+registers = ["r4"]
 
+# The world map's action forwarder: what its own "a box is up" test answered, r3 after the call
+# (Fable3/src/hooks/src/map_input.cpp; named in the lever's log line).
 [[midasm_hook]]
-name = "RefiiF3CreditsPosition"
-address = 0x82B74F10
-registers = ["r3", "r4", "f1", "f2", "f3"]
+name = "RefiiF3WorldMapBoxGate"
+address = 0x824EDA54
+registers = ["r3"]
 
+# The dye bar's hue tint: ShowDyingBar's own branch, its mode (r31) and its r, g, b (f29, f28, f31)
+# (Fable3/src/hooks/src/ui_stated_hooks.cpp).
 [[midasm_hook]]
-name = "RefiiF3CreditsPosition"
-address = 0x82B750F8
-registers = ["r3", "r4", "f1", "f2", "f3"]
-
-[[midasm_hook]]
-name = "RefiiF3CreditsPosition"
-address = 0x82B75144
-registers = ["r3", "r4", "f1", "f2", "f3"]
+name = "RefiiF3DyeBarTint"
+address = 0x8296C1E8
+registers = ["r31", "f29", "f28", "f31"]
 
 # The look-at alert's slide as its writer chose it (r29 at 0x82973A50, the record in r27) and the
 # HUD tick's hide (0x82268DA8) (Fable3/src/hooks/src/headless_commit_hooks.cpp).
@@ -1790,25 +2270,6 @@ registers = ["r31", "r27", "r26", "r25"]
 name = "RefiiF3WeddingOpened"
 address = 0x82B90A28
 registers = ["r31", "r5", "r3", "r10"]
-
-# The stats screen's page windows as each writer decides them (box, start, count[, rows]): the
-# categories (0x829B74A4), the statistics (0x829B7930) and the friends' board (0x829B9280)
-# (Fable3/src/hooks/src/screen_stated_hooks.cpp).
-[[midasm_hook]]
-name = "RefiiF3StatsCategories"
-address = 0x829B74A4
-registers = ["r27", "r24", "r7"]
-
-[[midasm_hook]]
-name = "RefiiF3StatsStatistics"
-address = 0x829B7930
-# TU3 holds the box in r26 (0x829B76B4 `mr r26,r3`; r28 is box+0x2C, 0x829B76BC).
-registers = ["r26", "r31", "r30", "r27"]
-
-[[midasm_hook]]
-name = "RefiiF3StatsFriends"
-address = 0x829B9280
-registers = ["r28", "r10", "r31"]
 
 # THE INTERACTION MODE'S LAST UNSTATED WRITERS (f3last): the overlay bars' TopBox slide
 # (sub_825C6D78), the mini-game counter's slide (sub_826ECB18), the decoration and world-map
@@ -1851,6 +2312,46 @@ registers = ["r3", "r4", "r5"]
 name = "RefiiF3GuiWorldOpacity"
 address = 0x82966DD0
 registers = ["r3", "r4", "f1"]
+
+# THE SANCTUARY'S TABLE AS THE MODE KEEPS IT (Fable3/src/hooks/src/interaction_guiworld.cpp): each kept row
+# at its push (rows vector, row*), the cursor as stored (value, mode), each slot's P_Fill as stored (byte,
+# slot); stated only while the parser or the partner's copy fills a GUI world.
+
+# the parser's row reader sub_8296AE40: `mr r3,r21; bl sub_8296D798`.
+[[midasm_hook]]
+name = "RefiiF3GuiWorldRow"
+address = 0x8296B09C
+registers = ["r3", "r4"]
+
+# the partner's copy sub_8296B890: `mr r3,r24; bl sub_8296D798`.
+[[midasm_hook]]
+name = "RefiiF3GuiWorldRow"
+address = 0x8296B97C
+registers = ["r3", "r4"]
+
+# the parser, past its clamped `stw r11,0x2C(r31)` 0x8296AA58 (a branch target).
+[[midasm_hook]]
+name = "RefiiF3GuiWorldCursor"
+address = 0x8296AA5C
+registers = ["r11", "r31"]
+
+# the partner's copy: `stw r11,0x2C(r28)`.
+[[midasm_hook]]
+name = "RefiiF3GuiWorldCursor"
+address = 0x8296BA78
+registers = ["r11", "r28"]
+
+# the slot reader sub_8296AB90: `stb r3,0x14(r29)` (P_Fill).
+[[midasm_hook]]
+name = "RefiiF3GuiWorldFill"
+address = 0x8296ADB8
+registers = ["r3", "r29"]
+
+# the slot copy sub_8296B800: `stb r11,0x14(r31)`.
+[[midasm_hook]]
+name = "RefiiF3GuiWorldFill"
+address = 0x8296B858
+registers = ["r11", "r31"]
 
 [[midasm_hook]]
 name = "RefiiF3StateCommit"
@@ -1913,18 +2414,26 @@ address = 0x829680E0
 registers = ["r3", "r1"]
 
 # THE TOPBOX'S ANSWER (Fable3/src/hooks/src/topbox_hooks.cpp). The disc's rex_TopBox_Answer has no TU3
-# counterpart: TU3's hold and press answers (sub_824D1910, sub_824D1B08) post the answer through the
-# generic sub_824D1BC0 (r3 = the answer, message 101), which the hold box and the button box call too,
-# so the hooks sit on those two calls.
-[[midasm_hook]]
-name = "RefiiF3TopBoxAnswered"
-address = 0x824D1A0C
-registers = ["r3"]
-
+# counterpart: TU3's press answer (sub_824D1B08) posts the answer through the generic sub_824D1BC0
+# (r3 = the answer, message 101), which the hold box and the button box call too, so the hook sits on
+# that call. The hold step's own call (0x824D1A0C) went with its replacement (rex_TopBox_HoldStep).
 [[midasm_hook]]
 name = "RefiiF3TopBoxAnswered"
 address = 0x824D1BA0
 registers = ["r3"]
+
+# The TopBox load's stores of GUIValues.HeldButtonUpdateSpeed and .ReleasedButtonUpdateSpeed (`stfs
+# f1,flt_835970A4` / `stfs f1,flt_835970A8` in sub_824D0838): the two hold rates, stated to Godot with
+# `@TopBox.Held` (Fable3/src/hooks/src/topbox_answer.cpp).
+[[midasm_hook]]
+name = "RefiiF3TopBoxHeldRate"
+address = 0x824D08A4
+registers = ["f1"]
+
+[[midasm_hook]]
+name = "RefiiF3TopBoxReleasedRate"
+address = 0x824D08CC
+registers = ["f1"]
 
 # The spell registry update (CSpellRegistry_Update): the spell in r29 just before its update (slot 1) and
 # just before its stop (slot 2) — mod_combat_hooks.cpp spell_ended.
@@ -1939,9 +2448,394 @@ name = "RefiiF3SpellEnding"
 address = 0x8225D968
 registers = ["r29"]
 
+# THE SHOP'S AND THE PAWN SHOP'S FIELD STORES no call states (Fable3/src/hooks/src/commerce_stated_stores.cpp):
+# each store of the shop mode's state (+0xF8 / disc +0x140) and stealing-allowed byte (+0x105 / +0x14D), the
+# pawn-shop mode's state (+0x110 / +0x158) and stealing-allowed byte (+0x11A / +0x162), and the pawn shop's
+# display page (D+0x10) and category (D+0x14), with [value, object] before the store. The two builds' sites
+# are the same instructions in the same functions, one to one.
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295B088
+registers = ["r30", "r31"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295B4A8
+registers = ["r25", "r31"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295B4C8
+registers = ["r27", "r31"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295D910
+registers = ["r11", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295DEE4
+registers = ["r28", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295DF7C
+registers = ["r11", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295E36C
+registers = ["r11", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295E3A0
+registers = ["r11", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295F09C
+registers = ["r10", "r30"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x8295F2B0
+registers = ["r28", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopState"
+address = 0x829608FC
+registers = ["r11", "r30"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopStealAllowed"
+address = 0x82962714
+registers = ["r11", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopStealAllowed"
+address = 0x8296282C
+registers = ["r5", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopStealAllowed"
+address = 0x8296295C
+registers = ["r8", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3ShopStealAllowed"
+address = 0x82962A4C
+registers = ["r9", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnState"
+address = 0x82B6B680
+registers = ["r30", "r31"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnState"
+address = 0x82B6CEE4
+registers = ["r11", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnState"
+address = 0x82B6CF4C
+registers = ["r11", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnState"
+address = 0x82B6DDF0
+registers = ["r31", "r30"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnState"
+address = 0x82B6FAC8
+registers = ["r11", "r30"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnStealAllowed"
+address = 0x82B6B6B8
+registers = ["r30", "r31"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnStealAllowed"
+address = 0x82B70494
+registers = ["r11", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnStealAllowed"
+address = 0x82B705AC
+registers = ["r5", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnStealAllowed"
+address = 0x82B7069C
+registers = ["r9", "r28"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnPage"
+address = 0x82A46FA4
+registers = ["r11", "r31"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnPage"
+address = 0x82A46FB4
+registers = ["r11", "r31"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnPage"
+address = 0x82B6D7B0
+registers = ["r10", "r31"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnPage"
+address = 0x82B6D7BC
+registers = ["r11", "r31"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnCategory"
+address = 0x82922FC4
+registers = ["r11", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnCategory"
+address = 0x82923014
+registers = ["r11", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnCategory"
+address = 0x8292303C
+registers = ["r28", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnCategory"
+address = 0x82922E90
+registers = ["r11", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnCategory"
+address = 0x82922EE0
+registers = ["r11", "r29"]
+
+[[midasm_hook]]
+name = "RefiiF3PawnCategory"
+address = 0x82922F08
+registers = ["r28", "r29"]
+
 # Kore's load-time _R1 pass mis-binds after a CLOSURE that is a jump target; runtime compiles take the
 # plain forms (Fable3/src/hooks/src/mod_lua_hooks.cpp RefiiF3KoreSkipR1Pass).
 [[midasm_hook]]
 name = "RefiiF3KoreSkipR1Pass"
 address = 0x821FA100
 jump_address = 0x821FA230
+
+# THE AI'S DEFERRED BOT DELETES AND ITS PATHFINDER WORKER (Fable3/src/hooks/src/bot_flush_hooks.cpp).
+# The disc's three hooks there have no entries here: they carry this executable's own code to the disc.
+# Its flush sub_824605E0 takes the blocking enter on its argument (`clrlwi r11,r3,24` / `bne
+# loc_82460688` at 0x82460614..0x82460620), passed 1 at 0x823BCACC, 0x822F8A30, 0x8270A77C and
+# 0x82756C04; its worker's pass checks the live queue before each call (0x823AE3A8..0x823AE3D8).
+
+# THE CAMERA'S INLINED SETTERS (Fable3/src/hooks/src/camera_statements.cpp): the cutscene camera's pose and
+# FOV, a camera action's target, the combat finisher's FOV and the co-op arrival's placement store into the
+# camera component with a setter's body inlined; each store is stated as that setter (before the instruction).
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraPlaceCut"
+address = 0x829D6508
+registers = ["r30", "v126"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraPlace"
+address = 0x829D6560
+registers = ["r30", "v126"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraFovCut"
+address = 0x829D66FC
+registers = ["r30", "f29"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraLocator"
+address = 0x829D6D38
+registers = ["r31", "v125"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraLocatorFov"
+address = 0x829D6DDC
+registers = ["r31", "f10"]
+
+[[midasm_hook]]
+name = "RefiiF3CutsceneCameraEndFov"
+address = 0x829D6F78
+registers = ["r11", "f13"]
+
+[[midasm_hook]]
+name = "RefiiF3CameraActionPlace"
+address = 0x82BBB010
+registers = ["r29", "v127"]
+
+[[midasm_hook]]
+name = "RefiiF3FinisherCameraFov"
+address = 0x829CBF90
+registers = ["r11", "f0"]
+
+[[midasm_hook]]
+name = "RefiiF3ArrivalCameraPlaceCut"
+address = 0x82376CC0
+registers = ["r31", "v0"]
+
+# PLAYER TWO'S CAMERA MANAGER IN COUCH CO-OP (Fable3/src/hooks/src/coop_camera_hooks.cpp): the Player
+# ctor's shared-screen skip `beq` (r31 the Player) and SetupCamera's (r28 the Player) answered "build" for
+# key 2, and the manager ctor's Debug.ReloadCameras call (r31 the manager) skipped for player two's.
+[[midasm_hook]]
+name = "RefiiF3PartnerCamera"
+address = 0x8245AD9C
+registers = ["r31"]
+jump_address_on_true = 0x8245ADA0
+
+[[midasm_hook]]
+name = "RefiiF3PartnerCameraEntities"
+address = 0x8245B384
+registers = ["r28"]
+jump_address_on_true = 0x8245B388
+
+[[midasm_hook]]
+name = "RefiiF3PartnerCameraScripts"
+address = 0x8256ABB8
+registers = ["r31"]
+jump_address_on_true = 0x8256ABBC
+
+# THE OTHER SCREEN IS PLAYER TWO'S WHILE SPLIT (Fable3/src/hooks/src/coop_camera_readers.cpp): the other
+# screen's +0x46 `beq` (r4 the selector's holder) takes the live read for player two's holder, and each
+# two-screen test of its consumers answers "two screens" while each couch player has their own camera.
+# The hero marker's record update asks player two's view node's camera while split, after the scene
+# camera's `beq` (the record, the camera register; coop_player_icons.cpp).
+[[midasm_hook]]
+name = "RefiiF3PlayerIconCamera"
+address = 0x82196A3C
+registers = ["r26", "r31"]
+
+# Lua_GUI_SetShouldDrawPlayerIcons's send to the session's partner: skipped for a camera's statement
+# (coop_player_icons.cpp).
+[[midasm_hook]]
+name = "RefiiF3PlayerIconsStayHere"
+address = 0x8254BE10
+jump_address_on_true = 0x8254BE34
+
+[[midasm_hook]]
+name = "RefiiF3OtherScreenIsHere"
+address = 0x8256021C
+registers = ["r4"]
+jump_address_on_true = 0x82560220
+
+# the LOD tier sub_821F1988's shared-screen `bne`
+[[midasm_hook]]
+name = "RefiiF3TwoScreens"
+address = 0x821F19E0
+jump_address_on_true = 0x821F19EC
+
+# the visibility test sub_821FE0C8's shared-screen `bne`
+[[midasm_hook]]
+name = "RefiiF3TwoScreens"
+address = 0x821FE1C4
+jump_address_on_true = 0x821FE1D4
+
+# the LOD centre's second point sub_82194010's shared-screen `beq`
+[[midasm_hook]]
+name = "RefiiF3TwoScreens"
+address = 0x82194038
+jump_address_on_true = 0x8219403C
+
+# the per-entity second slot sub_82209398's IsInLiveGame `beq`
+[[midasm_hook]]
+name = "RefiiF3TwoScreens"
+address = 0x822093C0
+jump_address_on_true = 0x822093C4
+
+# the biped mode sub_82233560's IsInLiveGame `beq`
+[[midasm_hook]]
+name = "RefiiF3TwoScreens"
+address = 0x8223395C
+jump_address_on_true = 0x82233960
+
+# THE JOIN CANCELLED at the joining player's save choice (Fable3/src/hooks/src/character_binding_hooks.cpp):
+# past the walk, after its name vector is freed, the join returns 0 as its sign-in Cancel does.
+[[midasm_hook]]
+name = "RefiiF3JoinCancelled"
+address = 0x82459EE0
+jump_address_on_true = 0x82459BC0
+
+# THE EMOTION ICON'S SCREEN PLACEMENT (Fable3/src/hooks/src/world_icon_hooks.cpp): its anchor refresh right
+# after it projects the target anchor (icon r30, camera r28, the frame r1: the projection at r1+0x60), and its
+# GetWorldPosition at the unproject of its settled screen point (icon r31, x at *r27, y at *r28).
+[[midasm_hook]]
+name = "RefiiF3EmotionIconAnchor"
+address = 0x829C1470
+registers = ["r30", "r28", "r1"]
+
+[[midasm_hook]]
+name = "RefiiF3EmotionIconPlaced"
+address = 0x829C2B80
+registers = ["r31", "r27", "r28"]
+
+# The Startup's input sets the startup player's skip byte (`stb r10,0x110(r11)`, r11 = P);
+# Fable3/src/hooks/src/movie_player.cpp states it as the guest's stop.
+[[midasm_hook]]
+name = "RefiiF3StartupMovieSkipped"
+address = 0x82319B00
+registers = ["r11"]
+
+# The screen manager's build stores its box manager, `stw r26,0x30(r29)` (display_box_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3BoxManagerBuilt"
+address = 0x825F90E4
+registers = ["r29", "r26"]
+
+# The TopBox post's store of the record it pushes, `stw r3,var_C0(r1)` (topbox_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3TopBoxRecord"
+address = 0x824D0F74
+registers = ["r3"]
+
+# The demo mode's two stores, `stw r11,dword_83596F48` in the boot's parse and the sign-in
+# (Fable3/src/hooks/src/options_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3DemoModeSet"
+address = 0x823763EC
+registers = ["r11"]
+
+[[midasm_hook]]
+name = "RefiiF3DemoModeSet"
+address = 0x825E1FE4
+registers = ["r11"]
+
+# The loading screen's two sheet handles, each stored once by its static initialiser
+# (Fable3/src/hooks/src/loading_screen_scene.cpp).
+[[midasm_hook]]
+name = "RefiiF3LoadingAnimationSheet"
+address = 0x831D3D10
+registers = ["r11"]
+
+[[midasm_hook]]
+name = "RefiiF3LoadingCogSheet"
+address = 0x831D3D68
+registers = ["r11"]
+
+# The HUD text writer's per-element dirty store `stb r28,0xC(r30)` (Fable3/src/hooks/src/hud_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3HudTextElement"
+address = 0x82768200
+
+
+# THE AIM RETICULES' RECORD STORES (Fable3/src/hooks/src/reticle_hooks.cpp): the ranged aim's `stb r30,0(r31)`
+# (r31 the record, r27 its player-one test) and the spell target's (r31 the record).
+[[midasm_hook]]
+name = "RefiiF3RangedAimRecord"
+address = 0x828AFE40
+registers = ["r31", "r27"]
+
+[[midasm_hook]]
+name = "RefiiF3SpellTargetRecord"
+address = 0x8272752C
+registers = ["r31"]

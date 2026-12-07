@@ -9,6 +9,7 @@
 // sees half of one.
 
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <mutex>
 #include <unordered_map>
@@ -148,8 +149,8 @@ int32_t refii_bridge_classic_particle_read(uint32_t id, uint32_t* out_meta, floa
   if (out == nullptr || count > capacity) {
     return 0;
   }
-  for (uint32_t i = 0; i < count; ++i) {
-    out[i] = s.floats[i];
+  if (count > 0u) {
+    std::memcpy(out, s.floats.data(), static_cast<size_t>(count) * sizeof(float));
   }
   return 1;
 }

@@ -334,7 +334,7 @@ public partial class KeystoneHost : Node, IPubGameSession
             _overlays.OpenBank();
         }
 
-        _driver.Advance(_keystone, delta, this);
+        _driver.Advance(_keystone, delta);
         GamePad pad = _keystone.Pad ?? _keystone.Input.GetKeyboardPadState();
 
         AdvanceUi(delta);

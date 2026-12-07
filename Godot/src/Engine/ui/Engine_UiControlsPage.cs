@@ -23,12 +23,19 @@ namespace Refii.Ui;
 /// inputs press the game's X"; a key row is the existing keyboard table's. A caption names the
 /// input in the player's glyph style (Cross, not A, on a PlayStation pad) and says what else the
 /// same input is bound to.</para>
+/// <para>The one exception is a key action that declares itself pad-bindable
+/// (<c>GameInput.KeyAction.PadBindable</c>): it gets a controller row under its key row
+/// (<see cref="PadActionLine"/>), unbound by default, whose capture takes a chord. Both rows store
+/// into the one <c>key_*</c> setting.</para>
 /// </remarks>
 public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 {
 	public const string OpenCommand = "options:input";
 	public const string PageName = "ControllerAndKeyboard";
-	public const string PageTitle = "Controller and Keyboard";
+	public const string TitleKey = "REFII_CONTROLS_TITLE";
+
+	/// <summary>The page's title in the language in force.</summary>
+	public static string PageTitle => Refii.Text.Engine_OwnWords.Say(TitleKey);
 
 	public static Engine_UiControlsPage Page { get; } = new();
 
@@ -116,7 +123,11 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		public string Target => target;
 		public override string Label => label;
 		public override int Choices => 2;
-		public override string Caption(int index) => index == 0 ? "-" : "Reset (A saves, B keeps)";
+		public override string Caption(int index) => Caption(index, "A");
+
+		/// <summary>The caption where the page's commit is the button named <paramref name="commitButton"/>.</summary>
+		public static string Caption(int index, string commitButton) =>
+			index == 0 ? "-" : Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_RESET_CAPTION", commitButton);
 	}
 
 	/// <summary>
@@ -161,9 +172,9 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 
 		public override string Caption(int index) => index switch
 		{
-			CaptureIndex => "Press a button...",
-			DefaultPosition => "Default (" + Names(new[] { game }) + ")",
-			UnboundIndex => "Unbound",
+			CaptureIndex => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_PRESS_BUTTON"),
+			DefaultPosition => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_DEFAULT_OF", Names(new[] { game })),
+			UnboundIndex => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_UNBOUND"),
 			_ => Names(Sources(index)),
 		};
 
@@ -239,13 +250,21 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		public string SettingKey => "key_" + action;
 		public string Defaults => defaults;
 
-		public override string Label
+		public override string Label => ActionLabel(action);
+
+		/// <summary>
+		/// A key action's name in the language in force: its <c>REFII_CONTROLS_KEY_&lt;ACTION&gt;</c> line,
+		/// else the action id spaced and capitalised (an action no table names).
+		/// </summary>
+		public static string ActionLabel(string action)
 		{
-			get
+			if (Refii.Text.Engine_OwnWords.Find("REFII_CONTROLS_KEY_" + action.ToUpperInvariant()) is { } said)
 			{
-				string spaced = action.Replace('_', ' ');
-				return spaced.Length == 0 ? spaced : char.ToUpperInvariant(spaced[0]) + spaced[1..];
+				return said;
 			}
+
+			string spaced = action.Replace('_', ' ');
+			return spaced.Length == 0 ? spaced : char.ToUpperInvariant(spaced[0]) + spaced[1..];
 		}
 
 		public override int DefaultIndex => DefaultPosition;
@@ -263,9 +282,9 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 
 		public override string Caption(int index) => index switch
 		{
-			CaptureIndex => "Press a key...",
-			DefaultPosition => "Default (" + Spaced(defaults) + ")",
-			UnboundIndex => "Unbound",
+			CaptureIndex => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_PRESS_KEY"),
+			DefaultPosition => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_DEFAULT_OF", Spaced(defaults)),
+			UnboundIndex => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_UNBOUND"),
 			_ => Spaced(Text(index) ?? defaults),
 		};
 
@@ -274,7 +293,7 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		public override int IndexOfStored(Func<string, string> read)
 		{
 			_extra = null;
-			string stored = read(SettingKey).Trim().Trim('"').Trim();
+			string stored = Engine_PadActionBinding.KeysOf(read(SettingKey));
 			if (stored.Length == 0 || string.Equals(stored, defaults, StringComparison.OrdinalIgnoreCase) ||
 				isDefault?.Invoke(stored) == true)
 			{
@@ -354,6 +373,130 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		}
 	}
 
+	/// <summary>
+	/// The controller row of a pad-bindable key action: the chord of the game's buttons that also
+	/// presses it (the <c>Pad:</c> tokens of <c>key_&lt;action&gt;</c>, <see cref="Engine_PadActionBinding"/>).
+	/// Unbound is its default. It stores after its key row, into the same setting.
+	/// </summary>
+	public sealed class PadActionLine(string action, Func<GlyphStyle> style, Func<bool> ps5) : Line
+	{
+		public const int CaptureIndex = 0;
+		public const int UnboundIndex = 1;
+		public const int FirstInput = 2;
+
+		/// <summary>Stored chords the steps cannot spell (a chord of several inputs, or several chords), as the last position.</summary>
+		private IReadOnlyList<ushort>? _extra;
+
+		public string Action => action;
+		public string SettingKey => "key_" + action;
+
+		public override string Label => Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_CONTROLLER_ROW", KeyLine.ActionLabel(action));
+
+		public override int DefaultIndex => UnboundIndex;
+		public override Engine_UiInputCapture.Kind? Captures => Engine_UiInputCapture.Kind.PadChord;
+		public override int Choices => FirstInput + Engine_PadRemap.Count + (_extra is null ? 0 : 1);
+
+		/// <summary>The chords the row binds at <paramref name="index"/>.</summary>
+		public IReadOnlyList<ushort> Chords(int index) => index switch
+		{
+			CaptureIndex or UnboundIndex => Array.Empty<ushort>(),
+			_ when index - FirstInput < Engine_PadRemap.Count => new[] { (ushort)(1 << (index - FirstInput)) },
+			_ => _extra ?? Array.Empty<ushort>(),
+		};
+
+		public override string Caption(int index)
+		{
+			if (index == CaptureIndex)
+			{
+				return Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_PRESS_CHORD");
+			}
+
+			IReadOnlyList<ushort> chords = Chords(index);
+			if (chords.Count == 0)
+			{
+				return Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_UNBOUND");
+			}
+
+			var text = new StringBuilder();
+			foreach (ushort chord in chords)
+			{
+				text.Append(text.Length == 0 ? string.Empty : ", ");
+				bool first = true;
+				foreach (PadInput input in Engine_PadActionBinding.Inputs(chord))
+				{
+					text.Append(first ? string.Empty : " + ").Append(Engine_ControllerFamily.Label(style(), input, ps5()));
+					first = false;
+				}
+			}
+
+			return text.ToString();
+		}
+
+		private int IndexOf(IReadOnlyList<ushort> chords)
+		{
+			_extra = null;
+			if (chords.Count == 0)
+			{
+				return UnboundIndex;
+			}
+
+			if (chords.Count == 1 && Engine_PadActionBinding.Inputs(chords[0]) is { Count: 1 } one)
+			{
+				return FirstInput + (int)one[0];
+			}
+
+			_extra = chords;
+			return FirstInput + Engine_PadRemap.Count;
+		}
+
+		public override int IndexOfStored(Func<string, string> read) => IndexOf(Engine_PadActionBinding.Chords(read(SettingKey)));
+
+		/// <summary>The key row stored the setting's keys just before (null for the default); the chords join them.</summary>
+		public override void Store(int index, IDictionary<string, string?> values)
+		{
+			values.TryGetValue(SettingKey, out string? keys);
+			values[SettingKey] = Engine_PadActionBinding.Combine(
+				Engine_PadActionBinding.KeysOf(keys), Engine_PadActionBinding.Format(Chords(index)));
+		}
+
+		/// <summary>
+		/// A captured chord's physical inputs as the GAME buttons they press for player one — the
+		/// chord names the game's buttons, as a mod's pad binding does. −1 for an input that presses none.
+		/// </summary>
+		public override int IndexOfCaptured(string name)
+		{
+			ushort chord = 0;
+			foreach (string part in name.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+			{
+				if (!Engine_PadRemap.TryParse(part, out PadInput physical))
+				{
+					return -1;
+				}
+
+				IReadOnlyList<PadInput> targets = Engine_PadRemap.For(1).Targets(physical);
+				if (targets.Count == 0)
+				{
+					return -1;
+				}
+
+				chord |= (ushort)(1 << (int)targets[0]);
+			}
+
+			return chord == 0 ? -1 : IndexOf(new[] { chord });
+		}
+
+		public override IReadOnlyList<string> Bound(int index)
+		{
+			var names = new List<string>();
+			foreach (ushort chord in Chords(index))
+			{
+				names.Add("padaction:" + Engine_PadActionBinding.ChordName(chord));
+			}
+
+			return names;
+		}
+	}
+
 	/// <summary>One mod action's row on one device (<see cref="Refii.Mods.ModInputUi.Row"/>), behind a capture position.</summary>
 	public sealed class ModLine(Refii.Mods.ModInputUi.Row row) : Line
 	{
@@ -365,7 +508,9 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 			row.Device == Refii.Mods.ModInputUi.Device.Keyboard ? Engine_UiInputCapture.Kind.Keyboard : Engine_UiInputCapture.Kind.Pad;
 
 		public override string Caption(int index) =>
-			index == 0 ? (row.Device == Refii.Mods.ModInputUi.Device.Keyboard ? "Press a key..." : "Press a button...") : row.Caption(index - 1);
+			index == 0
+				? Refii.Text.Engine_OwnWords.Say(row.Device == Refii.Mods.ModInputUi.Device.Keyboard ? "REFII_CONTROLS_PRESS_KEY" : "REFII_CONTROLS_PRESS_BUTTON")
+				: row.Caption(index - 1);
 
 		public override int IndexOfStored(Func<string, string> read) => 1 + row.IndexOfStored(read(row.SettingKey));
 
@@ -396,6 +541,9 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 	/// <summary>The row whose capture is armed, −1 for none.</summary>
 	private int _captureRow = -1;
 
+	/// <summary>The row A armed and the index it held: where a cancelled or unusable capture puts it back.</summary>
+	private (int Row, int Index)? _captureRestore;
+
 	/// <summary>The packs on offer, re-scanned at most this often while the page is previewed.</summary>
 	private const ulong PackScanMs = 5000;
 
@@ -406,6 +554,7 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 	/// <summary>What the rows were last built for: the mods' sections and whether player two has a controller section.</summary>
 	private IReadOnlyList<Refii.Mods.ModInputUi.Section>? _builtMods;
 	private bool _builtCoop;
+	private string? _builtCulture;
 
 	public IReadOnlyList<Line> Lines => _lines;
 
@@ -423,14 +572,46 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 		Line line = _lines[row];
 		if (row == _captureRow && Engine_UiInputCapture.Armed is not null)
 		{
-			return line.Captures == Engine_UiInputCapture.Kind.Keyboard
-				? "Press a key... (Esc cancels)"
-				: "Press a button... (Esc cancels)";
+			return Refii.Text.Engine_OwnWords.Say(line.Captures == Engine_UiInputCapture.Kind.Keyboard
+				? "REFII_CONTROLS_PRESS_KEY_ESC"
+				: "REFII_CONTROLS_PRESS_BUTTON_ESC");
 		}
 
 		string caption = line.Caption(index);
-		return Conflicts(row, index) is { Length: > 0 } also ? caption + "  (also " + also + ")" : caption;
+		return Conflicts(row, index) is { Length: > 0 } also
+			? caption + Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_ALSO", also)
+			: caption;
 	}
+
+	public override string Caption(int row, int index, string commitButton) =>
+		row < _lines.Count && _lines[row] is ResetLine ? ResetLine.Caption(index, commitButton) : Caption(row, index);
+
+	/// <summary>A acts on the row: a rebind row arms its capture, a reset row flips, a choice steps on.</summary>
+	public override bool RowsTakeAccept => true;
+
+	public override int Accepted(int row, int index)
+	{
+		if (row < 0 || row >= _lines.Count)
+		{
+			return index;
+		}
+
+		Line line = _lines[row];
+		int at = AcceptedIndex(line, index);
+		_captureRestore = line.Captures is not null && index != at ? (row, index) : null;
+		return at;
+	}
+
+	/// <summary>
+	/// The index A puts <paramref name="line"/> at from <paramref name="index"/>: a capturing row
+	/// goes to 0, its "press an input" (PadLine / KeyLine / PadActionLine CaptureIndex, a mod row's
+	/// 0), where <see cref="Changed"/> arms the capture; a reset row flips; a choice steps on and
+	/// wraps; a heading stays. Pure.
+	/// </summary>
+	public static int AcceptedIndex(Line line, int index) =>
+		line.Captures is not null ? 0 :
+		line is ResetLine ? (index == 0 ? 1 : 0) :
+		line.Choices > 1 ? (index + 1) % line.Choices : index;
 
 	/// <summary>The other rows binding any input <paramref name="row"/> binds at <paramref name="index"/>, by label.</summary>
 	private string Conflicts(int row, int index)
@@ -520,13 +701,16 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 
 		IReadOnlyList<Refii.Mods.ModInputUi.Section> mods = Refii.Mods.ModInputUi.Sections();
 		bool coop = Engine_TitleGame.Active.LocalCoop;
-		if (!rescanned && _lines.Count != 0 && ReferenceEquals(mods, _builtMods) && coop == _builtCoop)
+		string culture = Refii.Text.Engine_GameCulture.Current;
+		if (!rescanned && _lines.Count != 0 && ReferenceEquals(mods, _builtMods) && coop == _builtCoop && culture == _builtCulture)
 		{
 			return;
 		}
 
 		_builtMods = mods;
 		_builtCoop = coop;
+		_builtCulture = culture;
+		string Say(string key) => Refii.Text.Engine_OwnWords.Say(key);
 		var lines = new List<Line>();
 		void Add(string section, Line line)
 		{
@@ -534,30 +718,32 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 			lines.Add(line);
 		}
 
-		Add("all", new ResetLine("Reset everything", "all"));
-		Add("glyphs", new Header("Controller"));
-		Add("glyphs", new ChoiceLine("Button prompts", "glyph_style", new[]
+		Add("all", new ResetLine(Say("REFII_CONTROLS_RESET_ALL"), "all"));
+		Add("glyphs", new Header(Say("REFII_CONTROLS_CONTROLLER")));
+		Add("glyphs", new ChoiceLine(Say("REFII_CONTROLS_BUTTON_PROMPTS"), "glyph_style", new[]
 		{
-			("auto", "Automatic (follow the controller)"),
+			("auto", Say("REFII_CONTROLS_PROMPTS_AUTO")),
 			("xbox", "Xbox"),
 			("playstation", "PlayStation"),
 			("switch", "Switch"),
 		}));
-		var packs = new List<(string, string)> { (string.Empty, "Built-in") };
+		var packs = new List<(string, string)> { (string.Empty, Say("REFII_CONTROLS_BUILT_IN")) };
 		foreach (string pack in _packs)
 		{
 			packs.Add((pack, pack));
 		}
 
-		Add("glyphs", new ChoiceLine("Glyph pack", "glyph_pack", packs));
+		Add("glyphs", new ChoiceLine(Say("REFII_CONTROLS_GLYPH_PACK"), "glyph_pack", packs));
 
 		int players = coop ? 2 : 1;
 		for (int player = 1; player <= players; player++)
 		{
 			string section = "pad" + player;
 			int p = player;
-			Add(section, new Header(players == 1 ? "Controller buttons" : $"Player {player} controller buttons"));
-			Add(section, new ResetLine("Reset controller buttons", section));
+			Add(section, new Header(players == 1
+				? Say("REFII_CONTROLS_PAD_BUTTONS")
+				: Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_PLAYER_PAD_BUTTONS", player)));
+			Add(section, new ResetLine(Say("REFII_CONTROLS_RESET_PAD"), section));
 			for (int i = 0; i < Engine_PadRemap.Count; i++)
 			{
 				var game = (PadInput)i;
@@ -567,10 +753,10 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 
 		// The mouse's own settings, in game as in the launcher (the same refii.toml keys GameInput
 		// reads): how far the camera turns, the horizontal invert, and the cursor kept in the window.
-		Add("mouse", new Header("Mouse"));
-		Add("mouse", new ChoiceLine("Mouse sensitivity", "mouse_sensitivity", new[]
+		Add("mouse", new Header(Say("REFII_CONTROLS_MOUSE")));
+		Add("mouse", new ChoiceLine(Say("REFII_CONTROLS_MOUSE_SENSITIVITY"), "mouse_sensitivity", new[]
 		{
-			("1.0", "1.0 (default)"),
+			("1.0", Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_DEFAULT_VALUE", "1.0")),
 			("0.25", "0.25"),
 			("0.5", "0.5"),
 			("0.75", "0.75"),
@@ -579,30 +765,34 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 			("2.0", "2.0"),
 			("3.0", "3.0"),
 		}));
-		Add("mouse", new ChoiceLine("Invert camera left and right", "camera_invert_x", new[]
+		Add("mouse", new ChoiceLine(Say("REFII_CONTROLS_INVERT_X"), "camera_invert_x", new[]
 		{
-			("false", "Off"),
-			("true", "On"),
+			("false", Say("REFII_DISPLAY_OFF")),
+			("true", Say("REFII_DISPLAY_ON")),
 		}));
-		Add("mouse", new ChoiceLine("Keep the cursor in the window in play", "mouse_lock", new[]
+		Add("mouse", new ChoiceLine(Say("REFII_CONTROLS_MOUSE_LOCK"), "mouse_lock", new[]
 		{
-			("true", "On"),
-			("false", "Off"),
+			("true", Say("REFII_DISPLAY_ON")),
+			("false", Say("REFII_DISPLAY_OFF")),
 		}));
 
-		Add("keys", new Header("Keyboard and mouse"));
-		Add("keys", new ResetLine("Reset keyboard and mouse", "keys"));
+		Add("keys", new Header(Say("REFII_CONTROLS_KEYBOARD_MOUSE")));
+		Add("keys", new ResetLine(Say("REFII_CONTROLS_RESET_KEYS"), "keys"));
 		IReadOnlyList<string> candidates = KeyCandidates();
 		foreach (Refii.Game.GameInput.KeyAction action in Refii.Game.GameInput.KeyActions)
 		{
 			Add("keys", new KeyLine(action.Name, action.Defaults, candidates, action.IsDefault));
+			if (action.PadBindable)
+			{
+				Add("keys", new PadActionLine(action.Name, () => StyleOf(1), () => Ps5Of(1)));
+			}
 		}
 
 		foreach (Refii.Mods.ModInputUi.Section mod in mods)
 		{
 			string section = "mod:" + mod.Mod;
 			Add(section, new Header(mod.Title));
-			Add(section, new ResetLine("Reset " + mod.Title, section));
+			Add(section, new ResetLine(Refii.Text.Engine_OwnWords.Say("REFII_CONTROLS_RESET_MOD", mod.Title), section));
 			foreach (Refii.Mods.ModInputUi.Row row in mod.Rows)
 			{
 				Add(section, new ModLine(row));
@@ -659,6 +849,9 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 
 		if (line.Captures is { } kind && index == 0)
 		{
+			// A capture A armed goes back to what the row held; one a step armed, to the row's default.
+			int back = _captureRestore is { } held && held.Row == row ? held.Index : line.DefaultIndex;
+			_captureRestore = null;
 			_captureRow = row;
 			Engine_UiInputCapture.Begin(kind,
 				name =>
@@ -667,7 +860,12 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 					if (Current == this)
 					{
 						int at = line.IndexOfCaptured(name);
-						Engine_TitleGame.Active.SetOptionsCursorIndex(row, at >= 0 ? at : line.DefaultIndex);
+						if (at < 0)
+						{
+							Engine_UiInputCapture.Log($"[input-capture] '{line.Label}' cannot take '{name}': back to '{line.Caption(back)}'");
+						}
+
+						Engine_TitleGame.Active.SetOptionsCursorIndex(row, at >= 0 ? at : back);
 					}
 				},
 				() =>
@@ -675,20 +873,29 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 					_captureRow = -1;
 					if (Current == this)
 					{
-						Engine_TitleGame.Active.SetOptionsCursorIndex(row, line.DefaultIndex);
+						Engine_TitleGame.Active.SetOptionsCursorIndex(row, back);
 					}
 				});
 		}
 	}
 
-	/// <summary>A: every row to refii.toml as one write, and the bindings in force at once.</summary>
+	/// <summary>
+	/// A: the rows the player changed on this page since it was read, as one write, and the bindings
+	/// in force at once. A row left as it opened writes nothing, so its key keeps exactly what the
+	/// file held (a value the page cannot show opens as Default and stays in the file).
+	/// </summary>
 	public override bool Commit(Func<int, int> index)
 	{
 		Engine_UiInputCapture.Cancel();
 		var values = new Dictionary<string, string?>(StringComparer.Ordinal);
+		var now = new int[_lines.Count];
 		for (int row = 0; row < _lines.Count; row++)
 		{
-			_lines[row].Store(index(row), values);
+			now[row] = index(row);
+			if (row >= _committed.Length || now[row] != _committed[row])
+			{
+				_lines[row].Store(now[row], values);
+			}
 		}
 
 		var write = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -705,11 +912,12 @@ public sealed class Engine_UiControlsPage : Engine_UiHostOptionsPage
 			}
 		}
 
-		if (!Engine_UiScreenActions.WriteSettings(write, remove))
+		if (values.Count > 0 && !Engine_UiScreenActions.WriteSettings(write, remove))
 		{
 			return false;
 		}
 
+		_committed = now;
 		Refii.Game.GameInput.RereadControlSettings();
 		return true;
 	}

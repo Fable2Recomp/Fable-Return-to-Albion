@@ -83,7 +83,7 @@ public sealed class FoliageThinFixTests
         AssertThat(row!.DefaultValue).IsEqual("true");
         AssertThat(SettingMetadata.HasExplicit(Engine_LevelProps.FoliageThinFixKey)).IsTrue();
         AssertThat(GraphicsPresets.Members.Contains(Engine_LevelProps.FoliageThinFixKey)).IsFalse();
-        string props = FileText("Godot/src/Engine/level/props/Engine_LevelProps.cs");
+        string props = RepoSourceHelper.ReadGodotPartials("src/Engine/level/props", "Engine_LevelProps");
         AssertThat(props).Contains("if (!KeepsFoliageCopy(block, index, foliageDensity)) continue;");
         AssertThat(props).Contains("        ReportFoliageThinning(level);\n        if (editorHierarchy is not null)");
     }

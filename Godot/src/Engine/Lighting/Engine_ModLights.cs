@@ -452,7 +452,7 @@ public static class Engine_ModLights
 	}
 
 	/// <summary>A Godot-axes point in the guest's axes: Godot (x, y, z) is guest (-x, z, y), and back the same way.</summary>
-	public static Vector3 GodotToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+	public static Vector3 GodotToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 
 	private static void Free(Placed placed)
 	{

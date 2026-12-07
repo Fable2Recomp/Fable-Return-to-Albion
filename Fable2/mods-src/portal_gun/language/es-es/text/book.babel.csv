@@ -20,3 +20,4 @@ PORTAL_GUN_SETTING_QUALITY_DESCRIPTION,"La resolución de la vista a través de 
 PORTAL_GUN_SETTING_VIEW_RANGE,Alcance de la vista
 PORTAL_GUN_SETTING_VIEW_RANGE_DESCRIPTION,"Más allá de estos metros, un portal deja de dibujar su vista."
 PORTAL_GUN_EQUIP_A_GUN,Primero equipa un arma de fuego
+PORTAL_GUN_TAKEN,El otro jugador ya está usando la pistola de portales.

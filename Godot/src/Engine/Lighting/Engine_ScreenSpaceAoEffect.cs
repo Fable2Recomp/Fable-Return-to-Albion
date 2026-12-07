@@ -43,7 +43,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		{
 			Image image = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
 			image.Fill(Colors.White);
-			_fallbackWhiteTexture = ImageTexture.CreateFromImage(image);
+			_fallbackWhiteTexture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
 		}
 
 		return _fallbackWhiteTexture;
@@ -53,6 +53,19 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 	public int View { get; set; }
 
 	private static string TextureGlobal(int view) => view == 0 ? GlobalTextureName : GlobalTextureSecondName;
+
+	/// <summary>
+	/// The pass whose AO each view's global holds now. Two cameras run a pass for view 0 — the window's
+	/// and player one's split view (Refii.Game.GameSplitView) — and only the one drawing runs, so the
+	/// one that runs claims the global and only the holder clears it.
+	/// </summary>
+	private static readonly Engine_ScreenSpaceAoEffect?[] _publishers = new Engine_ScreenSpaceAoEffect?[2];
+
+	/// <summary>Built for a split camera (GameSplitView); the window camera's effect claims no slot while split.</summary>
+	public bool SplitCamera { get; set; }
+
+	/// <summary>Whether this effect holds its view's slot (<c>fable_ssao_tex</c> / <c>_second</c>) now: the debug channel's per-view owner read.</summary>
+	public bool HoldsViewSlot => View is >= 0 and < 2 && ReferenceEquals(System.Threading.Volatile.Read(ref _publishers[View]), this);
 
 	private RenderingDevice? _rd;
 	private Rid _traceShader;
@@ -83,12 +96,11 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 
 	/// <summary>
 	/// Resolves trace and output resolution and ray counts from <paramref name="terrainAoResolution"/>.
-	/// <paramref name="fullSize"/> is already Godot's internal 3D render size (including FSR / 3D scale),
-	/// so all presets run 1:1 at <paramref name="fullSize"/> and scale quality via horizon sample density:
+	/// <paramref name="fullSize"/> is already Godot's internal 3D render size (including FSR / 3D scale):
 	/// <list type="bullet">
-	/// <item><description><c>&lt;= 2048</c> (Low / Performance): 1:1 internal 3D resolution, 2 directions x 3 steps (6 horizon pairs).</description></item>
-	/// <item><description><c>4096</c> (Balanced): 1:1 internal 3D resolution, 3 directions x 4 steps (12 horizon pairs).</description></item>
-	/// <item><description><c>&gt;= 8192</c> (High / Quality): 1:1 internal 3D resolution, 4 directions x 5 steps (20 horizon pairs).</description></item>
+	/// <item><description><c>&lt;= 2048</c> (Low / Ultra-Low): half-res trace (upsampled via 3x3 cross-bilateral filter), 2 directions x 3 steps.</description></item>
+	/// <item><description><c>4096</c> (Balanced): half-res trace (upsampled via 3x3 cross-bilateral filter), 3 directions x 3 steps (9 horizon pairs).</description></item>
+	/// <item><description><c>&gt;= 8192</c> (High / Quality): 1:1 full-res trace, 4 directions x 5 steps (20 horizon pairs).</description></item>
 	/// </list>
 	/// </summary>
 	public static (Vector2I TraceSize, Vector2I OutSize, int Directions, int Steps) ResolveQualityTier(
@@ -99,12 +111,14 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 
 		if (terrainAoResolution <= 2048)
 		{
-			return (full, full, 2, 3);
+			Vector2I half = new(Math.Max(1, (full.X + 1) / 2), Math.Max(1, (full.Y + 1) / 2));
+			return (half, full, 2, 3);
 		}
 
 		if (terrainAoResolution <= 4096)
 		{
-			return (full, full, 3, 4);
+			Vector2I half = new(Math.Max(1, (full.X + 1) / 2), Math.Max(1, (full.Y + 1) / 2));
+			return (half, full, 3, 3);
 		}
 
 		return (full, full, 4, 5);
@@ -303,7 +317,8 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 			_outSize = outSize;
 			PublishOutTexture(_outAoTex);
 		}
-		else if (!_publishedValid)
+		else if (!_publishedValid ||
+			(View is >= 0 and < 2 && !ReferenceEquals(System.Threading.Volatile.Read(ref _publishers[View]), this)))
 		{
 			PublishOutTexture(_outAoTex);
 		}
@@ -317,23 +332,36 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		}
 
 		_publishedValid = true;
+		if (System.Threading.Interlocked.Exchange(ref _publishQueued, 1) == 1)
+		{
+			return;
+		}
+
 		int view = View;
 		Callable.From(() =>
 		{
-			if (_released || !rid.IsValid || view is < 0 or >= 2)
+			System.Threading.Volatile.Write(ref _publishQueued, 0);
+			Rid current = _outAoTex;
+			if (_released || !_publishedValid || !current.IsValid || view is < 0 or >= 2 ||
+				!Refii.Core.Engine_Views.MayClaim(SplitCamera))
 			{
 				return;
 			}
 
 			Texture2Drd texture = _textures[view] ??= new Texture2Drd();
-			texture.TextureRdRid = rid;
+			texture.TextureRdRid = current;
 			RenderingServer.GlobalShaderParameterSet(TextureGlobal(view), texture);
 			if (view == 0)
 			{
 				RenderingServer.GlobalShaderParameterSet(GlobalValidName, 1.0f);
 			}
+
+			System.Threading.Volatile.Write(ref _publishers[view], this);
 		}).CallDeferred();
 	}
+
+	/// <summary>1 while a publish is queued for the main thread.</summary>
+	private int _publishQueued;
 
 	private void SetInactive()
 	{
@@ -347,7 +375,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		{
 			Callable.From(() =>
 			{
-				if (!_publishedValid)
+				if (!_publishedValid && ReferenceEquals(_publishers[0], this))
 				{
 					RenderingServer.GlobalShaderParameterSet(GlobalValidName, 0.0f);
 				}
@@ -373,7 +401,10 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 			return;
 		}
 
-		if (renderData.GetRenderSceneBuffers() is not RenderSceneBuffersRD buffers ||
+		// Released here, on the render thread: a wrapper left to the GC holds a freed viewport's buffers
+		// until the finalizer thread destroys them, where RenderingDevice.free_rid is refused.
+		using RenderSceneBuffers? sceneBuffers = renderData.GetRenderSceneBuffers();
+		if (sceneBuffers is not RenderSceneBuffersRD buffers ||
 		    renderData.GetRenderSceneData() is not RenderSceneDataRD scene)
 		{
 			return;
@@ -485,16 +516,14 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 			return;
 		}
 
-		long traceList = _rd.ComputeListBegin();
-		_rd.ComputeListBindComputePipeline(traceList, _tracePipeline);
-		_rd.ComputeListBindUniformSet(traceList, traceSet, 0);
-		_rd.ComputeListDispatch(traceList, (uint)((traceSize.X + 7) / 8), (uint)((traceSize.Y + 7) / 8), 1);
-		_rd.ComputeListEnd();
-
-		long blurList = _rd.ComputeListBegin();
-		_rd.ComputeListBindComputePipeline(blurList, _blurPipeline);
-		_rd.ComputeListBindUniformSet(blurList, blurSet, 0);
-		_rd.ComputeListDispatch(blurList, (uint)((outSize.X + 7) / 8), (uint)((outSize.Y + 7) / 8), 1);
+		long list = _rd.ComputeListBegin();
+		_rd.ComputeListBindComputePipeline(list, _tracePipeline);
+		_rd.ComputeListBindUniformSet(list, traceSet, 0);
+		_rd.ComputeListDispatch(list, (uint)((traceSize.X + 7) / 8), (uint)((traceSize.Y + 7) / 8), 1);
+		_rd.ComputeListAddBarrier(list);
+		_rd.ComputeListBindComputePipeline(list, _blurPipeline);
+		_rd.ComputeListBindUniformSet(list, blurSet, 0);
+		_rd.ComputeListDispatch(list, (uint)((outSize.X + 7) / 8), (uint)((outSize.Y + 7) / 8), 1);
 		_rd.ComputeListEnd();
 	}
 
@@ -534,7 +563,15 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		_released = true;
 		_publishedValid = false;
 
-		if (_globalsRegistered)
+		// Only the pass holding the global gives it up (see _publishers): player one's split view,
+		// freed when local co-op ends, is not what the window draws through after it.
+		bool holds = View is >= 0 and < 2 && ReferenceEquals(_publishers[View], this);
+		if (holds)
+		{
+			_publishers[View] = null;
+		}
+
+		if (_globalsRegistered && (holds || releaseStaticFallbacks))
 		{
 			if (View == 0)
 			{
@@ -569,7 +606,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 			_globalsRegistered = false;
 		}
 
-		if (View is >= 0 and < 2 && _textures[View] is { } texture)
+		if ((holds || releaseStaticFallbacks) && View is >= 0 and < 2 && _textures[View] is { } texture)
 		{
 			texture.TextureRdRid = default;
 			_textures[View] = null;

@@ -821,7 +821,7 @@ public partial class Engine_ClassicBillboards : Node
         }
         // The placement's guest world matrix: Godot model (x, y, z) is the file's (x, -z, y),
         // Godot world the guest's (-x, z, y).
-        static Vector3 Guest(Vector3 g) => new(-g.X, g.Z, g.Y);
+        static Vector3 Guest(Vector3 g) => Refii.Core.Engine_GuestCoords.GodotToGuest(g);
         Vector3 axisX = Guest(placement.Basis * new Vector3(1f, 0f, 0f));
         Vector3 axisY = Guest(placement.Basis * new Vector3(0f, 0f, -1f));
         Vector3 sx = axisX / MathF.Max(axisX.LengthSquared(), 1e-12f);
@@ -995,9 +995,9 @@ public partial class Engine_ClassicBillboards : Node
 
     private static void SetVec(float[] into, int register, Vector3 v, float w) => Set(into, register, v.X, v.Y, v.Z, w);
 
-    private static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 
-    private static Vector3 ToGuestDirection(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuestDirection(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 
     // Made once: a string literal converts to a new StringName on every call.
     private static readonly StringName VsS16Name = "vs_s16";

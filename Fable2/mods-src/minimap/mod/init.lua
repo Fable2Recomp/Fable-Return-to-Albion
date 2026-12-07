@@ -1,14 +1,14 @@
 -- Minimap: what godot/minimap.gd needs that only the guest's Lua can answer.
 --
 -- The map itself, the hero and the other quests come from the host (RefiiHost.minimap). This
--- publishes the clock and, around the hero of the player this machine plays (the first of 1 and 2
--- that Refii.player_here holds for: player two on an online joiner), that player's dog and the
--- enemies near:
---   minimap.hour             the game clock, 0..24
---   minimap.dog              1 when the dog's place is published, else 0
---   minimap.dog_x, _y, _z    its world position
---   minimap.n                how many enemies are listed
---   minimap.x<i>, y<i>, z<i> each one's world position
+-- publishes the clock and, for EACH player this machine plays (Refii.player_here: both on the couch,
+-- one on each machine online), around that player's hero their dog and the enemies near — each
+-- player's own keys, so each drawn view's map shows its own:
+--   minimap.hour                 the game clock, 0..24
+--   minimap.<p>.dog              1 when player p's dog's place is published, else 0
+--   minimap.<p>.dog_x, _y, _z    its world position
+--   minimap.<p>.n                how many enemies are listed near player p's hero
+--   minimap.<p>.x<i>, y<i>, z<i> each one's world position
 
 local MAX = 24
 local EVERY = 0.25   -- seconds between looks
@@ -23,35 +23,25 @@ local function publish(key, value)
 	end
 end
 
--- The player this machine plays: the map is theirs.
-local function here()
-	for p = 1, 2 do
-		if Refii.player_here(p) then
-			return p
-		end
-	end
-	return 1
-end
-
 local function scan_dog(p)
 	local dog = Refii.player_dog(p)
 	local x, y, z
 	if dog ~= nil then
 		x, y, z = Refii.position(dog)
 	end
+	local key = "minimap." .. p .. "."
 	if x == nil then
-		publish("minimap.dog", 0)
+		publish(key .. "dog", 0)
 		return
 	end
-	publish("minimap.dog_x", x)
-	publish("minimap.dog_y", y)
-	publish("minimap.dog_z", z)
-	publish("minimap.dog", 1)
+	publish(key .. "dog_x", x)
+	publish(key .. "dog_y", y)
+	publish(key .. "dog_z", z)
+	publish(key .. "dog", 1)
 end
 
-local function scan()
-	publish("minimap.hour", Refii.time_of_day())
-	local p = here()
+local function scan_player(p)
+	local key = "minimap." .. p .. "."
 	scan_dog(p)
 	local n = 0
 	local hero = Refii.player_hero(p)
@@ -65,14 +55,26 @@ local function scan()
 				local ex, ey, ez = Refii.position(e)
 				if ex ~= nil then
 					n = n + 1
-					publish("minimap.x" .. n, ex)
-					publish("minimap.y" .. n, ey)
-					publish("minimap.z" .. n, ez)
+					publish(key .. "x" .. n, ex)
+					publish(key .. "y" .. n, ey)
+					publish(key .. "z" .. n, ez)
 				end
 			end
 		end
 	end
-	publish("minimap.n", n)
+	publish(key .. "n", n)
+end
+
+local function scan()
+	publish("minimap.hour", Refii.time_of_day())
+	for p = 1, 2 do
+		if Refii.player_here(p) then
+			scan_player(p)
+		else
+			publish("minimap." .. p .. ".n", 0)
+			publish("minimap." .. p .. ".dog", 0)
+		end
+	end
 end
 
 Refii.on("tick", function(e)
@@ -84,6 +86,8 @@ Refii.on("tick", function(e)
 end)
 
 Refii.on("level_unloading", function()
-	publish("minimap.n", 0)
-	publish("minimap.dog", 0)
+	for p = 1, 2 do
+		publish("minimap." .. p .. ".n", 0)
+		publish("minimap." .. p .. ".dog", 0)
+	end
 end)

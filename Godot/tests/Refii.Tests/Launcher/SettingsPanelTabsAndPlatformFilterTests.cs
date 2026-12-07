@@ -19,6 +19,18 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 	public void RestorePlatform() => SettingMetadata.CapabilitiesOverride = null;
 
 	[TestCase]
+	public void EveryExplicitPresentationNamesADefinedSetting()
+	{
+		// A presentation is looked up by the cvar's own name, so a key that names no cvar never
+		// applies and the setting falls to the default classification (coop_split_orientation).
+		var defined = RuntimeCVarSet.All.Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
+		var unmatched = SettingMetadata.ExplicitNames.Where(name => !defined.Contains(name)).ToList();
+		AssertThat(unmatched.Count)
+			.OverrideFailureMessage("presentations naming no setting: " + string.Join(", ", unmatched))
+			.IsEqual(0);
+	}
+
+	[TestCase]
 	public void DesktopHidesEveryMobileAndTouchOnlyCVarAndExposesMatchWindowResolution()
 	{
 		SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
@@ -38,7 +50,7 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 		foreach (string promoted in new[]
 		{
 			"fps_counter", Refii.Game.GameStartup.SkipVideosKey, "vibration_strength", "shader_variant",
-			"occlusion_culling", "tree_billboards", "android_composite_cache",
+			"tree_billboards", "android_composite_cache",
 		})
 		{
 			RuntimeCVarDefinition def = RuntimeCVarSet.All.First(d => d.Name == promoted);
@@ -192,5 +204,18 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 
 		string clearedAll = KeybindingSlotHelper.UpdateSlot(clearedPrimary, "MouseRight,T", isModBinding: false, slotIndex: 0, null);
 		AssertThat(clearedAll).IsEqual("none");
+	}
+
+	[TestCase]
+	public void ClassicLookIsMarkedExperimental()
+	{
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook("classic")).IsTrue();
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook("modern_fable")).IsFalse();
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook("modern_filmic")).IsFalse();
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook("custom")).IsFalse();
+		AssertThat(Refii.Launcher.SettingsPanel.IsExperimentalLook(null)).IsFalse();
+
+		AssertThat(Refii.Launcher.SettingsPanel.ClassicLookOptionText).Contains("Experimental");
+		AssertThat(Refii.Launcher.SettingsPanel.ClassicLookExperimentalTooltip).Contains("broken");
 	}
 }

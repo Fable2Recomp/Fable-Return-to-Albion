@@ -6,7 +6,8 @@ from ..registry import tool
 @tool(
     "refii_sym",
     "Resolve guest addresses to IDA's names (function+offset, or a named global) and names "
-    "back to addresses — offline, against the exported symbol tables, no game needed. Give "
+    "back to addresses — offline, against the symbol tables exported for the title and build "
+    "(tu/disc) the game handshake names (a stopped run's handshake still counts). Give "
     "`addr` (hex, several comma-separated ok) or `name` (exact IDA name; renamed functions "
     "use their renamed form).",
     {
@@ -16,8 +17,7 @@ from ..registry import tool
 )
 def sym(args):
     if not symbols.loaded():
-        return {"ok": False,
-                "error": f"no symbol tables at {symbols.SYMBOLS} — re-run the IDA export"}
+        return {"ok": False, "error": symbols.where()}
     if args.get("name"):
         addr = symbols.lookup(str(args["name"]))
         if addr is None:
@@ -39,13 +39,18 @@ def sym(args):
 
 @tool(
     "refii_chains",
-    "List the named pointer chains in chains.toml — each one a VERIFIED deref recipe with "
-    "its note and provenance. Use a name via refii_peek's `chain` parameter. New chains "
-    "enter the file only with their verification named; that rule is the whole point.",
+    "List the named pointer chains in chains.toml for the running title — each one a "
+    "VERIFIED deref recipe with its note, provenance and its base on each build (tu/disc) it "
+    "was verified on. Use a name via refii_peek's `chain` parameter. New chains enter the "
+    "file only with their verification named; that rule is the whole point.",
 )
 def chains(_args):
+    title, build = chainfile.running()
+    if not title:
+        return {"ok": False, "error": "no game handshake names the title — start a run",
+                "file": chainfile.CHAINS}
     listing = {}
-    for name, entry in sorted(chainfile.all_chains().items()):
+    for name, entry in sorted(chainfile.all_chains(title).items()):
         if isinstance(entry, dict):
             listing[name] = {
                 "base": entry.get("base"),
@@ -53,4 +58,5 @@ def chains(_args):
                 "note": entry.get("note", ""),
                 "verified": entry.get("verified", ""),
             }
-    return {"ok": True, "chains": listing, "file": chainfile.CHAINS}
+    return {"ok": True, "title": title, "build": build, "chains": listing,
+            "file": chainfile.CHAINS}

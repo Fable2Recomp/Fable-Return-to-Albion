@@ -90,6 +90,7 @@ public static class ModLua
 		"\t\t\treturn Refii.ask_host(what, fn, a, b, c, d)\n" +
 		"\t\tend }, { __index = Refii, __newindex = Refii })\n" +
 		"\t\tRefii._mod_views[mod] = view\n" +
+		"\t\tif Refii._camera_view ~= nil then Refii._camera_view(view, mod) end\n" +
 		"\tend\n" +
 		"\tRefii._permanent(Refii, 'RefiiApi')\n" +
 		"\tRefii._permanent(view, 'RefiiModView.' .. mod)\n" +
@@ -424,9 +425,10 @@ public static class ModLua
 		""";
 
 	/// <summary>
-	/// A mod's Lua for the TITLE and the FRONT END, where there is no game VM: run in the current
-	/// Gameface presentation's own Lua state (Fable2/src/vfs/src/hooks/mod_frontend_lua.cpp), which is a
-	/// different Lua build with no world, no hero and no save. Its own entry point, as a client and
+	/// A mod's Lua for the TITLE and the FRONT END, where there is no game VM: run in the host's Lua
+	/// state for the current front-end presentation (Fable2/src/vfs/src/hooks/mod_frontend_lua.cpp:
+	/// the game's Lua 5.1 with float numbers, base, string, table and math), with no world, no hero
+	/// and no save. Its own entry point, as a client and
 	/// a server entry point are separate: init.lua patches the game's scripts, which do not exist
 	/// there. What works in it is <see cref="FrontendPreamble"/>'s list.
 	/// </summary>
@@ -718,9 +720,22 @@ public static class ModLua
 			"\twhile n < 12 and options[n + 1] ~= nil do n = n + 1 end\n" +
 			"\treturn Refii._menu_box(title or '', text or '', p or 0, cancelable == false and 0 or 1, n,\n" +
 			"\t\to[1], o[2], o[3], o[4], o[5], o[6], o[7], o[8], o[9], o[10], o[11], o[12])\n" +
+			"end\n" +
+			// partner() -> {present, player, hero, is_hero, henchman, online, here}: player two's standing
+			// (ModApi.PartnerStandingMeaning), from the title's Refii._partner() -> hero, flags [, kind unknown].
+			"function Refii.partner()\n" +
+			"\tlocal hero, flags, unknown = nil, 0, false\n" +
+			"\tif Refii._partner ~= nil then hero, flags, unknown = Refii._partner() end\n" +
+			"\tflags = flags or 0\n" +
+			"\tlocal function on(b) return math.floor(flags / b) % 2 == 1 end\n" +
+			"\tlocal present = on(1)\n" +
+			"\tlocal t = { present = present, player = 2, hero = hero, online = on(4), here = on(8) }\n" +
+			"\tif not unknown then t.is_hero = present and on(2); t.henchman = present and not on(2) end\n" +
+			"\treturn t\n" +
 			"end\n");
 
 		text.Append(RequireRuntime);
+		text.Append(ModLuaCamera.Runtime);
 		text.Append(InfrastructureRuntime());
 		// The values IN FORCE, the live overrides over the files': what the native table holds, so
 		// a session or a reload composed after a live change starts from that change.

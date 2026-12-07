@@ -55,8 +55,9 @@ def _decode(word):
     "The microscope: after IDA has said which field holds what, this reads it in the LIVE "
     "run without another native rebuild.\n\n"
     "`deref` is the chain: each offset is added to the current address and dereferenced, so "
-    "`addr=83496AB8, deref=[0, 0x1C]` reads *(0x83496AB8) — the game root, which needs that "
-    "deref — and then the word at root+0x1C. Every hop is reported with the address it was "
+    "`addr=83496AB8, deref=[0, 0x1C]` reads *(0x83496AB8) — Fable 2 TU1's game root, which "
+    "needs that deref — and then the word at root+0x1C. Addresses differ per title and per "
+    "build (tu/disc): `chain` picks the running one's base. Every hop is reported with the address it was "
     "read FROM, because an offset quoted against the wrong base looks perfectly reasonable "
     "and has already reached running code in this project. The last hop's value is itself the "
     "answer when the field holds a value rather than a pointer.\n\n"
@@ -65,9 +66,9 @@ def _decode(word):
     {
         "addr": {"type": "string", "description": "Guest address in hex, e.g. '83496AB8'."},
         "chain": {"type": "string",
-                  "description": "A named chain from chains.toml instead of addr — its "
-                                 "verified base+deref runs first, extra deref appends. "
-                                 "refii_chains lists them."},
+                  "description": "A named chain from chains.toml instead of addr — the "
+                                 "running title's and build's verified base+deref runs "
+                                 "first, extra deref appends. refii_chains lists them."},
         "deref": {
             "type": "array",
             "items": {"type": "integer"},
@@ -83,10 +84,8 @@ def peek(args):
     note = None
     if args.get("chain"):
         preset = chainfile.get(str(args["chain"]))
-        if preset is None:
-            known = ", ".join(sorted(chainfile.all_chains()))
-            return {"ok": False,
-                    "error": f"no chain named {args['chain']!r} — chains.toml has: {known}"}
+        if isinstance(preset, str):
+            return {"ok": False, "error": preset}
         base, chain_deref, note, fields = preset
         cursor = base
         deref = chain_deref + deref

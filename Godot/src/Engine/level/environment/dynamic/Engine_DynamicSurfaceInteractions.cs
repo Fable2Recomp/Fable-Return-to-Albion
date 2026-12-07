@@ -38,6 +38,7 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
     private ShaderMaterial? _trackMaterial;
     private float[]? _trackBuffer;
     private int _trackRevision = -1;
+    private float _lastTrackErosion = float.NaN;
     private int _visibleTracks;
     private Vector3 _trackOrigin;
     private bool _trackHasOrigin;
@@ -289,6 +290,7 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
             _trackOrigin = centre.Floor();
             _trackHasOrigin = true;
         }
+        bool contentDirty = false;
         if (moved || _trackRevision != _state.Revision)
         {
             _visibleTracks = _state.WriteInstances(_trackBuffer!, _trackOrigin);
@@ -296,6 +298,7 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
             _trackInstances.VisibleInstanceCount = _visibleTracks;
             _trackRevision = _state.Revision;
             TrackUploads++;
+            contentDirty = true;
         }
         if (_visibleTracks == 0)
         {
@@ -303,11 +306,19 @@ public partial class Engine_DynamicSurfaceInteractions : Node3D
             _mapPublished = false;
             return;
         }
-        _trackMaterial!.SetShaderParameter(Param_erosion, _state.Erosion);
-        _trackViewport!.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+        bool erosionChanged = float.IsNaN(_lastTrackErosion) || MathF.Abs(_lastTrackErosion - _state.Erosion) > 1e-4f;
+        if (erosionChanged)
+        {
+            _lastTrackErosion = _state.Erosion;
+            _trackMaterial!.SetShaderParameter(Param_erosion, _state.Erosion);
+        }
+        if (contentDirty || erosionChanged || !_mapPublished)
+        {
+            _trackViewport!.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+        }
         if (!_mapPublished || moved)
         {
-            if (!_mapPublished) RenderingServer.GlobalShaderParameterSet(Global_dynamic_track_map, _trackViewport.GetTexture());
+            if (!_mapPublished) RenderingServer.GlobalShaderParameterSet(Global_dynamic_track_map, _trackViewport!.GetTexture());
             RenderingServer.GlobalShaderParameterSet(Global_dynamic_track_projection,
                 new Vector4(_trackOrigin.X, _trackOrigin.Z, Engine_DynamicInteractionState.MapExtent, 1f));
             RenderingServer.GlobalShaderParameterSet(Global_dynamic_track_height, _trackOrigin.Y);

@@ -49,6 +49,13 @@ public static class Engine_ClassicSkyElements
     private static readonly Dictionary<uint, Texture2D?> Textures = new();
     private static readonly float[] _four = new float[4];
 
+    /// <summary>Drops cached classic sky element textures on region unload.</summary>
+    public static void Clear()
+    {
+        Textures.Clear();
+        Loading.Clear();
+    }
+
     /// <summary>The classic sky is on and the guest's sky is stated.</summary>
     public static bool Active => Engine_ClassicMaterial.Active && Engine_ClassicTheme.Live;
 
@@ -286,9 +293,9 @@ public static class Engine_ClassicSkyElements
     /// the live sky+0xA0 (Rookridge 12.5 h: computed (-0.43, -0.28, 0.86), stated (-0.45, -0.20,
     /// 0.87) — the sun 60 degrees up at noon). They map as world points do, (-x, z, y).
     /// </summary>
-    private static Vector3 ToGodot(Vector3 sky) => new(-sky.X, sky.Z, sky.Y);
+    private static Vector3 ToGodot(Vector3 sky) => Refii.Core.Engine_GuestCoords.GuestToGodot(sky);
 
-    private static Vector3 ToGuest(Vector3 godot) => new(-godot.X, godot.Z, godot.Y);
+    private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);
 
     // Made once: a string literal converts to a new StringName on every call.
     private static readonly StringName VsStarParamsName = "vs_g_StarParams";

@@ -24,6 +24,8 @@ public static class ModErrors
 
 	private static readonly Queue<Entry> Ring = new();
 
+	private static readonly List<string> DrainScratch = new();
+
 	private static long _sequence;
 
 	/// <summary>The number of the newest error, 0 before the first.</summary>
@@ -41,8 +43,8 @@ public static class ModErrors
 	/// <summary>Drains the guest's errors into the ring; once per frame. Nothing while the guest is down.</summary>
 	public static void Pump()
 	{
-		List<string> drained = HostBridge.DrainModErrors();
-		if (drained.Count == 0)
+		HostBridge.DrainModErrors(DrainScratch);
+		if (DrainScratch.Count == 0)
 		{
 			return;
 		}
@@ -50,7 +52,7 @@ public static class ModErrors
 		DateTime now = DateTime.Now;
 		lock (Gate)
 		{
-			foreach (string line in drained)
+			foreach (string line in DrainScratch)
 			{
 				string text = line.TrimEnd('\r');
 				if (text.Length == 0)

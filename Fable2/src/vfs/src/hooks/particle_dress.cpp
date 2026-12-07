@@ -17,6 +17,7 @@
 
 #include "core/guest_build.h"
 #include "core/host_asset_reader.h"
+#include "core/payload_bridge.h"
 #include "core/refii_mod.h"
 #include "hooks/ppc_externs.h"
 
@@ -167,6 +168,7 @@ std::unordered_map<uint32_t, float> g_instance_scale;
 /// Tinted materials by (material, tint bits).
 std::unordered_map<std::string, Copy> g_copies;
 std::vector<Retained> g_retained;
+std::atomic<uint32_t> g_retained_count{0u};
 std::atomic<const Motion*> g_motion{nullptr};
 std::vector<std::unique_ptr<Motion>> g_motion_generations;
 
@@ -376,6 +378,7 @@ void RetainNode(uint8_t* base, uint32_t node, uint32_t head, bool system, int de
                                         std::memory_order_acq_rel)) {
     }
     g_retained.push_back(Retained{object, block, 0u, system});
+    g_retained_count.store(static_cast<uint32_t>(g_retained.size()), std::memory_order_relaxed);
   }
   RetainNode(base, LoadU32(base, node + 8u), head, system, depth + 1);
 }
@@ -523,6 +526,9 @@ bool ReloadParticleBank(PPCContext& ctx, uint8_t* base) {
 /// Once a tick: a retained entry nothing else has held for kIdleTicksBeforeRelease ticks is
 /// released (a system's tinted copies with it).
 void PumpParticleBank(PPCContext& ctx, uint8_t* base) {
+  if (g_retained_count.load(std::memory_order_relaxed) == 0u) {
+    return;
+  }
   std::vector<Retained> release;
   {
     std::lock_guard lock(g_mutex);
@@ -538,6 +544,7 @@ void PumpParticleBank(PPCContext& ctx, uint8_t* base) {
       }
       ++it;
     }
+    g_retained_count.store(static_cast<uint32_t>(g_retained.size()), std::memory_order_relaxed);
   }
   for (const Retained& r : release) {
     if (r.system) {
@@ -562,10 +569,18 @@ void PumpParticleBank(PPCContext& ctx, uint8_t* base) {
 REX_EXTERN(rex_CParticleSystemEntityInstance_Ctor) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
-
   const uint32_t ref = ctx.r4.u32;
   const uint32_t type = Plausible(ref) ? LoadU32(base, ref) : 0u;
   const uint32_t hash = Plausible(type) ? LoadU32(base, type + 4u) : 0u;
+  if (refii_bridge_is_classic_renderer() == 0) {
+    __imp__rex_CParticleSystemEntityInstance_Ctor(ctx, base);
+    const uint32_t instance = ctx.r3.u32;
+    if (Plausible(instance)) {
+      refii_bridge_fx_ev_create(instance, hash, 0u, 0u, REFII_FX_EVENT_FLAG_STARTED);
+    }
+    return;
+  }
+
   __imp__rex_CParticleSystemEntityInstance_Ctor(ctx, base);
   const uint32_t instance = ctx.r3.u32;
   if (!Plausible(instance)) {
@@ -596,9 +611,13 @@ REX_EXTERN(rex_CParticleSystemEntityInstance_Ctor) {
 REX_EXTERN(rex_CParticleSystemEntityInstance_SetScale) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
-  const float scale = InstanceScale(ctx.r3.u32);
-  if (scale != 1.0f) {
-    ctx.f1.f64 *= scale;
+  if (refii_bridge_is_classic_renderer() != 0) {
+    const float scale = InstanceScale(ctx.r3.u32);
+    if (scale != 1.0f) {
+      ctx.f1.f64 *= scale;
+    }
+  } else if (ctx.r3.u32 != 0u) {
+    refii_bridge_fx_ev_scale(ctx.r3.u32, static_cast<float>(ctx.f1.f64));
   }
   REFII_VFS_NATIVE_PASSTHROUGH(rex_CParticleSystemEntityInstance_SetScale);
 }
@@ -607,6 +626,10 @@ REX_EXTERN(rex_CParticleSystemEntityInstance_SetScale) {
 REX_EXTERN(rex_CParticleSystemEntityInstance_GetScale) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
+  if (refii_bridge_is_classic_renderer() == 0) {
+    REFII_VFS_NATIVE_PASSTHROUGH(rex_CParticleSystemEntityInstance_GetScale);
+    return;
+  }
   const float scale = InstanceScale(ctx.r3.u32);
   __imp__rex_CParticleSystemEntityInstance_GetScale(ctx, base);
   if (scale != 1.0f) {

@@ -93,13 +93,65 @@ public sealed class Engine_UiWheelItems
 		}
 	}
 
+	/// <summary>The outer ring's element path, TU1 `dword_8349AD28`, before the slot number.</summary>
+	public const string RingPath = "wheelmenu.icons.icons.menu.item";
+
+	/// <summary>
+	/// The wedge element `Layer.&lt;path&gt;&lt;slot&gt;` itself, -1 for one the file lacks: the element whose slides the
+	/// guest's item state setter goes to (TU1 `sub_826ACBF8` through `sub_826ACE28` / `sub_826ACDB8`: 1 'empty' when
+	/// the item is disabled, 2 'normal' when enabled, 4 when unshown).
+	/// </summary>
+	public int ItemOrdinal(Engine_BgfDocument document, string path, int slot)
+	{
+		Index(document);
+		var key = (path, slot);
+		if (_itemOrdinals.TryGetValue(key, out int found))
+		{
+			return found;
+		}
+
+		int at = document.Elements.Length == 0 ? -1 : Resolve(document, 0, "Layer");
+		foreach (string step in (path + slot.ToString(CultureInfo.InvariantCulture)).Split('.'))
+		{
+			at = at < 0 ? -1 : Resolve(document, at, step);
+		}
+
+		_itemOrdinals[key] = at;
+		return at;
+	}
+
+	private readonly Dictionary<(string Path, int Slot), int> _itemOrdinals = new();
+
 	/// <summary>The `Title` and `expressions` ordinals of an item, -1 for one the file lacks.</summary>
 	public (int Title, int Icon) OrdinalsOf(Engine_BgfDocument document, Item item)
+	{
+		Index(document);
+		var key = (item.Path, item.Slot);
+		if (_ordinals.TryGetValue(key, out (int Title, int Icon) found))
+		{
+			return found;
+		}
+
+		int at = ItemOrdinal(document, item.Path, item.Slot);
+		found = at < 0 ? (-1, -1) : (Resolve(document, at, "Title"), Resolve(document, at, "expressions"));
+		_ordinals[key] = found;
+		if ((found.Title < 0 || found.Icon < 0) && _unresolved.Add(key))
+		{
+			_log($"[wheel-items] {item.Path}{item.Slot} resolves to Title #{found.Title}, expressions " +
+				$"#{found.Icon} in the HUD file; a missing one is not drawn");
+		}
+
+		return found;
+	}
+
+	/// <summary>Each element's children, made once per document; a new document drops what was resolved in the old.</summary>
+	private void Index(Engine_BgfDocument document)
 	{
 		if (!ReferenceEquals(document, _document))
 		{
 			_document = document;
 			_ordinals.Clear();
+			_itemOrdinals.Clear();
 			_unresolved.Clear();
 			_children = new List<int>[document.Elements.Length];
 			for (int i = 0; i < _children.Length; ++i)
@@ -116,28 +168,6 @@ public sealed class Engine_UiWheelItems
 				}
 			}
 		}
-
-		var key = (item.Path, item.Slot);
-		if (_ordinals.TryGetValue(key, out (int Title, int Icon) found))
-		{
-			return found;
-		}
-
-		int at = document.Elements.Length == 0 ? -1 : Resolve(document, 0, "Layer");
-		foreach (string step in (item.Path + item.Slot.ToString(CultureInfo.InvariantCulture)).Split('.'))
-		{
-			at = at < 0 ? -1 : Resolve(document, at, step);
-		}
-
-		found = at < 0 ? (-1, -1) : (Resolve(document, at, "Title"), Resolve(document, at, "expressions"));
-		_ordinals[key] = found;
-		if ((found.Title < 0 || found.Icon < 0) && _unresolved.Add(key))
-		{
-			_log($"[wheel-items] {item.Path}{item.Slot} resolves to Title #{found.Title}, expressions " +
-				$"#{found.Icon} in the HUD file; a missing one is not drawn");
-		}
-
-		return found;
 	}
 
 	/// <summary>

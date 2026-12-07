@@ -282,7 +282,8 @@ machine and never pairs.
 — the one place the game removes a live spell: `serial`, `type`, `caster`, `tag`, `level`, `reason`
 (0 its own update finished it, 1 it was stopped from outside first). `spell_charge_ended` fires once
 per magic charge on the machine that plays the hero, `released` true when the button was let go into
-a cast (the cast's `spell_launch` follows). `melee_swing_ended` closes each committed strike with the
+a cast (the cast's `spell_launch` follows). It is the charge's last word: the charge's
+`spell_charge_level`s (one per tier while held, then the release's) all come before it. `melee_swing_ended` closes each committed strike with the
 `hits` it landed (0 a whiff); it is relayed like `melee_swing`.
 
 **Holding a cast.** A cast's animation lets the stick cancel it from its PERFORM on (an
@@ -482,10 +483,9 @@ mod can read and set the same look through the same path.
   played on the other machine reaches that machine.
 - **It is saved with the hero.** The look is saved values in the player store, written with the
   save and read back when that save loads, so each save keeps its own look; a save made without one
-  (or a new game) loads in the game's own look. The Mirror's settings (`character_morphs` /
-  `character_morph_<input>` for the machine's first player, `character_morphs2` /
-  `character_morph2_<input>` for local co-op's player two) follow the loaded hero's look, so the
-  Mirror opens on it. There is no session-only form.
+  (or a new game) loads in the game's own look, and nothing is written for it until the look is
+  changed. The Mirror opens on the store's look and its Apply writes there, for whichever player
+  uses it; nothing of the look is kept in `refii.toml`. There is no session-only form.
 - Inside an event copy (`event_replica()`) the write is dropped, as for every player-store write.
 
 ```lua

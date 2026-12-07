@@ -70,9 +70,9 @@ const BEAM_SECONDS := 0.18
 const OPEN_SECONDS := 0.22
 const MODEL := "game://art/inventory/weapons/portal_gun/portal_gun.mdl"
 const RAY_LENGTH := 120.0
-const TAP_SECONDS := 0.5            # how long a touch shot holds the game's ranged button: shorter only raises the gun
-const TAP_AIM_SECONDS := 1.5        # how long the aim a touch shot was let go on waits for the shot
-const PAD_REARM_SECONDS := 0.35     # the game's button stays up this long after a trigger's shot
+const TAP_AIM_SECONDS := 1.5        # how long the line a shot was let go on waits for the shot
+const AIM_WAIT_SECONDS := 3.0       # how long an asked shot waits for the game to take it (the aim, a refusal, the shot)
+const SHOT_WAIT_SECONDS := 1.0      # how long the game's button stays up after a release for the shot or its refusal
 
 var host: Object
 var canvas: Control
@@ -86,13 +86,17 @@ var right_held := false
 var claimed := false
 var y_claimed := false              # Y, on a pad or the screen, while portal mode holds
 var pad_aim := false                # a controller's Y is down: the game aims, the outline shows, LT or RT fires
-var pad_rearm := 0.0                # seconds after a trigger's shot before Y's hold goes back to the game
-var pad_held := 0.0                 # seconds the game's button has been held this time; a shorter press won't fire
-var pad_queued := 0                 # a trigger pulled too soon: its portal, fired once the gun is up
+var touch_held := false             # the screen's Y is down: the outline shows, the game's button is not held
+var y_down := false                 # the game's ranged button as last pressed
+var aim_ready := false              # the game stated the aim (ranged_aim_ready) since its button last went down
+var pending := 0                    # a shot asked for (a trigger, a click let go, a tap): its portal, let go on the aim
+var pending_ray: Array = []         # a tap's line, the shot's aim once it is let go
+var ask_left := 0.0                 # seconds the asked shot may still wait to be taken
+var shot_wait := 0.0                # seconds the button stays up after a release, for the shot or its refusal
+var declines := 0                   # releases of this shot the game refused (ranged_declined)
 var shot_void_left := 0.0           # seconds in which the game's next shot is Y let go without firing: no portal
 var on_pad := false                 # the controller was used last, rather than the mouse or keyboard
-var tap_left := 0.0                 # seconds a touch shot still presses the game's ranged button
-var tap_ray: Array = []             # the camera's line when a touch shot was let go: the shot's aim
+var tap_ray: Array = []             # the camera's line when a shot was let go: the shot's aim
 var tap_ray_left := 0.0
 var published_next := -1            # the colour last published for Y's caption, 0 for none
 var model: Mesh
@@ -114,6 +118,8 @@ func _ready() -> void:
 	interactive = int(host.constants().get("CUTSCENE_INTERACTIVE", interactive))
 	host.input_action.connect(_on_input_action)
 	host.mod_signal.connect(_on_mod_signal)
+	host.ranged_aim_ready.connect(_on_aim_ready)
+	host.ranged_declined.connect(_on_declined)
 	host.lua_ready.connect(_on_lua_ready)
 	host.level_unloading.connect(_on_level_unloading)
 	host.level_loaded.connect(func(_e): loading = false)
@@ -146,9 +152,6 @@ func _build(i: int, shader: Shader) -> Dictionary:
 	material.set_shader_parameter("rim", Vector3(COLOURS[i].r, COLOURS[i].g, COLOURS[i].b))
 	quad.material_override = material
 	root.add_child(quad)
-	var seen := VisibleOnScreenNotifier3D.new()
-	seen.aabb = AABB(Vector3(-SIZE.x * 0.5, -SIZE.y * 0.5, -0.1), Vector3(SIZE.x, SIZE.y, 0.2))
-	root.add_child(seen)
 	var viewport := SubViewport.new()
 	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	viewport.handle_input_locally = false
@@ -158,7 +161,7 @@ func _build(i: int, shader: Shader) -> Dictionary:
 	var camera := Camera3D.new()
 	viewport.add_child(camera)
 	material.set_shader_parameter("view", viewport.get_texture())
-	return { "root": root, "quad": quad, "material": material, "seen": seen, "viewport": viewport, "camera": camera, "opening": 0.0 }
+	return { "root": root, "quad": quad, "material": material, "viewport": viewport, "camera": camera, "opening": 0.0 }
 
 
 ## A reload clears the claims.
@@ -208,8 +211,14 @@ func _on_mod_signal(mod: String, name: String, payload: String) -> void:
 		return
 	match name:
 		"fire":
-			if shot_void_left > 0.0:
+			if shot_wait > 0.0:
+				shot_wait = 0.0
+				declines = 0
+				_fire(colour)
+				_press_gun()
+			elif shot_void_left > 0.0:
 				shot_void_left = 0.0
+				print("portal_gun: player %d's shot went off without a trigger: no portal" % player)
 			else:
 				_fire(colour)
 		"shot":
@@ -253,11 +262,12 @@ func _publish_next() -> void:
 func _let_go() -> void:
 	left_held = false
 	right_held = false
-	if pad_aim and pad_rearm <= 0.0:
+	touch_held = false
+	if pad_aim and shot_wait <= 0.0 and pending == 0:
 		shot_void_left = TAP_AIM_SECONDS
 	pad_aim = false
-	pad_rearm = 0.0
-	pad_queued = 0
+	pending = 0
+	shot_wait = 0.0
 	_press_gun()
 
 
@@ -284,26 +294,25 @@ func _input(event: InputEvent) -> void:
 			colour = 2
 	else:
 		return
+	if not click.pressed and pending == 0 and shot_wait <= 0.0:
+		_ask_shot(colour)       # the click let go: the game's release, once it states the aim
 	_press_gun()
 
 
 ## On a touchscreen the screen's Y fires the colour its caption names in portal mode (input.json's
 ## aim_blue, claimed), and the Swap Colour pill changes it: held, the outline shows where the portal
-## would open, the thumb sliding off the button turns the camera; let go, a short press of the game's
-## ranged button fires. The game's Y is NOT held while aiming: held long, the gun's own aim takes the
-## camera over, zooms in behind the hero and turns its aim point instead of the camera the shot
-## follows, which a thumb on the screen can't steer. A controller's stick can: see _pad_aim.
+## would open, the thumb sliding off the button turns the camera; let go, the game's ranged button is
+## pressed and let go once the game states the aim. The game's Y is NOT held while aiming: held long, the
+## gun's own aim takes the camera over, zooms in behind the hero and turns its aim point instead of the
+## camera the shot follows, which a thumb on the screen can't steer. A controller's stick can: see _pad_aim.
 func _touch_fire(pressed: bool) -> void:
 	if pressed and (not claimed or not _in_play()):
 		return
-	var was_aiming := left_held
-	left_held = pressed
-	if not pressed and was_aiming and claimed and _in_play():
+	var was_aiming := touch_held
+	touch_held = pressed
+	if not pressed and was_aiming and claimed and _in_play() and pending == 0 and shot_wait <= 0.0:
 		# The game turns its camera to the shot while the button is down, so the aim is the line let go on.
-		tap_ray = _ray()
-		tap_ray_left = TAP_AIM_SECONDS
-		tap_left = TAP_SECONDS
-		host.press(player, "Y", 1)
+		_ask_shot(colour, _ray())
 
 
 ## A controller's Y holds the game's own aim for as long as it is down, down the sights and turned by the
@@ -312,61 +321,101 @@ func _pad_aim(pressed: bool) -> void:
 	if pressed == pad_aim or (pressed and (not claimed or not _in_play())):
 		return
 	pad_aim = pressed
-	pad_held = 0.0
-	pad_queued = 0
-	if not pressed and pad_rearm <= 0.0:
+	if not pressed and shot_wait <= 0.0 and pending == 0:
 		shot_void_left = TAP_AIM_SECONDS
 	_press_gun()
 
 
-## While Y aims, LT fires blue and RT orange along the camera's line as it is now. A pull before the gun is
-## up waits until it is.
+## While Y aims, LT fires blue and RT orange along the camera's line as it is when the game lets the shot go.
 func _pad_fire(which: int) -> void:
-	if not pad_aim or pad_rearm > 0.0:
+	if not pad_aim or shot_wait > 0.0 or pending != 0:
 		return
-	if pad_held < TAP_SECONDS:
-		pad_queued = which
-		return
-	_pad_shoot(which)
+	_ask_shot(which)
 
 
-## The game's button goes up, which is its shot, and back down after a moment for the next one while Y is
-## still held.
-func _pad_shoot(which: int) -> void:
+## THE GAME TAKES A RELEASE ONLY ONCE IT HAS SET THE AIM. A shot asked for holds the game's ranged button down
+## until the game states the aim (ranged_aim_ready: RangedAimSet, or its failsafe for a hip shot), then lets it go
+## (_shoot). A long gun drawn off the back may still be refused then (ranged_declined: the draw has not let the
+## release in): the button goes down again, the aim is stated again, and it is let go again, until the shot or
+## AIM_WAIT_SECONDS. `ray` is a tap's line; otherwise the shot aims along the view as it is let go.
+func _ask_shot(which: int, ray: Array = []) -> void:
 	colour = which
-	pad_queued = 0
-	pad_held = 0.0
+	pending = which
+	pending_ray = ray
+	ask_left = AIM_WAIT_SECONDS
+	declines = 0
+	_press_gun()
+	if aim_ready:
+		_shoot()
+
+
+## The game's button goes up, which is its shot; it stays up until the shot (the fire signal) or its refusal.
+func _shoot() -> void:
+	var which := pending
+	print("portal_gun: player %d fires %s: the game's shot let go" % [player, "blue" if which == 1 else "orange"])
+	colour = which
+	pending = 0
 	shot_void_left = 0.0
-	tap_ray = _ray()
+	tap_ray = pending_ray if not pending_ray.is_empty() else _ray()
+	pending_ray = []
 	tap_ray_left = TAP_AIM_SECONDS
-	pad_rearm = PAD_REARM_SECONDS
+	shot_wait = SHOT_WAIT_SECONDS
 	_press_gun()
 
 
-## Lets go of the game's ranged button once a touch shot's press is over, and forgets its aim later.
+## The game states the portal player's aim: a shot waiting for it is let go.
+func _on_aim_ready(e: Dictionary) -> void:
+	if int(e.get("player", 0)) != player or e.get("replica", false):
+		return
+	if not aim_ready:
+		print("portal_gun: player %d's aim is set (%s)" % [player, "aimed" if e.get("aimed", true) else "from the hip"])
+	aim_ready = true
+	if pending != 0 and shot_wait <= 0.0 and y_down:
+		_shoot()
+
+
+## The game refused the portal player's release: the button down again for the aim, and the same shot asked again.
+func _on_declined(e: Dictionary) -> void:
+	if int(e.get("player", 0)) != player or e.get("replica", false) or shot_wait <= 0.0:
+		return
+	shot_wait = 0.0
+	declines += 1
+	print("portal_gun: player %d's %s release was declined by the game (%d): the button again, the shot waits for the aim" %
+		[player, "blue" if colour == 1 else "orange", declines])
+	pending = colour
+	_press_gun()
+
+
+## The asked shot's waits, and forgetting a shot's line later.
 func _tap(delta: float) -> void:
 	shot_void_left = maxf(0.0, shot_void_left - delta)
-	if pad_rearm > 0.0:
-		pad_rearm -= delta
-		if pad_rearm <= 0.0:
+	if shot_wait > 0.0:
+		shot_wait -= delta
+		if shot_wait <= 0.0:
+			print("portal_gun: player %d's release brought neither a shot nor a refusal in %.1f s: the button again" % [player, SHOT_WAIT_SECONDS])
 			_press_gun()
-	elif pad_aim:
-		pad_held += delta
-		if pad_queued != 0 and pad_held >= TAP_SECONDS:
-			_pad_shoot(pad_queued)
+	if pending != 0:
+		ask_left -= delta
+		if ask_left <= 0.0:
+			print("portal_gun: player %d's %s shot dropped: the game did not take it in %.1f s (%d refused): no portal" %
+				[player, "blue" if pending == 1 else "orange", AIM_WAIT_SECONDS, declines])
+			pending = 0
+			pending_ray = []
+			_press_gun()
 	if tap_ray_left > 0.0:
 		tap_ray_left -= delta
 		if tap_ray_left <= 0.0:
 			tap_ray = []
-	if tap_left <= 0.0:
-		return
-	tap_left -= delta
-	if tap_left <= 0.0:
-		_press_gun()
 
 
+## The game's ranged button: down while a button aims or a shot waits for the aim, up while a release waits for
+## its shot. Each press is a new aim, stated afresh.
 func _press_gun() -> void:
-	host.press(player, "Y", 1 if left_held or right_held or (pad_aim and pad_rearm <= 0.0) else 0)
+	var down := (left_held or right_held or pad_aim or pending != 0) and shot_wait <= 0.0
+	if down and not y_down:
+		aim_ready = false
+	y_down = down
+	host.press(player, "Y", 1 if down else 0)
 
 
 func _exit_tree() -> void:
@@ -391,24 +440,40 @@ func _to_godot(v: Vector3) -> Vector3:
 	return Vector3(-v.x, v.z, v.y)
 
 
-## The camera's line, in the game's axes, starting level with the hero so that what stands between the
-## camera and them is not what is hit. Empty with no camera.
+## The line through the middle of the portal player's own view (camera_ray: their half on a split screen),
+## in Godot's axes, starting level with the hero so that what stands between the camera and them is not
+## what is hit. Empty with no picture of that player drawn here.
 func _ray() -> Array:
-	var camera := canvas.get_viewport().get_camera_3d()
-	if camera == null:
+	var line: Dictionary = host.camera_ray(player)
+	if line.is_empty():
 		return []
-	var along := -camera.global_transform.basis.z
-	var from := camera.global_position
+	var along := _to_godot(line["direction"]).normalized()
+	var from := _to_godot(line["origin"])
 	var body = host.node_for(host.hero(player))
 	if body is Node3D:
 		from += along * maxf(0.0, along.dot(body.global_position - from))
 	return [from, along, body]
 
 
+## The pose the portal player's picture is drawn with (camera_pose), as a Godot transform, and its
+## vertical angle; empty with none drawn here.
+func _eye() -> Dictionary:
+	var pose: Dictionary = host.camera_pose(player)
+	if pose.is_empty():
+		return {}
+	var forward := _to_godot(pose["forward"]).normalized()
+	var up := _to_godot(pose["up"]).normalized()
+	var back := -forward
+	var right := up.cross(back).normalized()
+	var basis := Basis(right, back.cross(right).normalized(), back)
+	return { "transform": Transform3D(basis, _to_godot(pose["position"])), "fov": float(pose["vfov"]) }
+
+
 func _fire(which: int) -> void:
 	var ray := tap_ray if not tap_ray.is_empty() else _ray()
 	tap_ray = []
 	if ray.is_empty():
+		print("portal_gun: player %d's shot has no view drawn here to aim along: no portal" % player)
 		return
 	var from: Vector3 = ray[0]
 	var along: Vector3 = ray[1]
@@ -423,7 +488,7 @@ func _fire(which: int) -> void:
 
 func _aiming() -> bool:
 	return _value("portal_gun.mode") >= 0.5 and _in_play() and \
-		(left_held or right_held or pad_aim)
+		(left_held or right_held or pad_aim or touch_held)
 
 
 func _build_outline() -> void:
@@ -472,7 +537,7 @@ func _process(delta: float) -> void:
 	clock += delta
 	_claim()
 	_tap(delta)
-	var camera := canvas.get_viewport().get_camera_3d()
+	var eye := _eye()
 	for i in 2:
 		_read(i)
 		flash[i] = maxf(0.0, flash[i] - delta)
@@ -484,7 +549,7 @@ func _process(delta: float) -> void:
 	_dress_gun()
 	var both: bool = portals[0].get("on", false) and portals[1].get("on", false)
 	for i in 2:
-		_view(i, camera, both)
+		_view(i, eye, both)
 	canvas.queue_redraw()
 
 
@@ -508,17 +573,23 @@ func _read(i: int) -> void:
 	p.root.global_transform = Transform3D(Basis(up.cross(normal).normalized(), up.normalized(), normal.normalized()), at)
 
 
-func _view(i: int, camera: Camera3D, both: bool) -> void:
+## The view out of portal i: the portal player's drawn pose (camera_pose) carried through the pair. The
+## world, environment and far plane are the viewport camera's (Godot's render state, not the pose).
+func _view(i: int, pose: Dictionary, both: bool) -> void:
 	var p: Dictionary = portals[i]
 	p.material.set_shader_parameter("open", both)
 	var viewport: SubViewport = p.viewport
-	var near_enough: bool = camera != null and p.on and \
-		camera.global_position.distance_to(p.root.global_position) < host.setting("portal_gun.view_range", 60.0)
-	if not both or not near_enough or not p.seen.is_on_screen() or not _in_play():
+	var camera := canvas.get_viewport().get_camera_3d()
+	var drawn: Transform3D = pose.get("transform", Transform3D.IDENTITY)
+	var near_enough: bool = camera != null and not pose.is_empty() and p.on and \
+		drawn.origin.distance_to(p.root.global_position) < host.setting("portal_gun.view_range", 60.0)
+	if not both or not near_enough or not _seen_by_player(p) or not _in_play():
 		viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		return
-	var screen := canvas.get_viewport_rect().size
-	var wanted := Vector2i(screen * clampf(host.setting("portal_gun.quality", 0.5), 0.25, 1.0))
+	# Rendered at the portal player's own view (their half on a split screen), the picture the shader's
+	# SCREEN_UV reads in that view.
+	var screen := _player_view().size
+	var wanted := Vector2i((screen * clampf(host.setting("portal_gun.quality", 0.5), 0.25, 1.0)).max(Vector2.ONE))
 	if viewport.size != wanted:
 		viewport.size = wanted
 	if viewport.world_3d != camera.get_world_3d():
@@ -527,8 +598,8 @@ func _view(i: int, camera: Camera3D, both: bool) -> void:
 	var there: Transform3D = portals[1 - i].root.global_transform
 	var turned := there * Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO)
 	var eye: Camera3D = p.camera
-	eye.global_transform = turned * here.affine_inverse() * camera.global_transform
-	eye.fov = camera.fov
+	eye.global_transform = turned * here.affine_inverse() * drawn
+	eye.fov = float(pose.get("fov", camera.fov))
 	eye.environment = camera.environment
 	eye.attributes = camera.attributes
 	eye.far = camera.far
@@ -536,6 +607,27 @@ func _view(i: int, camera: Camera3D, both: bool) -> void:
 	eye.near = maxf(0.05, absf((eye.global_position - there.origin).dot(there.basis.z)) - 0.05)
 	eye.current = true
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+
+
+## The portal player's drawn view, in the window's canvas pixels (camera_view; the whole window when none).
+func _player_view() -> Rect2:
+	var screen := canvas.get_viewport_rect().size
+	var view: Rect2 = host.camera_view(player)
+	if not view.has_area():
+		return Rect2(Vector2.ZERO, screen)
+	return Rect2(view.position * screen, view.size * screen)
+
+
+## Whether portal p stands in the portal player's own view: its centre or a corner projects inside it
+## (camera_project, that player's drawn camera — never the window's, which is player one's on split screen).
+func _seen_by_player(p: Dictionary) -> bool:
+	var at: Transform3D = p.root.global_transform
+	for corner: Vector2 in [Vector2.ZERO, Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(-0.5, 0.5), Vector2(0.5, 0.5)]:
+		var point := at * Vector3(corner.x * SIZE.x, corner.y * SIZE.y, 0.0)
+		var seen: Dictionary = host.camera_project(player, _to_guest(point))
+		if seen.get("visible", false):
+			return true
+	return false
 
 
 func _launched(i: int) -> void:
@@ -698,12 +790,13 @@ func _draw_crosshair() -> void:
 		return
 	if _value("portal_gun.mode") < 0.5 or not _in_play():
 		return
-	var view := canvas.get_viewport_rect().size
-	var unit := view.y / 720.0
+	# The centre of the portal player's own view: their half on a split screen.
+	var view := _player_view()
+	var unit := view.size.y / 720.0
 	var mark: Color = COLOURS[colour - 1]
 	if flash[colour - 1] > 0.0:
 		mark = Color(1, 0.2, 0.15)
-	var at := view * 0.5
+	var at := view.get_center()
 	for direction: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
 		canvas.draw_line(at + direction * 4.0 * unit, at + direction * 9.0 * unit, Color(0.03, 0.02, 0.01, 0.85), 3.0 * unit, true)
 		canvas.draw_line(at + direction * 4.0 * unit, at + direction * 9.0 * unit, mark, 1.4 * unit, true)

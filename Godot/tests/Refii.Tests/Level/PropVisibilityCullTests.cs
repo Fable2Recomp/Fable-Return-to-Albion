@@ -108,4 +108,29 @@ public class PropVisibilityCullTests
     {
         AssertThat(Engine_LevelProps.SelectableInstanceLimit).IsEqual(1);
     }
+
+    [TestCase]
+    public void TestStaticHiZPreservesReflectionLayerOnlyForExteriorReflectedStaticEntries()
+    {
+        uint reflected = Engine_ReflectionLayer.ReflectedLayers;
+        uint unreflected = 1u;
+
+        // Exterior reflected FullyCulled and proxied ShadowOnly stay on Layer 16 for planar water mirrors.
+        AssertThat(Engine_StaticHiZCuller.ShouldPreserveReflectionLayer(
+            isInterior: false, reflected, followGuestContract: true, hasShadowProxy: false, Engine_StaticHiZCuller.StaticCullMode.FullyCulled)).IsTrue();
+        AssertThat(Engine_StaticHiZCuller.ShouldPreserveReflectionLayer(
+            isInterior: false, reflected, followGuestContract: true, hasShadowProxy: true, Engine_StaticHiZCuller.StaticCullMode.ShadowOnly)).IsTrue();
+
+        // Unproxied ShadowOnly, interiors, non-reflected props, visible modes, or disabled guest contract must not preserve.
+        AssertThat(Engine_StaticHiZCuller.ShouldPreserveReflectionLayer(
+            isInterior: false, reflected, followGuestContract: true, hasShadowProxy: false, Engine_StaticHiZCuller.StaticCullMode.ShadowOnly)).IsFalse();
+        AssertThat(Engine_StaticHiZCuller.ShouldPreserveReflectionLayer(
+            isInterior: true, reflected, followGuestContract: true, hasShadowProxy: true, Engine_StaticHiZCuller.StaticCullMode.FullyCulled)).IsFalse();
+        AssertThat(Engine_StaticHiZCuller.ShouldPreserveReflectionLayer(
+            isInterior: false, unreflected, followGuestContract: true, hasShadowProxy: true, Engine_StaticHiZCuller.StaticCullMode.FullyCulled)).IsFalse();
+        AssertThat(Engine_StaticHiZCuller.ShouldPreserveReflectionLayer(
+            isInterior: false, reflected, followGuestContract: false, hasShadowProxy: true, Engine_StaticHiZCuller.StaticCullMode.FullyCulled)).IsFalse();
+        AssertThat(Engine_StaticHiZCuller.ShouldPreserveReflectionLayer(
+            isInterior: false, reflected, followGuestContract: true, hasShadowProxy: true, Engine_StaticHiZCuller.StaticCullMode.VisibleWithShadow)).IsFalse();
+    }
 }

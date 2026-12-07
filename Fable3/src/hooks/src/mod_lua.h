@@ -20,6 +20,11 @@ void Tick(PPCContext& ctx, uint8_t* base);
 /// raised; false with a reason when there is no game VM or this is not its thread.
 bool Run(PPCContext& ctx, uint8_t* base, std::string_view chunk, const char* name, std::string* error);
 
+/// After lhSaveManager_WriteSave: what the outermost GetSaveTable set aside for the save goes back
+/// (RefiiSaveCompat.Saved, Fable3SaveCompatLua). On the thread that wrote the save, which ran the game's
+/// GetSaveTable in the same VM a moment before.
+void AfterScriptSave(PPCContext& ctx, uint8_t* base);
+
 /// Whether Lua's handlers or Godot's mask want `kind`: a seam builds its fields only then.
 bool Wants(int32_t kind);
 
@@ -88,7 +93,7 @@ uint32_t LockedTarget(const PPCContext& ctx, uint8_t* base, int32_t player);
 bool LockTarget(const PPCContext& ctx, uint8_t* base, int32_t player, uint32_t target);
 
 /// Releases the force byte; the game's targeting pass drops the lock mode.
-bool ReleaseLock(uint8_t* base, int32_t player);
+bool ReleaseLock(const PPCContext& ctx, uint8_t* base, int32_t player);
 
 /// Refii.CREATURE_ELITE (1) | CREATURE_LIEUTENANT (2) of the entity, 0 for neither.
 int32_t CreatureTier(const uint8_t* base, uint32_t entity);
@@ -145,6 +150,10 @@ int32_t VortexHeld(const uint8_t* base, uint32_t serial, uint32_t* out, int32_t 
 /// (released: by its cast's Start), and a real slot pick on `manager` (the spell_pick seam).
 void NoteLendChargeEnd(int32_t player, bool released);
 void NoteLendPick(const uint8_t* base, uint32_t manager, int32_t slot);
+/// The spell manager's state +0x80 as its writers state it: SetState (TU3 sub_82633010 / disc
+/// sub_8260A9D0, `stw r4,0x80(r3)` at entry) and its init (TU3 sub_826305A8 / disc sub_82608080,
+/// `stw r30(=0),0x80(r3)`).
+void NoteSpellState(uint32_t manager, uint32_t state);
 
 /// Once per tick before the queued events: the cutscene and lock edges, the interrupt grants.
 void PollCombat(const PPCContext& ctx, uint8_t* base);
@@ -190,6 +199,10 @@ class ContextScope {
 namespace refii::fable3::modlua {
 /// The halves of player's camera override record the mods' camera hold stands on (1 Normal, 2 LookAt).
 void NoteCameraHeld(int32_t player, int32_t bits);
+/// The two override-camera words of hero's Player component (+0xC0 Normal, +0xC4 LookAt, both builds)
+/// stored as given: what the mods' camera hold puts back after each of its own
+/// CameraManager.SetCameraOverride calls, so the pair the component saves is never the hold's.
+void RestoreCameraModes(uint8_t* base, uint32_t hero, uint32_t normal, uint32_t look_at);
 }  // namespace refii::fable3::modlua
 namespace refii::fable3::mouselook {
 /// A mod's wheel statement for `hero`: 0 off (sticky cleared), 1 this frame, 2 sticky.
@@ -202,7 +215,7 @@ bool Up();
 }  // namespace refii::fable3::splash
 
 namespace refii::fable3::view {
-/// The horizontal FOV at 4:3, in radians, of the camera the presented game last rendered with
-/// (View_SetRenderCamera's block +0x30, view_feed.cpp); 0 before the first.
+/// The horizontal FOV at 4:3, in radians, of the camera the shell draws the presented game with (the
+/// rebuilt block's +0x30, stated back by RefiiHostStateCamera); 0 before the first.
 float StatedFovRadians();
 }  // namespace refii::fable3::view
