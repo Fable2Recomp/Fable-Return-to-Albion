@@ -3,8 +3,8 @@ using System;
 namespace Refii.Entities;
 
 /// <summary>
-/// `entity_create_budget_ms`: in play, how long one frame may spend creating entity nodes, counted
-/// from the creations themselves; 0 (the default) keeps the older rule.
+/// Per-frame gameplay entity creation budget (built-in 2.5 ms): how long one frame may spend
+/// creating entity nodes, counted from the creations themselves.
 /// </summary>
 /// <remarks>
 /// <para>

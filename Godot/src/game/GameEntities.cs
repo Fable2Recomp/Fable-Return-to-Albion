@@ -421,9 +421,6 @@ public partial class GameEntities : Node3D
                 FarRigPoseHz = Refii.Entities.Engine_FarRigPoseRate.Clamp(Refii.Core.Engine_RefiiConfig.Float(
                     Refii.Core.Engine_RefiiConfig.Read(out _), name, 0f));
                 break;
-            case "entity_create_budget_ms":
-                EntityCreateBudgetMs = ReadEntityCreateBudgetMs();
-                break;
             case "far_rig_pose_spread":
                 FarRigPoseSpread = Refii.Core.Engine_RefiiConfig.Bool(
                     Refii.Core.Engine_RefiiConfig.Read(out _), name, true);
@@ -958,7 +955,6 @@ public partial class GameEntities : Node3D
         _createTicksThisFrame = 0;
         _dynamicCasterPositions.Clear();
         _dynamicCasterAddresses.Clear();
-        _createFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 
         bool restated = title.RestatesEntities;
         bool outdoorsInSunlightGlobal = IsAnyViewOutdoorsInSunlight();
@@ -1025,6 +1021,7 @@ public partial class GameEntities : Node3D
             if (entity.Address != _morphPreviewHero &&
                 !entity.Changed &&
                 rec.DirtyMask == HostBridge.AppearanceDirtyMask.None &&
+                !rec.HasFlag(EntityStateFlags.AwaitingComposite) &&
                 !Due(entity.Address, ReconcileTicks) &&
                 entity.Appearance.IsConstructed &&
                 !entity.Highlighted &&
@@ -1084,7 +1081,9 @@ public partial class GameEntities : Node3D
                         staleComp.BodyAndEyesModel = 0u;
                         staleComp.BodyAndEyesEyes = null;
                         staleComp.BodyAndEyes = null;
+                        staleComp.SinglePart = null;
                     }
+                    rec.SetFlag(EntityStateFlags.AwaitingComposite, false);
                     if (entity.ModelHash != 0u &&
                         rec.Disarticulated is null &&
                         rec.Skeleton is { } liveRig &&
@@ -1142,6 +1141,7 @@ public partial class GameEntities : Node3D
                 if (ResolveComposite(rec, out bool hasCompositeParts) is { } composite)
                 {
                     resolvedMesh = composite;
+                    rec.SetFlag(EntityStateFlags.AwaitingComposite, false);
                     ++_withModel;
                     ++_composites;
                     rec.SetFlag(EntityStateFlags.NothingToDraw, false);
@@ -1149,6 +1149,7 @@ public partial class GameEntities : Node3D
                 else if (ResolveMultiMesh(rec, out bool hasMultiParts) is { } multiple)
                 {
                     resolvedMesh = multiple;
+                    rec.SetFlag(EntityStateFlags.AwaitingComposite, false);
                     ++_withModel;
                     ++_multiMesh;
                     rec.SetFlag(EntityStateFlags.NothingToDraw, false);
@@ -1169,9 +1170,13 @@ public partial class GameEntities : Node3D
             else if (EyesOf(rec) is { Length: > 0 } eyes)
             {
                 ++_withModel;
-                resolvedMesh = ComposeParts(BodyAndEyes(rec, entity.ModelHash, eyes));
+                HostBridge.GuestTextureComposite[] eyeLayers = TryTextureLayersOf(rec);
+                resolvedMesh = ComposeParts(
+                    BodyAndEyes(rec, entity.ModelHash, eyes),
+                    eyeLayers.Length > 0 ? eyeLayers : null);
                 if (resolvedMesh is null)
                 {
+                    rec.SetFlag(EntityStateFlags.AwaitingComposite, true);
                     if (holdingForReassembly && rec.NodeMesh is { } heldEyeMesh)
                     {
                         resolvedMesh = heldEyeMesh;
@@ -1182,6 +1187,10 @@ public partial class GameEntities : Node3D
                         continue;
                     }
                 }
+                else
+                {
+                    rec.SetFlag(EntityStateFlags.AwaitingComposite, false);
+                }
 
                 ++_composites;
             }
@@ -1189,42 +1198,76 @@ public partial class GameEntities : Node3D
             {
                 ++_withModel;
 
-                if (!_meshes.TryGetValue(entity.ModelHash, out Mesh? builtMesh))
+                HostBridge.GuestTextureComposite[] singleLayers = TryTextureLayersOf(rec);
+                if (singleLayers.Length > 0)
                 {
-                    if (_stubReturns.TryGetValue(entity.ModelHash, out int stubs) && stubs >= StubGiveUp)
+                    Mesh? layeredMesh = ComposeParts(SinglePartOf(rec, entity.ModelHash), singleLayers);
+                    if (layeredMesh is not null)
                     {
-                        ++_awaitingStub;
-                        if (_ticks % StubRetryTicks == 0)
-                        {
-                            Resolve(entity.ModelHash);
-                        }
-
-                        prologueTicks += SectionClock() - prologueFrom;
-                        continue;
-                    }
-
-                    ++_awaitingBuild;
-                    Resolve(entity.ModelHash);
-                    if (rec.PendingCrumble is { } waitingCrumble &&
-                        waitingCrumble.TargetModelHash == entity.ModelHash &&
-                        rec.NodeMesh is { } heldPreCrumbleMesh)
-                    {
-                        resolvedMesh = heldPreCrumbleMesh;
-                        holdingForPendingCrumbleBuild = true;
-                    }
-                    else if (holdingForReassembly && rec.NodeMesh is { } heldSingleMesh)
-                    {
-                        resolvedMesh = heldSingleMesh;
+                        resolvedMesh = layeredMesh;
+                        rec.SetFlag(EntityStateFlags.AwaitingComposite, false);
+                        ++_composites;
                     }
                     else
                     {
-                        prologueTicks += SectionClock() - prologueFrom;
-                        continue;
+                        rec.SetFlag(EntityStateFlags.AwaitingComposite, true);
+                        if (rec.NodeMesh is { } heldLayeredMesh)
+                        {
+                            resolvedMesh = heldLayeredMesh;
+                        }
+                        else if (_meshes.TryGetValue(entity.ModelHash, out Mesh? fallbackBuiltMesh))
+                        {
+                            resolvedMesh = fallbackBuiltMesh;
+                        }
+                        else
+                        {
+                            ++_awaitingBuild;
+                            Resolve(entity.ModelHash);
+                            prologueTicks += SectionClock() - prologueFrom;
+                            continue;
+                        }
                     }
                 }
                 else
                 {
-                    resolvedMesh = builtMesh;
+                    rec.SetFlag(EntityStateFlags.AwaitingComposite, false);
+                    if (!_meshes.TryGetValue(entity.ModelHash, out Mesh? builtMesh))
+                    {
+                        if (_stubReturns.TryGetValue(entity.ModelHash, out int stubs) && stubs >= StubGiveUp)
+                        {
+                            ++_awaitingStub;
+                            if (_ticks % StubRetryTicks == 0)
+                            {
+                                Resolve(entity.ModelHash);
+                            }
+
+                            prologueTicks += SectionClock() - prologueFrom;
+                            continue;
+                        }
+
+                        ++_awaitingBuild;
+                        Resolve(entity.ModelHash);
+                        if (rec.PendingCrumble is { } waitingCrumble &&
+                            waitingCrumble.TargetModelHash == entity.ModelHash &&
+                            rec.NodeMesh is { } heldPreCrumbleMesh)
+                        {
+                            resolvedMesh = heldPreCrumbleMesh;
+                            holdingForPendingCrumbleBuild = true;
+                        }
+                        else if (holdingForReassembly && rec.NodeMesh is { } heldSingleMesh)
+                        {
+                            resolvedMesh = heldSingleMesh;
+                        }
+                        else
+                        {
+                            prologueTicks += SectionClock() - prologueFrom;
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        resolvedMesh = builtMesh;
+                    }
                 }
             }
 
@@ -1248,18 +1291,10 @@ public partial class GameEntities : Node3D
             if (!hasExistingNode)
             {
                 int maxCreations = LoadHold ? MaxCreationsPerLoadFrame : MaxCreationsPerFrame;
-                double createMs = LoadHold ? CreateMillisecondsPerLoadFrame : CreateMillisecondsPerFrame;
-                long spentTicks = LoadHold
-                    ? _createTicksThisFrame
-                    : System.Diagnostics.Stopwatch.GetTimestamp() - _createFrom;
-                double budgetMs = EntityCreateBudgetMs;
-                bool defer = !LoadHold && budgetMs > 0.0
-                    ? Refii.Entities.Engine_EntityCreateBudget.Defer(_createdThisFrame, maxCreations,
-                        _createTicksThisFrame * 1000.0 / System.Diagnostics.Stopwatch.Frequency, budgetMs)
-                    : _createdThisFrame >= MinCreationsPerFrame &&
-                        (_createdThisFrame >= maxCreations ||
-                            spentTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency >= createMs);
-                if (defer)
+                double budgetMs = LoadHold ? CreateMillisecondsPerLoadFrame : DefaultEntityCreateBudgetMs;
+                double createSpentMs = _createTicksThisFrame * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                if (Refii.Entities.Engine_EntityCreateBudget.Defer(
+                        _createdThisFrame, maxCreations, createSpentMs, budgetMs))
                 {
                     ++_creationsDeferred;
                     ++_awaitingCreate;
@@ -1483,6 +1518,8 @@ public partial class GameEntities : Node3D
 
                     Refii.Physics.Engine_ClothBody.Attach(node, mesh, PartPathsOf(mesh));
                     LightEntity(node);
+                    Refii.Models.Engine_ModernFur.Refresh(node);
+                    Refii.Models.Engine_ClassicFur.Instance?.Refresh(node);
                     AttachDisplacementParts(rec, node, mesh);
                     Refii.Entities.Engine_HiddenClusters.Apply(node, entity.Address);
                     rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.PartHides;
@@ -3031,16 +3068,10 @@ public partial class GameEntities : Node3D
 
     private static long _unchangedSkippedTotal;
 
-    /// <summary>Never fewer than this many a frame, however slow they turn out to be.</summary>
-    private const int MinCreationsPerFrame = 8;
-
     /// <summary>And never more, however cheap: a crowd arriving together is still a crowd.</summary>
     private const int MaxCreationsPerFrame = 128;
 
-    /// <summary>How long a frame may spend building new entity nodes.</summary>
-    private const double CreateMillisecondsPerFrame = 2.0;
-
-    /// <summary>The same two limits while the world holds the guest behind its loading screen.</summary>
+    /// <summary>The same limit while the world holds the guest behind its loading screen.</summary>
     private const int MaxCreationsPerLoadFrame = 2048;
 
     /// <remarks>Creation time only (see the budget check); the prop streamer takes 100 ms a held frame.</remarks>
@@ -3063,8 +3094,6 @@ public partial class GameEntities : Node3D
     }
 
     private int _createdThisFrame;
-
-    private long _createFrom;
 
     /// <summary>Ticks this frame's walk spent creating nodes, what the load budget counts.</summary>
     private long _createTicksThisFrame;
@@ -3396,18 +3425,8 @@ public partial class GameEntities : Node3D
             : Refii.Entities.Engine_FarRigPoseRate.Due(_tickCompletedThisWalk, _farRigFromSeconds,
                 _farRigToSeconds, _farRigHz, FarRigPoseSpread, address, sinceWriteMs);
 
-    /// <summary>Default gameplay entity-creation frame budget in ms when <c>entity_create_budget_ms</c> is unset.</summary>
+    /// <summary>Fixed gameplay entity-creation frame budget in ms (first creation always allowed).</summary>
     public const float DefaultEntityCreateBudgetMs = 2.5f;
-
-    /// <summary>
-    /// `entity_create_budget_ms`: in play, the milliseconds of creation a frame may spend, at
-    /// least one creation a frame (<see cref="Refii.Entities.Engine_EntityCreateBudget"/>). Live through `cvar-set`.
-    /// </summary>
-    public static double EntityCreateBudgetMs = ReadEntityCreateBudgetMs();
-
-    private static double ReadEntityCreateBudgetMs() =>
-        Refii.Entities.Engine_EntityCreateBudget.Clamp(Refii.Core.Engine_RefiiConfig.Float(
-            Refii.Core.Engine_RefiiConfig.Read(out _), "entity_create_budget_ms", DefaultEntityCreateBudgetMs));
 
     /// <summary>
     /// `far_rig_pose_hz`: the far rigs' write rate in real time; 0 (the default) leaves them on the

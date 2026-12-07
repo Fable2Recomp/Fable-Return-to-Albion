@@ -59,6 +59,7 @@ public static class Engine_ModernFur
         public required MeshInstance3D Shell;
         public required ShaderMaterial[] Passes;
         public required ArrayMesh ShellMesh;
+        public ArrayMesh? LastSourceMesh;
         public ShaderMaterial? LastSkin;
         public required float Length;
         public int Linked = -1;
@@ -276,6 +277,7 @@ public static class Engine_ModernFur
             Shell = shell,
             Passes = passes,
             ShellMesh = shellMesh,
+            LastSourceMesh = source,
             LastSkin = skin,
             Length = fur[8],
             LocalBounds = mesh.Mesh?.GetAabb() ?? default,
@@ -360,9 +362,45 @@ public static class Engine_ModernFur
         pass.SetShaderParameter(PbrName, skin.GetShaderParameter(PbrName));
     }
 
+    /// <summary>Immediately synchronizes a furred instance's shells when its mesh or skin material changes.</summary>
+    public static void Refresh(MeshInstance3D? node)
+    {
+        if (Engine_ClassicMaterial.Active || node is null || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        if (FurredById.TryGetValue(node.GetInstanceId(), out Furred? furred))
+        {
+            if (GodotObject.IsInstanceValid(furred.Shell))
+            {
+                Share(furred);
+            }
+            return;
+        }
+
+        if (node.Mesh is ArrayMesh source && source.HasMeta(Engine_MdlMesh.FurMeta))
+        {
+            Attach(node);
+        }
+    }
+
     /// <summary>The source's ambient probe, bake mode, skin maps and tint, onto the shells without calling GetInstanceShaderParameter.</summary>
     private static void Share(Furred furred)
     {
+        if (furred.Source.Mesh is ArrayMesh currentSource &&
+            !ReferenceEquals(furred.LastSourceMesh, currentSource))
+        {
+            furred.LastSourceMesh = currentSource;
+            if (Engine_ClassicFur.Shells(currentSource) is { } newShell)
+            {
+                furred.ShellMesh = newShell;
+                furred.Shell.Mesh = newShell;
+                furred.Shell.Skin = furred.Source.Skin;
+            }
+            furred.LocalBounds = currentSource.GetAabb();
+        }
+
         ShaderMaterial? currentSkin = SkinOf(furred.Source, furred.ShellMesh);
         if (currentSkin is not null && !ReferenceEquals(currentSkin, furred.LastSkin))
         {

@@ -761,7 +761,7 @@ public static class Engine_ClassicWater
         {
             var image = Image.CreateEmpty(4, 4, false, Image.Format.Rf);
             image.Fill(new Color(0f, 0f, 0f, 1f));
-            _noMask = ImageTexture.CreateFromImage(image);
+            _noMask = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
         }
         return _noMask;
     }

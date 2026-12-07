@@ -77,7 +77,7 @@ public static class Engine_SkyOverlay
         {
             Image image = Image.CreateEmpty(4, 4, false, Image.Format.Rgba8);
             image.Fill(new Color(0f, 0f, 0f, 0f));
-            _empty = ImageTexture.CreateFromImage(image);
+            _empty = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
         }
         return _empty;
     }

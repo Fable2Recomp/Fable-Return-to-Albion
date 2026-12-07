@@ -1555,6 +1555,7 @@ public partial class GameDebugServer
 					// shared playhead sits behind, and the lateness it is steered toward.
 					["marginTicks"] = Refii.Entities.Engine_DrawnFrame.Playhead.MarginTicks,
 					["latenessTicks"] = Refii.Entities.Engine_DrawnFrame.Playhead.LatenessTicks,
+					["frozenDrawTicks"] = Refii.Entities.Engine_DrawnFrame.FrozenDrawTicks,
 					["cameraCarried"] = GameWorld.CarriedCameras,
 					["cameraShaped"] = GameWorld.ShapedCameras,
 					// THE C1 GATE: every block the guest's getter built beside the camera rebuilt from

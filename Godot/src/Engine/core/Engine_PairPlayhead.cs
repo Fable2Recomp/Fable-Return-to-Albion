@@ -46,7 +46,7 @@ public sealed class Engine_PairPlayhead
 	private const double MinPeriodSampleRatio = 0.5;
 	private const double MaxPeriodSampleRatio = 1.8;
 	private const double MinOwnedPeriodRatio = 0.85;
-	private const double MaxOwnedPeriodRatio = 1.15;
+	private const double MaxOwnedPeriodRatio = 1.50;
 
 	/// <summary>
 	/// The guest's tick period, measured once for the world.
@@ -190,11 +190,14 @@ public sealed class Engine_PairPlayhead
 	/// <summary>Lateness past this is a hitch (a load, a pause), not normal low-FPS arrival jitter, and is not evidence.</summary>
 	private const double LatenessHitch = 0.85;
 
+	/// <summary>Upper bound on <see cref="MarginTicks"/> so recovery after transient slowdowns never starves DrawAlpha.</summary>
+	public const double MaxMarginTicks = 0.40;
+
 	/// <summary>The most the margin may add per unit of elapsed real time: 2% transient slow motion at worst.</summary>
 	private const double MarginRiseTolerance = 0.02;
 
-	/// <summary>Removing margin buys only responsiveness, so it crawls: 0.2% of elapsed time.</summary>
-	private const double MarginFallTolerance = 0.002;
+	/// <summary>Removing margin buys responsiveness without perceptible speed-up (~2 s drain from cap).</summary>
+	private const double MarginFallTolerance = 0.015;
 
 	private const int PeriodWindow = 16;
 
@@ -291,7 +294,7 @@ public sealed class Engine_PairPlayhead
 
 		double last = _marginFrameUsec;
 		_marginFrameUsec = nowUsec;
-		double target = Ready ? System.Math.Min(LatenessTicks, LatenessHitch) : 0.0;
+		double target = Ready ? System.Math.Min(LatenessTicks, MaxMarginTicks) : 0.0;
 		if (last <= 0.0 || nowUsec <= last || _nominalUsec <= 0.0)
 		{
 			return;
@@ -360,7 +363,7 @@ public sealed class Engine_PairPlayhead
 		// swap — and re-centres on the arrivals at `AnchorTrust`, as in <see cref="Swap"/>.
 		double advanced = _anchorUsec + endedUsec;
 		double drift = nowUsec - advanced;
-		if (!anchored || drift < -endedUsec || drift > endedUsec * 2.0)
+		if (!anchored || drift < -endedUsec)
 		{
 			if (_anchorUsec > 0.0)
 			{
@@ -368,6 +371,16 @@ public sealed class Engine_PairPlayhead
 			}
 
 			_anchorUsec = nowUsec;
+			return;
+		}
+
+		if (drift > endedUsec * 2.0)
+		{
+			++Restarts;
+			double prevDrawAlpha = System.Math.Clamp(
+				((nowUsec - _anchorUsec) / endedUsec) - MarginTicks, _floor, _ceiling);
+			double resumeAlpha = System.Math.Clamp(prevDrawAlpha - 1.0, 0.0, 0.5);
+			_anchorUsec = nowUsec - ((resumeAlpha + MarginTicks) * _periodUsec);
 			return;
 		}
 
@@ -435,16 +448,28 @@ public sealed class Engine_PairPlayhead
 
 		double anchored = _anchorUsec + (_periodUsec * steps);
 		double drift = nowUsec - anchored;
-		if (_anchorUsec <= 0.0 || drift < -_periodUsec || drift > _periodUsec * 2.0)
+		if (_anchorUsec <= 0.0 || drift < -_periodUsec)
 		{
 			if (_anchorUsec > 0.0)
 			{
 				++Restarts;
 			}
 
-			// First pair, or a real discontinuity — a load, a teleport, the world coming up.
-			// Unwinding that one period per swap would take a minute of visibly wrong motion.
+			// First pair or backwards/early discontinuity: restart cleanly at arrival.
 			_anchorUsec = nowUsec;
+			return;
+		}
+
+		if (drift > _periodUsec * 2.0)
+		{
+			++Restarts;
+			// Late arrival after holding at Ceiling: preserve DrawTick continuity across the swap
+			// instead of snapping rawAlpha to 0 (which sits -MarginTicks behind and freezes DrawTick
+			// for 8-12 frames under Engine_DrawnFrame's monotonic guard).
+			double prevDrawAlpha = System.Math.Clamp(
+				((nowUsec - _anchorUsec) / _periodUsec) - MarginTicks, _floor, _ceiling);
+			double resumeAlpha = System.Math.Clamp(prevDrawAlpha - steps, 0.0, 0.5);
+			_anchorUsec = nowUsec - ((resumeAlpha + MarginTicks) * _periodUsec);
 			return;
 		}
 

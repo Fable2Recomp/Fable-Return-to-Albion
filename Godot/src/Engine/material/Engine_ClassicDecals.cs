@@ -307,9 +307,11 @@ public partial class Engine_ClassicDecals : Node
         var image = Image.CreateEmpty(Points, Slots * 2, false, Image.Format.Rgbaf);
         image.Fill(new Color(float.NaN, float.NaN, float.NaN, 0f));
         RenderingServer.GlobalShaderParameterAdd(PointsName,
-            RenderingServer.GlobalShaderParameterType.Sampler2D, ImageTexture.CreateFromImage(image));
+            RenderingServer.GlobalShaderParameterType.Sampler2D,
+            Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image));
         RenderingServer.GlobalShaderParameterAdd(PointsSecondName,
-            RenderingServer.GlobalShaderParameterType.Sampler2D, ImageTexture.CreateFromImage(image));
+            RenderingServer.GlobalShaderParameterType.Sampler2D,
+            Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image));
     }
 
     private static Vector3 ToGuest(Vector3 godot) => Refii.Core.Engine_GuestCoords.GodotToGuest(godot);

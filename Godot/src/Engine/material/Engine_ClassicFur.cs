@@ -109,6 +109,8 @@ public partial class Engine_ClassicFur : Node
         public Prelit? SecondFurPass, SecondSkinPass;
         public MeshInstance3D Source = null!;
         public MeshInstance3D Shell = null!;
+        public ArrayMesh? LastSourceMesh;
+        public ShaderMaterial? LastSkin;
         public readonly ShaderMaterial[] Passes = new ShaderMaterial[MaxShells - 1];
         public readonly int[] Rows = new int[MaxShells - 1];
         public float Length;
@@ -301,7 +303,7 @@ public partial class Engine_ClassicFur : Node
             return;
         }
 
-        var furred = new Furred { Source = mesh, Length = fur[8], Occlusion = fur[9] };
+        var furred = new Furred { Source = mesh, LastSourceMesh = source, Length = fur[8], Occlusion = fur[9] };
         ImageTexture[] slices = SlicesFor(fur[16]);
         for (int i = 0; i < furred.Passes.Length; i++)
         {
@@ -336,6 +338,7 @@ public partial class Engine_ClassicFur : Node
 
         // The prelit textures (`sub_82268C70`): the fur material's pass and the skin's.
         ShaderMaterial? skinSource = SkinOf(mesh, shellMesh);
+        furred.LastSkin = skinSource;
         if (skinSource is not null)
         {
             furred.FurPass = MakePrelit(mesh, shellMesh, skeleton, skinSource, fur: true, "FurPrelit", 0);
@@ -663,6 +666,7 @@ public partial class Engine_ClassicFur : Node
             Link(furred, n - 1);
             Mist(furred, Engine_ClassicMist.VolumeFor(box));
 
+            SyncSkin(furred);
             PrelitFrame(furred.FurPass, camera, b);
             PrelitFrame(furred.SkinPass, camera, b);
             if (secondCamera is not null)
@@ -687,6 +691,79 @@ public partial class Engine_ClassicFur : Node
         foreach (ulong id in _gone)
         {
             _furred.Remove(id);
+        }
+    }
+
+    /// <summary>Immediately synchronizes Classic fur shells and prelit skin materials after a mesh or material swap.</summary>
+    public void Refresh(MeshInstance3D? node)
+    {
+        if (!Engine_ClassicMaterial.Active || node is null || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        if (_furred.TryGetValue(node.GetInstanceId(), out Furred? furred))
+        {
+            SyncSkin(furred);
+            return;
+        }
+
+        if (node.Mesh is ArrayMesh source && source.HasMeta(Engine_MdlMesh.FurMeta))
+        {
+            Attach(node);
+        }
+    }
+
+    private void SyncSkin(Furred furred)
+    {
+        if (!GodotObject.IsInstanceValid(furred.Source) || !GodotObject.IsInstanceValid(furred.Shell) ||
+            furred.Source.Mesh is not ArrayMesh currentSource)
+        {
+            return;
+        }
+
+        if (!ReferenceEquals(furred.LastSourceMesh, currentSource))
+        {
+            furred.LastSourceMesh = currentSource;
+            if (Shells(currentSource) is { } newShell)
+            {
+                furred.Shell.Mesh = newShell;
+                furred.Shell.Skin = furred.Source.Skin;
+                foreach (Prelit? prelit in new[] { furred.FurPass, furred.SkinPass, furred.SecondFurPass, furred.SecondSkinPass })
+                {
+                    if (prelit is not null && GodotObject.IsInstanceValid(prelit.Node))
+                    {
+                        prelit.Node.Mesh = newShell;
+                        prelit.Node.Skin = furred.Source.Skin;
+                    }
+                }
+            }
+        }
+
+        ShaderMaterial? currentSkin = furred.Shell.Mesh is ArrayMesh shellMesh ? SkinOf(furred.Source, shellMesh) : null;
+        if (currentSkin is not null && !ReferenceEquals(currentSkin, furred.LastSkin))
+        {
+            furred.LastSkin = currentSkin;
+            if (furred.FurPass is null && furred.Shell.Mesh is ArrayMesh sm)
+            {
+                Node? skeleton = furred.Source.GetNodeOrNull(furred.Source.Skeleton);
+                furred.FurPass = MakePrelit(furred.Source, sm, skeleton, currentSkin, fur: true, "FurPrelit", 0);
+                furred.SkinPass = MakePrelit(furred.Source, sm, skeleton, currentSkin, fur: false, "SkinPrelit", 0);
+                BindPrelit(furred);
+            }
+            else
+            {
+                foreach (Prelit? prelit in new[] { furred.FurPass, furred.SkinPass, furred.SecondFurPass, furred.SecondSkinPass })
+                {
+                    if (prelit is null)
+                    {
+                        continue;
+                    }
+                    prelit.Skin = currentSkin;
+                    prelit.Cache.Clear();
+                    prelit.Shape = string.Empty;
+                }
+            }
         }
     }
 
@@ -1158,7 +1235,7 @@ public partial class Engine_ClassicFur : Node
         var slices = new ImageTexture[Slices];
         for (int slice = 0; slice < Slices; slice++)
         {
-            slices[slice] = ImageTexture.CreateFromImage(images[slice]);
+            slices[slice] = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(images[slice]);
         }
         SlicesByFalloff[falloff] = slices;
         return slices;

@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1313,6 +1314,122 @@ void TestNonBlockingDrainDuringGuestStep() {
   refii_bridge_static_world_clear();
 }
 
+void TestStaticWorldInitialHostPositionMismatchPromotes() {
+  refii_bridge_static_world_clear();
+
+  const uint32_t owned[3] = {0x81000001u, 0x81000002u, 0x81000003u};
+  const float nan_val = std::numeric_limits<float>::quiet_NaN();
+  const float host_pos[9] = {
+      10.0f, 20.0f, 30.0f,
+      10.0f, 20.0f, 30.0f,
+      nan_val, nan_val, nan_val,
+  };
+  refii_bridge_static_world_set_owned_records_with_positions(owned, host_pos, 3u);
+
+  const auto bits = [](float f) -> uint32_t {
+    uint32_t w = 0u;
+    std::memcpy(&w, &f, sizeof(w));
+    return w;
+  };
+  const uint32_t fone = bits(1.0f);
+  const uint32_t ori[4] = {0u, 0u, 0u, fone};
+
+  // Record 1: 2 cm away (<= 10 cm) stays static and emits zone event only.
+  const uint32_t p1[3] = {bits(10.02f), bits(20.0f), bits(30.0f)};
+  const int32_t c1 = refii_bridge_static_world_try_consume_stationary(
+      0x81000001u, 0x81000001ull, 0x20002001u, p1, ori, 0,
+      0x000000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 1u, 1u);
+  Require(c1 == 1, "first-seen static prop within 10cm of host position stays static");
+
+  // Record 2: 50 cm away (> 10 cm) immediately promotes to dynamic.
+  const uint32_t p2[3] = {bits(10.0f), bits(20.0f), bits(30.5f)};
+  const int32_t c2 = refii_bridge_static_world_try_consume_stationary(
+      0x81000002u, 0x81000002ull, 0x20002002u, p2, ori, 0,
+      0x000000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 1u, 1u);
+  Require(c2 == 0, "first-seen static prop >10cm from host position promotes immediately");
+
+  // Record 3: NaN host position preserves baseline-on-first-tick behavior.
+  const uint32_t p3[3] = {bits(999.0f), bits(888.0f), bits(777.0f)};
+  const int32_t c3 = refii_bridge_static_world_try_consume_stationary(
+      0x81000003u, 0x81000003ull, 0x20002003u, p3, ori, 0,
+      0x000000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 1u, 1u);
+  Require(c3 == 1, "non-finite host position falls back to guest first-tick baseline");
+
+  RefiiStaticWorldEvent evs[8]{};
+  const uint32_t count = refii_bridge_static_world_drain(evs, 8u);
+  bool saw_zone_r1 = false;
+  bool saw_promote_r2 = false;
+  bool saw_promote_r1 = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].record_hash == 0x81000001u && evs[i].kind == REFII_STATIC_WORLD_ZONE_RESOLVED) {
+      saw_zone_r1 = true;
+    }
+    if (evs[i].record_hash == 0x81000001u && evs[i].kind == REFII_STATIC_WORLD_BECAME_DYNAMIC) {
+      saw_promote_r1 = true;
+    }
+    if (evs[i].record_hash == 0x81000002u && evs[i].kind == REFII_STATIC_WORLD_BECAME_DYNAMIC) {
+      saw_promote_r2 = true;
+    }
+  }
+  Require(saw_zone_r1 && !saw_promote_r1, "record 1 emitted zone resolution without promotion");
+  Require(saw_promote_r2, "record 2 emitted REFII_STATIC_WORLD_BECAME_DYNAMIC");
+
+  refii_bridge_static_world_clear();
+}
+
+void TestTextureLayersEmptyCommitSemantics() {
+  refii_bridge_appearance_clear_all();
+
+  const uint32_t never_layered = 0x10006000u;
+  refii_bridge_texture_layers_begin(never_layered);
+  refii_bridge_texture_layers_end(never_layered);
+
+  RefiiAppearanceDirtyEvent dirty[8]{};
+  Require(refii_bridge_appearance_drain_dirty(dirty, 8u) == 0u,
+          "empty texture-layer commit on unknown entity emits no dirty event");
+
+  uint32_t out_words[32]{};
+  uint32_t gen0 = 999u;
+  uint64_t statements = 0ull;
+  Require(refii_bridge_texture_layers_read(never_layered, out_words, 32u, 0xFFFFFFFFu, &gen0,
+                                           &statements) == 0u &&
+              gen0 == 0u,
+          "empty commit never claims a layer table slot");
+
+  const uint32_t entity = 0x10006010u;
+  const uint32_t layer[REFII_TEXTURE_LAYER_WORDS] = {0x11223344u, 1u, 0x3F800000u, 0u, 0u, 0u, 0u};
+  refii_bridge_texture_layers_begin(entity);
+  refii_bridge_texture_layers_stated(entity, 0x55667788u, 0u, layer, 1u);
+  refii_bridge_texture_layers_end(entity);
+
+  uint32_t dirty_count = refii_bridge_appearance_drain_dirty(dirty, 8u);
+  Require(dirty_count == 1u && dirty[0].entity_addr == entity &&
+              (dirty[0].dirty_mask & REFII_APPEARANCE_DIRTY_TEXTURE_LAYERS) != 0u,
+          "non-empty commit emits REFII_APPEARANCE_DIRTY_TEXTURE_LAYERS");
+
+  uint32_t gen1 = 0u;
+  const uint32_t words1 =
+      refii_bridge_texture_layers_read(entity, out_words, 32u, 0xFFFFFFFFu, &gen1, &statements);
+  Require(words1 > 0u && gen1 > 0u, "non-empty commit populates texture layers");
+
+  // Subsequent empty commit clears existing layers, bumps generation, and notifies host.
+  refii_bridge_texture_layers_begin(entity);
+  refii_bridge_texture_layers_end(entity);
+
+  dirty_count = refii_bridge_appearance_drain_dirty(dirty, 8u);
+  Require(dirty_count == 1u && dirty[0].entity_addr == entity &&
+              (dirty[0].dirty_mask & REFII_APPEARANCE_DIRTY_TEXTURE_LAYERS) != 0u,
+          "clearing existing layers via empty commit emits dirty notification");
+
+  uint32_t gen2 = 0u;
+  const uint32_t words2 =
+      refii_bridge_texture_layers_read(entity, out_words, 32u, 0xFFFFFFFFu, &gen2, &statements);
+  Require(words2 == 0u && gen2 != 0u && gen2 != gen1,
+          "clearing existing layers returns 0 words and advances generation");
+
+  refii_bridge_appearance_clear_all();
+}
+
 }  // namespace
 
 int main() {
@@ -1340,5 +1457,7 @@ int main() {
   TestFxSplitPosOrientInitialTransform();
   TestLockFreeFastPaths();
   TestNonBlockingDrainDuringGuestStep();
+  TestStaticWorldInitialHostPositionMismatchPromotes();
+  TestTextureLayersEmptyCommitSemantics();
   return 0;
 }

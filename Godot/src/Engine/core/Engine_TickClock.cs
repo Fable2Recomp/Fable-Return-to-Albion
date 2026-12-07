@@ -364,6 +364,18 @@ public static class Engine_TickClock
 	/// </remarks>
 	public static double FrameStamp { get; private set; } = double.NaN;
 
+	/// <summary>
+	/// The latest whole game tick whose completing HF pass (alpha 1.0) has finished:
+	/// <c>floor(FrameStamp)</c> once parity is learned (holding at <c>T - 1</c> during the
+	/// half-tick step <c>T - 0.5</c> and advancing to <c>T</c> on the completing step <c>T</c>
+	/// where both hero and camera finish tick <c>T</c>), or <see cref="GuestGameTick"/> before
+	/// parity is learned or in single-counter unit tests.
+	/// </summary>
+	public static uint CompletedGameTick =>
+		double.IsNaN(FrameStamp)
+			? GuestGameTick
+			: (uint)System.Math.Max(0.0, System.Math.Floor(FrameStamp));
+
 	private static uint _stampFrame;
 	private static uint _stampFrameTick;
 	private static int _tickParity = -1;

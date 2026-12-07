@@ -1496,6 +1496,8 @@ public partial class GameDebugServer
 						["starved"] = Refii.Core.Engine_TickClock.Starved,
 						["samples"] = Refii.Core.Engine_TickClock.Samples,
 						["restarts"] = Refii.Core.Engine_TickClock.Restarts,
+						["frozenDrawTicks"] = Refii.Entities.Engine_DrawnFrame.FrozenDrawTicks,
+						["completedTick"] = Refii.Core.Engine_TickClock.CompletedGameTick,
 					},
 					["guestFrame"] = new Dictionary<string, object?>
 					{

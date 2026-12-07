@@ -240,7 +240,7 @@ public partial class Engine_ClassicSkyDome : MeshInstance3D
         {
             Image image = Image.CreateEmpty(16, 16, false, Image.Format.Rgba8);
             image.Fill(new Color(0f, 0f, 0f, 0f));
-            _noOverlay = ImageTexture.CreateFromImage(image);
+            _noOverlay = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
         }
         return _noOverlay;
     }

@@ -131,7 +131,7 @@ public sealed class Round3RubberbandingAndStabilityTests
 				AssertThat(alphaAfterSwap).IsLessEqual(1.0);
 			}
 
-			// Feed extreme short and long hitch intervals; PeriodRatio stays clamped in [0.85, 1.15].
+			// Feed extreme short and long hitch intervals; PeriodRatio stays clamped in [0.85, 1.50] and ignores the 3.6x outlier.
 			double beforeOutlier = playhead.PeriodRatio;
 			t += 5_000.0; // 0.15x of 33.3ms (outlier < 0.5x)
 			playhead.BeginFrame(t);
@@ -141,8 +141,9 @@ public sealed class Round3RubberbandingAndStabilityTests
 			t += 120_000.0; // 3.6x of 33.3ms (outlier > 1.8x)
 			playhead.BeginFrame(t);
 			playhead.Swap(t);
+			AssertThat(playhead.PeriodRatio).IsEqualApprox(beforeOutlier, 0.001);
 			AssertThat(playhead.PeriodRatio).IsGreaterEqual(0.85);
-			AssertThat(playhead.PeriodRatio).IsLessEqual(1.15);
+			AssertThat(playhead.PeriodRatio).IsLessEqual(1.50);
 
 			// Continuous DrawnFrame monotonic DrawTick across steady ticks.
 			ResetClockSingletons();
@@ -294,8 +295,8 @@ public sealed class Round3RubberbandingAndStabilityTests
 		AssertThat(GameWorld.ShouldForgetRegionMeshCopies(alreadyForgotten: true, timedOutHold: true)).IsFalse();
 
 		var cvar = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "entity_create_budget_ms");
-		AssertThat(cvar).IsNotNull();
-		AssertThat(cvar!.DefaultValue).IsEqual("2.5");
+		AssertThat(cvar).IsNull();
+		AssertThat(GameEntities.DefaultEntityCreateBudgetMs).IsEqual(2.5f);
 	}
 
 	[TestCase]

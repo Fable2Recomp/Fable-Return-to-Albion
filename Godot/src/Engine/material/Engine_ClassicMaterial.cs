@@ -96,7 +96,7 @@ public static class Engine_ClassicMaterial
         {
             var image = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
             image.Fill(Colors.White);
-            _white = ImageTexture.CreateFromImage(image);
+            _white = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
         }
         return _white;
     }
@@ -147,7 +147,8 @@ public static class Engine_ClassicMaterial
             bytes[i + 2] = b;
             bytes[i + 3] = a;
         }
-        return ImageTexture.CreateFromImage(Image.CreateFromData(16, 16, false, Image.Format.Rgba8, bytes));
+        return Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(
+            Image.CreateFromData(16, 16, false, Image.Format.Rgba8, bytes));
     }
 
     /// <summary>Marks a material built here, so the modern path's post-build steps leave it alone.</summary>

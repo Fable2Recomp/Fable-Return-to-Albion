@@ -43,6 +43,7 @@ constexpr uint32_t kLayerBytes = 36u;
 
 thread_local uint32_t t_entity = 0u;
 thread_local bool t_begun = false;
+thread_local uint32_t t_dirty_flags = 0u;
 
 void Begin() {
   if (t_entity != 0u && !t_begun) {
@@ -58,8 +59,17 @@ REX_EXTERN(rex_lhGraphicAppearanceMorph_ApplyTextureLayers) {
   REX_FUNC_PROLOGUE();
   const uint32_t outer = t_entity;
   const bool outer_begun = t_begun;
+  const uint32_t outer_dirty_flags = t_dirty_flags;
   t_entity = ctx.r3.u32 >= 12u ? refii::vfs::LoadGuestU32(base, ctx.r3.u32 - 8u) : 0u;
   t_begun = false;
+  const uint32_t update_arg = ctx.r5.u32;
+  t_dirty_flags = (base != nullptr && (update_arg & 3u) == 0u &&
+                   refii::fable2::walk::Plausible(update_arg))
+                      ? refii::vfs::LoadGuestU32(base, update_arg + 48u)
+                      : 0u;
+  if ((t_dirty_flags & 0xC0u) != 0u) {
+    Begin();
+  }
   __imp__rex_lhGraphicAppearanceMorph_ApplyTextureLayers(ctx, base);
   // PUBLISHED WHOLE, when the virtual returns: every layer it stated lands at once, so the
   // host never composes from the half of a rebuild (the dye that reverted on each interaction).
@@ -69,19 +79,36 @@ REX_EXTERN(rex_lhGraphicAppearanceMorph_ApplyTextureLayers) {
   }
   t_entity = outer;
   t_begun = outer_begun;
+  t_dirty_flags = outer_dirty_flags;
 }
 
 REX_EXTERN(rex_lhGraphicAppearanceMorph_RebuildParts) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
   const uint32_t morph_arg = ctx.r3.u32;
-  if (t_entity != 0u) {
+  const bool morph_plausible =
+      base != nullptr && (morph_arg & 3u) == 0u && refii::fable2::walk::Plausible(morph_arg);
+  bool skip_empty_snapshot = false;
+  if (morph_plausible && t_entity != 0u && (t_dirty_flags & 0x40u) == 0u) {
+    const bool has_source =
+        refii::vfs::LoadGuestU32(base, morph_arg + 0x28u) !=
+        refii::vfs::LoadGuestU32(base, morph_arg + 0x2Cu);
+    const bool has_built =
+        refii::vfs::LoadGuestU32(base, morph_arg + 0x38u) !=
+        refii::vfs::LoadGuestU32(base, morph_arg + 0x3Cu);
+    skip_empty_snapshot = !has_source && !has_built;
+  }
+  if (t_entity != 0u && !skip_empty_snapshot) {
     refii_bridge_morph_touch(t_entity);
   }
-  Begin();
   __imp__rex_lhGraphicAppearanceMorph_RebuildParts(ctx, base);
+  if (skip_empty_snapshot && morph_plausible &&
+      refii::vfs::LoadGuestU32(base, morph_arg + 0x38u) ==
+          refii::vfs::LoadGuestU32(base, morph_arg + 0x3Cu)) {
+    return;
+  }
   uint32_t entity = t_entity;
-  if (entity == 0u && (morph_arg & 3u) == 0u && refii::fable2::walk::Plausible(morph_arg)) {
+  if (entity == 0u && (morph_arg & 3u) == 0u && morph_plausible) {
     entity = refii::vfs::LoadGuestU32(base, morph_arg + 4u);
   }
   if (base != nullptr && (entity & 3u) == 0u && refii::fable2::walk::Plausible(entity)) {

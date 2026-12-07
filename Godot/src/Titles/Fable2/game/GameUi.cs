@@ -6934,6 +6934,13 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 	}
 
+	/// <summary>
+	/// True only while in-game under an active opaque load cover; post-release fade-out
+	/// (<c>loadingShowing &amp;&amp; !loadCoverActive</c>) must never trigger a 250 ms book prebuild.
+	/// </summary>
+	internal static bool ShouldRunLoadingBookPrebuild(bool inGame, bool loadingShowing, bool loadCoverActive) =>
+		inGame && loadingShowing && loadCoverActive;
+
 	/// <summary>The pause state as read on the last guest frame.</summary>
 	private Engine_UiModel.PauseState? _modal;
 	private bool _pauseMenuSourcesPrimed;
@@ -7514,9 +7521,9 @@ public partial class GameUi : Node, IGameTitleUi
 		// THE OWNED BOOKS, BUILT WHILE THE LOADING SCREEN IS UP. A book is 100-500 cloned
 		// nodes, their materials, bound text and nine-slice borders — 100-300 ms on the main
 		// thread, which used to land on the frame the player first opened each screen. The
-		// loading screen is a window where that frame is not seen, so one book is built per
-		// frame of it; whatever is left when it comes down is built on demand as before.
-		if (inGame && _loading is { IsShowing: true })
+		// opaque load cover (`Engine_ServerSyncs.LoadCoverActive`) is the window where that frame
+		// is not seen; never run during post-release fade-out (`IsShowing` still true) over live gameplay.
+		if (ShouldRunLoadingBookPrebuild(inGame, _loading is { IsShowing: true }, Refii.Core.Engine_ServerSyncs.LoadCoverActive))
 		{
 			using (Refii.Core.Engine_FramePhases.Measure("ui.book.prebuild"))
 			{
@@ -7527,7 +7534,7 @@ public partial class GameUi : Node, IGameTitleUi
 			}
 
 			// The phone's shadowed shaders, waiting for a frame nobody sees (lite_shadowless).
-			if (_loading.IsLevelLoad) Refii.Models.Engine_ShaderSpecialisation.LoadingScreen();
+			if (_loading!.IsLevelLoad) Refii.Models.Engine_ShaderSpecialisation.LoadingScreen();
 		}
 
 		// THE HOST'S EMBEDDED PREVIEW dies with the page that asked for it. The ask is

@@ -157,7 +157,7 @@ public static class Engine_StaticWorldRegistry
                     ? batched.GetMeta(Engine_PropStreamer.RecordsMeta).AsInt64Array()
                     : null;
                 int count = mesh.InstanceCount;
-                Transform3D[]? stated = Engine_PropShadow.StatedTransforms(mesh);
+                Transform3D[]? stated = Engine_PropShadow.EnsureStatedTransforms(mesh);
                 string batchKey = StatedModelKey(batched);
 
                 if (records is not null && records.Length > 0)
@@ -217,6 +217,52 @@ public static class Engine_StaticWorldRegistry
         }
     }
 
+    internal static bool TryComputeHandleGuestPosition(StaticPropHandle handle, out Vector3 guestPos)
+    {
+        if (handle.Node is null || !GodotObject.IsInstanceValid(handle.Node) || !handle.Node.IsInsideTree())
+        {
+            guestPos = default;
+            return false;
+        }
+
+        Vector3 worldOrigin = handle.MultiMeshSlot < 0
+            ? handle.Node.GlobalTransform.Origin
+            : (handle.Node.GlobalTransform * handle.Standing).Origin;
+        guestPos = Engine_GuestCoords.GodotToGuest(worldOrigin);
+        return guestPos.IsFinite();
+    }
+
+    internal static void PackOwnedRecordsAndPositions(out uint[] keys, out float[] guestPositionsXyz)
+    {
+        int count = HandlesByRecord.Count;
+        keys = new uint[count];
+        guestPositionsXyz = new float[count * 3];
+        int idx = 0;
+        foreach ((uint recordHash, List<StaticPropHandle> list) in HandlesByRecord)
+        {
+            keys[idx] = recordHash;
+            float gx = float.NaN;
+            float gy = float.NaN;
+            float gz = float.NaN;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (TryComputeHandleGuestPosition(list[i], out Vector3 pos))
+                {
+                    gx = pos.X;
+                    gy = pos.Y;
+                    gz = pos.Z;
+                    break;
+                }
+            }
+
+            int baseOffset = idx * 3;
+            guestPositionsXyz[baseOffset + 0] = gx;
+            guestPositionsXyz[baseOffset + 1] = gy;
+            guestPositionsXyz[baseOffset + 2] = gz;
+            idx++;
+        }
+    }
+
     public static void PublishStaticRecordsToHost()
     {
         if (Engine_AppRoot.IsTestHost)
@@ -226,13 +272,12 @@ public static class Engine_StaticWorldRegistry
 
         if (HandlesByRecord.Count == 0)
         {
-            HostBridge.SetStaticOwnedRecords(Array.Empty<uint>());
+            HostBridge.SetStaticOwnedRecords(Array.Empty<uint>(), null);
             return;
         }
 
-        var keys = new uint[HandlesByRecord.Count];
-        HandlesByRecord.Keys.CopyTo(keys, 0);
-        HostBridge.SetStaticOwnedRecords(keys);
+        PackOwnedRecordsAndPositions(out uint[] keys, out float[] guestPositionsXyz);
+        HostBridge.SetStaticOwnedRecords(keys, guestPositionsXyz);
     }
 
     public static void RegisterAlwaysOnLayer(uint layerHash)
@@ -1342,9 +1387,17 @@ public static class Engine_StaticWorldRegistry
             return node.Visible;
         }
 
-        return node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
-               multiMeshSlot < mesh.InstanceCount &&
-               GetBatchInstanceTransformSafe(mesh, multiMeshSlot).Basis.X.LengthSquared() > 1e-12f;
+        if (node is not MultiMeshInstance3D batched || batched.Multimesh is not { } mesh ||
+            multiMeshSlot >= mesh.InstanceCount)
+        {
+            return false;
+        }
+
+        Transform3D xform = Engine_PropShadow.StatedTransforms(mesh) is { } stated &&
+            (uint)multiMeshSlot < (uint)stated.Length
+            ? stated[multiMeshSlot]
+            : GetBatchInstanceTransformSafe(mesh, multiMeshSlot);
+        return xform.Basis.X.LengthSquared() > 1e-12f;
     }
 
     private static void AddDiagnosticRow(

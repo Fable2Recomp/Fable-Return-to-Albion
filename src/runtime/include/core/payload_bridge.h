@@ -1082,6 +1082,8 @@ void refii_bridge_static_world_clear(void);
 void refii_bridge_static_world_begin_step(void);
 void refii_bridge_static_world_end_step(void);
 void refii_bridge_static_world_set_owned_records(const uint32_t* hashes, uint32_t count);
+void refii_bridge_static_world_set_owned_records_with_positions(
+    const uint32_t* hashes, const float* guest_positions_xyz, uint32_t count);
 int32_t refii_bridge_static_world_is_armed(void);
 int32_t refii_bridge_static_world_is_owned(uint32_t record_hash);
 uint32_t refii_bridge_static_world_generation(void);

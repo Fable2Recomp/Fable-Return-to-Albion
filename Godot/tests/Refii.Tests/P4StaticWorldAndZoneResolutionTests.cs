@@ -115,4 +115,36 @@ public sealed class P4StaticWorldAndZoneResolutionTests
         AssertThat(f3WalkSrc.Contains("kCollectableComponent = 84u", StringComparison.Ordinal)).IsTrue();
         AssertThat(f3WalkSrc.Contains("collectable != 0u", StringComparison.Ordinal)).IsTrue();
     }
+
+    [TestCase]
+    public void StaticWorldRegistry_PacksOwnedRecordsAndNanPositionsForHeadlessHandles()
+    {
+        Engine_StaticWorldRegistry.BeginRegion("p4_pack_test");
+        try
+        {
+            const uint recA = 0x10020001u;
+            const uint recB = 0x10020002u;
+            Engine_StaticWorldRegistry.RegisterStaticSingle(recA, node: null, layerHash: 0u);
+            Engine_StaticWorldRegistry.RegisterStaticSingle(recB, node: null, layerHash: 0u);
+
+            Engine_StaticWorldRegistry.PackOwnedRecordsAndPositions(out uint[] keys, out float[] positions);
+            AssertThat(keys.Length).IsEqual(2);
+            AssertThat(positions.Length).IsEqual(6);
+            for (int i = 0; i < positions.Length; i++)
+            {
+                AssertThat(float.IsNaN(positions[i])).IsTrue();
+            }
+
+            Vector3 guest = new(300.19f, 69.85f, 102.01f);
+            Vector3 roundTripped = Refii.Core.Engine_GuestCoords.GodotToGuest(
+                Refii.Core.Engine_GuestCoords.GuestToGodot(guest));
+            AssertThat(roundTripped.X).IsEqualApprox(guest.X, 1e-4f);
+            AssertThat(roundTripped.Y).IsEqualApprox(guest.Y, 1e-4f);
+            AssertThat(roundTripped.Z).IsEqualApprox(guest.Z, 1e-4f);
+        }
+        finally
+        {
+            Engine_StaticWorldRegistry.Clear();
+        }
+    }
 }

@@ -257,9 +257,12 @@ void Commit(uint32_t* out_committed_entity) {
   if (t_staging_epoch != g_clear_epoch.load(std::memory_order_acquire)) {
     return;
   }
-  EntityLayers* live = ClaimLayers(t_staging.entity);
+  EntityLayers* live =
+      t_staging.used == 0u ? FindLayers(t_staging.entity) : ClaimLayers(t_staging.entity);
   if (live == nullptr) {
-    ++g_layer_dropped;
+    if (t_staging.used != 0u) {
+      ++g_layer_dropped;
+    }
     return;
   }
   if (SameContent(*live, t_staging)) {

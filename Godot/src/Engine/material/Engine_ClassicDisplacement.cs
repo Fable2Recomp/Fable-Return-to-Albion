@@ -421,9 +421,11 @@ public partial class Engine_ClassicDisplacement : Node
         _registered = true;
         var image = Image.CreateEmpty(1, 1, false, Image.Format.Rf);
         RenderingServer.GlobalShaderParameterAdd(SceneDepthName,
-            RenderingServer.GlobalShaderParameterType.Sampler2D, ImageTexture.CreateFromImage(image));
+            RenderingServer.GlobalShaderParameterType.Sampler2D,
+            Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image));
         RenderingServer.GlobalShaderParameterAdd(SceneDepthSecondName,
-            RenderingServer.GlobalShaderParameterType.Sampler2D, ImageTexture.CreateFromImage(image));
+            RenderingServer.GlobalShaderParameterType.Sampler2D,
+            Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image));
     }
 
     /// <summary>Drops region-scoped Classic displacement mesh materials and tracked instances on unload.</summary>

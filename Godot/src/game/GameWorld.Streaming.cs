@@ -137,6 +137,9 @@ public partial class GameWorld
 		}
 
 		uint cameraTick = Refii.Core.Engine_TickClock.GuestGameTick;
+		double cameraStamp = double.IsNaN(Refii.Core.Engine_TickClock.FrameStamp)
+			? cameraTick
+			: Refii.Core.Engine_TickClock.FrameStamp;
 		bool torn = false;
 		if (torn)
 		{
@@ -267,7 +270,7 @@ public partial class GameWorld
 		{
 			// A stated snap (`live+0x34`) restarts the history rather than gliding across it, and
 			// so does a jump the bodies treat as a teleport — the two restart together.
-			_cameraLine.Reset(cameraTick, stated, fov);
+			_cameraLine.Reset(cameraStamp, stated, fov);
 			TakeDisplayStep(drawnManager!, restart: true);
 			++LiveOnlyCameras;
 			drawn = stated;
@@ -277,7 +280,7 @@ public partial class GameWorld
 		{
 			// On the bodies' clock and rule (Engine_TickTimeline): moved by the stated motion
 			// every frame, steered toward the guest's blend at the world's draw point.
-			_cameraLine.Observe(cameraTick, stated, fov);
+			_cameraLine.Observe(cameraStamp, stated, fov);
 			TakeDisplayStep(drawnManager!, restart: false);
 			drawn = AdvanceCameraLine(out drawnFov);
 			++BlendedCameras;

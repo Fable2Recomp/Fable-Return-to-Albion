@@ -54,7 +54,7 @@ public partial class Engine_ClassicScreenShadow : CompositorEffect
             {
                 var image = Image.CreateEmpty(16, 16, false, Image.Format.L8);
                 image.Fill(Colors.White);
-                _white = ImageTexture.CreateFromImage(image);
+                _white = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
             }
             return _white;
         }

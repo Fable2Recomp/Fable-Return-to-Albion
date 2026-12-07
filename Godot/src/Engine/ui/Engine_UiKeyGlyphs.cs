@@ -977,6 +977,11 @@ public static partial class Engine_UiKeyGlyphs
 			proxy.BaseHeight,
 			proxy.Scale,
 			keys);
+		if (drawn is null || drawn.IsEmpty())
+		{
+			GD.PushWarning($"[glyphs] skipped empty proxy glyph for '{proxy.Button}' (base {proxy.BaseWidth}x{proxy.BaseHeight} scale {proxy.Scale})");
+			return;
+		}
 		RegisterSourceImage(proxy.Texture, drawn);
 		Engine_TextureUpload.SetImage(proxy.Texture, drawn, allowD3D12Replace: false);
 	}

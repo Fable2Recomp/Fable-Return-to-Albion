@@ -147,7 +147,8 @@ public partial class Engine_BnkTerrainAlbedoLoader : ResourceFormatLoader
             return Variant.CreateFrom((int)Error.FileCorrupt);
         }
 
-        ImageTexture texture = ImageTexture.CreateFromImage(image);
+        ImageTexture texture = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
+        Refii.Textures.Engine_TextureUpload.RetireTransientImage(image);
         texture.ResourceName = virtualPath[(virtualPath.LastIndexOf('/') + 1)..];
         texture.ResourcePath = path;
         return texture;

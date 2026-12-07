@@ -261,6 +261,20 @@ public static class Engine_TextureUpload
             currentWidth, currentHeight, currentFormat, currentMipmaps,
             newWidth, newHeight, newFormat, newMipmaps);
 
+    private static int _emptyWriteWarnings;
+
+    private static void NoteEmptyWriteWarning(ImageTexture texture, Image? prepared)
+    {
+        if (System.Threading.Interlocked.Increment(ref _emptyWriteWarnings) > 8)
+        {
+            return;
+        }
+
+        string name = string.IsNullOrEmpty(texture.ResourcePath) ? texture.ResourceName : texture.ResourcePath;
+        string state = prepared is null ? "null" : !GodotObject.IsInstanceValid(prepared) ? "disposed" : "empty";
+        GD.PushWarning($"[tex] skipped {state} image write on '{name}' ({texture.GetWidth()}x{texture.GetHeight()})");
+    }
+
     /// <summary>
     /// Writes <paramref name="prepared"/> into <paramref name="texture"/> inside an active
     /// <see cref="Engine_ServerSyncs.RunGpuUpload"/> scope, updating in place when allowed or replacing
@@ -271,6 +285,7 @@ public static class Engine_TextureUpload
         _ = unconverted;
         if (prepared is null || !GodotObject.IsInstanceValid(prepared) || prepared.IsEmpty())
         {
+            NoteEmptyWriteWarning(texture, prepared);
             return false;
         }
         bool updatedInPlace = false;

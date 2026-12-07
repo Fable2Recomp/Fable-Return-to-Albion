@@ -191,24 +191,49 @@ public partial class GameEntities
 
     private HostBridge.GuestTextureComposite[] TextureLayersOf(DynamicEntityRecord rec)
     {
-        DynamicEntityRecord.CompositeData comp = rec.GetOrCreateComposite();
+        rec.GetOrCreateComposite();
+        return TryTextureLayersOf(rec);
+    }
+
+    private HostBridge.GuestTextureComposite[] TryTextureLayersOf(DynamicEntityRecord rec)
+    {
         bool force = rec.Address == _morphPreviewHero;
         if (!force &&
             (rec.DirtyMask & HostBridge.AppearanceDirtyMask.TextureLayers) == 0 &&
             rec.TextureLayersGen != HostBridge.StatedUnchangedSentinel)
         {
-            return comp.TextureLayers;
+            return rec.Composite?.TextureLayers ?? System.Array.Empty<HostBridge.GuestTextureComposite>();
         }
 
         HostBridge.GuestTextureComposite[] composites =
             HostBridge.GetEntityTextureLayers(rec.Address, out uint generation);
+        rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.TextureLayers;
+        if (composites.Length == 0 && rec.Composite is null)
+        {
+            rec.TextureLayersGen = generation;
+            return System.Array.Empty<HostBridge.GuestTextureComposite>();
+        }
+
+        DynamicEntityRecord.CompositeData comp = rec.GetOrCreateComposite();
         if (rec.TextureLayersGen != generation || comp.TextureLayers.Length != composites.Length)
         {
             rec.TextureLayersGen = generation;
             comp.TextureLayers = composites;
         }
-        rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.TextureLayers;
         return comp.TextureLayers;
+    }
+
+    private static uint[] SinglePartOf(DynamicEntityRecord rec, uint modelHash)
+    {
+        DynamicEntityRecord.CompositeData comp = rec.GetOrCreateComposite();
+        if (comp.SinglePart is { Length: 1 } cached && cached[0] == modelHash)
+        {
+            return cached;
+        }
+
+        var parts = new[] { modelHash };
+        comp.SinglePart = parts;
+        return parts;
     }
 
     /// <summary>

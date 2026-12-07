@@ -354,7 +354,13 @@ public static class Engine_FxEmbers
 			VisibilityAabb = new Aabb(new Vector3(-piece.RadiusTop - 1f, -1f, -piece.RadiusTop - 1f), new Vector3(2f * piece.RadiusTop + 2f, piece.Height + 2f, 2f * piece.RadiusTop + 2f)),
 			Emitting = false,
 		};
-		particles.TreeEntered += () => particles.CallDeferred(GpuParticles3D.MethodName.SetEmitting, true);
+		particles.TreeEntered += () => Callable.From(() =>
+		{
+			if (GodotObject.IsInstanceValid(particles) && particles.IsInsideTree())
+			{
+				particles.Emitting = true;
+			}
+		}).CallDeferred();
 		particles.TreeExiting += () => particles.Emitting = false;
 		return particles;
 	}

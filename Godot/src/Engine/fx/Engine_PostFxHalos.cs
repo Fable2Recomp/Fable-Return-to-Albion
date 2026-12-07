@@ -551,9 +551,12 @@ public partial class Engine_PostFxHalos : Node
 				image.SetData(image.GetWidth(), image.GetHeight(), false, Image.Format.Rgba8, rgba);
 			}
 
-			_sprites.Add(image);
-			layer = _sprites.Count - 1;
-			_arrayDirty = true;
+			if (!image.IsEmpty())
+			{
+				_sprites.Add(image);
+				layer = _sprites.Count - 1;
+				_arrayDirty = true;
+			}
 		}
 
 		_spriteLayers[id] = layer;
@@ -584,9 +587,12 @@ public partial class Engine_PostFxHalos : Node
 				image.ClearMipmaps();
 			}
 
-			_sprites.Add(image);
-			layer = _sprites.Count - 1;
-			_arrayDirty = true;
+			if (!image.IsEmpty())
+			{
+				_sprites.Add(image);
+				layer = _sprites.Count - 1;
+				_arrayDirty = true;
+			}
 		}
 		else if (_reported.Add(hash))
 		{

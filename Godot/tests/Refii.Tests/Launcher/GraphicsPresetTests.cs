@@ -168,7 +168,7 @@ public sealed class GraphicsPresetTests
             "stable_light_counts", "canvas_lean", "sky_radiance_lean",
             "android_pipeline_warmup", "android_guest_prime_core", "android_dotnet_gc",
             "android_loh_compaction", "anim_collapse_constant_tracks", "fx_prefetch_prepare",
-            "android_render_thread", "entity_create_budget_ms",
+            "android_render_thread",
             "entity_still_reconcile_scale", "fx_no_depth_reads",
             "tree_billboard_turn_degrees", "tree_far_reach",
         };

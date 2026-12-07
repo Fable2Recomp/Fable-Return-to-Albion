@@ -1055,6 +1055,7 @@ public static class Engine_LevelAmbientOcclusion
 		}
 
 		Image? preparedImage = null;
+		bool uploaded = false;
 		long uploadBytes = 4096L;
 		try
 		{
@@ -1086,11 +1087,22 @@ public static class Engine_LevelAmbientOcclusion
 					return;
 				}
 				BindAoTexturesOnMainThread(container, imageToUpload);
+				uploaded = imageToUpload is not null;
 			});
 		}
 		finally
 		{
-			preparedImage?.Dispose();
+			if (preparedImage is not null)
+			{
+				if (uploaded)
+				{
+					Refii.Textures.Engine_TextureUpload.RetireTransientImage(preparedImage);
+				}
+				else
+				{
+					preparedImage.Dispose();
+				}
+			}
 		}
 	}
 
@@ -1110,8 +1122,7 @@ public static class Engine_LevelAmbientOcclusion
 		// Upload 2D ground contact AO + 16-bit walkable-floor height texture (W x H, RGBA8).
 		if (preparedImage is not null)
 		{
-			ImageTexture terrainTex = ImageTexture.CreateFromImage(preparedImage);
-			GC.KeepAlive(preparedImage);
+			ImageTexture terrainTex = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(preparedImage);
 			container.RuntimeTerrainTexture = terrainTex;
 			float spanH = MathF.Max(0.01f, container.TerrainMaxHeight - container.TerrainMinHeight);
 			RenderingServer.GlobalShaderParameterSet(ParamTerrainContactAo, terrainTex);

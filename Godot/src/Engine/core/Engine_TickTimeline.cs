@@ -81,16 +81,22 @@ public sealed partial class Engine_TickTimeline
 	{
 		_stillWhenUnchanged = stillWhenUnchanged;
 	}
-	private bool _hasOlder;
-	private Transform3D _older;
-	private float _olderScalar;
-	private double _olderStamp;
-	private Quaternion _olderRotation = Quaternion.Identity;
+	private const int HistoryCapacity = 6;
+
+	private struct Sample
+	{
+		public double Stamp;
+		public Transform3D Transform;
+		public Quaternion Rotation;
+		public float Scalar;
+	}
+
+	private readonly Sample[] _history = new Sample[HistoryCapacity];
+	private int _historyCount;
+	private bool _afterIdleGap;
 	private Transform3D _previous;
-	private float _previousScalar;
 	private double _previousStamp;
 	private double _stamp;
-	private Quaternion _previousRotation;
 	private Quaternion _newestRotation = Quaternion.Identity;
 	private Vector3 _spinAxis = Vector3.Up;
 	private float _spinAngle;
@@ -147,26 +153,23 @@ public sealed partial class Engine_TickTimeline
 	public void Reset(double tick, Transform3D sample, float scalar = 0f)
 	{
 		_started = true;
-		_hasOlder = false;
-		_older = sample;
-		_olderScalar = scalar;
-		_olderStamp = tick - 2.0;
+		_afterIdleGap = false;
+		Quaternion rot = sample.Basis.GetRotationQuaternion();
+		_historyCount = 1;
+		_history[0] = new Sample { Stamp = tick, Transform = sample, Rotation = rot, Scalar = scalar };
 		_previous = sample;
-		_previousScalar = scalar;
 		_previousStamp = tick - 1.0;
 		_stamp = tick;
 		Newest = sample;
 		NewestScalar = scalar;
-		_newestRotation = sample.Basis.GetRotationQuaternion();
-		_previousRotation = _newestRotation;
-		_olderRotation = _newestRotation;
+		_newestRotation = rot;
 		_spinAxis = Vector3.Up;
 		_spinAngle = 0f;
 		_velocity = Vector3.Zero;
 		_spinRate = 0.0;
 		_scalarRate = 0.0;
 		_position = sample.Origin;
-		_rotation = _previousRotation;
+		_rotation = rot;
 		_drawnScalar = scalar;
 		_lastUsec = 0UL;
 		ReleaseArrivals();
@@ -176,7 +179,8 @@ public sealed partial class Engine_TickTimeline
 	public void Clear()
 	{
 		_started = false;
-		_hasOlder = false;
+		_historyCount = 0;
+		_afterIdleGap = false;
 		_lastUsec = 0UL;
 		ReleaseArrivals();
 	}
@@ -215,19 +219,55 @@ public sealed partial class Engine_TickTimeline
 		Quaternion rotation = turn.GetRotationQuaternion().Normalized();
 		Transform3D Turned(Transform3D t) => new(turn * t.Basis, pivot + (turn * (t.Origin - pivot)));
 
-		if (_hasOlder)
+		for (int i = 0; i < _historyCount; i++)
 		{
-			_older = Turned(_older);
-			_olderRotation = (rotation * _olderRotation).Normalized();
+			_history[i].Transform = Turned(_history[i].Transform);
+			_history[i].Rotation = (rotation * _history[i].Rotation).Normalized();
 		}
-		_previous = Turned(_previous);
+
+		_previous = _historyCount >= 2 ? _history[_historyCount - 2].Transform : Turned(_previous);
 		Newest = Turned(Newest);
-		_previousRotation = (rotation * _previousRotation).Normalized();
 		_newestRotation = (rotation * _newestRotation).Normalized();
 		_position = pivot + (turn * (_position - pivot));
 		_rotation = (rotation * _rotation).Normalized();
 		_velocity = turn * _velocity;
 		_arrivals?.TurnAbout(pivot, turn, rotation);
+	}
+
+	private static void ComputeSegmentMotion(
+		in Sample from,
+		in Sample to,
+		out Vector3 velocity,
+		out Vector3 spinAxis,
+		out float spinAngle,
+		out double spinRate,
+		out double scalarRate)
+	{
+		double span = to.Stamp - from.Stamp;
+		if (span <= 0.0)
+		{
+			velocity = Vector3.Zero;
+			spinAxis = Vector3.Up;
+			spinAngle = 0f;
+			spinRate = 0.0;
+			scalarRate = 0.0;
+			return;
+		}
+
+		Quaternion delta = (from.Rotation.Inverse() * to.Rotation).Normalized();
+		if (delta.W < 0f)
+		{
+			delta = -delta;
+		}
+
+		double seconds = span / TicksPerSecond;
+		spinAngle = delta.GetAngle();
+		spinAxis = spinAngle > 1e-6f && !delta.GetAxis().IsZeroApprox()
+			? delta.GetAxis().Normalized()
+			: Vector3.Up;
+		velocity = (to.Transform.Origin - from.Transform.Origin) / (float)seconds;
+		spinRate = spinAngle / seconds;
+		scalarRate = (to.Scalar - from.Scalar) / seconds;
 	}
 
 	/// <summary>
@@ -254,6 +294,14 @@ public sealed partial class Engine_TickTimeline
 
 		if (ArrivalFit && _stillWhenUnchanged) ObserveArrival(sample, scalar);  // Engine_TickTimeline.ArrivalFit.cs
 
+		var newSample = new Sample
+		{
+			Stamp = tick,
+			Transform = sample,
+			Rotation = sample.Basis.GetRotationQuaternion(),
+			Scalar = scalar,
+		};
+
 		if (tick > _stamp)
 		{
 			// A move after ticks nobody read starts at the tick before it: the thing was where it
@@ -263,41 +311,68 @@ public sealed partial class Engine_TickTimeline
 			double gapLimit = _stillWhenUnchanged ? 4.0 : (2.0 * System.Math.Max(_stamp - _previousStamp, 1.0)) + 1.0;
 			if (tick - _stamp > gapLimit)
 			{
-				_hasOlder = false;
-				_previousStamp = tick - 1.0;
+				_afterIdleGap = true;
+				_history[0] = new Sample
+				{
+					Stamp = tick - 1.0,
+					Transform = Newest,
+					Rotation = _newestRotation,
+					Scalar = NewestScalar,
+				};
+				_history[1] = newSample;
+				_historyCount = 2;
 			}
 			else
 			{
-				_older = _previous;
-				_olderRotation = _previousRotation;
-				_olderScalar = _previousScalar;
-				_olderStamp = _previousStamp;
-				_hasOlder = true;
-				_previousStamp = _stamp;
+				_afterIdleGap = false;
+				if (_historyCount == HistoryCapacity)
+				{
+					for (int i = 1; i < HistoryCapacity; i++)
+					{
+						_history[i - 1] = _history[i];
+					}
+					_history[HistoryCapacity - 1] = newSample;
+				}
+				else
+				{
+					_history[_historyCount++] = newSample;
+				}
 			}
-			_previous = Newest;
-			_previousScalar = NewestScalar;
+
 			_stamp = tick;
+		}
+		else if (_historyCount > 0)
+		{
+			_history[_historyCount - 1] = newSample;
+		}
+		else
+		{
+			_history[0] = newSample;
+			_historyCount = 1;
 		}
 
 		Newest = sample;
 		NewestScalar = scalar;
-		_newestRotation = sample.Basis.GetRotationQuaternion();
-		_previousRotation = _previous.Basis.GetRotationQuaternion();
-		Quaternion delta = (_previousRotation.Inverse() * _newestRotation).Normalized();
-		if (delta.W < 0f)
+		_newestRotation = newSample.Rotation;
+		if (_historyCount >= 2)
 		{
-			delta = -delta;
+			ref readonly Sample prev = ref _history[_historyCount - 2];
+			_previous = prev.Transform;
+			_previousStamp = prev.Stamp;
+			ComputeSegmentMotion(
+				in prev, in newSample,
+				out _velocity, out _spinAxis, out _spinAngle, out _spinRate, out _scalarRate);
 		}
-
-		double seconds = (_stamp - _previousStamp) / TicksPerSecond;
-		_spinAngle = delta.GetAngle();
-		_spinAxis = _spinAngle > 1e-6f && !delta.GetAxis().IsZeroApprox()
-			? delta.GetAxis().Normalized()
-			: Vector3.Up;
-		_velocity = (sample.Origin - _previous.Origin) / (float)seconds;
-		_spinRate = _spinAngle / seconds;
-		_scalarRate = (scalar - _previousScalar) / seconds;
+		else
+		{
+			_previous = sample;
+			_previousStamp = tick - 1.0;
+			_velocity = Vector3.Zero;
+			_spinAxis = Vector3.Up;
+			_spinAngle = 0f;
+			_spinRate = 0.0;
+			_scalarRate = 0.0;
+		}
 	}
 
 	/// <summary>Constructs an angle-axis quaternion safely without throwing when unnormalized or near-zero.</summary>
@@ -348,54 +423,106 @@ public sealed partial class Engine_TickTimeline
 			drawTick - _stamp > (_stillWhenUnchanged ? maxSpan + Lead : (1.5 * maxSpan) + 1.0);
 		if (overdue)
 		{
-			_hasOlder = false;
+			_afterIdleGap = false;
+			if (_historyCount > 0)
+			{
+				_history[0] = _history[_historyCount - 1];
+				_historyCount = 1;
+			}
 			_previous = Newest;
-			_previousRotation = _newestRotation;
-			_previousScalar = NewestScalar;
 			_velocity = Vector3.Zero;
 			_spinAngle = 0f;
 			_spinRate = 0.0;
 			_scalarRate = 0.0;
 		}
-		double stated = overdue ? 0.0 : Engine_DrawAdvance.Ticks(seconds, nowUsec, drawTick) / TicksPerSecond;
-		_position += _velocity * (float)stated;
-		if (_spinRate > 0.0)
+		else if (!double.IsNaN(drawTick) && _afterIdleGap && _historyCount == 2 && drawTick < _history[0].Stamp)
 		{
-			_rotation = (_rotation * SafeAngleAxis(_spinAxis, (float)(_spinRate * stated))).Normalized();
+			// First step out of idle while MarginTicks places drawTick slightly behind _previousStamp:
+			// start the idle-exit segment at drawTick (clamped within 1.5 ticks) so motion begins
+			// immediately without stalling at alpha 0.0.
+			_history[0].Stamp = System.Math.Max(_history[1].Stamp - 1.5, drawTick);
+			_previousStamp = _history[0].Stamp;
+			span = _stamp - _previousStamp;
+			ComputeSegmentMotion(
+				in _history[0], in _history[1],
+				out _velocity, out _spinAxis, out _spinAngle, out _spinRate, out _scalarRate);
 		}
 
-		_drawnScalar += (float)(_scalarRate * stated);
-
-		// The reference: the guest's blend of its pair at the draw point. When drawTick sits behind
-		// _previousStamp (negative draw alpha from arrival-lateness margin), interpolate along the true
-		// prior segment (_older -> _previous) when available rather than extrapolating backwards
-		// along (_previous -> Newest), preventing backward jumps on turns and reversals.
-		double maxAlpha = _stillWhenUnchanged ? 1.0 + Lead : 1.0;
+		// The reference: blend the exact bracketing pair in the multi-sample history ring when
+		// DrawTick sits behind _previousStamp (including 30 Hz half-tick cameras under MarginTicks),
+		// keeping feed-forward velocity collinear with the active bracket.
+		double maxAlpha = (_stillWhenUnchanged && !_afterIdleGap) ? 1.0 + Lead : 1.0;
 		double rawAlpha = double.IsNaN(drawTick) || overdue || span <= 0.0
 			? 1.0
 			: (drawTick - _previousStamp) / span;
+		Vector3 stepVelocity = _velocity;
+		Vector3 stepSpinAxis = _spinAxis;
+		double stepSpinRate = _spinRate;
+		double stepScalarRate = _scalarRate;
 		Vector3 target;
 		Quaternion turn;
 		float scalarTarget;
-		if (rawAlpha < 0.0 && _hasOlder)
+		if (!overdue && !double.IsNaN(drawTick) && rawAlpha < 0.0 && _historyCount >= 3)
 		{
-			double prevSpan = _previousStamp - _olderStamp;
-			double prevAlpha = prevSpan > 0.0
-				? System.Math.Clamp((drawTick - _olderStamp) / prevSpan, 0.0, 1.0)
+			int k = _historyCount - 3;
+			while (k > 0 && drawTick < _history[k].Stamp)
+			{
+				--k;
+			}
+
+			ref readonly Sample s0 = ref _history[k];
+			ref readonly Sample s1 = ref _history[k + 1];
+			double segSpan = s1.Stamp - s0.Stamp;
+			double segAlpha = segSpan > 0.0
+				? System.Math.Clamp((drawTick - s0.Stamp) / segSpan, 0.0, 1.0)
 				: 1.0;
-			target = _older.Origin.Lerp(_previous.Origin, (float)prevAlpha);
-			turn = _olderRotation.Slerp(_previousRotation, (float)prevAlpha);
-			scalarTarget = Mathf.Lerp(_olderScalar, _previousScalar, (float)prevAlpha);
+			ComputeSegmentMotion(
+				in s0, in s1,
+				out stepVelocity, out stepSpinAxis, out float segSpinAngle, out stepSpinRate, out stepScalarRate);
+			target = s0.Transform.Origin.Lerp(s1.Transform.Origin, (float)segAlpha);
+			turn = segSpinAngle > 1e-6f
+				? s0.Rotation * SafeAngleAxis(stepSpinAxis, (float)(segSpinAngle * segAlpha))
+				: s1.Rotation;
+			scalarTarget = Mathf.Lerp(s0.Scalar, s1.Scalar, (float)segAlpha);
+		}
+		else if (_historyCount >= 2 && !overdue)
+		{
+			ref readonly Sample s0 = ref _history[_historyCount - 2];
+			ref readonly Sample s1 = ref _history[_historyCount - 1];
+			double alpha = System.Math.Clamp(rawAlpha, 0.0, maxAlpha);
+			target = s0.Transform.Origin.Lerp(s1.Transform.Origin, (float)alpha);
+			turn = _spinAngle > 1e-6f
+				? s0.Rotation * SafeAngleAxis(_spinAxis, (float)(_spinAngle * alpha))
+				: _newestRotation;
+			scalarTarget = Mathf.Lerp(s0.Scalar, s1.Scalar, (float)alpha);
 		}
 		else
 		{
-			double alpha = System.Math.Clamp(rawAlpha, 0.0, maxAlpha);
-			target = _previous.Origin.Lerp(Newest.Origin, (float)alpha);
-			turn = _spinAngle > 1e-6f
-				? _previousRotation * SafeAngleAxis(_spinAxis, (float)(_spinAngle * alpha))
-				: _newestRotation;
-			scalarTarget = Mathf.Lerp(_previousScalar, NewestScalar, (float)alpha);
+			target = Newest.Origin;
+			turn = _newestRotation;
+			scalarTarget = NewestScalar;
 		}
+
+		double stated = overdue ? 0.0 : Engine_DrawAdvance.Ticks(seconds, nowUsec, drawTick) / TicksPerSecond;
+		if (stated > 0.0 && stepVelocity.LengthSquared() > 1e-8f)
+		{
+			Vector3 feed = stepVelocity * (float)stated;
+			if (_afterIdleGap && rawAlpha >= maxAlpha)
+			{
+				Vector3 velDir = stepVelocity.Normalized();
+				float room = (target - _position).Dot(velDir);
+				float feedLen = feed.Length();
+				feed = room > 0f ? velDir * System.Math.Min(room, feedLen) : Vector3.Zero;
+			}
+
+			_position += feed;
+		}
+		if (stepSpinRate > 0.0)
+		{
+			_rotation = (_rotation * SafeAngleAxis(stepSpinAxis, (float)(stepSpinRate * stated))).Normalized();
+		}
+
+		_drawnScalar += (float)(stepScalarRate * stated);
 
 		double pull = 1.0 - System.Math.Exp(-Gain * seconds);
 		Vector3 error = target - _position;
@@ -407,7 +534,7 @@ public sealed partial class Engine_TickTimeline
 		else
 		{
 			Vector3 step = error * (float)pull;
-			float limit = (float)(MaxCorrection * System.Math.Max(_velocity.Length(), MinSpeed) * seconds);
+			float limit = (float)(MaxCorrection * System.Math.Max(stepVelocity.Length(), MinSpeed) * seconds);
 			if (step.Length() > limit)
 			{
 				step = step.Normalized() * limit;
@@ -425,7 +552,7 @@ public sealed partial class Engine_TickTimeline
 		}
 		else if (off > 1e-6f)
 		{
-			double limit = MaxCorrection * System.Math.Max(_spinRate, MinTurn) * seconds;
+			double limit = MaxCorrection * System.Math.Max(stepSpinRate, MinTurn) * seconds;
 			double t = off * pull > limit ? limit / off : pull;
 			_rotation = _rotation.Slerp(turn, (float)t).Normalized();
 		}
@@ -438,7 +565,7 @@ public sealed partial class Engine_TickTimeline
 		else
 		{
 			float step = scalarError * (float)pull;
-			float limit = (float)(MaxCorrection * System.Math.Max(System.Math.Abs(_scalarRate), MinScalarRate) * seconds);
+			float limit = (float)(MaxCorrection * System.Math.Max(System.Math.Abs(stepScalarRate), MinScalarRate) * seconds);
 			_drawnScalar += Mathf.Clamp(step, -limit, limit);
 		}
 

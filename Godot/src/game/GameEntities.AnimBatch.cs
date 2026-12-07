@@ -977,7 +977,7 @@ public partial class GameEntities
             return stated;
         }
 
-        uint tick = Refii.Core.Engine_TickClock.GuestGameTick;
+        uint tick = Refii.Core.Engine_TickClock.CompletedGameTick;
         if (rec.Timeline is not { } body)
         {
             body = new Refii.Core.Engine_TickTimeline();

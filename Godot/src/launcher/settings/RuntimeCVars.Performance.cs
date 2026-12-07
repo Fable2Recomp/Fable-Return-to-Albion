@@ -268,10 +268,6 @@ public static partial class RuntimeCVarsGodot
             "CPU: how many times a second a character farther than 20 m from the camera is "
             + "posed (4 to 30). 0 keeps the game's own half-rate rule. Live."),
 
-        new("entity_create_budget_ms", DisplayCategory, RuntimeCVarType.Double, "2.5",
-            "CPU: how many milliseconds a frame may spend creating characters and props as they "
-            + "come into view, at least one a frame (default 2.5 ms). 0 keeps up to 8 a frame. Live."),
-
         new("far_rig_pose_spread", DisplayCategory, RuntimeCVarType.Bool, "true",
             "With far_rig_pose_hz set: each far character posed on its own beat, so every "
             + "frame does the same share of the work."),

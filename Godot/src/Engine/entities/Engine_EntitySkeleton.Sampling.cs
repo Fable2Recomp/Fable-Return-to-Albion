@@ -550,7 +550,7 @@ public sealed partial class Engine_EntitySkeleton
 				continue;
 			}
 
-			// Permuted into mesh axes without sign flip, preserving < 1e-6f -> 1f guard on 3e-5f helpers.
+			// Permuted into mesh axes without sign flip, preserving collapsed F2 (0,0,0) and F3 3e-5f bone scales.
 			var scale = new Vector3(s.Sx, s.Sz, s.Sy);
 			if (!scale.IsFinite())
 			{

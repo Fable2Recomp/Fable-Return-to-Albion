@@ -86,4 +86,59 @@ public sealed class P2AnimDecoderAndScaleTests
             ref hasNonUnit);
         AssertThat(changedIdleAgain).IsFalse();
     }
+
+    [TestCase]
+    public void SanitizeBoneScale_PreservesZeroAndCollapsedScales_FallsBackOnlyOnNonFinite()
+    {
+        AssertThat(Engine_EntitySkeleton.SanitizeBoneScale(Vector3.Zero)).IsEqual(Vector3.Zero);
+        AssertThat(Engine_EntitySkeleton.SanitizeBoneScale(new Vector3(0f, 1f, 1f))).IsEqual(new Vector3(0f, 1f, 1f));
+        AssertThat(Engine_EntitySkeleton.SanitizeBoneScale(new Vector3(3e-5f, 3e-5f, 3e-5f)))
+            .IsEqual(new Vector3(3e-5f, 3e-5f, 3e-5f));
+        AssertThat(Engine_EntitySkeleton.SanitizeBoneScale(new Vector3(-1f, 2f, 0.5f)))
+            .IsEqual(new Vector3(-1f, 2f, 0.5f));
+        AssertThat(Engine_EntitySkeleton.SanitizeBoneScale(new Vector3(float.NaN, 1f, 1f))).IsEqual(Vector3.One);
+        AssertThat(Engine_EntitySkeleton.SanitizeBoneScale(new Vector3(1f, float.PositiveInfinity, 1f)))
+            .IsEqual(Vector3.One);
+        AssertThat(Engine_EntitySkeleton.SanitizeBoneScale(new Vector3(1f, 1f, float.NegativeInfinity)))
+            .IsEqual(Vector3.One);
+    }
+
+    [TestCase]
+    public void ApplySparseScaleDeltas_PreservesFable2ExactZeroCollapsedBoneScale()
+    {
+        int[] modelToGuest = [0, 1, 2];
+        var guestScratch = new Vector3[3];
+        var newestScale = new Vector3[3];
+        Array.Fill(newestScale, Vector3.One);
+        bool hasNonUnit = false;
+
+        HostBridge.SparseScale[] sparse =
+        [
+            new() { GuestBone = 2, Sx = 0f, Sy = 0f, Sz = 0f },
+        ];
+        bool changed = Engine_EntitySkeleton.ApplySparseScaleDeltas(
+            sparse,
+            modelToGuest,
+            guestBoneCount: 3,
+            guestScratch,
+            newestScale,
+            ref hasNonUnit);
+
+        AssertThat(changed).IsTrue();
+        AssertThat(hasNonUnit).IsTrue();
+        AssertThat(newestScale[0]).IsEqual(Vector3.One);
+        AssertThat(newestScale[1]).IsEqual(Vector3.One);
+        AssertThat(newestScale[2]).IsEqual(Vector3.Zero);
+
+        bool reset = Engine_EntitySkeleton.ApplySparseScaleDeltas(
+            ReadOnlySpan<HostBridge.SparseScale>.Empty,
+            modelToGuest,
+            guestBoneCount: 3,
+            guestScratch,
+            newestScale,
+            ref hasNonUnit);
+        AssertThat(reset).IsTrue();
+        AssertThat(hasNonUnit).IsFalse();
+        AssertThat(newestScale[2]).IsEqual(Vector3.One);
+    }
 }

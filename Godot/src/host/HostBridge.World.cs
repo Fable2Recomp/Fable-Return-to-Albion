@@ -718,7 +718,15 @@ public static partial class HostBridge
 	private static extern void RefiiHostSetViewportAspect(float aspect);
 
 	/// <summary>Publishes the mounted region's VFS-owned <c>.save</c> record hashes to native P4A tracking.</summary>
-	public static void SetStaticOwnedRecords(uint[]? hashes)
+	public static void SetStaticOwnedRecords(uint[]? hashes) =>
+		SetStaticOwnedRecords(hashes, null);
+
+	/// <summary>
+	/// Publishes the mounted region's VFS-owned <c>.save</c> record hashes and optional standing
+	/// guest-space XYZ positions (<c>hashes.Length * 3</c> floats; <c>NaN</c> triplets skip
+	/// initial-position comparison) to native P4A tracking.
+	/// </summary>
+	public static void SetStaticOwnedRecords(uint[]? hashes, float[]? guestPositionsXyz)
 	{
 		if (TryGetAbiVersion() is null)
 		{
@@ -727,14 +735,18 @@ public static partial class HostBridge
 
 		if (hashes is null || hashes.Length == 0)
 		{
-			RefiiHostSetStaticOwnedRecords(null, 0u);
+			RefiiHostSetStaticOwnedRecordsWithPositions(null, null, 0u);
 			return;
 		}
 
-		RefiiHostSetStaticOwnedRecords(hashes, (uint)hashes.Length);
+		float[]? positions = guestPositionsXyz is not null && guestPositionsXyz.Length >= hashes.Length * 3
+			? guestPositionsXyz
+			: null;
+		RefiiHostSetStaticOwnedRecordsWithPositions(hashes, positions, (uint)hashes.Length);
 	}
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-	private static extern void RefiiHostSetStaticOwnedRecords(uint[]? recordHashes, uint count);
+	private static extern void RefiiHostSetStaticOwnedRecordsWithPositions(
+		uint[]? recordHashes, float[]? guestPositionsXyz, uint count);
 
 }

@@ -40,6 +40,12 @@ struct PromotedRecord {
   uint32_t record_hash = 0u;
 };
 
+struct HostStandingPos {
+  float px = 0.0f;
+  float py = 0.0f;
+  float pz = 0.0f;
+};
+
 float BitsToFloat(uint32_t bits) {
   float v = 0.0f;
   std::memcpy(&v, &bits, sizeof(v));
@@ -71,6 +77,7 @@ class ConditionalProducerLock {
 
 // Producer-owned state (protected exclusively by g_producer_mutex).
 std::unordered_set<uint32_t> g_owned_records;
+std::unordered_map<uint32_t, HostStandingPos> g_host_positions;
 std::unordered_map<uint32_t, StaticBaseline> g_baselines;
 std::unordered_map<uint32_t, PromotedRecord> g_promoted_records;
 std::unordered_map<uint64_t, uint32_t> g_uid_to_record_hash;
@@ -250,6 +257,7 @@ void PushLocked(const RefiiStaticWorldEvent& ev) {
 
 void PromoteLocked(uint32_t record_hash, uint64_t record_uid, uint32_t entity_addr) {
   g_owned_records.erase(record_hash);
+  g_host_positions.erase(record_hash);
   g_baselines.erase(record_hash);
   g_promoted_records[record_hash] = PromotedRecord{entity_addr, record_uid, record_hash};
   RefiiStaticWorldEvent ev{};
@@ -262,6 +270,7 @@ void PromoteLocked(uint32_t record_hash, uint64_t record_uid, uint32_t entity_ad
 
 void ResetAllLocked() {
   g_owned_records.clear();
+  g_host_positions.clear();
   g_baselines.clear();
   g_promoted_records.clear();
   g_uid_to_record_hash.clear();
@@ -312,20 +321,37 @@ void refii_bridge_static_world_clear(void) {
   ++g_owned_generation;
 }
 
-void refii_bridge_static_world_set_owned_records(const uint32_t* hashes, uint32_t count) {
+void refii_bridge_static_world_set_owned_records_with_positions(
+    const uint32_t* hashes, const float* guest_positions_xyz, uint32_t count) {
   ConditionalProducerLock lock;
   ResetAllLocked();
   if (hashes != nullptr && count > 0u) {
     g_owned_records.reserve(count);
+    if (guest_positions_xyz != nullptr) {
+      g_host_positions.reserve(count);
+    }
     for (uint32_t i = 0u; i < count; ++i) {
-      if (hashes[i] != 0u) {
-        g_owned_records.insert(hashes[i]);
+      const uint32_t h = hashes[i];
+      if (h != 0u) {
+        g_owned_records.insert(h);
+        if (guest_positions_xyz != nullptr) {
+          const float hx = guest_positions_xyz[i * 3u + 0u];
+          const float hy = guest_positions_xyz[i * 3u + 1u];
+          const float hz = guest_positions_xyz[i * 3u + 2u];
+          if (std::isfinite(hx) && std::isfinite(hy) && std::isfinite(hz)) {
+            g_host_positions[h] = HostStandingPos{hx, hy, hz};
+          }
+        }
       }
     }
   }
   g_armed = !g_owned_records.empty();
   g_force_aux_sync = g_armed;
   ++g_owned_generation;
+}
+
+void refii_bridge_static_world_set_owned_records(const uint32_t* hashes, uint32_t count) {
+  refii_bridge_static_world_set_owned_records_with_positions(hashes, nullptr, count);
 }
 
 uint32_t refii_bridge_static_world_generation(void) {
@@ -482,6 +508,17 @@ int32_t refii_bridge_static_world_try_consume_stationary(
 
   auto it = g_baselines.find(record_hash);
   if (it == g_baselines.end()) {
+    const auto host_it = g_host_positions.find(record_hash);
+    if (host_it != g_host_positions.end()) {
+      const float hdx = px - host_it->second.px;
+      const float hdy = py - host_it->second.py;
+      const float hdz = pz - host_it->second.pz;
+      if (((hdx * hdx) + (hdy * hdy) + (hdz * hdz)) > 0.01f) {
+        PromoteLocked(record_hash, record_uid, entity_addr);
+        return 0;
+      }
+    }
+
     StaticBaseline b{};
     b.px = px;
     b.py = py;

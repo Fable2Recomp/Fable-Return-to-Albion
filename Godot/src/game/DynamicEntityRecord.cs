@@ -48,6 +48,7 @@ public enum EntityStateFlags : uint
 	NeedsObserveRetry = 1u << 28,
 	NeedsAnimWakeRefresh = 1u << 29,
 	OracleRidHidden = 1u << 30,
+	AwaitingComposite = 1u << 31,
 }
 
 /// <summary>
@@ -179,6 +180,7 @@ public sealed class DynamicEntityRecord
 		public uint BodyAndEyesModel;
 		public uint[]? BodyAndEyesEyes;
 		public uint[]? BodyAndEyes;
+		public uint[]? SinglePart;
 		public HostBridge.GuestPartMorph[] PartMorphs = Array.Empty<HostBridge.GuestPartMorph>();
 		public HostBridge.GuestTextureComposite[] TextureLayers = Array.Empty<HostBridge.GuestTextureComposite>();
 	}

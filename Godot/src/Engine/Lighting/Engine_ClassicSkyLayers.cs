@@ -141,7 +141,7 @@ public static class Engine_ClassicSkyLayers
         _registered = true;
         var image = Image.CreateEmpty(2, 1, false, Image.Format.Rf);
         image.Fill(new Color(1f, 0f, 0f));
-        _placeholder = ImageTexture.CreateFromImage(image);
+        _placeholder = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
         RenderingServer.GlobalShaderParameterAdd(VisibilityName,
             RenderingServer.GlobalShaderParameterType.Sampler2D, _placeholder);
         RenderingServer.GlobalShaderParameterAdd(VisibilitySecondName,

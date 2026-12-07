@@ -256,6 +256,15 @@ public sealed partial class Engine_EntitySkeleton
 	public int FoldedCaptures { get; private set; }
 
 	/// <summary>
+	/// Validates a bone's scale lane before folding it into the skin's bind pose.
+	/// Non-finite values fall back to <see cref="Vector3.One"/>; finite zero or near-zero scales
+	/// (e.g. Fable 2's <c>(0,0,0)</c> and Fable 3's <c>3e-5</c> collapsed/hidden bones) are
+	/// preserved so the skin matrix matches <c>sub_8222E1C0</c>'s <c>[R * diag(s) | t]</c>.
+	/// </summary>
+	internal static Vector3 SanitizeBoneScale(Vector3 scale) =>
+		scale.IsFinite() ? scale : Vector3.One;
+
+	/// <summary>
 	/// Gives each model bone its own scale, in the bone's axes, by folding it into the skin's
 	/// bind pose — never into the skeleton, which must stay scale-free (see the constructor).
 	/// Indexed by model bone; a shorter span leaves the rest at their last value. Only binds
@@ -266,11 +275,7 @@ public sealed partial class Engine_EntitySkeleton
 		int bones = Math.Min(scales.Length, _inverseRest.Length);
 		for (int m = 0; m < bones; ++m)
 		{
-			Vector3 s = scales[m];
-			if (!s.IsFinite() || Mathf.Abs(s.X) < 1e-6f || Mathf.Abs(s.Y) < 1e-6f || Mathf.Abs(s.Z) < 1e-6f)
-			{
-				s = Vector3.One;
-			}
+			Vector3 s = SanitizeBoneScale(scales[m]);
 
 			if (s.IsEqualApprox(_skinScale[m]))
 			{

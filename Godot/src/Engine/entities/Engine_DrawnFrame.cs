@@ -57,6 +57,11 @@ public static class Engine_DrawnFrame
 			double candidate = _statedTick - 1.0 + Playhead.DrawAlpha(NowUsec);
 			if (!double.IsNaN(_lastDrawTick) && _statedTick >= _lastStatedTick && candidate < _lastDrawTick)
 			{
+				if (NowUsec != _lastFrozenUsec)
+				{
+					_lastFrozenUsec = NowUsec;
+					++FrozenDrawTicks;
+				}
 				candidate = _lastDrawTick;
 			}
 			else
@@ -68,6 +73,9 @@ public static class Engine_DrawnFrame
 			return candidate;
 		}
 	}
+
+	/// <summary>Frames where the monotonic guard clamped DrawTick from stepping backwards.</summary>
+	public static long FrozenDrawTicks { get; private set; }
 
 	/// <summary>The tick the shared pair was last swapped on; 0 before anything has been stated.</summary>
 	public static uint StatedTick => _statedTick;
@@ -137,6 +145,8 @@ public static class Engine_DrawnFrame
 		_heldByPause = false;
 		_lastDrawTick = double.NaN;
 		_lastStatedTick = 0u;
+		_lastFrozenUsec = 0UL;
+		FrozenDrawTicks = 0L;
 		Frames = 0L;
 		System.Array.Clear(SwapIntervals);
 		Playhead.ResetForTests();
@@ -153,6 +163,7 @@ public static class Engine_DrawnFrame
 
 	private static double _lastDrawTick = double.NaN;
 	private static uint _lastStatedTick;
+	private static ulong _lastFrozenUsec;
 
 	/// <summary>A swap was withheld under a stated pause; the next swap re-anchors as one interval.</summary>
 	private static bool _heldByPause;
@@ -178,7 +189,7 @@ public static class Engine_DrawnFrame
 			return;
 		}
 
-		uint tick = Refii.Core.Engine_TickClock.GuestGameTick;
+		uint tick = Refii.Core.Engine_TickClock.CompletedGameTick;
 		if (tick == 0u || tick == _statedTick)
 		{
 			return;
