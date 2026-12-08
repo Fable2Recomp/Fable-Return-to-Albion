@@ -348,8 +348,14 @@ public sealed class GameDevMenuTests
 		AssertThat(f2.Items!.Count).IsGreaterEqual(5);
 		AssertThat(f2.BuildGiveItemChunk).IsNotNull();
 		string itemChunk = f2.BuildGiveItemChunk!("ObjectInventoryPotionHealth_5", 3);
-		AssertThat(itemChunk.Contains("Refii.add_item", StringComparison.Ordinal)).IsTrue();
+		AssertThat(itemChunk.Contains("GDB.GetRecord", StringComparison.Ordinal)).IsTrue();
+		AssertThat(itemChunk.Contains("Inventory.AddItemOfType", StringComparison.Ordinal)).IsTrue();
 		AssertThat(itemChunk.Contains("ObjectInventoryPotionHealth_5", StringComparison.Ordinal)).IsTrue();
+
+		GameDevLuaPreset? heroPos = f2.Presets.FirstOrDefault(p => p.Id == "hero_pos");
+		AssertThat(heroPos).IsNotNull();
+		AssertThat(heroPos!.LuaChunk.Contains("GetGameflowLevelName", StringComparison.Ordinal)).IsTrue();
+		AssertThat(heroPos.LuaChunk.Contains("GetActiveScenarioForLevel", StringComparison.Ordinal)).IsTrue();
 
 		AssertThat(f2.Levels).IsNotNull();
 		AssertThat(f2.Levels!.Count).IsGreaterEqual(5);
@@ -435,5 +441,13 @@ public sealed class GameDevMenuTests
 		AssertThat(creatures[1].RecordName).IsEqual("CreatureTroll");
 
 		AssertThat(Engine_FreeCamera.DevController.RequireRightMouseButton).IsFalse();
+
+		string locWithPos = GamePerfOverlay.FormatLocationLine(
+			"Bowerstone Market", "Albion", "BWSMarket", "QC090_Garth", new Godot.Vector3(12.34f, -5.5f, 99.12f));
+		AssertThat(locWithPos).IsEqual("loc  Bowerstone Market (Albion/BWSMarket)  [QC090_Garth]  pos=(12.34, -5.50, 99.12)");
+
+		string locNoPos = GamePerfOverlay.FormatLocationLine(
+			"BWSMarket", "Albion", "BWSMarket", null, null);
+		AssertThat(locNoPos).IsEqual("loc  Albion/BWSMarket  [DefaultScenario]");
 	}
 }

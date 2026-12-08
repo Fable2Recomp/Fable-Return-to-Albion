@@ -434,6 +434,9 @@ public abstract class Engine_TitleGame
 	/// <summary>Whether a level's vista draws an open ocean horizon, or null when the title states nothing.</summary>
 	public virtual bool? AllowsVistaOcean(Refii.Level.LevelEntry level) => null;
 
+	/// <summary>Whether a level's water shorelines receive breaking coastal beach surf, or null to fall back to <see cref="AllowsVistaOcean"/>.</summary>
+	public virtual bool? AllowsCoastalSurf(Refii.Level.LevelEntry level) => null;
+
 	/// <summary>The weather the title fixes for a level, or null to leave it to the shell's rules.</summary>
 	public virtual Refii.Level.DynamicWeatherRule? WeatherRule(Refii.Level.LevelEntry level) => null;
 

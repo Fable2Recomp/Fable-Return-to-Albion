@@ -209,7 +209,11 @@ public partial class GameWorld
 			HostBridge.CurrentLevel? current = inGame ? HostBridge.GetCurrentLevel() : null;
 			uint? currentKey = current is { } destination && destination.Level.Length != 0 ? destination.Key : null;
 			uint? fullLoadState = change is { FullLoad: true } command ? command.State : null;
-			bool preserve = GameRegionRetirement.PreservePreloadHold(inGame, currentKey, _torndownKey, fullLoadState);
+			string? currentScenario = inGame && currentKey is { } key && key == _torndownKey
+				? ReadLiveScenario(allowStartFallback: false)
+				: null;
+			bool preserve = GameRegionRetirement.PreservePreloadHold(
+				inGame, currentKey, _torndownKey, fullLoadState, currentScenario, _torndownScenario);
 			SetWorldBuildHeld(preserve);
 			GD.Print(preserve ? "[region-retirement] destination exists; preload hold transfers to its build" :
 				"[region-retirement] released preload hold so the guest can advance to a destination or title");

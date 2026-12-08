@@ -66,6 +66,23 @@ public static class Fable2LevelRules
                name.Contains("wraithmarsh");
     }
 
+    /// <summary>
+    /// Whether a level's shorelines should receive breaking coastal beach rollers.
+    /// Marshland regions such as Wraithmarsh keep the distant vista ocean horizon
+    /// (<see cref="AllowsVistaOcean"/>) but remain calm swamp water without beach surf.
+    /// </summary>
+    public static bool AllowsCoastalSurf(LevelEntry level)
+    {
+        if (!AllowsVistaOcean(level))
+        {
+            return false;
+        }
+
+        string path = (level.LevelPath ?? string.Empty).ToLowerInvariant().Replace('\\', '/');
+        string name = (level.Name ?? string.Empty).ToLowerInvariant();
+        return !path.Contains("wraithmarsh") && !name.Contains("wraithmarsh");
+    }
+
     /// <summary>The weather Fable 2 fixes for a level, or null to leave it to the shell's rules.</summary>
     public static DynamicWeatherRule? WeatherRule(LevelEntry level)
     {

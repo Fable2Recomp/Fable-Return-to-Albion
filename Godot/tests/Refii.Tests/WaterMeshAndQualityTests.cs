@@ -1127,27 +1127,39 @@ public sealed class WaterMeshAndQualityTests
 	}
 
 	[TestCase]
-	public void WaterBorderFoam_SyncsWidthDensityAndSwashToVertexWaveRise()
+	public void WaterBorderFoam_AlwaysPresentAndBreathesWithWaterRiseOnAllGeometry()
 	{
 		string shaderPath = Path.Combine(FindGodotRoot(), "src", "Engine", "level", "water", "water.gdshader");
 		string clean = StripShaderComments(File.ReadAllText(shaderPath));
 
-		// Unified vertex-to-fragment wave elevation & rise velocity signal feeds always-present shoreline foam
-		// width (trough_band -> crest_band), density (trough_energy -> crest_energy), and swash advection.
-		AssertThat(clean.Contains("varying vec3 v_wave_state;", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("add_swell_wave_vel(", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float trough_band = mix(0.048, 0.072, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float crest_band = mix(0.115, 0.215, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float trough_energy = mix(0.36, 0.48, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float crest_energy = mix(0.68, 0.88, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("eval_packed_foam(v_world.xz, foam_warp, swash_world, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap)", StringComparison.Ordinal)).IsTrue();
+		// Smooth slow vertical swell signal + wave-modulated submerged obstacle probes (cliffs, piers, plants, rocks)
+		// + VistaOcean per-pixel coastal surf & shallow depth evaluation.
+		AssertThat(clean.Contains("varying float v_wave_rise;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("bool eval_depth_body = !ocean_mode || (coastal_surf && dist < 88.0);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("lin_a > (water_lin + 0.003)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("lin_b > (water_lin + 0.003)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float band_min = mix(0.11, 0.13, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float band_hi = mix(0.32, 0.34, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float energy_min = mix(0.46, 0.54, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("float energy_hi = mix(0.84, 0.94, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("eval_packed_foam(v_world.xz, foam_warp, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap)", StringComparison.Ordinal)).IsTrue();
 
-		// Guard against synthetic periodic wash/pop cycles that cause shoreline foam to vanish and reappear on a patterned rotation.
+		// Guard against static screen silhouette lock, beach-swash UV shifts, spiky roller hijack, and synthetic wash cycles.
+		AssertThat(clean.Contains("min(vert_depth, raw_depth_here)", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("swash_world", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("roller_norm", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("wash_cycle", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("bank_wash", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("wall_wash", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("pop_shift", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("w_foam_phase", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("w_foam_time", StringComparison.Ordinal)).IsFalse();
+
+		// Coastal surf beach rollers live exclusively on VistaOcean (never WaterBody lakes/rivers/marshes).
+		string waterScenePath = Path.Combine(FindGodotRoot(), "src", "Engine", "level", "scene", "Engine_LevelScene.WaterAndMist.cs");
+		string waterSceneSrc = StripShaderComments(File.ReadAllText(waterScenePath));
+		AssertThat(waterSceneSrc.Contains("bool coastalSurf = false;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(waterSceneSrc.Contains("bool coastalSurf = AllowsCoastalSurf(level);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(waterSceneSrc.Contains("material.SetShaderParameter(\"terrain_height_tex\", terrainTexture);", StringComparison.Ordinal)).IsTrue();
 	}
 }
