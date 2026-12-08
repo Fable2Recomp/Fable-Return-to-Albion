@@ -36,7 +36,11 @@ Everything writable is under the app's user directory (`OS.GetUserDataDir()`, th
 | `android-runtime.json` | The game and module the host runs: written when the launcher activates a phone build, or by hand for a PC-compiled module (below) |
 | `phone-installs/`, `phone-builds/` | Extracted games and compiled game modules. While the active game and module are the phone's own, the launcher removes the ones not in use at start and after it activates a build; interrupted attempts keep only small logs |
 | `phone-jobs/` | Each compile job's progress and outcome; kept |
+| `update-apk-hash.txt` | The running APK's SHA-256 with its size and time, so the update check hashes each install once |
 | `phone-installer-state.json` | The last extracted game and compiled module, with the compiler bundle each module was built from |
+
+An update's download sits in the app's cache, `cache/update/update.apk`, until Android installs
+it; the launcher empties that folder when it opens.
 
 Exports (`AndroidLogBundle`) go to the phone's shared Download folder as
 `Fable2-logs-and-saves-<time>.zip` or `Fable2-saves-<time>.zip`. Inside, `device.txt` describes the phone,

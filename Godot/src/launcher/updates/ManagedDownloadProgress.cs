@@ -14,6 +14,7 @@ public sealed class ManagedDownloadProgress
 {
 	private readonly object _mutex = new();
 	private string _errorMessage = string.Empty;
+	private string _stage = string.Empty;
 
 	public long BytesDownloaded;
 	public long TotalBytes;
@@ -46,6 +47,13 @@ public sealed class ManagedDownloadProgress
 	{
 		long total = Interlocked.Read(ref TotalBytes);
 		return total == 0 ? 0.0f : (float)Interlocked.Read(ref BytesDownloaded) / total * 100.0f;
+	}
+
+	/// <summary>A step the progress bar's bytes do not describe ("Checking the download..."); empty when there is none.</summary>
+	public string Stage
+	{
+		get { lock (_mutex) { return _stage; } }
+		set { lock (_mutex) { _stage = value; } }
 	}
 
 	public void SetErrorMessage(string message)
@@ -111,7 +119,9 @@ public static class ReleaseInstaller
 	private const string StagedName = "staged";
 	private const string BackupPrefix = "backup-";
 
-	private static readonly HttpClient Client = CreateClient();
+	// Lazy: the Updates tab reads this class on every platform, and a phone's NativeAOT build has
+	// no TLS library for an HttpClient (its updater downloads through Godot).
+	private static readonly Lazy<HttpClient> Client = new(CreateClient);
 
 	private static HttpClient CreateClient()
 	{
@@ -144,6 +154,11 @@ public static class ReleaseInstaller
 
 	public static string BuildProgressButtonLabel(ManagedDownloadProgress progress)
 	{
+		if (progress.Stage is { Length: > 0 } stage)
+		{
+			return stage;
+		}
+
 		if (progress.Extracting)
 		{
 			int total = Volatile.Read(ref progress.TotalFiles);
@@ -217,7 +232,7 @@ public static class ReleaseInstaller
 
 	private static async Task<string> DownloadAsync(ReleaseBuild build, string path, ManagedDownloadProgress progress)
 	{
-		using HttpResponseMessage response = await Client.GetAsync(
+		using HttpResponseMessage response = await Client.Value.GetAsync(
 			build.AssetUrl, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
 		if (!response.IsSuccessStatusCode)
 		{

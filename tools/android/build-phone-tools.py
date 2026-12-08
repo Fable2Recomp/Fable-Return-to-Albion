@@ -169,7 +169,9 @@ def lay_data(ndk_host: Path, data: Path, sdk: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--ndk', type=Path, required=True, help='NDK r28c')
-    parser.add_argument('--native', type=Path, required=True, help='a build-native.py --output of this checkout')
+    parser.add_argument('--native', type=Path, help='a build-native.py --output of this checkout')
+    parser.add_argument('--llvm-only', action='store_true', help='build only Clang and LLD (needs --llvm-source), '
+                        'for a later --tools-from: they depend on the LLVM pin alone, not on this checkout')
     parser.add_argument('--llvm-source', type=Path, help=f'llvm-project at {LLVM_PIN}; without it Clang and LLD '
                         'are taken from --tools-from')
     parser.add_argument('--tools-from', type=Path, help='an earlier phone compiler bundle, for Clang and LLD only')
@@ -182,12 +184,29 @@ def main() -> int:
         raise SystemExit('The output must be a new directory: ' + str(out))
     if not args.llvm_source and not args.tools_from:
         raise SystemExit('Clang and LLD need --llvm-source (or --tools-from to reuse an earlier bundle\'s)')
+    if args.llvm_only and not args.llvm_source:
+        raise SystemExit('--llvm-only builds Clang and LLD, so it needs --llvm-source')
+    if not args.llvm_only and not args.native:
+        raise SystemExit('The generator and bridge need --native (a build-native.py output of this checkout)')
     ndk = args.ndk.resolve()
     if NDK_REVISION not in (ndk / 'source.properties').read_text(encoding='utf-8'):
         raise SystemExit(f'{ndk} is not NDK {NDK_REVISION}')
     ndk_host = prebuilt(ndk)
     sdk = REPO / 'rexglue-net/rexglue-sdk'
     tools, data, logs = out / 'native', out / 'data', out / 'logs'
+    if args.llvm_only:
+        for folder in (tools, logs):
+            folder.mkdir(parents=True)
+        build_llvm(args.llvm_source.resolve(), ndk, ndk_host, (args.work or Path(str(out) + '-work')).resolve(),
+                   tools, logs, args.jobs)
+        for name in TOOLS[:2]:
+            info = inspect_elf((tools / name).read_bytes())
+            if info['soname'] != name or not info['load_alignment_16k'] or info['rpath']:
+                raise SystemExit(f'Tool ELF contract (SONAME, 16 KiB alignment, no RPATH): {name}')
+        (out / 'llvm-tools.json').write_text(json.dumps(dict(schema_version=1, llvm=LLVM_PIN, ndk=NDK_REVISION,
+            tools={name: sha256(tools / name) for name in TOOLS[:2]}), indent=2), encoding='utf-8')
+        print(f'Clang and LLD at {LLVM_PIN[:12]}: {tools} (pass {out} as --tools-from)')
+        return 0
     for folder in (tools, data, logs):
         folder.mkdir(parents=True)
 

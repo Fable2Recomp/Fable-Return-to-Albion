@@ -4,10 +4,10 @@
 
 # Fable: Return to Albion
 
-**A modern, native PC and Android remake of Fable II and Fable III**
+**A modern, native PC, Mac and Android remake of Fable II and Fable III**
 
 [![Discord](https://img.shields.io/discord/1375490057905111151?color=7289da&label=Discord&logo=discord&logoColor=white)](https://discord.gg/8UFM6p7UdR)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android%20ARM64-blue.svg)](#cross-platform-matrix)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20ARM64-blue.svg)](#cross-platform-matrix)
 [![Engine](https://img.shields.io/badge/Engine-Godot%204.7.1%20.NET-478cbf?logo=godotengine&logoColor=white)](https://godotengine.org)
 [![C++](https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white)](#prerequisites)
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](#prerequisites)
@@ -19,12 +19,15 @@
 [![Linux ARM64](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/linux-arm64.yml/badge.svg?branch=main)](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/linux-arm64.yml)
 [![Windows x86_64](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/windows-x86_64.yml/badge.svg?branch=main)](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/windows-x86_64.yml)
 [![Windows ARM64](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/windows-arm64.yml/badge.svg?branch=main)](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/windows-arm64.yml)
+[![macOS ARM64](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/macos-arm64.yml/badge.svg?branch=main)](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/macos-arm64.yml)
+[![Android ARM64](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/android-arm64.yml/badge.svg?branch=main)](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/android-arm64.yml)
 [![Latest build](https://img.shields.io/github/v/release/Fable2Recomp/Fable-Return-to-Albion?include_prereleases&label=latest%20build)](https://github.com/Fable2Recomp/Fable-Return-to-Albion/releases)
 
 <p align="center">
   <a href="#about-the-project">About</a> •
   <a href="#key-features">Key Features</a> •
   <a href="#multi-title-support">Supported Titles</a> •
+  <a href="#cross-platform-matrix">Platforms</a> •
   <a href="#quick-start-players">Quick Start</a> •
   <a href="#building-from-source-developers">Building From Source</a> •
   <a href="#build-settings--developer-ergonomics">Build Settings</a> •
@@ -37,7 +40,7 @@
 
 ## About the Project
 
-**Fable: Return to Albion** is an ambitious, native source-level remake and static recompilation project bringing Lionhead Studios' beloved Albion chronicles—**Fable II** and **Fable III**—to modern PCs (Windows and Linux) and mobile devices (Android ARM64).
+**Fable: Return to Albion** is an ambitious, native source-level remake and static recompilation project bringing Lionhead Studios' beloved Albion chronicles—**Fable II** and **Fable III**—to modern PCs (Windows and Linux), Macs with Apple Silicon, and mobile devices (Android ARM64).
 
 This is **not an emulator**. The original Xbox 360 PowerPC game code is decompiled and statically recompiled into native machine instructions via the [ReXGlue](https://github.com/rexglue/rexglue-sdk) recompiler SDK. The underlying simulation—quests, character progression, AI behaviour trees, physics, and world state—executes natively at hardware speed with cycle-accurate logic. 
 
@@ -101,6 +104,8 @@ flowchart LR
   - **Local Co-op**: Simultaneous two-controller split/shared-screen gameplay.
   - **Online Co-op**: Peer-to-peer online sessions orchestrated by the custom Rust **RexNet** networking library.
 - 📱 **Android ARM64 Port**: Play the full experience on modern Android devices (Snapdragon 855+ / Android 12+) with customizable touch controls or Bluetooth Xbox/PlayStation controllers.
+- 🍎 **macOS on Apple Silicon**: A native app bundle with Metal rendering, for M-series Macs on macOS 13.3 or newer.
+- 🔄 **Built-in Updates**: The launcher keeps itself current from the project's releases on every platform, on the channel you choose (numbered betas or the nightly dev build).
 - 🛠️ **Next-Gen Modding SDK**:
   - Native `.f2mod` packaging format with automatic conflict detection and archetype inheritance.
   - GDB Title Update patch compositors (`.gdb.tu`) and Babel localization overlays (`.babel.csv`).
@@ -119,7 +124,24 @@ flowchart LR
 
 ---
 
+## Cross-Platform Matrix
+
+Every platform is built by its own GitHub workflow (badges above) and published to the same [Releases](https://github.com/Fable2Recomp/Fable-Return-to-Albion/releases).
+
+| Platform | Package | Requirements | Updates |
+| :--- | :--- | :--- | :--- |
+| **Windows x86_64 / ARM64** | `Fable Return to Albion-windows-<arch>.zip` | Windows 10 or 11, Direct3D 12 or Vulkan | In the launcher |
+| **Linux x86_64 / ARM64** | `Fable Return to Albion-linux-<arch>.zip` | Vulkan | In the launcher |
+| **macOS (Apple Silicon)** | `Fable Return to Albion-macos-arm64.zip` | M-series Mac, macOS 13.3 or newer (Metal) | In the launcher |
+| **Android ARM64** | `Fable Return to Albion-android-arm64.apk` | Android 12 or newer, Snapdragon 855 class or better | In the launcher; Android asks you to confirm each install |
+
+The game code is compiled on your own machine from your own game files on every platform, the phone included (see [the Android guide](docs/android.md)).
+
+---
+
 ## Quick Start (Players)
+
+### Windows and Linux
 
 1. Download the latest release archive (`Fable Return to Albion-<platform>-<arch>.zip`) from the [Releases](https://github.com/Fable2Recomp/Fable-Return-to-Albion/releases) tab.
 2. Extract the archive into a folder of your choice.
@@ -128,6 +150,23 @@ flowchart LR
 5. Point the installer wizard to your dumped game disc image (`.iso`) and title update (`default.xexp` or TU package).
 6. Click **Install & Recompile** — the launcher will automatically extract assets, verify integrity, run code generation, and compile your native game payload.
 7. Click **Launch Game** and enjoy Albion!
+
+### macOS (Apple Silicon)
+
+1. Download `Fable Return to Albion-macos-arm64.zip` from the [Releases](https://github.com/Fable2Recomp/Fable-Return-to-Albion/releases) tab and open it.
+2. Move **Fable Return to Albion.app** into your **Applications** folder. Run it from there: macOS runs an app it has not moved from the download folder from a read-only copy, which cannot update itself.
+3. The app is not notarized by Apple, so the first launch is blocked. Open **System Settings → Privacy & Security**, choose **Open Anyway** next to the app's name, and confirm.
+4. Continue from step 4 above. Your games, saves and settings live in `~/Library/Application Support/Fable Return to Albion`.
+
+### Android
+
+1. Download `Fable Return to Albion-android-arm64.apk` from the [Releases](https://github.com/Fable2Recomp/Fable-Return-to-Albion/releases) tab on your phone and open it. Allow your browser or file manager to install apps when Android asks.
+2. In the launcher, open **Launch options → Install**, pick your game's `.iso` and title update, and choose **Extract and compile on this phone** (about 20 minutes on a recent phone, over an hour on an older one).
+3. Play with touch controls or a Bluetooth controller.
+4. Later updates arrive in the launcher's **Updates** tab: the launcher downloads the new APK, checks it, and Android asks you to confirm the install. The first time, Android also asks you to allow the app to install updates. Saves, the extracted game and settings are kept.
+
+> [!NOTE]
+> Release builds are signed with the project's release key and install as `org.refii.android`. A preview build you installed by hand earlier is a separate app: move your hero across with **File → Export saves** in the old app and **Import save** in the new one.
 
 ---
 
@@ -175,11 +214,20 @@ cmake --preset win-amd64-debug-netplay
 cmake --preset linux-amd64-debug-netplay
 ```
 
+#### macOS (Apple Silicon, Xcode command line tools)
+```bash
+cmake --preset macos-arm64-debug-netplay
+```
+
 #### Available Presets:
 - `win-amd64-{debug,release,relwithdebinfo}-netplay`
 - `win-arm64-{debug,release,relwithdebinfo}-netplay`
 - `linux-amd64-{debug,release,relwithdebinfo}-netplay`
 - `linux-arm64-{debug,release,relwithdebinfo}-netplay`
+- `macos-arm64-{debug,release,relwithdebinfo}-netplay`
+
+#### Android (ARM64)
+The APK is built by `tools/android/build-apk.py`, not a CMake preset: it needs the Android SDK and NDK, .NET 9 and Godot's Android templates with this project's engine patches. See [Build the APK](docs/android.md#build-the-apk); the `android-arm64` workflow builds it the same way on GitHub.
 
 ### 3. Build & Package
 

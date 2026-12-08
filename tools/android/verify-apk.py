@@ -18,6 +18,14 @@ from android_common import (data_sha256, dynamic_symbols, executable, inspect_el
                             ndk_prebuilt, private_resource, safe_relative, sha256)
 
 
+def parse_version_code(info: str) -> int:
+    """The APK's versionCode from aapt2's package line."""
+    code = re.search(r"^package: name='[^']+' versionCode='(\d+)'", info, re.M)
+    if not code:
+        raise ValueError("Cannot read APK versionCode")
+    return int(code[1])
+
+
 def parse_badging(info: str) -> tuple[str, int, int]:
     """Accept current and older aapt2 labels, without guessing API values."""
     package = re.search(r"^package: name='([^']+)'", info, re.M)
@@ -42,7 +50,8 @@ def permission_policy(info: str, debug_network: bool = False, phone_installer: b
     Every build requests VIBRATE, a normal permission, for the phone's rumble. A
     diagnostic build adds only INTERNET; this normal permission is needed even for TCP
     loopback. A phone installer additionally needs foreground local file processing
-    and a bounded partial wake lock. A netplay build adds the network, Wi-Fi state and
+    and a bounded partial wake lock, and installs its own update (REQUEST_INSTALL_PACKAGES,
+    which only lets it ask: Android shows the player each install). A netplay build adds the network, Wi-Fi state and
     multicast permissions RexNet co-op needs; unrelated permissions remain rejected.
     """
     actual, implied = [], []
@@ -63,7 +72,8 @@ def permission_policy(info: str, debug_network: bool = False, phone_installer: b
         expected |= NETPLAY_PERMISSIONS
     if phone_installer:
         expected |= {"android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
-                     "android.permission.FOREGROUND_SERVICE_SPECIAL_USE", "android.permission.WAKE_LOCK"}
+                     "android.permission.FOREGROUND_SERVICE_SPECIAL_USE", "android.permission.WAKE_LOCK",
+                     "android.permission.REQUEST_INSTALL_PACKAGES"}
     requested = set(actual) | set(implied)
     missing, unexpected = sorted(expected - set(actual)), sorted(requested - expected)
     return dict(passed=not missing and not unexpected, debug_network=debug_network, netplay=netplay, phone_installer=phone_installer,
@@ -196,6 +206,8 @@ def audit(args: argparse.Namespace) -> dict:
     package, minimum, target = parse_badging(info)
     if minimum != args.min_sdk or target != args.target_sdk or package != args.package:
         failures.append("Actual APK manifest differs from requested package/API levels")
+    if getattr(args, "version_code", None) is not None and parse_version_code(info) != args.version_code:
+        failures.append("Actual APK versionCode differs from the requested one")
     try:
         permissions = permission_policy(info, getattr(args, "debug_network", False), getattr(args, "phone_installer", False),
             getattr(args, "netplay", False))
@@ -359,6 +371,7 @@ def arguments() -> argparse.ArgumentParser:
     parser.add_argument("--min-sdk", type=int, default=33)
     parser.add_argument("--target-sdk", type=int, default=36)
     parser.add_argument("--package", default="org.refii.android")
+    parser.add_argument("--version-code", type=int, help="Require this versionCode")
     parser.add_argument("--debug-network", action="store_true",
         help="Require exactly Android INTERNET permission for an explicitly opted-in diagnostic APK")
     parser.add_argument("--phone-installer", action="store_true", help="Require the exact foreground installer permission set")

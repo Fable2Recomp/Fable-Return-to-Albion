@@ -453,16 +453,8 @@ public static class AndroidLogBundle
     /// <summary>When the running APK was installed: its file's time, found through the process's own mappings.</summary>
     private static DateTime? ApkWrittenUtc()
     {
-        try
-        {
-            foreach (string line in File.ReadLines("/proc/self/maps"))
-            {
-                int at = line.IndexOf('/');
-                if (at >= 0 && line.EndsWith("/base.apk", StringComparison.Ordinal)) return File.GetLastWriteTimeUtc(line[at..]);
-            }
-        }
-        catch (Exception) { }
-        return null;
+        try { return AndroidSelfUpdate.RunningApkPath() is { } apk ? File.GetLastWriteTimeUtc(apk) : null; }
+        catch (Exception) { return null; }
     }
 
     /// <summary>The first value that is not blank, or "unknown".</summary>

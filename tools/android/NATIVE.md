@@ -10,12 +10,12 @@ or packaged. `build-apk.py` runs this build as its native step (see
 
 Needs NDK r28c, CMake 3.25+, Ninja, Python 3, the pinned ReXGlue SDK and zlib submodules
 (or `--sdk-source` / `--zlib-source` pointing at initialized trees), rustup's
-`aarch64-linux-android` target for `--rexnet`, and the desktop `rexglued` generator built
-from the same SDK revision: the build generates on the PC and never runs an ARM64
-generator there.
+`aarch64-linux-android` target for `--rexnet`. Generating a game module on the PC
+(`--game-directory`) also needs `--host-codegen`, the desktop `rexglue` generator built from the
+same SDK revision: the build generates on the PC and never runs an ARM64 generator there.
 
 ```sh
-python tools/android/build-native.py --ndk <ndk-r28c> --host-codegen <desktop rexglued> \
+python tools/android/build-native.py --ndk <ndk-r28c> \
   --output <outside the repo>/android-native --api 31 --jobs 8 --rexnet
 ```
 
@@ -46,6 +46,12 @@ llvm-project at the pin, or, without `--llvm-source`, reused from an earlier bun
 python tools/android/build-phone-tools.py --ndk <ndk-r28c> --native <a build-native.py output> \
   --llvm-source <llvm-project at the pin> --out <new folder>
 ```
+
+Clang and LLD depend on the pin and the NDK alone, so they can be built once and reused:
+`--llvm-only --llvm-source <llvm-project at the pin> --out <folder>` builds just those two (no
+`--native`), and a later run's `--tools-from <folder>` takes them while building the generator and
+bridge from its own checkout. The release workflow caches them this way
+(`.github/workflows/reusable-build-android.yml`).
 
 They must keep these SONAMEs, 16 KiB load alignment and no RPATH;
 the generator calls `InitializeAndroidPlatform` / `ShutdownAndroidPlatform` around its run

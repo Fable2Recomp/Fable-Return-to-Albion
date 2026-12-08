@@ -38,7 +38,7 @@ import tomllib
 REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / 'tools/android'
 PASSWORD_ENV = ('REFII_ANDROID_STORE_PASSWORD', 'REFII_ANDROID_KEY_PASSWORD')
-REQUIRED = ('godot', 'templates', 'dotnet', 'jdk', 'sdk', 'ndk', 'host_codegen', 'phone_tools_from')
+REQUIRED = ('godot', 'templates', 'dotnet', 'jdk', 'sdk', 'ndk', 'phone_tools_from')
 
 
 def load_config(path: Path) -> dict:
@@ -86,8 +86,10 @@ def plan(config: dict, output: Path, native: Path | None) -> list[tuple[str, lis
     native_dir = native or output / 'native'
     if native is None:
         cmd = py + [str(TOOLS / 'build-native.py'), '--ndk', config['ndk'], '--output', str(native_dir),
-                    '--host-codegen', config['host_codegen'], '--game-version', config.get('game_version', 'Fable2TU1'),
+                    '--game-version', config.get('game_version', 'Fable2TU1'),
                     '--jobs', str(config.get('jobs', os.cpu_count() or 4)), '--rexnet']
+        if 'host_codegen' in config:
+            cmd += ['--host-codegen', config['host_codegen']]
         for key in ('sdk_source', 'zlib_source'):
             if key in config:
                 cmd += ['--' + key.replace('_', '-'), config[key]]
@@ -104,6 +106,10 @@ def plan(config: dict, output: Path, native: Path | None) -> list[tuple[str, lis
                    '--rendering-method', config.get('rendering_method', 'mobile'), '--netplay', '--nativeaot']
     if 'cache_root' in config:
         export += ['--cache-root', config['cache_root']]
+    if 'version_code' in config:
+        export += ['--version-code', str(config['version_code'])]
+    if 'version_name' in config:
+        export += ['--version-name', str(config['version_name'])]
     if config.get('gpu_profile'):
         export.append('--gpu-profile')
     if 'keystore' in config:

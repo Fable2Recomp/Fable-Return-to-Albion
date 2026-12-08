@@ -192,7 +192,8 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--sdk-source", type=Path)
     parser.add_argument("--zlib-source", type=Path)
-    parser.add_argument("--host-codegen", required=True, type=Path)
+    parser.add_argument("--host-codegen", type=Path,
+        help="The desktop rexglue generator; needed only to generate a module (--game-directory)")
     parser.add_argument("--generated-dir", type=Path)
     parser.add_argument("--game-directory", type=Path)
     parser.add_argument("--game-version", choices=("Fable2", "Fable2TU1", "Fable3", "Fable3TU3"), default="Fable2TU1")
@@ -213,11 +214,15 @@ def main() -> int:
         parser.error("The verified Android API floor is 31")
     if args.generated_dir and args.game_directory:
         parser.error("Choose --generated-dir or --game-directory")
+    if args.game_directory and not args.host_codegen:
+        parser.error("--game-directory needs --host-codegen to generate the module")
     ndk = args.ndk.resolve()
     ndk_bin = toolchain_bin(ndk)
     sdk = (args.sdk_source or source / "rexglue-net/rexglue-sdk").resolve()
-    generator = args.host_codegen.resolve()
+    generator = args.host_codegen.resolve() if args.host_codegen else None
     for path in (sdk / "CMakeLists.txt", ndk / "build/cmake/android.toolchain.cmake", generator):
+        if path is None:
+            continue
         if not path.is_file():
             parser.error(f"Required build input not found: {path}")
     output.mkdir(parents=True, exist_ok=True)
@@ -235,7 +240,6 @@ def main() -> int:
             "-DANDROID_ABI=arm64-v8a", f"-DANDROID_PLATFORM=android-{args.api}",
             "-DANDROID_STL=c++_shared", "-DCMAKE_BUILD_TYPE=Release",
             "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", f"-DREFII_REXGLUE_SDK_SOURCE_DIR={sdk}",
-            f"-DREFII_ANDROID_HOST_CODEGEN={generator}",
             "-DREFII_STAGE_GODOT_BUILD=OFF", "-DREFII_BUILD_GENERATED_PAYLOAD=OFF",
             "-DREFII_BUILD_SHADER_PIPELINE=OFF", "-DREFII_BUILD_TOOLS=OFF",
             f"-DREXGLUE_ENABLE_REXNET={'ON' if args.rexnet else 'OFF'}",
@@ -246,6 +250,8 @@ def main() -> int:
             # Fable 2 version the rest of the configure reads stays its default.
             f"-DREFII_GAME_VERSION={'Fable2TU1' if args.game_version.startswith('Fable3') else args.game_version}",
             f"-DREFII_ANDROID_GAME_TITLE={'Fable3' if args.game_version.startswith('Fable3') else 'Fable2'}"]
+        if generator:
+            configure.append(f"-DREFII_ANDROID_HOST_CODEGEN={generator}")
         if generated:
             configure.append(f"-DREFII_ANDROID_GENERATED_DIR={generated}")
         if args.rexnet:

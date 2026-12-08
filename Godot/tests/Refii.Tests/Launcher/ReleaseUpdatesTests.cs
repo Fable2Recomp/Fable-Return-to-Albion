@@ -57,6 +57,27 @@ public class ReleaseUpdatesTests
     }
 
     [TestCase]
+    public void ThePhonesApkCarriesTheDigestGitHubStates()
+    {
+        string hex = new string('a', 32) + new string('0', 32);
+        string listing = """
+            [{"tag_name":"nightly","name":"Nightly","draft":false,"assets":[
+              {"name":"App-android-arm64.apk","browser_download_url":"https://example.invalid/apk","size":3,
+               "updated_at":"2026-12-09T03:00:00Z","digest":"sha256:DIGEST"},
+              {"name":"App-linux-x86_64.zip","browser_download_url":"https://example.invalid/zip","size":5,
+               "updated_at":"2026-12-09T03:00:00Z"}]}]
+            """.Replace("DIGEST", hex.ToUpperInvariant());
+        ReleaseBuild? apk = ReleaseUpdates.Pick(listing, UpdateChannel.Nightly, "-android-arm64.apk");
+        AssertThat(apk!.AssetUrl).IsEqual("https://example.invalid/apk");
+        AssertThat(apk.AssetDigest).IsEqual(hex);
+        AssertThat(ReleaseUpdates.Pick(listing, UpdateChannel.Nightly, "-linux-x86_64.zip")!.AssetDigest).IsEmpty();
+
+        AssertThat(ReleaseUpdates.DigestHex("sha512:" + hex)).IsEmpty();
+        AssertThat(ReleaseUpdates.DigestHex("sha256:" + hex[..63] + "g")).IsEmpty();
+        AssertThat(ReleaseUpdates.DigestHex(string.Empty)).IsEmpty();
+    }
+
+    [TestCase]
     public void ABuildIsNewerByItsStampOrByTimeWhenNoStampIsRecorded()
     {
         var build = new ReleaseBuild("nightly", "Nightly", "App-linux-x86_64.zip", "u", 1, "2026-12-02T03:30:00Z");

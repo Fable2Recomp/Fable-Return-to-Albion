@@ -1322,14 +1322,15 @@ public partial class LauncherApp : Control
 			_reinstallPanel.CompileShadersRequested += StartShaderBuild;
 			_reinstallPanel.BuildModernizedAssetsRequested += StartAssetPrebuild;
 			_reinstallPanel.UninstallRequested += OnUninstallTitle;
-			_updatePanel.ChannelChanged += channel =>
-			{
-				ReleaseUpdates.Channel = channel;
-				StartUpdateCheck("Update check: ", ask: false);
-			};
-			_updatePanel.CheckRequested += () => StartUpdateCheck("Update check: ", ask: false);
-			_updatePanel.InstallRequested += StartUpdateInstall;
 		}
+
+		_updatePanel.ChannelChanged += channel =>
+		{
+			ReleaseUpdates.Channel = channel;
+			StartUpdateCheck("Update check: ", ask: false);
+		};
+		_updatePanel.CheckRequested += () => StartUpdateCheck("Update check: ", ask: false);
+		_updatePanel.InstallRequested += StartUpdateInstall;
 
 		ApplyScale();
 	}
@@ -2563,7 +2564,7 @@ public partial class LauncherApp : Control
 	/// <summary>Downloads and installs the newest build found, then offers the restart that loads it.</summary>
 	private void StartUpdateInstall()
 	{
-		if (_downloadProgress is not null || _pipeline.Running || _launch.GameIsRunning)
+		if (_downloadProgress is not null || _pipeline.Running || _launch.GameIsRunning || AndroidInstalling)
 		{
 			Log("An update waits for the running game or build to finish.");
 			return;

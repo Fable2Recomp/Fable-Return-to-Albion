@@ -28,7 +28,7 @@ class PhoneCompilerExportTests(unittest.TestCase):
             manifest.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application/></manifest>')
             source = project/'src/android/installer'
             source.mkdir(parents=True)
-            for name in ('RefiiInstallPlugin.java', 'RefiiInstallService.java', 'RefiiPlayService.java'):
+            for name in ('RefiiInstallPlugin.java', 'RefiiInstallService.java', 'RefiiPlayService.java', 'RefiiUpdateReceiver.java'):
                 (source/name).write_text('public synthetic fixture')
             exporter.stage_install_service(project)
             android = '{http://schemas.android.com/apk/res/android}'
@@ -45,17 +45,25 @@ class PhoneCompilerExportTests(unittest.TestCase):
             self.assertEqual(play.get(android+'foregroundServiceType'), 'specialUse')
             self.assertEqual(play.find('property').get(android+'name'), 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE')
             self.assertEqual(root.find('application/meta-data').get(android+'name'), 'org.godotengine.plugin.v2.RefiiInstall')
+            receiver = root.find('application/receiver')
+            self.assertEqual(receiver.get(android+'name'), 'com.godot.game.refii.RefiiUpdateReceiver')
+            self.assertEqual(receiver.get(android+'exported'), 'false')
             # Every build also declares VIBRATE, from the export preset rather than this staging.
             info = ''.join("uses-permission: name='" + p.get(android+'name') + "'\n" for p in root.findall('uses-permission'))
             info += "uses-permission: name='android.permission.VIBRATE'\n"
             verifier = exporter.load_verifier()
             self.assertTrue(verifier.permission_policy(info, phone_installer=True)['passed'])
             self.assertFalse(verifier.permission_policy(info)['passed'])
+            self.assertIn("name='android.permission.REQUEST_INSTALL_PACKAGES'", info)
+            without_install = info.replace("uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'\n", "")
+            self.assertEqual(verifier.permission_policy(without_install, phone_installer=True)['missing'],
+                             ['android.permission.REQUEST_INSTALL_PACKAGES'])
             self.assertFalse(verifier.permission_policy(info+"uses-permission: name='android.permission.READ_CONTACTS'\n", phone_installer=True)['passed'])
             with self.assertRaises(ValueError): exporter.stage_install_service(project)
             staged = project/'android/build/src/main/java/com/godot/game/refii'
             self.assertEqual((staged/'RefiiInstallService.java').read_text(), 'public synthetic fixture')
             self.assertEqual((staged/'RefiiPlayService.java').read_text(), 'public synthetic fixture')
+            self.assertEqual((staged/'RefiiUpdateReceiver.java').read_text(), 'public synthetic fixture')
 
     def test_signed_apk_must_contain_the_exact_public_archive(self):
         payload = io.BytesIO()

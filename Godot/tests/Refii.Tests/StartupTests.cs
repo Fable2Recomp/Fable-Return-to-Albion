@@ -103,7 +103,7 @@ public class StartupTests
     public void UpdateCheckerChecksNativePlatformAndEditorGuards()
     {
         string checkerSource = RepoSourceHelper.ReadGodotFile("src/launcher/updates/UpdateChecker.cs");
-        AssertThat(checkerSource).Contains("!Refii.Core.Engine_Platform.IsAndroid && !Godot.Engine.IsEditorHint() && !Godot.OS.HasFeature(\"editor\")");
+        AssertThat(checkerSource).Contains("CanUpdate => !Godot.Engine.IsEditorHint() && !Godot.OS.HasFeature(\"editor\")");
         AssertThat(Refii.Core.Engine_Platform.IsAndroid).IsFalse();
     }
 }
