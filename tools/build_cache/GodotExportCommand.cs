@@ -20,7 +20,7 @@ using System.Threading;
 /// <param name="OutBinary">File name of the exported binary (e.g. <c>Fable Return to Albion.exe</c>).</param>
 /// <param name="AppDir">Destination packaged application directory (<c>&lt;workDir&gt;/&lt;appName&gt;</c>).</param>
 /// <param name="WorkDir">Platform packaging work directory (<c>out/package/&lt;platform&gt;-&lt;arch&gt;</c>).</param>
-/// <param name="ToolPlatform">Target platform identifier (<c>windows</c> or <c>linux</c>).</param>
+/// <param name="ToolPlatform">Target platform identifier (<c>windows</c>, <c>linux</c> or <c>macos</c>).</param>
 /// <param name="ToolArch">Target architecture identifier (<c>x86_64</c> or <c>arm64</c>).</param>
 /// <param name="CacheDir">Shared build cache root (<c>&lt;repo&gt;/out/cache</c>).</param>
 /// <param name="ForceExport">When <see langword="true"/>, bypasses any cached export payload.</param>
@@ -187,7 +187,8 @@ public static class GodotExportCommand
             return 1;
         }
 
-        if (!OperatingSystem.IsWindows())
+        // A macOS bundle is a directory; the exporter has already made its executable 0755.
+        if (!OperatingSystem.IsWindows() && File.Exists(tempBinaryPath))
         {
             try
             {
@@ -222,6 +223,8 @@ public static class GodotExportCommand
     /// <summary>
     /// Verifies that <paramref name="payloadDir"/> contains <paramref name="outBinary"/> AND either
     /// a loose <c>data_*/refii-launcher.dll</c> assembly or an embedded <c>.godot/mono/publish/*/refii-launcher.dll</c> payload.
+    /// A macOS <c>&lt;name&gt;.app</c> is checked as a bundle: its executable in <c>Contents/MacOS</c>
+    /// and the assemblies in <c>Contents/Resources/data_*</c>, where Godot never embeds them.
     /// </summary>
     /// <param name="payloadDir">Directory containing the Godot export artefacts.</param>
     /// <param name="outBinary">Expected binary file name.</param>
@@ -234,6 +237,11 @@ public static class GodotExportCommand
         {
             errorMessage = $"Export directory '{payloadDir}' does not exist.";
             return false;
+        }
+
+        if (IsAppBundle(outBinary))
+        {
+            return VerifyExportedBundle(Path.Combine(payloadDir, outBinary), out errorMessage);
         }
 
         string binaryPath = Path.Combine(payloadDir, outBinary);
@@ -278,6 +286,65 @@ public static class GodotExportCommand
             $"The export wrote {binaryPath} without the .NET assemblies: neither a " +
             "data_* folder beside it nor refii-launcher.dll embedded in it. The game would " +
             "stop at \".NET assemblies not found\". Run the package again; if it repeats, " +
+            "delete Godot/.godot/mono/temp and export once more.";
+        return false;
+    }
+
+    private static bool IsAppBundle(string outBinary) =>
+        outBinary.EndsWith(".app", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The file the exporter writes last for <paramref name="outBinary"/>: the binary itself, or for a
+    /// macOS bundle its executable in <c>Contents/MacOS</c> (named by the project, not the bundle).
+    /// </summary>
+    private static string ExportedExecutablePath(string payloadDir, string outBinary)
+    {
+        string path = Path.Combine(payloadDir, outBinary);
+        if (!IsAppBundle(outBinary))
+        {
+            return path;
+        }
+
+        string macosDir = Path.Combine(path, "Contents", "MacOS");
+        if (Directory.Exists(macosDir))
+        {
+            foreach (string file in Directory.EnumerateFiles(macosDir))
+            {
+                return file;
+            }
+        }
+
+        return Path.Combine(macosDir, "missing");
+    }
+
+    private static bool VerifyExportedBundle(string bundlePath, out string errorMessage)
+    {
+        errorMessage = string.Empty;
+        string executable = ExportedExecutablePath(
+            Path.GetDirectoryName(bundlePath) ?? string.Empty, Path.GetFileName(bundlePath));
+        if (!File.Exists(executable) || new FileInfo(executable).Length <= 0)
+        {
+            errorMessage =
+                $"Godot reported success but wrote no executable into {bundlePath}/Contents/MacOS. " +
+                "Usually the export template is missing, or was not thinned to the preset's architecture.";
+            return false;
+        }
+
+        string resources = Path.Combine(bundlePath, "Contents", "Resources");
+        if (Directory.Exists(resources))
+        {
+            foreach (string dataDir in Directory.EnumerateDirectories(resources, "data_*", SearchOption.TopDirectoryOnly))
+            {
+                if (Directory.GetFiles(dataDir, "refii-launcher.dll", SearchOption.AllDirectories).Length > 0)
+                {
+                    return true;
+                }
+            }
+        }
+
+        errorMessage =
+            $"The export wrote {bundlePath} without the .NET assemblies in Contents/Resources/data_*. " +
+            "The game would stop at \".NET assemblies not found\". Run the package again; if it repeats, " +
             "delete Godot/.godot/mono/temp and export once more.";
         return false;
     }
@@ -467,7 +534,7 @@ public static class GodotExportCommand
             {
                 double sinceDoneSec = Stopwatch.GetElapsedTime(doneAt).TotalSeconds;
                 if (sinceDoneSec >= postSavepackGraceSeconds &&
-                    CanOpenExclusively(tempBinaryPath) &&
+                    CanOpenExclusively(ExportedExecutablePath(tempPayloadDir, options.OutBinary)) &&
                     VerifyExportedPayload(tempPayloadDir, options.OutBinary, out _))
                 {
                     Console.WriteLine(

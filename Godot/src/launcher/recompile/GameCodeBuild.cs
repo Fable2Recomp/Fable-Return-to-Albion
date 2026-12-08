@@ -131,6 +131,18 @@ public static class GameCodeBuild
 	/// </remarks>
 	public static string BinDirectory { get; set; } = string.Empty;
 
+	/// <summary>
+	/// Where each title's module, <c>build-info.json</c> and <c>module-inputs.txt</c> are written
+	/// (<see cref="GetModuleDirectory"/>); empty means <see cref="BinDirectory"/>.
+	/// </summary>
+	/// <remarks>
+	/// Set apart from <see cref="BinDirectory"/> only when the package is sealed
+	/// (<see cref="Refii.Core.Engine_AppRoot.HasSeparateShippedRoot"/>): bin/ is then read, never
+	/// written, and the runtime is told where the module is instead of finding it beside the
+	/// host bridge (<see cref="Refii.Host.HostBridge.Initialize"/>).
+	/// </remarks>
+	public static string ModuleRootDirectory { get; set; } = string.Empty;
+
 	public static string RecompileDirectory => Path.Combine(BinDirectory, "recompile");
 
 	/// <summary>
@@ -265,9 +277,17 @@ public static class GameCodeBuild
 	/// </summary>
 	public static string TitleBinDirectory => GetTitleBinDirectory(Refii.Core.Engine_Title.Active);
 
+	/// <summary>
+	/// The folder <paramref name="title"/>'s module and its records are written into:
+	/// <c>&lt;ModuleRootDirectory&gt;/&lt;Folder&gt;</c>, which is <see cref="GetTitleBinDirectory"/>
+	/// unless the package is sealed.
+	/// </summary>
+	public static string GetModuleDirectory(Refii.Core.Engine_Title title) =>
+		Path.Combine(ModuleRootDirectory.Length != 0 ? ModuleRootDirectory : BinDirectory, title.Folder);
+
 	/// <summary>Compiled guest payload module path for <paramref name="title"/>.</summary>
 	public static string GetModulePath(Refii.Core.Engine_Title title) =>
-		Path.Combine(GetTitleBinDirectory(title), Refii.Core.Engine_NativeLibraries.FileNameFor(title.ModuleName));
+		Path.Combine(GetModuleDirectory(title), Refii.Core.Engine_NativeLibraries.FileNameFor(title.ModuleName));
 
 	/// <summary>
 	/// The active title's module, in its instance folder where the payload loader looks for it,
@@ -279,7 +299,7 @@ public static class GameCodeBuild
 
 	/// <summary>Build metadata record path for <paramref name="title"/>.</summary>
 	public static string GetBuildInfoPath(Refii.Core.Engine_Title title) =>
-		Path.Combine(GetTitleBinDirectory(title), "build-info.json");
+		Path.Combine(GetModuleDirectory(title), "build-info.json");
 
 	/// <summary>What the active title's module was built from, beside it.</summary>
 	public static string BuildInfoPath => GetBuildInfoPath(Refii.Core.Engine_Title.Active);
@@ -288,7 +308,7 @@ public static class GameCodeBuild
 	/// <param name="title">Target title.</param>
 	/// <returns>Full path to <paramref name="title"/>'s <c>module-inputs.txt</c> beside its module.</returns>
 	public static string GetModuleInputsPath(Refii.Core.Engine_Title title) =>
-		Path.Combine(GetTitleBinDirectory(title), "module-inputs.txt");
+		Path.Combine(GetModuleDirectory(title), "module-inputs.txt");
 
 	/// <summary>Fine-grained tracked dependency closure path for the active title.</summary>
 	public static string ModuleInputsPath => GetModuleInputsPath(Refii.Core.Engine_Title.Active);
@@ -904,11 +924,13 @@ public static class GameCodeBuild
 	/// Removes obsolete files left behind if a player or developer extracted a new release zip
 	/// or copied an updated tree over an existing installation without wiping bin/recompile first.
 	/// </summary>
+	/// <remarks>Never in a sealed package, whose shipped root is not written.</remarks>
 	public static void PurgeStaleRecompileArtifacts(string recompile)
 	{
 		try
 		{
-			if (string.IsNullOrEmpty(recompile) || !Directory.Exists(recompile))
+			if (string.IsNullOrEmpty(recompile) || !Directory.Exists(recompile) ||
+				Refii.Core.Engine_AppRoot.HasSeparateShippedRoot)
 			{
 				return;
 			}
@@ -1366,14 +1388,9 @@ public static class GameCodeBuild
 			text.Append("link=").Append(targetFlag).Append('\n');
 		}
 
-		if (!OperatingSystem.IsWindows())
+		foreach (string linkFlag in PlatformLinkFlags(title))
 		{
-			if (UsesLargeCodeModel)
-			{
-				text.Append("link=-mcmodel=large\n");
-			}
-
-			text.Append("link=-Wl,-rpath,$ORIGIN:$ORIGIN/..:$ORIGIN/lib\n");
+			text.Append("link=").Append(linkFlag).Append('\n');
 		}
 
 		if (File.Exists(Path.Combine(StdCxxDirectory, "order.txt")))
@@ -3181,12 +3198,69 @@ public static class GameCodeBuild
 	/// aarch64-windows-gnu is what the native toolchain already defaulted to, so no ABI changes --
 	/// see Toolchain's note on the GNU/MinGW ABI. Linux and Windows x86_64 name nothing and keep
 	/// native detection, which is what the glibc discovery described there depends on.
+	///
+	/// MACOS NAMES ITS TARGET TOO, with the deployment target of the native build
+	/// (<see cref="MacOSDeploymentTarget"/>): zig then links against its own libSystem stubs, so a
+	/// player needs no Xcode, and the module asks no more of the OS than the libraries it loads
+	/// beside. Apple Silicon only; every Apple core runs the same instruction set.
 	/// </remarks>
 	private static IReadOnlyList<string> TargetFlags() =>
-		OperatingSystem.IsWindows()
+		OperatingSystem.IsMacOS()
+				&& RuntimeInformation.OSArchitecture == Architecture.Arm64
+			? new[] { "-target", "aarch64-macos." + MacOSDeploymentTarget }
+			: OperatingSystem.IsWindows()
 				&& RuntimeInformation.OSArchitecture == Architecture.Arm64
 			? new[] { "-target", "aarch64-windows-gnu" }
 			: Array.Empty<string>();
+
+	/// <summary>
+	/// The oldest macOS the module runs on: CMAKE_OSX_DEPLOYMENT_TARGET of the
+	/// <c>macos-arm64-*</c> presets in CMakePresets.json. The two change together.
+	/// </summary>
+	private const string MacOSDeploymentTarget = "13.3";
+
+	/// <summary>
+	/// The link flags that place the module on this OS, after the target; hashed into the
+	/// environment recipe so a change relinks.
+	/// </summary>
+	/// <remarks>
+	/// LINUX: the large code model on x86-64, and a runpath beside the module.
+	///
+	/// MACOS: dyld has no <c>$ORIGIN</c>. The shipped libraries carry <c>@rpath/</c> install
+	/// names, and the module is linked against them explicitly, so each import is bound to its
+	/// library at link time. It finds them through four run paths: beside itself and one up
+	/// (<c>@loader_path</c>; a dev tree, where the module sits beside the host bridge), and the
+	/// bundle's <c>Contents/Resources/bin</c> and its title folder (<c>@executable_path</c>; a
+	/// sealed app, where the module is written to the user-data directory and the libraries stay
+	/// in the bundle, wherever translocation put it). <c>-undefined dynamic_lookup</c> admits the
+	/// weak references a hook declares for a symbol the generated code may not define; they bind
+	/// at load, to null when nothing defines them, as on Linux.
+	/// </remarks>
+	private static List<string> PlatformLinkFlags(Refii.Core.Engine_Title title)
+	{
+		var flags = new List<string>();
+		if (OperatingSystem.IsMacOS())
+		{
+			flags.Add("-Wl,-install_name,@rpath/"
+				+ Refii.Core.Engine_NativeLibraries.FileNameFor(title.ModuleName));
+			flags.Add("-Wl,-rpath,@loader_path");
+			flags.Add("-Wl,-rpath,@loader_path/..");
+			flags.Add("-Wl,-rpath,@executable_path/../Resources/bin");
+			flags.Add("-Wl,-rpath,@executable_path/../Resources/bin/" + title.Folder);
+			flags.Add("-Wl,-undefined,dynamic_lookup");
+		}
+		else if (!OperatingSystem.IsWindows())
+		{
+			if (UsesLargeCodeModel)
+			{
+				flags.Add("-mcmodel=large");
+			}
+
+			flags.Add("-Wl,-rpath,$ORIGIN:$ORIGIN/..:$ORIGIN/lib");
+		}
+
+		return flags;
+	}
 
 	/// <summary>
 	/// The CPU every unit and the precompiled header are compiled for on ARM64 Linux, stated
@@ -3663,20 +3737,18 @@ public static class GameCodeBuild
 		BuildControl control,
 		CancellationToken cancellation)
 	{
-		string titleBinDir = GetTitleBinDirectory(title);
 		string modulePath = GetModulePath(title);
-		Directory.CreateDirectory(titleBinDir);
-		var arguments = new List<string> { "-shared", "-o", modulePath };
-		arguments.InsertRange(0, TargetFlags());
-		if (!OperatingSystem.IsWindows())
-		{
-			if (UsesLargeCodeModel)
-			{
-				arguments.Add("-mcmodel=large");
-			}
+		Directory.CreateDirectory(GetModuleDirectory(title));
 
-			arguments.Add("-Wl,-rpath,$ORIGIN:$ORIGIN/..:$ORIGIN/lib");
-		}
+		// MACOS LINKS BESIDE, THEN RENAMES. The kernel caches a Mach-O's code signature per vnode,
+		// so a module rewritten in place at the inode of one already loaded is killed as "code
+		// signature invalid" at its next load; a rename gives the finished module its own inode.
+		string linkOutput = OperatingSystem.IsMacOS()
+			? Path.Combine(GetModuleDirectory(title), "linking-" + Path.GetFileName(modulePath))
+			: modulePath;
+		var arguments = new List<string> { "-shared", "-o", linkOutput };
+		arguments.InsertRange(0, TargetFlags());
+		arguments.AddRange(PlatformLinkFlags(title));
 
 		for (int index = 0; index < objectPaths.Count; index++)
 		{
@@ -3705,9 +3777,54 @@ public static class GameCodeBuild
 			title, zig.Zig, Prefixed("c++", LinkArguments(title, arguments)), control, cancellation)
 			.ConfigureAwait(false);
 
-		return code == 0
-			? new Result(true, string.Empty)
-			: new Result(false, output);
+		if (code != 0 || !OperatingSystem.IsMacOS())
+		{
+			return code == 0
+				? new Result(true, string.Empty)
+				: new Result(false, output);
+		}
+
+		return await SealMacOSModuleAsync(title, linkOutput, modulePath, control, cancellation)
+			.ConfigureAwait(false);
+	}
+
+	/// <summary>
+	/// Makes the linked macOS module loadable and moves it into place: arm64 macOS refuses any
+	/// Mach-O without a valid code signature, so an unsigned or invalid one is signed ad hoc
+	/// (<c>codesign</c> ships with macOS), then renamed over <paramref name="modulePath"/>.
+	/// </summary>
+	private static async Task<Result> SealMacOSModuleAsync(
+		Refii.Core.Engine_Title title,
+		string linkOutput,
+		string modulePath,
+		BuildControl control,
+		CancellationToken cancellation)
+	{
+		const string codesign = "/usr/bin/codesign";
+		(int verified, _) = await RunCaptureAsync(
+			title, codesign, new[] { "--verify", linkOutput }, control, cancellation).ConfigureAwait(false);
+		if (verified != 0)
+		{
+			(int signed, string signOutput) = await RunCaptureAsync(
+				title, codesign, new[] { "--force", "--sign", "-", linkOutput }, control, cancellation)
+				.ConfigureAwait(false);
+			if (signed != 0)
+			{
+				return new Result(false, "the game module could not be signed: " + signOutput);
+			}
+		}
+
+		try
+		{
+			File.Move(linkOutput, modulePath, overwrite: true);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			return new Result(false,
+				"the linked game module could not be moved to " + modulePath + ": " + exception.Message);
+		}
+
+		return new Result(true, string.Empty);
 	}
 
 	/// <summary>
@@ -3767,6 +3884,7 @@ public static class GameCodeBuild
 			foreach (string candidate in new[]
 			{
 				"lib" + name + suffix + ".so",
+				"lib" + name + suffix + ".dylib",
 				"lib" + name + suffix + ".a",
 				name + suffix + ".lib",
 				"lib" + name + suffix + ".dll.a",
@@ -3859,7 +3977,7 @@ public static class GameCodeBuild
 			if (fileName.StartsWith(stem + ".", StringComparison.Ordinal)
 				|| fileName.StartsWith("lib" + stem + ".", StringComparison.Ordinal))
 			{
-				return new[] { "lib" + stem + ".so", stem + ".dll", "lib" + stem + ".dll" };
+				return new[] { "lib" + stem + ".so", "lib" + stem + ".dylib", stem + ".dll", "lib" + stem + ".dll" };
 			}
 		}
 

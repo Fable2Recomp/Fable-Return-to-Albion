@@ -31,7 +31,7 @@
 //      and SwapFree, /proc/pressure/memory;
 //   3. the guest's time base counters (granted / pending / watchdog lapses / dropped);
 //   4. the main thread: its /proc state, wchan and syscall, then its native backtrace taken by
-//      pthread_kill(main, SIGUSR2) -> a handler that calls backtrace() into a static array.
+//      pthread_kill(main, kCaptureSignal) -> a handler that calls backtrace() into a static array.
 //      Raw addresses are written first, then dladdr names (dladdr takes the loader lock, so it
 //      runs on THIS thread after the raw block is safe on disk). Managed (JIT) frames show as
 //      addresses in no module: the C# side cannot be walked from native, and the report says so.
@@ -41,6 +41,8 @@
 //   6. the guest's kernel thread table with back-chain frames (host_bridge.cpp's writer). This
 //      goes last because the object table takes a lock: a report that ends before it names
 //      the lock as held.
+// Darwin has no /proc: 2 is task_info's resident sizes, 4 has no task state, 5 is task_threads
+// (id, name, run state, cpu times), and the capture signal is SIGINFO (see kCaptureSignal).
 //
 // ASYNC-SIGNAL CAVEATS, stated as the Godot crash handler's are: backtrace() unwinds through
 // libgcc, whose first call loads libgcc_s through the dynamic loader (primed here on a healthy
@@ -73,8 +75,17 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <thread>
+#ifdef __APPLE__
+#include <sys/ucontext.h>  // Darwin's <ucontext.h> demands _XOPEN_SOURCE; the types are all we use.
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
+#include "host_thread_id.h"
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <mach/mach.h>
+#endif
 #else
 #include <chrono>
 #endif
@@ -142,7 +153,19 @@ constexpr uint64_t kStallNs = 8ull * 1000000000ull;
 constexpr uint64_t kRepeatNs = 30ull * 1000000000ull;
 constexpr uint64_t kPollNs = 250ull * 1000000ull;
 constexpr uint64_t kCaptureWaitNs = 3ull * 1000000000ull;
+#if defined(__APPLE__)
+// Darwin has no SIGRTMIN: the SDK takes SIGEMT and SIGUSR2, coreclr SIGUSR1. SIGINFO's default is
+// ignore and an unarmed delivery returns at once; <sys/signal.h> hides it under _XOPEN_SOURCE.
+#if defined(SIGINFO)
+constexpr int kCaptureSignal = SIGINFO;
+#else
+constexpr int kCaptureSignal = 29;
+#endif
+constexpr const char* kCaptureSignalName = "SIGINFO";
+#else
 constexpr int kCaptureSignal = SIGUSR2;  // free: the SDK's thread signals are SIGRTMIN+n on Linux
+constexpr const char* kCaptureSignalName = "SIGUSR2";
+#endif
 constexpr int kMaxFrames = 128;
 
 /// The host's backtrace where the platform has one (host_backtrace.h); no frames elsewhere.
@@ -162,7 +185,7 @@ pthread_t g_main_pthread{};
 std::atomic<long> g_main_tid{0};
 uint64_t g_watchdog_start_ns = 0;
 
-// The capture the signal handler fills. `g_capture_armed` rejects a stray SIGUSR2; the handler
+// The capture the signal handler fills. `g_capture_armed` rejects a stray kCaptureSignal; the handler
 // publishes `g_capture_done` last, after every other field is written.
 std::atomic<int> g_capture_armed{0};
 std::atomic<int> g_capture_done{0};
@@ -177,7 +200,9 @@ char g_log_dir[4096] = {};
 // Scratch for the report writer: one buffer each, never shared between two writers because the
 // watchdog is the only one.
 char g_line[2048];
+#if !defined(__APPLE__)
 char g_file_buffer[16384];
+#endif
 
 /// `write(2)` the whole string; a short write ends the attempt rather than spinning.
 inline void Append(int fd, const char* text, size_t length) { refii_host_backtrace::WriteAll(fd, text, length); }
@@ -194,6 +219,8 @@ void Line(int fd, const char* format, Args... args) {
     }
 }
 
+#if !defined(__APPLE__)
+// /proc readers: Linux and Android only.
 /// Reads a whole small file into `out` (NUL-terminated); returns the byte count, 0 when unreadable.
 size_t ReadFile(const char* path, char* out, size_t capacity) {
     const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
@@ -261,6 +288,7 @@ void TaskState(long tid, char* state, size_t state_capacity, char* vctx, size_t 
     FindLine(g_file_buffer, "voluntary_ctxt_switches:", vctx, vctx_capacity);
     FindLine(g_file_buffer, "nonvoluntary_ctxt_switches:", nvctx, nvctx_capacity);
 }
+#endif  // !__APPLE__
 
 /// Beside the guest logs: the title's own folder when the host stated one
 /// (RefiiHostSetLogDirectory), else `exe_dir/logs`, where `ReXApp::OnInitialize` logs and,
@@ -275,7 +303,13 @@ void ResolveLogDir() {
         return;
     }
     char exe[4096];
+#if defined(__APPLE__)
+    uint32_t exe_size = sizeof(exe);
+    const ssize_t n =
+        ::_NSGetExecutablePath(exe, &exe_size) == 0 ? static_cast<ssize_t>(std::strlen(exe)) : -1;
+#else
     const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+#endif
     if (n > 0) {
         exe[n] = '\0';
         char* slash = std::strrchr(exe, '/');
@@ -291,16 +325,19 @@ void ResolveLogDir() {
 
 // ----------------------------------------------------------------- the main-thread capture
 
-/// Runs ON THE MAIN THREAD, inside SIGUSR2, after pthread_kill from the watchdog. Only what the
+/// Runs ON THE MAIN THREAD, inside kCaptureSignal, after pthread_kill from the watchdog. Only what the
 /// comment at the top allows: backtrace() into a static array, a few atomics, no I/O.
 void CaptureHandler(int, siginfo_t*, void* context) {
     if (g_capture_armed.load(std::memory_order_acquire) == 0) {
         return;
     }
-    g_capture_tid.store(static_cast<long>(::syscall(SYS_gettid)), std::memory_order_relaxed);
+    g_capture_tid.store(refii_host_thread::CurrentTid(), std::memory_order_relaxed);
     if (context != nullptr) {
         const auto* uc = static_cast<const ucontext_t*>(context);
-#if defined(__x86_64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+        g_capture_pc.store(static_cast<uintptr_t>(uc->uc_mcontext->__ss.__pc), std::memory_order_relaxed);
+        g_capture_sp.store(static_cast<uintptr_t>(uc->uc_mcontext->__ss.__sp), std::memory_order_relaxed);
+#elif defined(__x86_64__)
         g_capture_pc.store(static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]),
                            std::memory_order_relaxed);
         g_capture_sp.store(static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RSP]),
@@ -343,18 +380,23 @@ void DescribeAddress(int fd, int index, uintptr_t pc) {
     }
 }
 
-/// Signals one thread (the main thread by its pthread, any other by tid) and writes what the
-/// handler captured, or why it could not. `label` names it in the report.
-void WriteThreadBacktrace(int fd, long tid, bool is_main, const char* label) {
+/// Signals one thread (by its pthread when given, else by tid) and writes what the handler
+/// captured, or why it could not. `label` names it in the report.
+void WriteThreadBacktrace(int fd, long tid, const pthread_t* thread, const char* label) {
     g_capture_count.store(0);
     g_capture_pc.store(0);
     g_capture_sp.store(0);
     g_capture_tid.store(0);
     g_capture_done.store(0);
     g_capture_armed.store(1, std::memory_order_release);
-    const int sent = is_main
-        ? ::pthread_kill(g_main_pthread, kCaptureSignal)
+#if defined(__linux__)
+    const int sent = thread != nullptr
+        ? ::pthread_kill(*thread, kCaptureSignal)
         : (::syscall(SYS_tgkill, static_cast<long>(::getpid()), tid, kCaptureSignal) == 0 ? 0 : errno);
+#else
+    (void)tid;
+    const int sent = thread != nullptr ? ::pthread_kill(*thread, kCaptureSignal) : ESRCH;
+#endif
     if (sent != 0) {
         g_capture_armed.store(0);
         Line(fd, "--- %s backtrace: signal failed (%d)\n", label, sent);
@@ -370,10 +412,10 @@ void WriteThreadBacktrace(int fd, long tid, bool is_main, const char* label) {
 
     if (g_capture_done.load(std::memory_order_acquire) == 0) {
         Line(fd,
-             "--- %s backtrace: the SIGUSR2 handler did not complete within %llu ms — "
+             "--- %s backtrace: the %s handler did not complete within %llu ms — "
              "the thread is not taking signals (uninterruptible wait, stopped) or backtrace() "
              "itself blocked on the loader lock held by another thread\n",
-             label, static_cast<unsigned long long>(kCaptureWaitNs / 1000000ull));
+             label, kCaptureSignalName, static_cast<unsigned long long>(kCaptureWaitNs / 1000000ull));
         return;
     }
 
@@ -397,16 +439,85 @@ void WriteThreadBacktrace(int fd, long tid, bool is_main, const char* label) {
 /// The main thread's task state and backtrace.
 void WriteMainThreadBacktrace(int fd) {
     const long main_tid = g_main_tid.load();
+#if defined(__APPLE__)
+    Line(fd, "--- main thread tid=%ld\n", main_tid);
+    WriteThreadBacktrace(fd, main_tid, &g_main_pthread, "main thread");
+#else
     char state[32], wchan[64], sys[128], vctx[32], nvctx[32];
     TaskState(main_tid, state, sizeof(state), vctx, sizeof(vctx), nvctx, sizeof(nvctx));
     TaskFile(main_tid, "wchan", wchan, sizeof(wchan));
     TaskFile(main_tid, "syscall", sys, sizeof(sys));
     Line(fd, "--- main thread tid=%ld state=%s wchan=%s syscall=%s vctx=%s nvctx=%s\n", main_tid,
          state, wchan, sys, vctx, nvctx);
-    WriteThreadBacktrace(fd, main_tid, true, "main thread");
+    WriteThreadBacktrace(fd, main_tid, &g_main_pthread, "main thread");
+#endif
 }
 
 // ------------------------------------------------------------------------- every thread
+
+#if defined(__APPLE__)
+/// The task's threads from the kernel (no /proc on Darwin). Ids are thread_identifier_info's,
+/// the same 64-bit ids CurrentTid names.
+void WriteAllThreads(int fd) {
+    Append(fd, "--- threads (task_threads): tid name run_state user_s system_s\n");
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (::task_threads(::mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+        Append(fd, "  (task_threads failed)\n");
+        return;
+    }
+    for (mach_msg_type_number_t i = 0; i < count; ++i) {
+        thread_identifier_info_data_t id{};
+        mach_msg_type_number_t id_count = THREAD_IDENTIFIER_INFO_COUNT;
+        thread_basic_info_data_t basic{};
+        mach_msg_type_number_t basic_count = THREAD_BASIC_INFO_COUNT;
+        ::thread_info(threads[i], THREAD_IDENTIFIER_INFO, reinterpret_cast<thread_info_t>(&id), &id_count);
+        ::thread_info(threads[i], THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&basic), &basic_count);
+        char name[64] = {};
+        if (pthread_t thread = ::pthread_from_mach_thread_np(threads[i]); thread != nullptr) {
+            ::pthread_getname_np(thread, name, sizeof(name));
+        }
+        const long tid = static_cast<long>(id.thread_id);
+        Line(fd, "  %6ld %-16s %d %ld.%06d %ld.%06d%s\n", tid, name, basic.run_state,
+             static_cast<long>(basic.user_time.seconds), basic.user_time.microseconds,
+             static_cast<long>(basic.system_time.seconds), basic.system_time.microseconds,
+             tid == g_main_tid.load() ? "  <- main" : "");
+        ::mach_port_deallocate(::mach_task_self(), threads[i]);
+    }
+    ::vm_deallocate(::mach_task_self(), reinterpret_cast<vm_address_t>(threads),
+                    count * sizeof(thread_act_t));
+    Line(fd, "  %d threads\n", static_cast<int>(count));
+}
+
+/// Every other thread's backtrace through the same handler, each signalled by its pthread.
+void WriteOtherThreadBacktraces(int fd) {
+    Append(fd, "--- every other thread's backtrace:\n");
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (::task_threads(::mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+        Append(fd, "  (task_threads failed)\n");
+        return;
+    }
+    const long self = refii_host_thread::CurrentTid();
+    const long main_tid = g_main_tid.load();
+    for (mach_msg_type_number_t i = 0; i < count; ++i) {
+        thread_identifier_info_data_t id{};
+        mach_msg_type_number_t id_count = THREAD_IDENTIFIER_INFO_COUNT;
+        ::thread_info(threads[i], THREAD_IDENTIFIER_INFO, reinterpret_cast<thread_info_t>(&id), &id_count);
+        const long tid = static_cast<long>(id.thread_id);
+        pthread_t thread = ::pthread_from_mach_thread_np(threads[i]);
+        if (tid != self && tid != main_tid && thread != nullptr) {
+            char name[64] = {}, label[96];
+            ::pthread_getname_np(thread, name, sizeof(name));
+            std::snprintf(label, sizeof(label), "thread %ld %s", tid, name);
+            WriteThreadBacktrace(fd, tid, &thread, label);
+        }
+        ::mach_port_deallocate(::mach_task_self(), threads[i]);
+    }
+    ::vm_deallocate(::mach_task_self(), reinterpret_cast<vm_address_t>(threads),
+                    count * sizeof(thread_act_t));
+}
+#else
 
 /// The kernel's getdents64 record; d_name runs to d_reclen, never to this declared bound.
 struct LinuxDirent64 {
@@ -484,7 +595,7 @@ void WriteOtherThreadBacktraces(int fd) {
     }
     ::close(dir);
 
-    const long self = static_cast<long>(::syscall(SYS_gettid));
+    const long self = refii_host_thread::CurrentTid();
     const long main_tid = g_main_tid.load();
     for (int i = 0; i < count; ++i) {
         if (tids[i] == self || tids[i] == main_tid) {
@@ -494,12 +605,29 @@ void WriteOtherThreadBacktraces(int fd) {
         char comm[32], label[64];
         TaskFile(tids[i], "comm", comm, sizeof(comm));
         std::snprintf(label, sizeof(label), "thread %ld %s", tids[i], comm);
-        WriteThreadBacktrace(fd, tids[i], false, label);
+        WriteThreadBacktrace(fd, tids[i], nullptr, label);
     }
 }
 
+#endif  // __APPLE__
+
 // --------------------------------------------------------------------------- the report
 
+#if defined(__APPLE__)
+void WriteMemory(int fd) {
+    mach_task_basic_info_data_t info{};
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (::task_info(::mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info),
+                    &count) != KERN_SUCCESS) {
+        Append(fd, "memory: task_info failed\n");
+        return;
+    }
+    Line(fd, "memory: resident=%llu kB resident_max=%llu kB virtual=%llu kB\n",
+         static_cast<unsigned long long>(info.resident_size / 1024),
+         static_cast<unsigned long long>(info.resident_size_max / 1024),
+         static_cast<unsigned long long>(info.virtual_size / 1024));
+}
+#else
 void WriteMemory(int fd) {
     char rss[64], swap[64], hwm[64], threads[64], avail[64], swapfree[64];
     ReadFile("/proc/self/status", g_file_buffer, sizeof(g_file_buffer));
@@ -523,6 +651,7 @@ void WriteMemory(int fd) {
         Append(fd, "\n");
     }
 }
+#endif
 
 void WritePhases(int fd, uint64_t now) {
     const uint32_t pos = g_phase_pos.load();
@@ -692,7 +821,7 @@ void StartFromMainThread() {
         return;
     }
     g_main_pthread = ::pthread_self();
-    g_main_tid.store(static_cast<long>(::syscall(SYS_gettid)));
+    g_main_tid.store(refii_host_thread::CurrentTid());
     g_watchdog_start_ns = MonotonicNs();
     ResolveLogDir();
     {

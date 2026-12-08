@@ -198,18 +198,29 @@ enum class SignalType {
   k_Count
 };
 
+#if defined(__APPLE__)
+// Refii: suspend is off SIGUSR1, which is coreclr's activation signal where there is no SIGRTMIN
+// (pal/src/exception/signal.cpp INJECT_ACTIVATION_SIGNAL). SIGEMT is never raised on arm64 and
+// <sys/signal.h> hides it under _XOPEN_SOURCE (fiber.h), hence Darwin's fixed number.
+#if defined(SIGEMT)
+constexpr int kDarwinSuspendSignal = SIGEMT;
+#else
+constexpr int kDarwinSuspendSignal = 7;
+#endif
+#endif
+
 int GetSystemSignal(SignalType num) {
 #if defined(__APPLE__)
   // macOS has no realtime signals (SIGRTMIN..SIGRTMAX); map the runtime's
-  // signals onto the two user-defined signals.
+  // signals onto SIGEMT (suspend) and SIGUSR2 (user callback).
   switch (num) {
     case SignalType::kThreadSuspend:
-      return SIGUSR1;
+      return kDarwinSuspendSignal;
     case SignalType::kThreadUserCallback:
       return SIGUSR2;
     default:
       assert_unhandled_case(num);
-      return SIGUSR1;
+      return kDarwinSuspendSignal;
   }
 #else
   auto result = SIGRTMIN + kFirstSignalOffset + static_cast<int>(num);
@@ -221,7 +232,7 @@ int GetSystemSignal(SignalType num) {
 SignalType GetSystemSignalType(int num) {
 #if defined(__APPLE__)
   switch (num) {
-    case SIGUSR1:
+    case kDarwinSuspendSignal:
       return SignalType::kThreadSuspend;
     case SIGUSR2:
       return SignalType::kThreadUserCallback;

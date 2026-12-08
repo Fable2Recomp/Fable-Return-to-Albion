@@ -121,8 +121,26 @@ public static class ReleaseInstaller
 		return client;
 	}
 
-	/// <summary>Where the download, the staged files, the backup and the install's record are kept: <c>&lt;install&gt;/cache/update</c>.</summary>
-	public static string WorkDirectory(string installRoot) => Path.Combine(installRoot, "cache", "update");
+	/// <summary>
+	/// What an update replaces: the folder holding the executable, or on macOS the app bundle, whose
+	/// <c>Contents/</c> a package's <c>&lt;name&gt;.app/</c> entries map onto (a renamed app still updates).
+	/// </summary>
+	public static string InstallRoot() =>
+		OperatingSystem.IsMacOS()
+			? Path.GetFullPath(Path.Combine(Platform.GetExecutableDirectory(), "..", ".."))
+			: Platform.GetExecutableDirectory();
+
+	/// <summary>Where the shipped files sit inside the install: <c>bin/</c> is under it.</summary>
+	private static string ShippedPrefix => OperatingSystem.IsMacOS() ? "Contents/Resources/" : string.Empty;
+
+	/// <summary>
+	/// Where the download, the staged files, the backup and the install's record are kept:
+	/// <c>&lt;install&gt;/cache/update</c>, or on macOS the writable root's, never inside the bundle.
+	/// </summary>
+	public static string WorkDirectory(string installRoot) =>
+		OperatingSystem.IsMacOS()
+			? Path.Combine(Refii.Core.Engine_AppRoot.Path, "cache", "update")
+			: Path.Combine(installRoot, "cache", "update");
 
 	public static string BuildProgressButtonLabel(ManagedDownloadProgress progress)
 	{
@@ -240,7 +258,14 @@ public static class ReleaseInstaller
 	/// forward slashes. Empty for the top folder itself, a directory entry, or a path that would
 	/// leave the install.
 	/// </summary>
-	public static string InstallPath(string entryName)
+	public static string InstallPath(string entryName) => InstallPath(entryName, OperatingSystem.IsMacOS());
+
+	/// <summary>
+	/// The install-relative path of a package entry: the package's top folder dropped, and on macOS
+	/// its <c>&lt;name&gt;.app/</c> too. Empty for an entry that is not installed, which on macOS is
+	/// everything outside the bundle.
+	/// </summary>
+	public static string InstallPath(string entryName, bool macOS)
 	{
 		string name = entryName.Replace('\\', '/');
 		int slash = name.IndexOf('/');
@@ -250,6 +275,17 @@ public static class ReleaseInstaller
 		}
 
 		string relative = name[(slash + 1)..];
+		if (macOS)
+		{
+			int bundle = relative.IndexOf(".app/", StringComparison.Ordinal);
+			if (bundle <= 0 || relative.IndexOf('/') < bundle)
+			{
+				return string.Empty;
+			}
+
+			relative = relative[(bundle + ".app/".Length)..];
+		}
+
 		return relative.Length != 0 && SafePath.IsSafeRelativePath(relative, out _) ? relative : string.Empty;
 	}
 
@@ -266,8 +302,13 @@ public static class ReleaseInstaller
 		}
 		catch (Exception)
 		{
-			return "The app's folder cannot be written to (" + installRoot + "). " +
-				"Move the app to a folder you own, or give yourself write access to it.";
+			// A downloaded app opened where it was unpacked runs from a read-only copy (App
+			// Translocation) until it is moved in Finder.
+			return OperatingSystem.IsMacOS()
+				? "The app cannot be updated where it is running from (" + installRoot + "). " +
+					"Drag it into Applications in Finder, open it from there, then update again."
+				: "The app's folder cannot be written to (" + installRoot + "). " +
+					"Move the app to a folder you own, or give yourself write access to it.";
 		}
 	}
 
@@ -335,6 +376,14 @@ public static class ReleaseInstaller
 			long size = 0;
 			foreach (ZipArchiveEntry entry in archive.Entries)
 			{
+				if (OperatingSystem.IsMacOS() && IsTopLevelHashList(entry.FullName))
+				{
+					// Beside the bundle in the package, so not installed; kept to check the bundle.
+					Directory.CreateDirectory(work);
+					entry.ExtractToFile(Path.Combine(work, PackageIntegrity.HashesName), overwrite: true);
+					continue;
+				}
+
 				string relative = InstallPath(entry.FullName);
 				if (relative.Length == 0 || !seen.Add(relative))
 				{
@@ -386,8 +435,9 @@ public static class ReleaseInstaller
 		}
 
 		// A package that ships its hash list is checked while it is still only staged.
-		PackageIntegrity.Report? report =
-			PackageIntegrity.Verify(staged, Path.Combine(staged, PackageIntegrity.HashesName));
+		PackageIntegrity.Report? report = OperatingSystem.IsMacOS()
+			? PackageIntegrity.Verify(staged, BundleRelativeHashList(work))
+			: PackageIntegrity.Verify(staged, Path.Combine(staged, PackageIntegrity.HashesName));
 		if (report is { Passed: false })
 		{
 			TryDeleteDirectory(staged);
@@ -423,10 +473,10 @@ public static class ReleaseInstaller
 			{
 				// No record of what the last package installed: the one folder that must not
 				// carry files across builds leaves whole.
-				string recompile = Path.Combine(root, "bin", "recompile");
+				string recompile = Path.Combine(root, ShippedPrefix + "bin", "recompile");
 				if (Directory.Exists(recompile))
 				{
-					string aside = Path.Combine(backup, "bin", "recompile");
+					string aside = Path.Combine(backup, ShippedPrefix + "bin", "recompile");
 					Directory.CreateDirectory(Path.GetDirectoryName(aside)!);
 					Directory.Move(recompile, aside);
 				}
@@ -442,11 +492,16 @@ public static class ReleaseInstaller
 			var kept = new HashSet<string>(installed, StringComparer.OrdinalIgnoreCase);
 			foreach (string relative in installed)
 			{
-				foreach (string other in PackageIntegrity.OtherConfigurations(relative))
+				if (!relative.StartsWith(ShippedPrefix, StringComparison.Ordinal))
 				{
-					if (!kept.Contains(other))
+					continue;
+				}
+
+				foreach (string other in PackageIntegrity.OtherConfigurations(relative[ShippedPrefix.Length..]))
+				{
+					if (!kept.Contains(ShippedPrefix + other))
 					{
-						MoveAside(root, backup, other);
+						MoveAside(root, backup, ShippedPrefix + other);
 					}
 				}
 			}
@@ -472,6 +527,51 @@ public static class ReleaseInstaller
 
 		Recover(root, removeDownloads: false);
 		return string.Empty;
+	}
+
+	/// <summary>True for the package's hash list, which sits in the package's top folder.</summary>
+	private static bool IsTopLevelHashList(string entryName)
+	{
+		string name = entryName.Replace('\\', '/');
+		int slash = name.IndexOf('/');
+		return slash > 0 && name[(slash + 1)..] == PackageIntegrity.HashesName;
+	}
+
+	/// <summary>
+	/// The macOS package's hash list rewritten to bundle-relative paths (its own name the
+	/// <c>&lt;name&gt;.app/</c> the package used), beside it in the work folder; the files outside
+	/// the bundle are not installed, so not checked. Missing list, missing check.
+	/// </summary>
+	private static string BundleRelativeHashList(string work)
+	{
+		string list = Path.Combine(work, PackageIntegrity.HashesName);
+		string rewritten = list + ".bundle";
+		if (!File.Exists(list))
+		{
+			return rewritten;
+		}
+
+		var lines = new List<string>();
+		// 64 hex digits and two separators, then the path (PackageIntegrity's format).
+		const int PathColumn = 66;
+		foreach (string line in File.ReadAllLines(list))
+		{
+			if (line.Length <= PathColumn)
+			{
+				continue;
+			}
+
+			string relative = line[PathColumn..];
+			int bundle = relative.IndexOf(".app/", StringComparison.Ordinal);
+			if (bundle > 0 && relative.IndexOf('/') > bundle)
+			{
+				lines.Add(line[..PathColumn] + relative[(bundle + ".app/".Length)..]);
+			}
+		}
+
+		File.WriteAllLines(rewritten, lines);
+		File.Delete(list);
+		return rewritten;
 	}
 
 	/// <summary>Moves the install's file at <paramref name="relative"/> into the backup, when there is one.</summary>

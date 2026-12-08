@@ -86,6 +86,21 @@ public class ReleaseUpdatesTests
     }
 
     [TestCase]
+    public void MacOSPackageEntriesMapOntoTheBundle()
+    {
+        // The package's .app name is dropped, so a renamed app still takes the update.
+        AssertThat(ReleaseInstaller.InstallPath("App Name/App Name.app/Contents/MacOS/App Name", macOS: true))
+            .IsEqual("Contents/MacOS/App Name");
+        AssertThat(ReleaseInstaller.InstallPath("App Name/App Name.app/Contents/Resources/bin/librefii_core.dylib", macOS: true))
+            .IsEqual("Contents/Resources/bin/librefii_core.dylib");
+        // Beside the bundle: never installed into it.
+        AssertThat(ReleaseInstaller.InstallPath("App Name/package-hashes.txt", macOS: true)).IsEqual(string.Empty);
+        AssertThat(ReleaseInstaller.InstallPath("App Name/notes/x.app/y", macOS: true)).IsEqual(string.Empty);
+        AssertThat(ReleaseInstaller.InstallPath("App Name/App Name.app/../escape", macOS: true)).IsEqual(string.Empty);
+        AssertThat(ReleaseUpdates.MacOSAssetSuffix).IsEqual("-macos-arm64.zip");
+    }
+
+    [TestCase]
     public void ExtractingReplacesTheAppsFilesAndRemovesOnlyWhatAPackagePutThere()
     {
         string scratch = Path.Combine(Path.GetTempPath(), "refii-update-" + Path.GetRandomFileName());

@@ -113,7 +113,7 @@ public sealed class UpdateChecker
 		}
 
 		var progress = new ManagedDownloadProgress();
-		ReleaseInstaller.InstallAsync(build, Platform.GetExecutableDirectory(), progress, onInstalled);
+		ReleaseInstaller.InstallAsync(build, ReleaseInstaller.InstallRoot(), progress, onInstalled);
 		return progress;
 	}
 

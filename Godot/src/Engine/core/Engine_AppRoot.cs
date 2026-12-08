@@ -33,6 +33,12 @@ namespace Refii.Core;
 /// Exported, that is the executable's own directory. In the editor the executable is
 /// Godot's own binary, which is not our tree, so it is the per-architecture staging root
 /// the native build already writes — the same shape, one level in.
+///
+/// TWO ROOTS WHERE THE PACKAGE IS SEALED. A macOS app bundle is read-only (and translocated
+/// when quarantined), so there the shipped files — bin/, bin/recompile, bundled-mods/, the
+/// bundled launcher data — are read from <see cref="ShippedRoot"/> (the bundle's
+/// Contents/Resources), and everything written lives under <see cref="Path"/> (the user-data
+/// directory, Engine_AppRoot.MacOS.cs). Everywhere else the two are the same directory.
 /// </remarks>
 public static partial class Engine_AppRoot
 {
@@ -41,6 +47,7 @@ public static partial class Engine_AppRoot
 
 	private static readonly object Gate = new();
 	private static string? _resolved;
+	private static string? _shipped;
 
 	/// <summary>Architecture folder for THIS process, matching REFII_GODOT_ARCH in CMake.</summary>
 	public static string ArchFolder => RuntimeInformation.ProcessArchitecture switch
@@ -105,12 +112,35 @@ public static partial class Engine_AppRoot
 		}
 	}
 
+	/// <summary>
+	/// Where the shipped, read-only files are: the bundle's Contents/Resources in an exported
+	/// macOS app, <see cref="Path"/> everywhere else.
+	/// </summary>
+	public static string ShippedRoot
+	{
+		get
+		{
+			lock (Gate)
+			{
+				return _shipped ??= ResolveShipped();
+			}
+		}
+	}
+
+	/// <summary>
+	/// True when the shipped files are not under <see cref="Path"/>: the package is sealed, and
+	/// nothing may be created, moved or deleted under <see cref="ShippedRoot"/>.
+	/// </summary>
+	public static bool HasSeparateShippedRoot =>
+		!string.Equals(ShippedRoot, Path, StringComparison.Ordinal);
+
 	/// <summary>Forces re-resolution. Only useful after an override changes.</summary>
 	public static void Invalidate()
 	{
 		lock (Gate)
 		{
 			_resolved = null;
+			_shipped = null;
 		}
 	}
 
@@ -157,6 +187,12 @@ public static partial class Engine_AppRoot
 			return ResolveAndroid();
 		}
 
+		// macOS: the user-data directory, because the bundle is sealed (Engine_AppRoot.MacOS.cs).
+		if (IsExported && OperatingSystem.IsMacOS())
+		{
+			return ResolveMacOS();
+		}
+
 		if (IsExported)
 		{
 			// The executable's directory. Deliberately NOT res://: with an embedded PCK
@@ -177,11 +213,42 @@ public static partial class Engine_AppRoot
 		return Normalize(System.IO.Path.Combine(project, "build", ArchFolder));
 	}
 
+	/// <summary>
+	/// The explicit override when set, the bundle's resources in an exported macOS app, and
+	/// otherwise <see cref="Path"/> itself.
+	/// </summary>
+	private static string ResolveShipped()
+	{
+		string? explicitRoot = System.Environment.GetEnvironmentVariable(EnvironmentVariable);
+		if (!string.IsNullOrEmpty(explicitRoot))
+		{
+			return Normalize(explicitRoot!);
+		}
+
+		if (IsExported && OperatingSystem.IsMacOS())
+		{
+			return ResolveMacOSShipped();
+		}
+
+		return Path;
+	}
+
 	private static string Normalize(string path) =>
 		System.IO.Path.GetFullPath(path).TrimEnd(System.IO.Path.DirectorySeparatorChar);
 
-	/// <summary>Native libraries, and the install-time build inputs under <c>recompile</c>.</summary>
-	public static string BinDirectory => System.IO.Path.Combine(Path, "bin");
+	/// <summary>
+	/// The shipped native libraries, and the install-time build inputs under <c>recompile</c>.
+	/// Read-only: under <see cref="ShippedRoot"/>.
+	/// </summary>
+	public static string BinDirectory => System.IO.Path.Combine(ShippedRoot, "bin");
+
+	/// <summary>
+	/// Where the game-code build writes each title's module and its records
+	/// (<see cref="Engine_Title.ModuleDirectory"/>): <c>bin</c> under the writable
+	/// <see cref="Path"/>. The same directory as <see cref="BinDirectory"/> unless the package is
+	/// sealed.
+	/// </summary>
+	public static string ModuleBinDirectory => System.IO.Path.Combine(Path, "bin");
 
 	/// <summary>Everything derived from the player's own game.</summary>
 	public static string AssetsDirectory => System.IO.Path.Combine(Path, "assets");
@@ -205,7 +272,7 @@ public static partial class Engine_AppRoot
 	/// <c>&lt;Folder&gt;/mods-src</c> in a dev tree.
 	/// </summary>
 	public static string BundledModsDirectoryFor(Engine_Title title) => IsExported
-		? System.IO.Path.Combine(Path, "bundled-mods", title.Folder)
+		? System.IO.Path.Combine(ShippedRoot, "bundled-mods", title.Folder)
 		: System.IO.Path.GetFullPath(System.IO.Path.Combine(SafeGetProjectDir(), "..", title.Folder, "mods-src"));
 
 	/// <summary>
@@ -263,6 +330,10 @@ public static partial class Engine_AppRoot
 	/// makes sure a save profile is active (<see cref="Refii.Save.Engine_SaveProfiles.Ensure"/>), then
 	/// creates the directories the app expects to write into. Runs before any guest starts.
 	/// </summary>
+	/// <remarks>
+	/// Never writes under a separate <see cref="ShippedRoot"/>: a sealed package's bin/ already
+	/// exists, and creating anything in it would break its signature.
+	/// </remarks>
 	public static void EnsureLayout()
 	{
 		// FIRST: creating the active title's folders before the move would leave it nowhere to go.
@@ -273,12 +344,19 @@ public static partial class Engine_AppRoot
 
 		MigrateSaves();
 
-		foreach (string directory in new[]
-		         {
-			         BinDirectory, AssetsDirectory, LogsDirectory, SaveDirectory, CacheDirectory,
-			         Engine_Title.Active.AssetsDirectory, Engine_Title.Active.BinDirectory,
-			         Engine_Title.Active.LogsDirectory,
-		         })
+		var directories = new System.Collections.Generic.List<string>
+		{
+			ModuleBinDirectory, AssetsDirectory, LogsDirectory, SaveDirectory, CacheDirectory,
+			Engine_Title.Active.AssetsDirectory, Engine_Title.Active.ModuleDirectory,
+			Engine_Title.Active.LogsDirectory,
+		};
+		if (!HasSeparateShippedRoot)
+		{
+			directories.Add(BinDirectory);
+			directories.Add(Engine_Title.Active.BinDirectory);
+		}
+
+		foreach (string directory in directories)
 		{
 			try
 			{

@@ -34,6 +34,14 @@ public sealed class LibraryConfigurationTests
     }
 
     [TestCase]
+    public void AMacOSBridgeImportsItsRuntimeByRpathInstallName()
+    {
+        byte[] bridge = Imports("@rpath/librexruntimerd.dylib", "/usr/lib/libSystem.B.dylib");
+        AssertThat(GameCodeBuild.ImportsConfiguration(bridge, "rexruntime", "librexruntimerd.dylib")).IsTrue();
+        AssertThat(GameCodeBuild.ImportsConfiguration(bridge, "rexruntime", "librexruntime.dylib")).IsFalse();
+    }
+
+    [TestCase]
     public void AnImportNameIsFoundAcrossAReadBoundary()
     {
         string path = System.IO.Path.Combine(System.AppContext.BaseDirectory,

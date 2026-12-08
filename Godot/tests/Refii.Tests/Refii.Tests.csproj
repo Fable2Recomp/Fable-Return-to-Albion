@@ -27,6 +27,7 @@
     <ProjectReference Include="..\..\..\tools\build_cache\Refii.BuildCache.csproj" />
     <RefiiPinnedGodot Include="$(MSBuildThisFileDirectory)../../../tools/godot/Godot_v*_mono_linux.x86_64" />
     <RefiiPinnedGodot Include="$(MSBuildThisFileDirectory)../../../tools/godot/Godot_v*_mono_win64_console.exe" />
+    <RefiiPinnedGodot Include="$(MSBuildThisFileDirectory)../../../tools/godot/Godot_mono*.app/Contents/MacOS/Godot" />
   </ItemGroup>
 
   <!-- Auto-wire pinned GODOT_BIN + Refii.BuildCache editor-warmup shim for direct `dotnet test`

@@ -117,13 +117,14 @@ set_target_properties(refii_runtime PROPERTIES
     OUTPUT_NAME refii_runtime
     LIBRARY_OUTPUT_DIRECTORY "${REFII_LIBRARY_OUTPUT_DIR}"
     RUNTIME_OUTPUT_DIRECTORY "${REFII_LIBRARY_OUTPUT_DIR}"
-    BUILD_RPATH "$ORIGIN"
-    INSTALL_RPATH "$ORIGIN"
+    BUILD_RPATH "${REFII_RPATH_ORIGIN}"
+    INSTALL_RPATH "${REFII_RPATH_ORIGIN}"
 )
 
 # Closed over the runtime: a reference to a title's symbol is a link error here, not a lazy
 # binding that ends the process the first time it runs.
-if(NOT WIN32)
+# Apple's linker has no --no-undefined; its default (-undefined error) is the same rule.
+if(NOT WIN32 AND NOT APPLE)
     target_link_options(refii_runtime PRIVATE -Wl,--no-undefined)
 endif()
 

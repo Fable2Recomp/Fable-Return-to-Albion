@@ -76,9 +76,15 @@ public static class ReleaseUpdates
 	public static string ChannelName(UpdateChannel channel) =>
 		channel == UpdateChannel.Nightly ? "Nightly dev build" : "Release (beta)";
 
-	/// <summary>How this machine's package name ends: <c>-linux-x86_64.zip</c>, <c>-windows-arm64.zip</c>.</summary>
+	/// <summary>How this machine's package name ends: <c>-linux-x86_64.zip</c>, <c>-windows-arm64.zip</c>,
+	/// <c>-macos-arm64.zip</c> (macOS ships for Apple Silicon only).</summary>
 	public static string AssetSuffix() =>
-		AssetSuffix(OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
+		OperatingSystem.IsMacOS()
+			? MacOSAssetSuffix
+			: AssetSuffix(OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
+
+	/// <summary>The macOS package's suffix, as .github/workflows/macos-arm64.yml names it.</summary>
+	public const string MacOSAssetSuffix = "-macos-arm64.zip";
 
 	/// <inheritdoc cref="AssetSuffix()"/>
 	public static string AssetSuffix(bool windows, bool arm64) =>

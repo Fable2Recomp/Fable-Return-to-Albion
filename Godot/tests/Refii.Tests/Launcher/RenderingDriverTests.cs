@@ -60,11 +60,24 @@ public class RenderingDriverTests
     }
 
     [TestCase]
+    public void TestMacOSAlwaysUsesMetal()
+    {
+        var config = new Dictionary<string, string>
+        {
+            ["hdr_output"] = "true",
+            ["rendering_driver"] = "vulkan",
+        };
+
+        string driver = GameChildProcess.ResolveRenderingDriver(config, isWindows: false, isMacOS: true);
+        AssertThat(driver).IsEqual("metal");
+    }
+
+    [TestCase]
     public void TestRuntimeCVarSetRenderingDriverDefaultMatchesPlatform()
     {
         RuntimeCVarDefinition? def = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "rendering_driver");
         AssertThat(def).IsNotNull();
-        string expected = OperatingSystem.IsWindows() ? "d3d12" : "vulkan";
+        string expected = OperatingSystem.IsWindows() ? "d3d12" : OperatingSystem.IsMacOS() ? "metal" : "vulkan";
         AssertThat(def!.DefaultValue).IsEqual(expected);
     }
 

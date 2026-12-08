@@ -74,12 +74,13 @@ public static class GameChildProcess
 		arguments.Add(title.GodotLogPath);
 
 		// The graphics API is fixed when the rendering device is created, so it rides the command
-		// line too. Direct3D 12 is Windows-only; everywhere else the driver is Vulkan whatever
-		// refii.toml says. HDR output on Windows requires Direct3D 12 (Godot's Windows display
+		// line too. Direct3D 12 is Windows-only; macOS draws with Metal, and everywhere else the
+		// driver is Vulkan whatever refii.toml says. HDR output on Windows requires Direct3D 12 (Godot's Windows display
 		// server does not support HDR swapchains under Vulkan).
 		WriteRendererSettings(config);
 
-		string driver = ResolveRenderingDriver(config, System.OperatingSystem.IsWindows());
+		string driver = ResolveRenderingDriver(
+			config, System.OperatingSystem.IsWindows(), System.OperatingSystem.IsMacOS());
 		if (System.OperatingSystem.IsWindows()
 			&& Refii.Core.Engine_RefiiConfig.Bool(config, "hdr_output", false)
 			&& Refii.Core.Engine_RefiiConfig.String(config, "rendering_driver", "d3d12") == "vulkan")
@@ -309,12 +310,19 @@ public static class GameChildProcess
 
 	/// <summary>
 	/// Chooses the graphics API passed to the child process.
-	/// Direct3D 12 is Windows-only; everywhere else the driver is Vulkan whatever refii.toml says.
+	/// Direct3D 12 is Windows-only; macOS draws with Godot's native Metal driver, not Vulkan
+	/// through MoltenVK; everywhere else the driver is Vulkan whatever refii.toml says.
 	/// On Windows, HDR output requires Direct3D 12 (Godot's Windows display server does not
 	/// support HDR swapchains under Vulkan), so requesting HDR automatically selects Direct3D 12.
 	/// </summary>
-	public static string ResolveRenderingDriver(IReadOnlyDictionary<string, string> config, bool isWindows)
+	public static string ResolveRenderingDriver(
+		IReadOnlyDictionary<string, string> config, bool isWindows, bool isMacOS = false)
 	{
+		if (isMacOS)
+		{
+			return "metal";
+		}
+
 		if (!isWindows)
 		{
 			return "vulkan";

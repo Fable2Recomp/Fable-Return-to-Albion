@@ -67,6 +67,10 @@ function(_refii_godot_editor_spec platform arch out_file out_sha)
     elseif(platform STREQUAL "linux" AND arch STREQUAL "arm64")
         set(_f "Godot_v${REFII_GODOT_VERSION}_${REFII_GODOT_FLAVOUR}_linux_arm64.zip")
         set(_s "8350cee2b8c4af1739eca3b31dc8885d86158d514de76c0152f03ffbd58e25ce")
+    elseif(platform STREQUAL "macos" AND arch STREQUAL "arm64")
+        # Godot ships the macOS editor universal only; it runs natively on Apple Silicon.
+        set(_f "Godot_v${REFII_GODOT_VERSION}_${REFII_GODOT_FLAVOUR}_macos.universal.zip")
+        set(_s "92cac516baa8ddc7756eeaa38a6d007778a968bfbf188db7c5d6e6ec21c5d52c")
     else()
         message(FATAL_ERROR
             "No pinned Godot editor for host ${platform}-${arch}. Add one to "
@@ -96,6 +100,9 @@ function(_refii_godot_template_name platform arch out_name)
         set(_n "windows_release_${arch}.exe")
     elseif(platform STREQUAL "linux")
         set(_n "linux_release.${arch}")
+    elseif(platform STREQUAL "macos")
+        # One zip holding macos_template.app, both configurations, universal binaries only.
+        set(_n "macos.zip")
     else()
         message(FATAL_ERROR "No export template mapping for ${platform}-${arch}")
     endif()
@@ -118,6 +125,9 @@ function(_refii_godot_binary_path platform arch dest out_binary)
         else()
             file(GLOB _candidates "${dest}/Godot_v*_win64_console.exe")
         endif()
+    elseif(platform STREQUAL "macos")
+        # The archive root is the bundle itself, not a Godot_v* folder.
+        file(GLOB _candidates "${dest}/Godot_mono.app/Contents/MacOS/Godot")
     else()
         # Linux is uniform: Godot_v<ver>_mono_linux.<arch>, and there is no console variant.
         file(GLOB _candidates "${dest}/Godot_v*_linux.${arch}")
@@ -131,6 +141,65 @@ function(_refii_godot_binary_path platform arch dest out_binary)
         list(GET _candidates 0 _binary)
     endif()
     set(${out_binary} "${_binary}" PARENT_SCOPE)
+endfunction()
+
+# THE macOS TEMPLATE IS UNIVERSAL ONLY. macos.zip carries godot_macos_{release,debug}.universal,
+# and the exporter takes "godot_macos_<config>.<binary_format/architecture>"
+# (platform/macos/export/export_plugin.cpp:1670 @ 4.7.1-stable), so an arm64 preset finds nothing
+# and fails with "Requested template binary ... not found". Each binary is thinned to <arch> and
+# the zip rebuilt in place. lipo and ditto are Apple tools, so this runs on an Apple host only --
+# and the natives a macOS package carries are built on one anyway.
+function(_refii_godot_thin_macos_template zip arch work)
+    find_program(_lipo NAMES lipo)
+    find_program(_ditto NAMES ditto)
+    find_program(_zip NAMES zip)
+    if(NOT _lipo OR NOT _ditto OR NOT _zip)
+        message(FATAL_ERROR
+            "Thinning the macOS export template needs lipo, ditto and zip (Xcode command line "
+            "tools); a macOS package is made on a macOS host.")
+    endif()
+
+    file(REMOVE_RECURSE "${work}")
+    file(MAKE_DIRECTORY "${work}")
+    execute_process(COMMAND "${_ditto}" -x -k "${zip}" "${work}" RESULT_VARIABLE _rc)
+    if(NOT _rc EQUAL 0)
+        message(FATAL_ERROR "Could not unpack ${zip} (ditto exit ${_rc})")
+    endif()
+
+    set(_macos "${work}/macos_template.app/Contents/MacOS")
+    if(NOT EXISTS "${_macos}/godot_macos_release.universal")
+        message(FATAL_ERROR
+            "${zip} has no macos_template.app/Contents/MacOS/godot_macos_release.universal; "
+            "the macOS template layout has changed.")
+    endif()
+    foreach(_config release debug)
+        set(_universal "${_macos}/godot_macos_${_config}.universal")
+        if(NOT EXISTS "${_universal}")
+            continue()
+        endif()
+        execute_process(
+            COMMAND "${_lipo}" -thin "${arch}" "${_universal}"
+                    -output "${_macos}/godot_macos_${_config}.${arch}"
+            RESULT_VARIABLE _rc)
+        if(NOT _rc EQUAL 0)
+            message(FATAL_ERROR "lipo -thin ${arch} failed on ${_universal} (exit ${_rc})")
+        endif()
+        file(REMOVE "${_universal}")
+    endforeach()
+
+    # FILE ENTRIES ONLY (-D), symlinks kept as links (-y), no extra attributes (-X). The exporter
+    # writes every entry under macos_template.app/ into the bundle as a file
+    # (export_plugin.cpp:2020-2045), so a directory entry would fail the export and an AppleDouble
+    # ._* entry would land in the bundle -- which is why this is zip and not ditto -c.
+    file(REMOVE "${zip}")
+    execute_process(
+        COMMAND "${_zip}" -q -r -D -X -y "${zip}" macos_template.app
+        WORKING_DIRECTORY "${work}"
+        RESULT_VARIABLE _rc)
+    if(NOT _rc EQUAL 0)
+        message(FATAL_ERROR "Could not rebuild ${zip} (zip exit ${_rc})")
+    endif()
+    file(REMOVE_RECURSE "${work}")
 endfunction()
 
 # Downloads <file> into <cache_dir> unless a copy with the right hash is already there.
@@ -179,6 +248,9 @@ function(refii_fetch_godot host_platform host_arch
     # stamp records both pins, so a change to either re-does the whole thing.
     set(_stamp "${dest}/.refii-godot-stamp")
     set(_want "${REFII_GODOT_VERSION} ${_editor_sha} ${_templates_sha} ${_template_name}")
+    if(target_platform STREQUAL "macos")
+        string(APPEND _want " thin-${target_arch}")
+    endif()
     if(EXISTS "${_stamp}")
         file(READ "${_stamp}" _have)
         string(STRIP "${_have}" _have)
@@ -198,19 +270,33 @@ function(refii_fetch_godot host_platform host_arch
     set(_work "${cache_dir}/extract-godot-${host_platform}-${host_arch}")
     file(REMOVE_RECURSE "${_work}")
     file(MAKE_DIRECTORY "${_work}")
-    file(ARCHIVE_EXTRACT INPUT "${_editor_archive}" DESTINATION "${_work}")
-
-    file(GLOB _root "${_work}/Godot_v*")
-    if(NOT _root)
-        message(FATAL_ERROR "Unexpected layout inside ${_editor_file}")
-    endif()
-
     # THE WHOLE TREE, not just the executable. GodotSharp/ beside it carries the .NET API
     # assemblies the editor loads to build the C# project; an editor without it cannot open
     # a C# project at all, let alone export one.
     file(REMOVE_RECURSE "${dest}")
     file(MAKE_DIRECTORY "${dest}")
-    file(COPY "${_root}/" DESTINATION "${dest}")
+    if(host_platform STREQUAL "macos")
+        # The archive root is Godot_mono.app, staged whole (GodotSharp/ is in its
+        # Contents/Resources). ditto keeps the modes and the bundle's own signature intact.
+        execute_process(COMMAND ditto -x -k "${_editor_archive}" "${_work}" RESULT_VARIABLE _rc)
+        if(NOT _rc EQUAL 0 OR NOT IS_DIRECTORY "${_work}/Godot_mono.app")
+            message(FATAL_ERROR "Unexpected layout inside ${_editor_file}")
+        endif()
+        execute_process(COMMAND ditto "${_work}/Godot_mono.app" "${dest}/Godot_mono.app"
+                        RESULT_VARIABLE _rc)
+        if(NOT _rc EQUAL 0)
+            message(FATAL_ERROR "Could not stage Godot_mono.app into ${dest} (ditto exit ${_rc})")
+        endif()
+    else()
+        file(ARCHIVE_EXTRACT INPUT "${_editor_archive}" DESTINATION "${_work}")
+
+        file(GLOB _root "${_work}/Godot_v*")
+        if(NOT _root)
+            message(FATAL_ERROR "Unexpected layout inside ${_editor_file}")
+        endif()
+
+        file(COPY "${_root}/" DESTINATION "${dest}")
+    endif()
 
     _refii_godot_binary_path("${host_platform}" "${host_arch}" "${dest}" _binary)
     if(NOT EXISTS "${_binary}")
@@ -222,7 +308,9 @@ function(refii_fetch_godot host_platform host_arch
 
     # SELF-CONTAINED MODE. `._sc_` beside the executable makes Godot put its data directory
     # at <exe dir>/editor_data instead of %APPDATA%\Godot or ~/.local/share/godot
-    # (editor/file_system/editor_paths.cpp:137). Without it the templates would have to be
+    # (editor/file_system/editor_paths.cpp:137). On macOS Godot looks for it beside the .app,
+    # not in Contents/MacOS (editor_paths.cpp:145-157), so this one file serves both layouts and
+    # editor_data/ lands beside Godot_mono.app. Without it the templates would have to be
     # installed into the machine's Godot profile, where they are invisible to this repository,
     # collide with any other Godot the developer has, and make the packaged output depend on
     # which machine ran it.
@@ -252,6 +340,11 @@ function(refii_fetch_godot host_platform host_arch
     file(CHMOD "${_template_dir}/${_template_name}"
          PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
                      GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+
+    if(target_platform STREQUAL "macos")
+        _refii_godot_thin_macos_template("${_template_dir}/${_template_name}" "${target_arch}"
+                                         "${cache_dir}/thin-macos-template")
+    endif()
 
     file(REMOVE_RECURSE "${_work}" "${_template_work}")
     file(WRITE "${_stamp}" "${_want}\n")

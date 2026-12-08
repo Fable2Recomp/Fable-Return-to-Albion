@@ -112,10 +112,15 @@ public static class CompileScheduler
         return (int)Math.Clamp(memoryJobs, 1L, cpuTarget);
     }
 
-    /// <summary>Queries currently available physical memory in bytes on Windows, Linux, or Android, or <c>-1</c> when unavailable.</summary>
+    /// <summary>Queries currently available physical memory in bytes on Windows, Linux, Android, or macOS, or <c>-1</c> when unavailable.</summary>
     /// <returns>Available physical RAM in bytes, or <c>-1</c>.</returns>
     public static long AvailableMemoryBytes()
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            return MacOSAvailableMemoryBytes();
+        }
+
         if (OperatingSystem.IsWindows())
         {
             try
@@ -270,4 +275,54 @@ public static class CompileScheduler
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx lpBuffer);
+
+    /// <summary><c>HOST_VM_INFO64</c>: the flavor that fills a <c>vm_statistics64</c>.</summary>
+    private const int HostVmInfo64 = 4;
+
+    /// <summary><c>HOST_VM_INFO64_COUNT</c>: <c>sizeof(vm_statistics64)</c> (152 bytes) in 32-bit words.</summary>
+    private const int HostVmInfo64Count = 38;
+
+    /// <summary>Word index of <c>free_count</c> in <c>vm_statistics64</c>; it includes the speculative pages.</summary>
+    private const int VmFreeCountWord = 0;
+
+    /// <summary>Word index of <c>inactive_count</c> in <c>vm_statistics64</c>.</summary>
+    private const int VmInactiveCountWord = 2;
+
+    private static readonly Lazy<uint> MacOSHost = new(mach_host_self);
+
+    /// <summary>
+    /// macOS's available memory: free and inactive pages, what the kernel hands a new process
+    /// without swapping. Free alone is a small fraction of RAM on macOS, which keeps the rest
+    /// as reclaimable cache.
+    /// </summary>
+    private static long MacOSAvailableMemoryBytes()
+    {
+        try
+        {
+            var words = new int[HostVmInfo64Count];
+            uint count = HostVmInfo64Count;
+            return host_statistics64(MacOSHost.Value, HostVmInfo64, words, ref count) == 0
+                ? MacOSAvailableBytes(words, Environment.SystemPageSize)
+                : -1;
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return -1;
+        }
+    }
+
+    /// <summary>Available bytes from a <c>vm_statistics64</c> read as 32-bit words.</summary>
+    /// <param name="words">The structure <c>host_statistics64(HOST_VM_INFO64)</c> filled.</param>
+    /// <param name="pageSize">The page size its counts are in.</param>
+    /// <returns><c>(free_count + inactive_count) * pageSize</c>, or <c>-1</c> for a short structure.</returns>
+    internal static long MacOSAvailableBytes(ReadOnlySpan<int> words, long pageSize) =>
+        words.Length < HostVmInfo64Count || pageSize <= 0
+            ? -1
+            : ((long)(uint)words[VmFreeCountWord] + (uint)words[VmInactiveCountWord]) * pageSize;
+
+    [DllImport("/usr/lib/libSystem.dylib")]
+    private static extern uint mach_host_self();
+
+    [DllImport("/usr/lib/libSystem.dylib")]
+    private static extern int host_statistics64(uint host, int flavor, [Out] int[] info, ref uint count);
 }

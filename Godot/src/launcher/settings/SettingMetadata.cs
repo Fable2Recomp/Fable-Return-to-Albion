@@ -1011,7 +1011,7 @@ public static class SettingMetadata
                 Order: 510),
             ["rendering_driver"] = new(
                 SettingsTab.Display, "Advanced Display", SettingTier.Advanced, "Graphics API",
-                "Direct3D 12 (required for Windows HDR) or Vulkan. Applies on next launch.",
+                "Direct3D 12 (required for Windows HDR) or Vulkan; Metal on macOS. Applies on next launch.",
                 Order: 520),
             ["render_thread"] = new(
                 SettingsTab.Display, "Advanced Display", SettingTier.Advanced, "Multi-Threaded Renderer",

@@ -17,6 +17,11 @@
 #else
 #  include <semaphore.h>
 #  include <time.h>
+#  if defined(__APPLE__)
+#    include <fcntl.h>
+#    include <unistd.h>
+#    include <cstdio>
+#  endif
 #endif
 
 #include "server/TracyFileWrite.hpp"
@@ -73,6 +78,10 @@ std::atomic<int> s_crashState { 0 };      // 0 idle, 1 requested, 2 saved, 3 fai
 
 #ifdef _WIN32
 HANDLE s_crashEvent = nullptr;
+#elif defined(__APPLE__)
+// macOS has no unnamed POSIX semaphores (sem_init fails): a named one, unlinked at once, keeps
+// sem_post async-signal-safe for the crash path.
+sem_t* s_crashSemaphore = SEM_FAILED;
 #else
 sem_t s_crashSemaphore;
 #endif
@@ -98,7 +107,11 @@ void CrashSaver()
 #ifdef _WIN32
         WaitForSingleObject( s_crashEvent, INFINITE );
 #else
+#  if defined(__APPLE__)
+        while( sem_wait( s_crashSemaphore ) != 0 ) {}
+#  else
         while( sem_wait( &s_crashSemaphore ) != 0 ) {}
+#  endif
 #endif
         if( s_crashState.load() != 1 ) continue;
         RefiiTracyCaptureStop();
@@ -252,6 +265,12 @@ TRACY_API void RefiiTracyCaptureSetCrashDirectory( const char* directory )
 #ifdef _WIN32
     s_crashEvent = CreateEventA( nullptr, FALSE, FALSE, nullptr );
     if( !s_crashEvent ) return;
+#elif defined(__APPLE__)
+    char name[64];
+    std::snprintf( name, sizeof( name ), "/refii_tracy_crash_%d", static_cast<int>( getpid() ) );
+    s_crashSemaphore = sem_open( name, O_CREAT | O_EXCL, 0600, 0 );
+    if( s_crashSemaphore == SEM_FAILED ) return;
+    sem_unlink( name );
 #else
     if( sem_init( &s_crashSemaphore, 0, 0 ) != 0 ) return;
 #endif
@@ -268,6 +287,8 @@ TRACY_API int RefiiTracyCaptureSaveOnCrash( uint32_t timeout_ms )
     {
 #ifdef _WIN32
         SetEvent( s_crashEvent );
+#elif defined(__APPLE__)
+        sem_post( s_crashSemaphore );
 #else
         sem_post( &s_crashSemaphore );
 #endif

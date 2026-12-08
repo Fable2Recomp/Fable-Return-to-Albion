@@ -20,7 +20,7 @@ using System.Threading.Tasks;
 /// <param name="WorkDir">Platform packaging work directory (<c>out/package/&lt;platform&gt;-&lt;arch&gt;</c>).</param>
 /// <param name="AppName">Application folder name inside <paramref name="WorkDir"/>.</param>
 /// <param name="OutBinary">Exported launcher binary name.</param>
-/// <param name="ToolPlatform">Target platform (<c>windows</c> or <c>linux</c>).</param>
+/// <param name="ToolPlatform">Target platform (<c>windows</c>, <c>linux</c> or <c>macos</c>).</param>
 /// <param name="ToolArch">Target architecture (<c>x86_64</c> or <c>arm64</c>).</param>
 /// <param name="BundleZig">Whether to bundle the target Zig toolchain into <c>bin/recompile/zig</c>.</param>
 /// <param name="ZigUnpackedDir">Path to the cached unpacked Zig directory containing <c>.refii-zig-stamp</c>.</param>
@@ -142,6 +142,22 @@ public static class StagePackageCommand
         string appDir = Path.Combine(options.WorkDir, options.AppName);
         Directory.CreateDirectory(appDir);
 
+        // THE SHIPPED ROOT: where bin/, sdk/, bundled-mods/, assets/ and the licences go. Beside the
+        // binary on Windows and Linux. On macOS it is the bundle's Contents/Resources: a quarantined
+        // app is translocated alone, so nothing beside the .app is visible to it, and everything in
+        // the bundle is sealed by the signature applied at the end of staging.
+        bool isMacTarget = string.Equals(options.ToolPlatform, "macos", StringComparison.OrdinalIgnoreCase);
+        if (isMacTarget && !options.OutBinary.EndsWith(".app", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine($"A macOS package needs the exported bundle (<name>.app), not '{options.OutBinary}'.");
+            return 1;
+        }
+
+        string shippedPrefix = isMacTarget ? $"{options.OutBinary}/Contents/Resources/" : string.Empty;
+        string shippedDir = isMacTarget
+            ? Path.Combine(appDir, options.OutBinary, "Contents", "Resources")
+            : appDir;
+
         StringComparer pathComparer = OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
@@ -164,8 +180,9 @@ public static class StagePackageCommand
 
         foreach (ScannedEntry entry in stagedNatives)
         {
-            expectedPaths.Add(entry.RelativePath);
-            copyPlan[entry.RelativePath] = entry;
+            string destRel = shippedPrefix + entry.RelativePath;
+            expectedPaths.Add(destRel);
+            copyPlan[destRel] = entry with { RelativePath = destRel };
         }
 
         // 3. Bundled Zig toolchain (fast-path stamp check vs 8-core parallel copy).
@@ -183,7 +200,7 @@ public static class StagePackageCommand
             string sourceStampFile = Path.Combine(options.ZigUnpackedDir, ".refii-zig-stamp");
             string sourceStamp = File.Exists(sourceStampFile) ? File.ReadAllText(sourceStampFile).Trim() : string.Empty;
             string destZigExe = Path.Combine(
-                appDir, "bin", "recompile", "zig",
+                shippedDir, "bin", "recompile", "zig",
                 string.Equals(options.ToolPlatform, "windows", StringComparison.OrdinalIgnoreCase) ? "zig.exe" : "zig");
 
             bool bypassCache = string.Equals(
@@ -205,7 +222,7 @@ public static class StagePackageCommand
                     shouldIncludeFile: static (_, name) => !name.Equals(".refii-zig-stamp", StringComparison.Ordinal));
                 foreach (ScannedEntry entry in zigEntries)
                 {
-                    string destRel = $"bin/recompile/zig/{entry.RelativePath}";
+                    string destRel = $"{shippedPrefix}bin/recompile/zig/{entry.RelativePath}";
                     expectedPaths.Add(destRel);
                     copyPlan[destRel] = entry with { RelativePath = destRel };
                 }
@@ -226,7 +243,7 @@ public static class StagePackageCommand
             {
                 foreach (ScannedEntry entry in FileHashIndex.ScanDirectory(metaDir))
                 {
-                    string destRel = $"assets/{title}/metadata/{entry.RelativePath}";
+                    string destRel = $"{shippedPrefix}assets/{title}/metadata/{entry.RelativePath}";
                     expectedPaths.Add(destRel);
                     copyPlan[destRel] = entry with { RelativePath = destRel };
                 }
@@ -248,7 +265,7 @@ public static class StagePackageCommand
             foreach (ScannedEntry entry in modEntries)
             {
                 modRelNames.Add(entry.RelativePath);
-                string destRel = $"bundled-mods/{title}/{entry.RelativePath}";
+                string destRel = $"{shippedPrefix}bundled-mods/{title}/{entry.RelativePath}";
                 expectedPaths.Add(destRel);
                 copyPlan[destRel] = entry with { RelativePath = destRel };
             }
@@ -257,7 +274,7 @@ public static class StagePackageCommand
             bundledManifests[title] = modRelNames.Count == 0
                 ? "\n"
                 : string.Join("\n", modRelNames) + "\n";
-            expectedPaths.Add($"bundled-mods/{title}/manifest.txt");
+            expectedPaths.Add($"{shippedPrefix}bundled-mods/{title}/manifest.txt");
         }
 
         // 6. Modding SDK (Godot/ -> sdk/ + sdk/pins.json).
@@ -270,16 +287,16 @@ public static class StagePackageCommand
                 !name.EndsWith(".pck", StringComparison.OrdinalIgnoreCase));
         foreach (ScannedEntry entry in sdkEntries)
         {
-            string destRel = $"sdk/{entry.RelativePath}";
+            string destRel = $"{shippedPrefix}sdk/{entry.RelativePath}";
             expectedPaths.Add(destRel);
             copyPlan[destRel] = entry with { RelativePath = destRel };
         }
 
-        expectedPaths.Add("sdk/pins.json");
+        expectedPaths.Add($"{shippedPrefix}sdk/pins.json");
 
         // 7. Root license files.
-        AddSingleFileToPlan(licensePath, "LICENSE", expectedPaths, copyPlan);
-        AddSingleFileToPlan(noticesPath, "THIRD_PARTY_NOTICES.txt", expectedPaths, copyPlan);
+        AddSingleFileToPlan(licensePath, $"{shippedPrefix}LICENSE", expectedPaths, copyPlan);
+        AddSingleFileToPlan(noticesPath, $"{shippedPrefix}THIRD_PARTY_NOTICES.txt", expectedPaths, copyPlan);
 
         // Ensure all destination parent directories exist before parallel file copies.
         var uniqueParentDirs = new HashSet<string>(pathComparer);
@@ -326,7 +343,7 @@ public static class StagePackageCommand
         if (options.BundleZig)
         {
             string destZigExe = Path.Combine(
-                appDir, "bin", "recompile", "zig",
+                shippedDir, "bin", "recompile", "zig",
                 string.Equals(options.ToolPlatform, "windows", StringComparison.OrdinalIgnoreCase) ? "zig.exe" : "zig");
             if (!File.Exists(destZigExe))
             {
@@ -344,7 +361,7 @@ public static class StagePackageCommand
         // Write generated text manifests only when bytes actually changed.
         foreach ((string title, string content) in bundledManifests)
         {
-            if (WriteUtf8IfChanged(Path.Combine(appDir, "bundled-mods", title, "manifest.txt"), content))
+            if (WriteUtf8IfChanged(Path.Combine(shippedDir, "bundled-mods", title, "manifest.txt"), content))
             {
                 copiedCount++;
             }
@@ -364,7 +381,7 @@ public static class StagePackageCommand
             $"  \"dotnetMajor\": \"{dotnetMajor}\",\n" +
             "  \"checksumAsset\": \"SHA512-SUMS.txt\"\n" +
             "}\n";
-        if (WriteUtf8IfChanged(Path.Combine(appDir, "sdk", "pins.json"), pinsContent))
+        if (WriteUtf8IfChanged(Path.Combine(shippedDir, "sdk", "pins.json"), pinsContent))
         {
             copiedCount++;
         }
@@ -390,13 +407,24 @@ public static class StagePackageCommand
         }
 
         // 10. Sweep any orphan files, absolute symlinks, or stale directories from _app.
-        int deletedOrphans = PruneOrphans(appDir, expectedPaths, protectZigSubtree: zigFastPath);
+        int deletedOrphans = PruneOrphans(
+            appDir, expectedPaths, protectZigSubtree: zigFastPath, zigSubtreeRel: $"{shippedPrefix}bin/recompile/zig");
 
         // 11. Enforce hard release safety invariants.
-        if (!ValidateStagedApp(appDir, out string validationError))
+        if (!ValidateStagedApp(shippedDir, out string validationError))
         {
             Console.Error.WriteLine(validationError);
             return 1;
+        }
+
+        // 12. macOS: sign last, because any file added to or changed in a signed bundle breaks its seal.
+        if (isMacTarget)
+        {
+            int signResult = SignMacBundle(options, appDir);
+            if (signResult != 0)
+            {
+                return signResult;
+            }
         }
 
         stats = new StagePackageStats(
@@ -448,7 +476,15 @@ public static class StagePackageCommand
             }
         }
 
-        if (!string.IsNullOrEmpty(options.OutBinary) && File.Exists(Path.Combine(appDir, options.OutBinary)))
+        if (!string.IsNullOrEmpty(options.OutBinary) && Directory.Exists(Path.Combine(appDir, options.OutBinary)))
+        {
+            // A macOS export is a bundle: the whole .app subtree is the export's.
+            foreach (ScannedEntry e in FileHashIndex.ScanDirectory(Path.Combine(appDir, options.OutBinary)))
+            {
+                result.Add($"{options.OutBinary}/{e.RelativePath}");
+            }
+        }
+        else if (!string.IsNullOrEmpty(options.OutBinary) && File.Exists(Path.Combine(appDir, options.OutBinary)))
         {
             result.Add(options.OutBinary);
             string consoleExe = Path.GetFileNameWithoutExtension(options.OutBinary) + ".console.exe";
@@ -528,6 +564,118 @@ public static class StagePackageCommand
             info.LastWriteTimeUtc.Ticks,
             FileHashIndex.GetPortableUnixMode(info),
             null);
+    }
+
+    /// <summary>
+    /// Ad-hoc signs the staged macOS bundle with <c>packaging/macos/refii.entitlements</c>, inside out.
+    /// </summary>
+    /// <remarks>
+    /// Every Mach-O outside <c>Contents/MacOS</c> is signed on its own first: arm64 maps no unsigned
+    /// code, and <c>--deep</c> signs nested bundles, not loose Mach-O under <c>Contents/Resources</c>,
+    /// which it only seals as data. Ad-hoc signatures carry no timestamp, so an unchanged file signs
+    /// to the same bytes and the incremental zip still reuses it.
+    /// </remarks>
+    private static int SignMacBundle(StagePackageOptions options, string appDir)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            Console.Error.WriteLine("A macOS package is signed with codesign, so it is made on a macOS host.");
+            return 1;
+        }
+
+        string bundle = Path.Combine(appDir, options.OutBinary);
+        string entitlements = Path.Combine(options.RepoRoot, "packaging", "macos", "refii.entitlements");
+        if (!File.Exists(entitlements))
+        {
+            Console.Error.WriteLine($"The bundle's entitlements are missing: {entitlements}.");
+            return 1;
+        }
+
+        var sw = Stopwatch.StartNew();
+        string mainDir = Path.Combine(bundle, "Contents", "MacOS") + Path.DirectorySeparatorChar;
+        int signedInner = 0;
+        foreach (string file in Directory.EnumerateFiles(bundle, "*", SearchOption.AllDirectories))
+        {
+            if (file.StartsWith(mainDir, StringComparison.Ordinal) ||
+                new FileInfo(file).LinkTarget is not null ||
+                !IsMachO(file))
+            {
+                continue;
+            }
+
+            if (RunCodesign("--force", "-s", "-", file) != 0)
+            {
+                return 1;
+            }
+
+            signedInner++;
+        }
+
+        if (RunCodesign("--force", "--deep", "-s", "-", "--entitlements", entitlements, bundle) != 0 ||
+            RunCodesign("--verify", "--deep", "--strict", bundle) != 0)
+        {
+            return 1;
+        }
+
+        sw.Stop();
+        Console.WriteLine(
+            $"[stage-cache] Signed {options.OutBinary} ad-hoc ({signedInner} inner Mach-O) in {sw.Elapsed.TotalSeconds:F2}s.");
+        return 0;
+    }
+
+    private static bool IsMachO(string path)
+    {
+        Span<byte> head = stackalloc byte[8];
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (fs.Read(head) < 8)
+            {
+                return false;
+            }
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+
+        uint magic = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(head);
+        if (magic is 0xCFFAEDFEu or 0xCEFAEDFEu or 0xFEEDFACFu or 0xFEEDFACEu)
+        {
+            return true;
+        }
+
+        // A fat header shares 0xCAFEBABE with Java class files; a fat binary has a handful of
+        // slices where a class file has its version number (45 and up).
+        return magic == 0xCAFEBABEu &&
+               System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(head[4..]) is > 0u and < 20u;
+    }
+
+    private static int RunCodesign(params string[] args)
+    {
+        var psi = new ProcessStartInfo("codesign")
+        {
+            UseShellExecute = false,
+        };
+        foreach (string arg in args)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        using Process? proc = Process.Start(psi);
+        if (proc is null)
+        {
+            Console.Error.WriteLine("codesign could not be started.");
+            return 1;
+        }
+
+        proc.WaitForExit();
+        if (proc.ExitCode != 0)
+        {
+            Console.Error.WriteLine($"codesign {string.Join(' ', args)} failed (exit {proc.ExitCode}).");
+        }
+
+        return proc.ExitCode;
     }
 
     private static bool SyncSingleEntry(ScannedEntry source, string fullDest)
@@ -1082,7 +1230,8 @@ public static class StagePackageCommand
         }
     }
 
-    private static int PruneOrphans(string appDir, HashSet<string> expectedPaths, bool protectZigSubtree)
+    private static int PruneOrphans(
+        string appDir, HashSet<string> expectedPaths, bool protectZigSubtree, string zigSubtreeRel)
     {
         int deleted = 0;
         string fullRoot = Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -1112,7 +1261,7 @@ public static class StagePackageCommand
             {
                 string relPath = relPrefix.Length == 0 ? item.Name : $"{relPrefix}/{item.Name}";
                 if (protectZigSubtree &&
-                    relPath.Equals("bin/recompile/zig", StringComparison.OrdinalIgnoreCase))
+                    relPath.Equals(zigSubtreeRel, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -1276,7 +1425,8 @@ public static class StagePackageCommand
     private static void EnsureExecutableModeIfUnix(string path, string toolPlatform)
     {
         if (!OperatingSystem.IsWindows() &&
-            string.Equals(toolPlatform, "linux", StringComparison.OrdinalIgnoreCase) &&
+            (string.Equals(toolPlatform, "linux", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(toolPlatform, "macos", StringComparison.OrdinalIgnoreCase)) &&
             File.Exists(path))
         {
             ApplyUnixFileMode(path, 0x81EDu);

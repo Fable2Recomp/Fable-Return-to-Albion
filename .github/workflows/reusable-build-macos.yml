@@ -1,0 +1,150 @@
+# The macOS build, shared by the per-architecture workflows (macos-arm64.yml; Apple Silicon only).
+# Builds natively on a runner of the stated architecture, in the stated CMake preset, and leaves
+# the package as the run artifact named by `artifact`. See releases.yml for how builds publish.
+name: Build macOS (shared steps)
+
+on:
+  workflow_call:
+    inputs:
+      arch:
+        description: arm64
+        type: string
+        required: true
+      runner:
+        type: string
+        required: true
+      xcode:
+        description: The Xcode the build selects, as /Applications/Xcode_<this>.app
+        type: string
+        required: true
+      preset:
+        description: The CMake preset to configure and build
+        type: string
+        required: true
+      artifact:
+        description: The name the package is uploaded under
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# The unit and feature tests are a developer's gate, run by every local build; here they are
+# skipped, so every cold runner does not spend its time on the same suite.
+# The standard arm64 runner has three cores and 7 GB: one compile per core, and RexNet's cargo
+# capped at two jobs (passed at configure) so rustc and a C++ link do not stack up on the memory.
+env:
+  REFII_NO_TESTS: '1'
+  CMAKE_BUILD_PARALLEL_LEVEL: '3'
+
+jobs:
+  build:
+    name: Build
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 300
+    steps:
+      # The whole checkout takes about three minutes; a runner that stops answering in it
+      # (seen on windows-11-arm) fails here instead of holding the job for hours.
+      - uses: actions/checkout@v4
+        timeout-minutes: 15
+        with:
+          submodules: recursive
+
+      - name: Select Xcode and free disk space
+        # The build tree runs to gigabytes before the package; the image's other Xcodes and its
+        # Android SDK are not used.
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_${{ inputs.xcode }}.app"
+          xcodebuild -version
+          clang --version
+          for x in /Applications/Xcode_*.app; do
+            [ "$x" = "/Applications/Xcode_${{ inputs.xcode }}.app" ] || sudo rm -rf "$x"
+          done
+          rm -rf "${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+          df -h /
+
+      - name: Build dependencies
+        run: |
+          brew list ninja > /dev/null 2>&1 || brew install ninja
+          cmake --version
+          ninja --version
+
+      # The projects target net8.0 with LangVersion latest: the 10 SDK compiles them (it is what
+      # the tree is developed with) and the 8 runtime runs the tests.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # The build uses ccache on its own when it is on PATH (cmake/refii_compiler_cache.cmake).
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ inputs.preset }}
+          max-size: 2G
+
+      # Godot, its export templates and Zig are fetched into tools/cache on first configure.
+      - name: Cache fetched tools
+        uses: actions/cache@v4
+        with:
+          path: tools/cache
+          key: tools-macos-${{ inputs.arch }}-${{ hashFiles('cmake/refii_fetch_godot.cmake', 'cmake/refii_fetch_zig.cmake') }}
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-macos-${{ inputs.arch }}-${{ hashFiles('rexglue-net/rexglue-sdk/src/rexnet/core/Cargo.lock') }}
+          restore-keys: cargo-macos-${{ inputs.arch }}-
+
+      - name: Configure
+        run: cmake --preset "${{ inputs.preset }}" -DREXGLUE_REXNET_CARGO_JOBS=2
+
+      # No virtual display: packaging compiles every shader first (refii_shader_check), on the
+      # runner's own Metal device.
+      - name: Build, test and package
+        run: cmake --build --preset "${{ inputs.preset }}"
+
+      # The zip as a player gets it: unpacked by ditto, the bundle's seal intact, the executable
+      # thinned to this architecture, and no Mach-O in it linked against a path that exists only
+      # on a build machine (Homebrew's /opt/homebrew, or /usr/local).
+      - name: Verify the package
+        run: |
+          set -euo pipefail
+          zips=(out/package/*-macos-${{ inputs.arch }}.zip)
+          zip="${zips[0]}"
+          test -f "$zip"
+          check="$RUNNER_TEMP/verify"
+          rm -rf "$check"
+          mkdir -p "$check"
+          ditto -x -k "$zip" "$check"
+          app=$(find "$check" -maxdepth 2 -name '*.app' -type d | head -n 1)
+          test -n "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --entitlements - "$app"
+          for exe in "$app"/Contents/MacOS/*; do
+            echo "$exe: $(lipo -archs "$exe")"
+            [ "$(lipo -archs "$exe")" = "${{ inputs.arch }}" ]
+          done
+          bad=0
+          while IFS= read -r -d '' f; do
+            if file -b "$f" | grep -q 'Mach-O'; then
+              if otool -L "$f" | tail -n +2 | grep -E '/opt/homebrew|/usr/local'; then
+                echo "::error file=$f::links a build-machine path"
+                bad=1
+              fi
+            fi
+          done < <(find "$app" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0)
+          exit $bad
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: out/package/*.zip
+          if-no-files-found: error
+          retention-days: 14

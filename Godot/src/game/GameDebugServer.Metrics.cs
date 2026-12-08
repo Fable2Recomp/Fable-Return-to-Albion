@@ -924,9 +924,9 @@ public partial class GameDebugServer
 				string match = root.TryGetProperty("match", out JsonElement m)
 					? m.GetString() ?? string.Empty
 					: string.Empty;
-				// The launcher's log stays in the shared logs/; the guest's are the title's own (logs/<Title>).
+				// The launcher's log is read where the launcher writes it; the guest's are the title's own (logs/<Title>).
 				string logs = which == "launcher"
-					? System.IO.Path.Combine(System.IO.Path.GetDirectoryName(OS.GetExecutablePath())!, "logs")
+					? System.IO.Path.GetDirectoryName(Refii.Launcher.Core.LauncherPaths.GetLauncherLogPath())!
 					: Refii.Core.Engine_Title.Active.LogsDirectory;
 				string[] files;
 				try

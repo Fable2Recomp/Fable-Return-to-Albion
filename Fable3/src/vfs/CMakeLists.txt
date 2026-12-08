@@ -39,7 +39,8 @@ set_target_properties(refiii_vfs PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${REFII_LIBRARY_OUTPUT_DIR}/Fable3"
 )
 
-if(NOT WIN32)
+# Apple's linker has no --no-undefined; its default (-undefined error) is the same rule.
+if(NOT WIN32 AND NOT APPLE)
     target_link_options(refiii_vfs PRIVATE -Wl,--no-undefined)
 endif()
 

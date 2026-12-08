@@ -26,8 +26,16 @@ public static class LauncherPaths
         return Refii.Core.Engine_AppRoot.Path;
     }
 
+    /// <summary>
+    /// The launcher data the package ships: under the app root, or under the shipped root when
+    /// the package is sealed (<see cref="Refii.Core.Engine_AppRoot.ShippedRoot"/>).
+    /// </summary>
     public static string GetBundledLauncherDataDirectory() =>
-        Path.Combine(GetLauncherDirectory(), "assets", "launcher");
+        Path.Combine(
+            Refii.Core.Engine_AppRoot.HasSeparateShippedRoot
+                ? Refii.Core.Engine_AppRoot.ShippedRoot
+                : GetLauncherDirectory(),
+            "assets", "launcher");
 
     /// <summary>The runtime data lives beside the app on every platform; the XDG data root
     /// that the AppImage and Flatpak packagings used is gone with them.</summary>

@@ -1004,8 +1004,8 @@ public sealed class RuntimeSettingsModel
     }
 
     /// <summary>
-    /// Direct3D 12 exists only on Windows, so elsewhere the driver is Vulkan and the dropdown
-    /// offers nothing else and cannot be changed.
+    /// Direct3D 12 exists only on Windows, so elsewhere the driver is fixed (Metal on macOS,
+    /// Vulkan otherwise) and the dropdown offers nothing else and cannot be changed.
     /// </summary>
     public static bool IsLockedRenderingDriver(RuntimeCVarDefinition definition) =>
         definition.Name == "rendering_driver" && !OperatingSystem.IsWindows();

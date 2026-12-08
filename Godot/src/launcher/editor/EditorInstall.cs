@@ -113,7 +113,18 @@ public static class EditorInstall
 			}
 
 			report("Unpacking...");
-			ZipFile.ExtractToDirectory(archivePath, EditorWorkspace.GodotRoot, overwriteFiles: true);
+			string unpackTo = EditorWorkspace.UnpackDirectoryFor(archiveName);
+			Directory.CreateDirectory(unpackTo);
+			if (OperatingSystem.IsMacOS())
+			{
+				// ditto keeps the app bundle whole: its symlinks, modes and signature.
+				RunDitto(archivePath, unpackTo);
+			}
+			else
+			{
+				ZipFile.ExtractToDirectory(archivePath, unpackTo, overwriteFiles: true);
+			}
+
 			File.Delete(archivePath);
 		}
 		catch (Exception exception)
@@ -390,7 +401,9 @@ public static class EditorInstall
 		return (null, null, null);
 	}
 
+	/// <summary>The .NET SDK's runtime identifier for this host (macOS: Apple Silicon only).</summary>
 	private static string? RuntimeIdentifier() =>
+		OperatingSystem.IsMacOS() ? "osx-arm64" :
 		(OperatingSystem.IsWindows(), System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture) switch
 		{
 			(true, System.Runtime.InteropServices.Architecture.X64) => "win-x64",
@@ -472,6 +485,23 @@ public static class EditorInstall
 	{
 		using FileStream stream = File.OpenRead(path);
 		return Convert.ToHexString(SHA512.HashData(stream)).ToLowerInvariant();
+	}
+
+	/// <summary>Unpacks a zip with macOS's own ditto; throws when it fails.</summary>
+	private static void RunDitto(string archive, string destination)
+	{
+		var ditto = new ProcessStartInfo { FileName = "/usr/bin/ditto", UseShellExecute = false, RedirectStandardError = true };
+		ditto.ArgumentList.Add("-x");
+		ditto.ArgumentList.Add("-k");
+		ditto.ArgumentList.Add(archive);
+		ditto.ArgumentList.Add(destination);
+		using Process process = Process.Start(ditto) ?? throw new IOException("ditto could not be started.");
+		string error = process.StandardError.ReadToEnd();
+		process.WaitForExit();
+		if (process.ExitCode != 0)
+		{
+			throw new IOException("ditto could not unpack the editor: " + error.Trim());
+		}
 	}
 
 	private static void MakeExecutable(string path)

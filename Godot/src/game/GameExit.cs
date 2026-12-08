@@ -47,7 +47,8 @@ public static class GameExit
 	///
 	/// Windows dies in the same place: the release template's render thread faults inside
 	/// <c>~RendererSceneCull</c> under <c>RenderingServer</c> finish (player crash records,
-	/// 2026-10-16, a heap read in its hash-table teardown).
+	/// 2026-10-16, a heap read in its hash-table teardown). macOS ends the same way, because
+	/// that teardown is Godot's own code on every platform.
 	///
 	/// <c>_exit</c> / <c>TerminateProcess</c>, not <c>Environment.Exit</c> or
 	/// <c>ExitProcess</c>: those run the C runtime's exit path and DLL detach, whose destructors
@@ -57,7 +58,8 @@ public static class GameExit
 	public static void EndChildProcess()
 	{
 		if (!GameChildProcess.IsChild ||
-			!(System.OperatingSystem.IsLinux() || System.OperatingSystem.IsWindows()))
+			!(System.OperatingSystem.IsLinux() || System.OperatingSystem.IsWindows() ||
+				System.OperatingSystem.IsMacOS()))
 		{
 			return;
 		}
@@ -69,6 +71,10 @@ public static class GameExit
 		if (System.OperatingSystem.IsWindows())
 		{
 			TerminateProcess(GetCurrentProcess(), 0);
+		}
+		else if (System.OperatingSystem.IsMacOS())
+		{
+			HardExitMacOS(0);
 		}
 		else
 		{
@@ -91,6 +97,10 @@ public static class GameExit
 
 	[System.Runtime.InteropServices.DllImport("libc", EntryPoint = "_exit")]
 	private static extern void HardExit(int status);
+
+	/// <summary><c>_exit</c> from libSystem, which is where macOS's C library lives.</summary>
+	[System.Runtime.InteropServices.DllImport("/usr/lib/libSystem.dylib", EntryPoint = "_exit")]
+	private static extern void HardExitMacOS(int status);
 
 	[System.Runtime.InteropServices.DllImport("kernel32.dll")]
 	private static extern System.IntPtr GetCurrentProcess();

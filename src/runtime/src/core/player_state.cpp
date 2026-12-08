@@ -236,12 +236,16 @@ bool ParseFloat(std::string_view text, float& out) {
   }
   const char* const begin = text.data();
   const char* const end = begin + text.size();
+  // Apple's libc++ marks the floating-point from_chars unavailable below its newest macOS, so
+  // there the parse below is the only one.
+#if !defined(__APPLE__)
   float value = 0.0f;
   const auto [ptr, ec] = std::from_chars(begin, end, value);
   if (ec == std::errc{} && ptr == end) {
     out = value;
     return true;
   }
+#endif
   // Fallback for non-finite/legacy spellings that need null termination.
   if (text.size() < 64) {
     char buf[64];
