@@ -291,11 +291,15 @@ public partial class GameInput : Node
 
 	/// <summary>True when a host-owned free camera owns input and must keep the guest hero stationary.</summary>
 	public static bool HostCameraOwnsInput =>
-		GamePhotoMode.Active || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive;
+		GamePhotoMode.Active || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || Refii.Core.Engine_FreeCamera.DevFreeCamActive;
 
 	/// <summary>Pure guest-input blocking check (DRY across GameInput and tests).</summary>
 	internal static bool ShouldBlockGuestInput(bool devMenuBlocks, bool photoModeActive, bool freezeFreeCamActive) =>
 		devMenuBlocks || photoModeActive || freezeFreeCamActive;
+
+	/// <summary>Pure guest-input blocking check including Dev Menu Free Camera.</summary>
+	internal static bool ShouldBlockGuestInput(bool devMenuBlocks, bool photoModeActive, bool freezeFreeCamActive, bool devFreeCamActive) =>
+		devMenuBlocks || photoModeActive || freezeFreeCamActive || devFreeCamActive;
 
 	/// <summary>
 	/// The joypad a debug-channel joypad press for guest pad <paramref name="pad"/> is raised on: the
@@ -371,7 +375,7 @@ public partial class GameInput : Node
 		}
 
 		// While the F6 dev menu or Freeze Free-Cam owns input, block mouse and keyboard events from the game UI and camera.
-		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive) &&
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive, Refii.Core.Engine_FreeCamera.DevFreeCamActive) &&
 			@event is InputEventMouse or InputEventKey)
 		{
 			return;

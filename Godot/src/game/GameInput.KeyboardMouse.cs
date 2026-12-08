@@ -205,7 +205,6 @@ public partial class GameInput
 
 	private static AttackMode _attackMode = AttackMode.Melee;
 	private static bool? _lastMouseLookDevice;
-	private static int? _lastFreeCamSpeedMode;
 
 	/// <summary>The mode last stated to the guest tick (<see cref="StateAttackMode"/>), 0 for none since it came up.</summary>
 	private static int _attackModeStated;
@@ -229,7 +228,6 @@ public partial class GameInput
 		{
 			_attackModeStated = 0;
 			_lastMouseLookDevice = null;
-			_lastFreeCamSpeedMode = null;
 			return;
 		}
 
@@ -431,12 +429,12 @@ public partial class GameInput
 		// the cursor while blocking input (unpinned, or pinned and focused). Its own flag, not
 		// `GetEmbeddedSubwindows()`: that builds a Godot Array every frame, a finalizable handle
 		// for the collector.
-		bool blocksInput = GameDevMenu.BlocksInput || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive;
+		bool blocksInput = GameDevMenu.BlocksInput || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || Refii.Core.Engine_FreeCamera.DevFreeCamActive;
 		// A finger is not a mouse to capture: the touch controls own the screen in play.
 		// A guest map's cursor is a stick the mouse drives: captured there too (FeedMouseMotion).
 		bool capture = MouseInput && MouseLock && devices && (Playing || MapHasMouse) && !InOverlay && !blocksInput &&
 			!GameDevMenu.KeyboardCaptured && !Engine_UiInputMode.Touch;
-		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && !Refii.Core.Engine_FreeCamera.DevFreeCamActive)
 		{
 			Godot.Input.MouseModeEnum wanted =
 				capture ? Godot.Input.MouseModeEnum.Captured : Godot.Input.MouseModeEnum.Visible;
@@ -468,15 +466,6 @@ public partial class GameInput
 		{
 			_lastMouseLookDevice = mouseLookDevice;
 			HostBridge.SetMouseLookDevice(mouseLookDevice);
-		}
-
-		int freeCamSpeedMode = !blocksInput && !GameDevMenu.KeyboardCaptured && devices && Playing
-			? (Godot.Input.IsKeyPressed(Key.Shift) ? 1 : Godot.Input.IsKeyPressed(Key.Ctrl) ? -1 : 0)
-			: 0;
-		if (_lastFreeCamSpeedMode != freeCamSpeedMode)
-		{
-			_lastFreeCamSpeedMode = freeCamSpeedMode;
-			HostBridge.SetFreeCamSpeedMode(freeCamSpeedMode);
 		}
 
 		Engine_UiKeyGlyphs.LabelFor ??= KeyLabel;
@@ -602,7 +591,7 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseMotion(InputEvent @event)
 	{
-		if (!MouseInput || ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive))
+		if (!MouseInput || ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive, Refii.Core.Engine_FreeCamera.DevFreeCamActive))
 		{
 			return;
 		}
@@ -647,7 +636,7 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseWheel(InputEvent @event)
 	{
-		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive))
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive, Refii.Core.Engine_FreeCamera.DevFreeCamActive))
 		{
 			return;
 		}
@@ -714,7 +703,7 @@ public partial class GameInput
 	{
 		// Typing into or interacting with the dev menu, or flying Culling Free-Cam, is not play;
 		// nor is the key a rebind row is capturing, nor a name typed into the host's text entry.
-		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive) ||
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive, Refii.Core.Engine_FreeCamera.DevFreeCamActive) ||
 			GameDevMenu.KeyboardCaptured || Engine_UiInputCapture.Blocking || Refii.Ui.Engine_UiTextEntry.AnyOpen)
 		{
 			PostHostActions(mayRun: false);

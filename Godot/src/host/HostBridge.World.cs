@@ -492,20 +492,6 @@ public static partial class HostBridge
 		RefiiHostSetMouseLookDevice(mouse ? 1 : 0);
 	}
 
-	/// <summary>
-	/// States the debug free camera speed modifier from the host keyboard:
-	/// 0 = normal, 1 = fast (Shift), -1 = slow (Ctrl).
-	/// </summary>
-	public static void SetFreeCamSpeedMode(int mode)
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return;
-		}
-
-		RefiiHostSetFreeCamSpeedMode(mode);
-	}
-
 	private static bool _lastHostAimActive;
 
 	/// <summary>
@@ -660,9 +646,6 @@ public static partial class HostBridge
 
 	[DllImport(Library)]
 	private static extern void RefiiHostSetMouseLookDevice(int mouse);
-
-	[DllImport(Library)]
-	private static extern void RefiiHostSetFreeCamSpeedMode(int mode);
 
 	[DllImport(Library)]
 	private static extern void RefiiHostSetHostAim(int active, float fwdX, float fwdY, float fwdZ);

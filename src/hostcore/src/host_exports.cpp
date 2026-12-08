@@ -763,11 +763,6 @@ REFII_HOST_ABI_EXPORT void RefiiHostSetMouseLookDevice(int32_t mouse) {
     refii::vfs::MouseLookSetDevice(mouse != 0);
 }
 
-/// Sets the debug free camera speed modifier (0 = normal, 1 = fast/Shift, -1 = slow/Ctrl).
-REFII_HOST_ABI_EXPORT void RefiiHostSetFreeCamSpeedMode(int32_t mode) {
-    refii::vfs::MouseLookSetFreeCamSpeedMode(mode);
-}
-
 
 /// Sets or clears the host-authoritative ranged aim direction (unit vector in guest world space).
 /// While active, the guest's RangedCombatCamera adopts this forward direction directly instead of

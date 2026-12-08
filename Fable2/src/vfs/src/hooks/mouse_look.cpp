@@ -232,7 +232,7 @@ constexpr int32_t kTypeNumber = 3;
 constexpr int32_t kTypeTable = 5;
 constexpr int32_t kTypeUserdata = 7;
 
-enum class Kind { kOther, kStringAndCage, kFirstPerson, kRangedAim, kFreeCamera };
+enum class Kind { kOther, kStringAndCage, kFirstPerson, kRangedAim };
 
 /// The targeting component, whose `*(+0xC)` holds the stated aim points.
 constexpr uint32_t kTargetingComponent = 77u;
@@ -1019,34 +1019,6 @@ void HandToFirstPerson(CameraScript& script, uint8_t* base, uint32_t wrapper, ui
   update.mode = own || g_refused == wrapper ? kModeNone : kModeInPlace;
 }
 
-/// Free camera (`Debug.SetUseFreeCamera(true)`): publishes the mouse turn and speed modifier
-/// onto the camera's Lua table so the Lua `FreeCamera.FrameUpdate` wrapper rotates it in place
-/// and `Camera.IsMovingQuickly` / `IsMovingSlowly` honour Shift / Ctrl.
-void HandToFreeCamera(CameraScript& script, uint8_t* base, uint32_t record, float yaw, float pitch,
-                      Update& update) {
-  update.factor = Plausible(record) ? SensitivityFactor(base, record) : 1.0f;
-  const int32_t speed_mode = refii_bridge_mouse_look_free_cam_speed_mode();
-  script.SetNumber("RefiiFreeCamSpeedMode", static_cast<double>(speed_mode));
-  if (refii_bridge_mouse_look_device() != 0) {
-    script.Publish(kDrivenCamera);
-    update.published = script.state();
-    const float applied_pitch = update.inverted ? -pitch : pitch;
-    script.SetNumber("RefiiFreeCamYaw", static_cast<double>(yaw) * update.factor);
-    script.SetNumber("RefiiFreeCamTilt", static_cast<double>(applied_pitch) * update.factor);
-    update.absorbed = yaw;
-    update.absorbed_pitch = applied_pitch;
-    update.mode = kModeInPlace;
-  } else {
-    if (speed_mode != 0) {
-      script.Publish(kDrivenCamera);
-      update.published = script.state();
-    }
-    script.SetNil("RefiiFreeCamYaw");
-    script.SetNil("RefiiFreeCamTilt");
-    update.mode = kModeNone;
-  }
-}
-
 }  // namespace
 
 /// Before the guest's update of `manager` (r3 of rex_lhCameraManager_Update): hands the mouse's
@@ -1076,10 +1048,7 @@ extern "C" void RefiiMouseLookBeforeCameraUpdate(PPCContext& ctx, uint8_t* base,
 
   const uint32_t record = RecordOf(base, hero);
   g_update.inverted = LookInverted(base, record);
-  const bool is_free_cam =
-      Plausible(wrapper) && refii::vfs::LoadGuestU8(base, wrapper + 0x6Au) != 0u &&
-      refii::vfs::LoadGuestU8(base, refii::guest::Address(0x83496BE9u)) != 0u;
-  if (!Plausible(wrapper) || (!is_free_cam && !TakesInput(base, record))) {
+  if (!Plausible(wrapper) || !TakesInput(base, record)) {
     // No camera to turn, or the camera takes no input now: the turn is spent, not stored up.
     return;
   }
@@ -1089,7 +1058,7 @@ extern "C" void RefiiMouseLookBeforeCameraUpdate(PPCContext& ctx, uint8_t* base,
     return;
   }
   g_update.wrapper = wrapper;
-  g_update.kind = is_free_cam ? Kind::kFreeCamera : KindOf(script);
+  g_update.kind = KindOf(script);
   if (g_refused != 0u && g_refused != wrapper) {
     g_refused = 0u;
   }
@@ -1105,9 +1074,6 @@ extern "C" void RefiiMouseLookBeforeCameraUpdate(PPCContext& ctx, uint8_t* base,
       break;
     case Kind::kFirstPerson:
       HandToFirstPerson(script, base, wrapper, record, yaw, pitch, g_update);
-      break;
-    case Kind::kFreeCamera:
-      HandToFreeCamera(script, base, record, yaw, pitch, g_update);
       break;
     case Kind::kRangedAim:
     case Kind::kOther:
@@ -1150,11 +1116,6 @@ extern "C" void RefiiMouseLookAfterCameraUpdate(PPCContext& ctx, uint8_t* base, 
     if (script.open() && update.smoothed) {
       script.SetNumber("SmoothedRotateX", script.NumberOr("SmoothedRotateX", 0.0) - update.smoothed_dx);
       script.SetNumber("SmoothedRotateY", script.NumberOr("SmoothedRotateY", 0.0) - update.smoothed_dy);
-    }
-    if (script.open() && update.kind == Kind::kFreeCamera) {
-      script.SetNil("RefiiFreeCamYaw");
-      script.SetNil("RefiiFreeCamTilt");
-      script.SetNil("RefiiFreeCamSpeedMode");
     }
 
     const uint32_t live = Plausible(manager) ? RefreshLiveCamera(ctx, base, manager) : 0u;

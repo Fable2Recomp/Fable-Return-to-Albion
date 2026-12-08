@@ -242,6 +242,10 @@ public partial class GameDevTabLua : GameDevTab
 							bool next = toggle.ButtonPressed;
 							_toggleStates[preset.Id] = next;
 							toggle.Text = $"{preset.Label}: {(next ? "ON" : "OFF")}";
+							if (string.Equals(preset.Id, "free_cam", StringComparison.Ordinal))
+							{
+								Engine_FreeCamera.DevFreeCamActive = next;
+							}
 							string chunk = next ? preset.LuaChunk : preset.OffLuaChunk;
 							ExecuteLua(chunk, $"{preset.Label} -> {(next ? "ON" : "OFF")}", addToHistory: false);
 						};

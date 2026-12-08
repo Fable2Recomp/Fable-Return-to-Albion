@@ -542,8 +542,8 @@ public sealed class Fable2Title : Engine_TitleGame
 			// World -> Camera & Time
 			new(
 				"free_cam", "Camera & Time", "Free Camera",
-				"Toggle debug free camera (Debug.SetUseFreeCamera) with mouse look and Shift/Ctrl speed.",
-				"Debug.SetUseFreeCamera(true); return 'Free Camera ON'",
+				"Toggle free camera (RMB drag to look, WASD + E/Q to move, Shift fast, Ctrl slow).",
+				"Debug.SetUseFreeCamera(true); return 'Free Camera ON (RMB look, WASD+EQ move, Shift fast, Ctrl slow)'",
 				"Debug.SetUseFreeCamera(false); return 'Free Camera OFF'",
 				Tab: "World"),
 			new(
@@ -567,19 +567,24 @@ public sealed class Fable2Title : Engine_TitleGame
 				"Refii.set_time_of_day(0); return 'Time set to 00:00'",
 				Tab: "World"),
 			new(
+				"speed_pause", "Camera & Time", "Game Speed: Pause (0x)",
+				"Pause world simulation time (Timing.SetTimeAsStopped).",
+				"if _G._RefiiTimeStopKey == nil then _G._RefiiTimeStopKey = Timing.SetTimeAsStopped(true) end; return 'World Time PAUSED'",
+				Tab: "World"),
+			new(
 				"bullet_slow", "Camera & Time", "Game Speed: 0.25x (Slow-Mo)",
-				"Set game bullet-time speed to 0.25x.",
-				"Debug.SetBulletTime(0.25); return 'Game speed set to 0.25x'",
+				"Set world time speed to 0.25x (Timing.SetWorldSecondsPerSecond).",
+				"if _G._RefiiTimeStopKey ~= nil then Timing.SetTimeAsStopped(false, _G._RefiiTimeStopKey); _G._RefiiTimeStopKey = nil end; Timing.SetWorldSecondsPerSecond(0.25); return 'World speed set to 0.25x'",
 				Tab: "World"),
 			new(
 				"bullet_normal", "Camera & Time", "Game Speed: 1.0x (Normal)",
-				"Restore normal game speed (1.0x).",
-				"Debug.SetBulletTime(1.0); return 'Game speed set to 1.0x'",
+				"Restore normal world time speed (1.0x) and unpause.",
+				"if _G._RefiiTimeStopKey ~= nil then Timing.SetTimeAsStopped(false, _G._RefiiTimeStopKey); _G._RefiiTimeStopKey = nil end; Timing.SetWorldSecondsPerSecond(1.0); return 'World speed set to 1.0x'",
 				Tab: "World"),
 			new(
 				"bullet_fast", "Camera & Time", "Game Speed: 2.0x (Fast)",
-				"Set game bullet-time speed to 2.0x.",
-				"Debug.SetBulletTime(2.0); return 'Game speed set to 2.0x'",
+				"Set world time speed to 2.0x (Timing.SetWorldSecondsPerSecond).",
+				"if _G._RefiiTimeStopKey ~= nil then Timing.SetTimeAsStopped(false, _G._RefiiTimeStopKey); _G._RefiiTimeStopKey = nil end; Timing.SetWorldSecondsPerSecond(2.0); return 'World speed set to 2.0x'",
 				Tab: "World"),
 			new(
 				"ai_scripts", "Camera & Time", "AI Scripts",

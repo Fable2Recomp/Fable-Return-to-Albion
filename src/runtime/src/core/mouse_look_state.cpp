@@ -83,7 +83,6 @@ float g_host_aim_z = 0.0f;
 std::atomic<uint32_t> g_seq{0u};
 
 std::atomic<bool> g_device{false};
-std::atomic<int32_t> g_free_cam_speed_mode{0};
 std::atomic<uint32_t> g_flicks{0u};
 
 /// Wheel notches posted and not yet taken, rightward positive.
@@ -160,11 +159,6 @@ void MouseLookSetHostAim(bool active, float fwd_x, float fwd_y, float fwd_z) {
 
 /// Adds wheel notches, rightward positive (a notch down +1, up -1).
 void MouseLookWheel(int32_t notches) { g_wheel.fetch_add(notches, std::memory_order_acq_rel); }
-
-/// Sets the free camera speed modifier (0 = normal, 1 = fast/Shift, -1 = slow/Ctrl).
-void MouseLookSetFreeCamSpeedMode(int32_t mode) {
-  g_free_cam_speed_mode.store(mode, std::memory_order_release);
-}
 
 /// The account as of the last camera update, into `out` in the order the host bridge documents
 /// (RefiiHostGetMouseLook). Returns the sequence; odd means an update was mid-way.
@@ -259,10 +253,6 @@ int32_t refii_bridge_mouse_look_host_aim(float* out_fwd_x, float* out_fwd_y, flo
 
 int32_t refii_bridge_mouse_look_device(void) {
   return refii::vfs::g_device.load(std::memory_order_acquire) ? 1 : 0;
-}
-
-int32_t refii_bridge_mouse_look_free_cam_speed_mode(void) {
-  return refii::vfs::g_free_cam_speed_mode.load(std::memory_order_acquire);
 }
 
 int32_t refii_bridge_mouse_look_take_wheel(void) {

@@ -57,19 +57,6 @@ public static partial class Engine_CullingAudit
             b.EstimatedPrims.CompareTo(a.EstimatedPrims);
     }
 
-    private sealed partial class FreeCamMouseCapture : Node
-    {
-        public Vector2 AccumulatedMotion;
-
-        public override void _Input(InputEvent @event)
-        {
-            if (@event is InputEventMouseMotion mm && Input.IsMouseButtonPressed(MouseButton.Right))
-            {
-                AccumulatedMotion += mm.Relative;
-            }
-        }
-    }
-
     private const double AuditIntervalSec = 0.5;
     private const double VisualizerRefreshSec = 0.1;
     private const int LeakStreakRequired = 3;
@@ -171,8 +158,7 @@ public static partial class Engine_CullingAudit
                     _freezeFreeCam.Compositor = null;
                 }
                 RetireNode(ref _freezeFreeCam);
-                RetireNode(ref _mouseCaptureNode);
-                Input.MouseMode = Input.MouseModeEnum.Visible;
+                _freeCamController.Release();
                 if (!_showLeakBoxes)
                 {
                     RetireNode(ref _leakBoxesNode);
@@ -180,7 +166,7 @@ public static partial class Engine_CullingAudit
             }
             else
             {
-                _freeCamNeedsCapture = true;
+                _freeCamController.MarkNeedsCapture();
                 _needsFreezeSnapshot = true;
             }
         }
@@ -245,14 +231,10 @@ public static partial class Engine_CullingAudit
 
     private static MeshInstance3D? _leakBoxesNode;
     private static ImmediateMesh? _leakImmediateMesh;
-    private static FreeCamMouseCapture? _mouseCaptureNode;
+    private static readonly Engine_FreeCamera.Controller _freeCamController = new("CullingAuditFreeCamInput");
 
     private static Camera3D? _boundCamera;
     private static Camera3D? _freezeFreeCam;
-    private static bool _freeCamNeedsCapture;
-    private static Vector3 _freeCamPos;
-    private static float _freeCamYaw;
-    private static float _freeCamPitch;
 
     /// <summary>
     /// Pure renderable distance and frustum classifier (unit-testable without Godot scene nodes).
@@ -378,12 +360,6 @@ public static partial class Engine_CullingAudit
 
         Engine_Views.FrozenPrimaryOverride = camera;
 
-        if (_mouseCaptureNode is null || !GodotObject.IsInstanceValid(_mouseCaptureNode))
-        {
-            _mouseCaptureNode = new FreeCamMouseCapture { Name = "CullingAuditFreeCamInput" };
-            camera.GetTree().Root.AddChild(_mouseCaptureNode);
-        }
-
         if (_freezeFreeCam is null || !GodotObject.IsInstanceValid(_freezeFreeCam))
         {
             _freezeFreeCam = new Camera3D
@@ -403,7 +379,7 @@ public static partial class Engine_CullingAudit
             Node parent = camera.GetParent() ?? camera.GetTree().Root;
             parent.AddChild(_freezeFreeCam);
             _freezeFreeCam.Current = true;
-            _freeCamNeedsCapture = true;
+            _freeCamController.MarkNeedsCapture();
         }
         else
         {
@@ -425,33 +401,12 @@ public static partial class Engine_CullingAudit
             }
         }
 
-        if (_freeCamNeedsCapture)
+        if (_freeCamController.NeedsCapture)
         {
-            _freeCamNeedsCapture = false;
-            Transform3D startXform = camera.GlobalTransform;
-            _freeCamPos = startXform.Origin;
-            Vector3 euler = startXform.Basis.GetEuler();
-            _freeCamYaw = euler.Y;
-            _freeCamPitch = Math.Clamp(euler.X, -1.55f, 1.55f);
+            _freeCamController.CaptureFrom(camera.GlobalTransform);
         }
 
-        bool looking = Input.IsMouseButtonPressed(MouseButton.Right);
-        Input.MouseModeEnum wanted = looking ? Input.MouseModeEnum.Captured : Input.MouseModeEnum.Visible;
-        if (Input.MouseMode != wanted)
-        {
-            Input.MouseMode = wanted;
-        }
-
-        float moveX = (Input.IsKeyPressed(Key.D) ? 1f : 0f) - (Input.IsKeyPressed(Key.A) ? 1f : 0f);
-        float moveY = (Input.IsKeyPressed(Key.E) ? 1f : 0f) - (Input.IsKeyPressed(Key.Q) ? 1f : 0f);
-        float moveZ = (Input.IsKeyPressed(Key.S) ? 1f : 0f) - (Input.IsKeyPressed(Key.W) ? 1f : 0f);
-        float speed = 18f * (Input.IsKeyPressed(Key.Shift) ? 3f : Input.IsKeyPressed(Key.Ctrl) ? 0.25f : 1f);
-        Vector2 mouseDelta = _mouseCaptureNode.AccumulatedMotion;
-        _mouseCaptureNode.AccumulatedMotion = Vector2.Zero;
-
-        _freezeFreeCam.GlobalTransform = Engine_FreeCamera.Step(
-            ref _freeCamPos, ref _freeCamYaw, ref _freeCamPitch,
-            new Vector3(moveX, moveY, moveZ), Vector2.Zero, mouseDelta, delta, speed);
+        _freezeFreeCam.GlobalTransform = _freeCamController.StepFromKeyboardAndMouse(delta, camera);
     }
 
     private static void RunDeepSceneAudit(Node3D? regionRoot, Node? entitiesRoot)
@@ -1063,7 +1018,7 @@ public static partial class Engine_CullingAudit
             _freezeFreeCam.Compositor = null;
         }
         RetireNode(ref _freezeFreeCam);
-        RetireNode(ref _mouseCaptureNode);
+        _freeCamController.Release(restoreVisibleMouse: false);
         _boundCamera = null;
         _lastAuditTicks = 0;
         _lastVisTicks = 0;
