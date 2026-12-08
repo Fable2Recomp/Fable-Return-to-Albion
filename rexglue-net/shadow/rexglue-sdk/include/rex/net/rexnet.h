@@ -678,6 +678,10 @@ class RexNet {
   /// `host:port` strings a player hands a peer for a direct connect. A set so
   /// re-confirmations dedup and the overlay shows a stable list.
   std::set<std::string> public_endpoints_;
+  /// The endpoint of the relay we hold our newest confirmed reservation on.
+  /// The invite's way in while no direct endpoint is confirmed: a joiner that
+  /// dials it reaches the relay and circuits through it to us.
+  std::string relay_endpoint_;
   /// Mirrored from ShardJoined / ShardLeft.
   std::optional<std::array<uint8_t, 16>> current_shard_;
 

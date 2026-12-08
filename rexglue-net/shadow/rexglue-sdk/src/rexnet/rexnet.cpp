@@ -646,7 +646,8 @@ bool ParseHex16(const std::string& text, std::array<uint8_t, 16>& out) {
 /// A bare `host:port` as the external-address event states it, to the
 /// multiaddr a manual dial takes. v6 hosts carry colons of their own, so the
 /// port is the part after the LAST one.
-std::string EndpointToMultiaddr(const std::string& endpoint, const std::string& peer) {
+std::string EndpointToMultiaddr(const std::string& endpoint, const std::string& peer,
+                                bool tcp = false) {
   const size_t colon = endpoint.rfind(':');
   if (colon == std::string::npos || colon + 1 >= endpoint.size()) {
     return {};
@@ -657,7 +658,8 @@ std::string EndpointToMultiaddr(const std::string& endpoint, const std::string& 
     host = host.substr(1, host.size() - 2);
   }
   const bool v6 = host.find(':') != std::string::npos;
-  return std::string(v6 ? "/ip6/" : "/ip4/") + host + "/udp/" + port + "/quic-v1/p2p/" + peer;
+  return std::string(v6 ? "/ip6/" : "/ip4/") + host +
+         (tcp ? "/tcp/" + port : "/udp/" + port + "/quic-v1") + "/p2p/" + peer;
 }
 
 /// Text join material, read and never written: REXJ3 with the join token,
@@ -1036,7 +1038,9 @@ std::string RexNet::JoinSecretLocked() {
   material.peer = local_peer_id_;
   material.session = *session_id_;
   material.shard = current_shard_;
-  material.endpoint = public_endpoints_.empty() ? std::string() : *public_endpoints_.begin();
+  // A direct endpoint dials the host itself; failing that, the relay's, which
+  // the joiner circuits through (rexnet-core `dial_through_relay`).
+  material.endpoint = public_endpoints_.empty() ? relay_endpoint_ : *public_endpoints_.begin();
   material.token = join_token_;
   std::string secret = EncodeJoinMaterial(material);
   // Only a peer id that is not ed25519 runs past the limit. The endpoint goes
@@ -1086,10 +1090,14 @@ bool RexNet::JoinFromSecret(const std::string& secret) {
   // The endpoint first: a confirmed public address dials in one step where
   // the DHT would take a lookup, and the invite's accept resolves on the host's
   // descriptor, which needs the connection.
+  // Both transports: the endpoint may be a relay's, and the relay may hold
+  // the host's reservation on either one.
   if (!material.endpoint.empty()) {
-    const std::string multiaddr = EndpointToMultiaddr(material.endpoint, peer_text);
-    if (!multiaddr.empty()) {
-      ConnectManual(multiaddr);
+    for (const bool tcp : {false, true}) {
+      const std::string multiaddr = EndpointToMultiaddr(material.endpoint, peer_text, tcp);
+      if (!multiaddr.empty()) {
+        ConnectManual(multiaddr);
+      }
     }
   }
   if (!AcceptInvite(invite)) {
@@ -2579,6 +2587,18 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
     }
     case REXNET_EVENT_EXTERNAL_ADDRESS: {
       std::string endpoint(reinterpret_cast<const char*>(event.data), event.data_len);
+      constexpr std::string_view kRelayHint = "relay ";
+      if (endpoint.starts_with(kRelayHint)) {
+        endpoint.erase(0, kRelayHint.size());
+        REXNET_INFO("relay endpoint {} (the invite's way in while no direct one is confirmed)",
+                    endpoint);
+        std::lock_guard lock(mutex_);
+        if (relay_endpoint_ != endpoint) {
+          relay_endpoint_ = std::move(endpoint);
+          join_secret_dirty_ = true;
+        }
+        break;
+      }
       REXNET_INFO("public endpoint {} (share for a direct connect)", endpoint);
       std::lock_guard lock(mutex_);
       if (public_endpoints_.insert(std::move(endpoint)).second) {

@@ -39,7 +39,7 @@ use libp2p::kad::store::MemoryStore;
 use libp2p::multiaddr::Protocol;
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
 use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
-use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
+use libp2p::swarm::{DialError, NetworkBehaviour, SwarmEvent};
 use libp2p::{
     autonat, connection_limits, dcutr, gossipsub, identify, kad, mdns, relay, upnp, Multiaddr,
     PeerId, StreamProtocol, Swarm,
@@ -72,11 +72,14 @@ fn format_vip(vip: u32) -> String {
     )
 }
 
-/// Reduce a listen/external multiaddr to the bare `host:port` a player pastes
-/// into the direct-connect field. IPv6 is bracketed so the port stays
-/// unambiguous. Returns `None` for addresses without an ip+port pair (e.g. a
-/// relay circuit address), which are not directly dialable.
-fn dialable_endpoint(addr: &Multiaddr) -> Option<String> {
+fn is_circuit(addr: &Multiaddr) -> bool {
+    addr.iter().any(|p| matches!(p, Protocol::P2pCircuit))
+}
+
+/// The bare `host:port` of an address's first leg: up to its first `/p2p`. For
+/// a relay circuit that is the RELAY's endpoint, never ours. IPv6 is bracketed
+/// so the port stays unambiguous.
+fn first_leg_endpoint(addr: &Multiaddr) -> Option<String> {
     let mut host: Option<String> = None;
     let mut port: Option<u16> = None;
     for proto in addr.iter() {
@@ -84,10 +87,21 @@ fn dialable_endpoint(addr: &Multiaddr) -> Option<String> {
             Protocol::Ip4(ip) => host = Some(ip.to_string()),
             Protocol::Ip6(ip) => host = Some(format!("[{ip}]")),
             Protocol::Udp(p) | Protocol::Tcp(p) => port = Some(p),
+            Protocol::P2p(_) => break,
             _ => {}
         }
     }
     Some(format!("{}:{}", host?, port?))
+}
+
+/// The bare `host:port` a player pastes into the direct-connect field. `None`
+/// for a relay circuit: its ip and port are the relay's, and a peer that dials
+/// them reaches the relay, not us.
+fn dialable_endpoint(addr: &Multiaddr) -> Option<String> {
+    if is_circuit(addr) {
+        return None;
+    }
+    first_leg_endpoint(addr)
 }
 
 /// Conservative "reachable from the public internet" test for a multiaddr:
@@ -95,6 +109,10 @@ fn dialable_endpoint(addr: &Multiaddr) -> Option<String> {
 /// Used so an auto relay reservation is only held on a peer other NAT'd peers
 /// could actually reach us through.
 fn multiaddr_is_global(addr: &Multiaddr) -> bool {
+    // A circuit's IP is its relay's: reachable through, not at.
+    if is_circuit(addr) {
+        return false;
+    }
     for proto in addr.iter() {
         match proto {
             Protocol::Ip4(ip) => {
@@ -1386,6 +1404,7 @@ pub async fn spawn(keypair: Keypair, config: EngineConfig) -> Result<EngineHandl
             readdress_deferred: false,
             pinned_local_vip: None,
             shard_reachable_attempted: HashSet::new(),
+            shard_query_unanswered: HashSet::new(),
             shard_swept_at: None,
             last_shard_move: None,
             listen_addrs: Vec::new(),
@@ -1558,6 +1577,9 @@ struct Engine {
     /// Shard members we have already tried to make reachable, so a 30 s
     /// heartbeat does not re-dial or re-query them every time.
     shard_reachable_attempted: HashSet<PeerId>,
+    /// Peers whose shard query failed: asked again when a connection to them
+    /// comes up by any path.
+    shard_query_unanswered: HashSet<PeerId>,
     /// Set once a provider sweep has completed. Guards shard *creation*:
     /// without it the first rescan tick (which fires immediately) would
     /// create a shard before discovery had a chance to answer, so every node
@@ -2226,6 +2248,39 @@ impl Engine {
         };
         tracing::info!(shard = %hex16(&shard_id), "created shard");
         self.shard_enter(desc);
+    }
+
+    /// A dial that named `expected` reached `relay` at `address`. A NAT'd
+    /// host's invite carries its relay's endpoint (`note_external_addr`), as
+    /// did every older build's, so the peer found there is taken as a relay and
+    /// the host is dialled through it. Only the host's own reservation makes
+    /// the circuit open; any other peer refuses it and the dial fails as usual.
+    fn dial_through_relay(&mut self, expected: PeerId, relay: PeerId, address: &Multiaddr) -> bool {
+        if relay == expected || relay == *self.swarm.local_peer_id() || is_circuit(address) {
+            return false;
+        }
+        let mut circuit = Multiaddr::empty();
+        for proto in address.iter() {
+            if matches!(proto, Protocol::P2p(_)) {
+                break;
+            }
+            circuit.push(proto);
+        }
+        let circuit = circuit
+            .with(Protocol::P2p(relay))
+            .with(Protocol::P2pCircuit)
+            .with(Protocol::P2p(expected));
+        self.wanted_peers.insert(expected);
+        match self.swarm.dial(circuit.clone()) {
+            Ok(()) => {
+                tracing::info!(%expected, %relay, %circuit, "address answered as another peer; dialling through it as a relay");
+                true
+            }
+            Err(err) => {
+                tracing::info!(%expected, %relay, %err, "address answered as another peer; relay dial refused");
+                false
+            }
+        }
     }
 
     /// Ask one peer directly what shard it is in.
@@ -3237,6 +3292,22 @@ impl Engine {
     /// time we see it, surface a bare `host:port` for the player to hand to a
     /// peer for a manual direct connect (§9 direct path).
     fn note_external_addr(&mut self, address: Multiaddr) {
+        // A confirmed relay circuit is how a NAT'd node is reached, but its IP
+        // and port are the relay's. Counted as ours it went into the invite as
+        // the host's endpoint (a Discord joiner dialled the relay and got
+        // "Unexpected peer ID"), into our game-plane probe candidates, and
+        // advertised us as a relay. It is surfaced only as a relay hint: a
+        // joiner that reaches that endpoint finds the relay and circuits
+        // through it to us (`dial_through_relay`).
+        if is_circuit(&address) {
+            if let Some(endpoint) = first_leg_endpoint(&address) {
+                let hint = format!("relay {endpoint}");
+                if self.announced_external.insert(hint.clone()) {
+                    self.emit(Event::ExternalAddress { addr: hint });
+                }
+            }
+            return;
+        }
         for proto in address.iter() {
             match proto {
                 Protocol::Ip4(ip) => self.external_ips.push(ip.into()),
@@ -4105,6 +4176,9 @@ impl Engine {
                 if num_established.get() == 1 {
                     let wanted = self.wanted_peers.remove(&peer_id);
                     self.connected.insert(peer_id);
+                    if self.shard_enabled && self.shard_query_unanswered.remove(&peer_id) {
+                        self.shard_query_peer(peer_id);
+                    }
                     // A game peer coming back: rebuild its game path now rather
                     // than at the title's next datagram, which may be a while.
                     // One that was tunnelled goes straight back to the tunnel:
@@ -4258,6 +4332,13 @@ impl Engine {
                 }
             }
             SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
+                if let (Some(expected), DialError::WrongPeerId { obtained, address }) =
+                    (peer_id, &error)
+                {
+                    if self.dial_through_relay(expected, *obtained, address) {
+                        return;
+                    }
+                }
                 let wanted = peer_id.map_or(true, |p| self.wanted_peers.remove(&p));
                 // A failed dial only matters if we asked for that peer. The
                 // kad crawl fails against unreachable public nodes constantly
@@ -4694,12 +4775,16 @@ impl Engine {
                 }
             },
             SwarmEvent::Behaviour(BehaviourEvent::Shard(
-                request_response::Event::OutboundFailure { request_id, .. },
+                request_response::Event::OutboundFailure { request_id, error, .. },
             )) => {
                 // An unreachable advertiser must not stall placement -- its
-                // record may be stale long after it left.
+                // record may be stale long after it left. It is asked again the
+                // moment any path connects it (ConnectionEstablished), so a
+                // member reached later through gossip, a relay or a punch still
+                // tells us its shard.
                 if let Some(peer) = self.pending_shard_queries.remove(&request_id) {
-                    tracing::warn!(%peer, "shard query failed");
+                    tracing::debug!(%peer, %error, "shard query failed");
+                    self.shard_query_unanswered.insert(peer);
                 }
                 if self.pending_shard_queries.is_empty() {
                     self.shard_settle();
@@ -4849,8 +4934,10 @@ impl Engine {
                                 query.finish();
                             }
                             if !self.connected.contains(&peer) {
-                                tracing::info!(%peer, "peer found in DHT; dialling once");
-                                let _ = self.swarm.dial(peer);
+                                match self.swarm.dial(peer) {
+                                    Ok(()) => tracing::info!(%peer, "peer found in DHT; dialling once"),
+                                    Err(err) => tracing::info!(%peer, %err, "peer found in DHT but not dialable"),
+                                }
                             }
                         }
                     }
@@ -5043,4 +5130,37 @@ async fn map_game_port(port: u16) {
 
 fn hex16(bytes: &[u8; 16]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod circuit_address_tests {
+    use super::*;
+
+    const RELAY: &str = "12D3KooWPVdsULsscYgTNsf3fSpjog1Vq1xbmGYnD5MRwTmeSzx7";
+    const SELF_ID: &str = "12D3KooWDPAWGBJe8DZQKHj5Rc2uqtasErX3YoAM3wvbD3RS3suM";
+
+    fn circuit() -> Multiaddr {
+        format!("/ip4/195.201.105.236/tcp/4001/p2p/{RELAY}/p2p-circuit/p2p/{SELF_ID}")
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_circuit_is_never_our_endpoint_or_global() {
+        // 2026-12-08: these two made the invite carry the relay's endpoint and
+        // every NAT'd node advertise itself as a relay.
+        assert_eq!(dialable_endpoint(&circuit()), None);
+        assert!(!multiaddr_is_global(&circuit()));
+    }
+
+    #[test]
+    fn a_circuit_hints_at_its_relay() {
+        assert_eq!(first_leg_endpoint(&circuit()).as_deref(), Some("195.201.105.236:4001"));
+    }
+
+    #[test]
+    fn a_direct_address_is_still_ours() {
+        let direct: Multiaddr = "/ip4/203.0.113.9/udp/4001/quic-v1".parse().unwrap();
+        assert_eq!(dialable_endpoint(&direct).as_deref(), Some("203.0.113.9:4001"));
+    }
 }
