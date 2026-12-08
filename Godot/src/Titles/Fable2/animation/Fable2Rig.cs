@@ -354,19 +354,19 @@ public sealed class Fable2Rig : Engine_TitleRig
 				byte origB = rgba[idx + 2];
 				byte origMax = Math.Max(origR, Math.Max(origG, origB));
 
-				float darkMask = 1.0f - SmoothStep(18f, 36f, origMax);
-				float blend = darkMask * lipEdgeFade;
-				if (blend <= 0f)
-				{
-					continue;
-				}
-
 				float du = (u - 0.920f) / 0.026f;
 				float dv = (v - 0.905f) / 0.015f;
 				float d = MathF.Sqrt(du * du + dv * dv);
 
 				float tTongue = 1.0f - SmoothStep(0.70f, 1.85f, d);
 				float tThroat = SmoothStep(1.40f, 3.20f, d);
+
+				float darkMask = MathF.Max(1.0f - SmoothStep(34f, 54f, origMax), tTongue);
+				float blend = darkMask * lipEdgeFade;
+				if (blend <= 0f)
+				{
+					continue;
+				}
 
 				float cavityR = fleshR + (throatR - fleshR) * tThroat;
 				float cavityG = fleshG + (throatG - fleshG) * tThroat;
