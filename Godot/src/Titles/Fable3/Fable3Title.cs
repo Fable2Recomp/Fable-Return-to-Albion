@@ -525,39 +525,48 @@ public sealed class Fable3Title : Engine_TitleGame
 				"god_mode", "Hero & Combat", "God Mode (Invulnerable)",
 				"Toggle invulnerability on the local hero (Refii.set_invulnerable).",
 				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.set_invulnerable(h, true); return 'God Mode ON'",
-				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.set_invulnerable(h, false); return 'God Mode OFF'"),
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.set_invulnerable(h, false); return 'God Mode OFF'",
+				Tab: "Hero"),
 			new(
 				"full_heal", "Hero & Combat", "Full Heal",
 				"Restore local hero health to maximum.",
-				"local h = Refii.local_hero(); assert(h, 'no local hero'); local _, max = Refii.health(h); Refii.set_health(h, max); return 'Healed to ' .. tostring(max)"),
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); local _, max = Refii.health(h); Refii.set_health(h, max); return 'Healed to ' .. tostring(max)",
+				Tab: "Hero"),
 			new(
 				"give_gold", "Hero & Combat", "+10,000 Gold",
 				"Add 10,000 gold to the local hero.",
-				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.give_gold(h, 10000); return 'Gold: ' .. tostring(Refii.gold(h))"),
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.give_gold(h, 10000); return 'Gold: ' .. tostring(Refii.gold(h))",
+				Tab: "Hero"),
 			new(
 				"give_seals", "Hero & Combat", "+100 Guild Seals",
 				"Add 100 Guild Seals to the local hero.",
-				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.give_guild_seals(h, 100); return 'Guild Seals: ' .. tostring(Refii.guild_seals(h))"),
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.give_guild_seals(h, 100); return 'Guild Seals: ' .. tostring(Refii.guild_seals(h))",
+				Tab: "Hero"),
 			new(
 				"hero_pos", "Hero & Combat", "Print Hero Position",
 				"Print the local hero's world coordinates.",
-				"local h = Refii.local_hero(); assert(h, 'no local hero'); local x, y, z = Refii.position(h); print(string.format('hero=%s pos=(%.3f, %.3f, %.3f)', tostring(h), x, y, z))"),
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); local x, y, z = Refii.position(h); print(string.format('hero=%s pos=(%.3f, %.3f, %.3f)', tostring(h), x, y, z))",
+				Tab: "Hero"),
 			new(
 				"time_dawn", "World & Time", "Dawn (06:00)",
 				"Set time of day to 06:00.",
-				"Refii.set_time_of_day(6); return 'Time set to 06:00'"),
+				"Refii.set_time_of_day(6); return 'Time set to 06:00'",
+				Tab: "World"),
 			new(
 				"time_noon", "World & Time", "Noon (12:00)",
 				"Set time of day to 12:00.",
-				"Refii.set_time_of_day(12); return 'Time set to 12:00'"),
+				"Refii.set_time_of_day(12); return 'Time set to 12:00'",
+				Tab: "World"),
 			new(
 				"time_dusk", "World & Time", "Dusk (18:00)",
 				"Set time of day to 18:00.",
-				"Refii.set_time_of_day(18); return 'Time set to 18:00'"),
+				"Refii.set_time_of_day(18); return 'Time set to 18:00'",
+				Tab: "World"),
 			new(
 				"time_night", "World & Time", "Midnight (00:00)",
 				"Set time of day to 00:00.",
-				"Refii.set_time_of_day(0); return 'Time set to 00:00'"),
+				"Refii.set_time_of_day(0); return 'Time set to 00:00'",
+				Tab: "World"),
 		},
 		Spawns: new Refii.Game.GameDevLuaSpawnOption[]
 		{

@@ -97,6 +97,20 @@ public partial class GameWorld
 			return;
 		}
 
+		if (Refii.Core.Engine_FreeCamera.DevFreeCamActive && GodotObject.IsInstanceValid(_camera))
+		{
+			if (Refii.Core.Engine_FreeCamera.DevController.NeedsCapture)
+			{
+				Refii.Core.Engine_FreeCamera.DevController.CaptureFrom(_camera.GlobalTransform);
+			}
+
+			_camera.GlobalTransform = Refii.Core.Engine_FreeCamera.DevController.StepFromKeyboardAndMouse(
+				(float)delta, _camera, inputPaused: GameDevMenu.BlocksInput);
+			_cameraDirty = true;
+			EndHostAim(forwardResidualDelta: false);
+			return;
+		}
+
 		if (!Refii.Core.Engine_GuestFrame.Changed && !_cameraLine.Empty && !_hostAimCamera.Active && !_cameraDirty)
 		{
 			// Host-ownership contract: guest camera only updates on guest simulation steps. Between
@@ -1345,6 +1359,8 @@ public partial class GameWorld
 	/// </summary>
 	private void TearDownRegion()
 	{
+		Refii.Core.Engine_FreeCamera.DevFreeCamActive = false;
+		GameDevTabLua.ReleaseWorldPause();
 		Refii.Level.Engine_PropStreamer.StopAll();
 		Refii.Level.Engine_GpuIndirectFoliage.DetachAllOnMainThread();
 

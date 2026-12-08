@@ -1025,6 +1025,13 @@ public static class Engine_ModelSelfAo
 	/// extracting PRT L0 visibility when available, or checking memory/disk caches before computing
 	/// BVH hemisphere self-AO during offline level baking.
 	/// </summary>
+	/// <summary>
+	/// Static rigid models (<c>skinnedCount == 0</c>) use 24-ray BVH hemisphere self-AO;
+	/// skinned articulated models use local 1-ring geometric crevice AO so rest-pose cavities
+	/// (closed mouths, tongues, eyelids, layered hair/cloth/spines) never bake permanent black shadows.
+	/// </summary>
+	internal static bool ShouldUseBvhSelfAo(uint skinnedCount) => skinnedCount == 0;
+
 	public static float[] GetOrComputeModelSelfAo(
 		byte[] data,
 		MdlInfo info,
@@ -1035,6 +1042,11 @@ public static class Engine_ModelSelfAo
 		if (sourceVertexTotal <= 0)
 		{
 			return Array.Empty<float>();
+		}
+
+		if (!ShouldUseBvhSelfAo(info.SkinnedCount))
+		{
+			return ComputeFastCreviceAndBaseAo(geometries, sourceVertexTotal, includeGroundPlane: false);
 		}
 
 		if (TryGetModelSelfAoFast(data, info, geometries, sourceVertexTotal, virtualPath, out float[] fastAo))
@@ -1127,49 +1139,56 @@ public static class Engine_ModelSelfAo
 		}
 
 		float[]? flatAo = null;
-		string fullKey = cacheKey.Length != 0
-			? $"composite-v4:{cacheKey.Replace('\\', '/').ToLowerInvariant()}:{totalVertices}"
-			: string.Empty;
-
-		if (fullKey.Length != 0 &&
-		    MemoryCache.TryGetValue(fullKey, out float[]? memCached) &&
-		    memCached.Length == totalVertices)
+		if (!ShouldUseBvhSelfAo(info.SkinnedCount))
 		{
-			flatAo = memCached;
+			flatAo = ComputeFastCreviceAndBaseAo(surfaceGeos, totalVertices, includeGroundPlane: false);
 		}
-
-		string? diskPath = fullKey.Length != 0 && !Refii.Core.Engine_AppRoot.IsTestHost
-			? GetDiskCachePath(fullKey)
-			: null;
-		if (flatAo is null && diskPath is not null && TryReadDiskCache(diskPath, totalVertices, out float[] diskCached))
+		else
 		{
-			if (MemoryCache.Count < 512)
-			{
-				MemoryCache[fullKey] = diskCached;
-			}
-			flatAo = diskCached;
-		}
+			string fullKey = cacheKey.Length != 0
+				? $"composite-v4:{cacheKey.Replace('\\', '/').ToLowerInvariant()}:{totalVertices}"
+				: string.Empty;
 
-		if (flatAo is null)
-		{
-			if (allowSyncBvh)
+			if (fullKey.Length != 0 &&
+			    MemoryCache.TryGetValue(fullKey, out float[]? memCached) &&
+			    memCached.Length == totalVertices)
 			{
-				flatAo = ComputeBvhSelfAo(surfaceGeos, totalVertices, includeGroundPlane: includeGround);
-				if (fullKey.Length != 0 && MemoryCache.Count < 512)
-				{
-					MemoryCache[fullKey] = flatAo;
-				}
-				if (diskPath is not null)
-				{
-					TryWriteDiskCache(diskPath, flatAo);
-				}
+				flatAo = memCached;
 			}
-			else
+
+			string? diskPath = fullKey.Length != 0 && !Refii.Core.Engine_AppRoot.IsTestHost
+				? GetDiskCachePath(fullKey)
+				: null;
+			if (flatAo is null && diskPath is not null && TryReadDiskCache(diskPath, totalVertices, out float[] diskCached))
 			{
-				flatAo = ComputeFastCreviceAndBaseAo(surfaceGeos, totalVertices, includeGroundPlane: includeGround);
-				if (fullKey.Length != 0 && info.SkinnedCount <= 8)
+				if (MemoryCache.Count < 512)
 				{
-					QueueBackgroundSelfAoBake(surfaceGeos, totalVertices, includeGround, fullKey);
+					MemoryCache[fullKey] = diskCached;
+				}
+				flatAo = diskCached;
+			}
+
+			if (flatAo is null)
+			{
+				if (allowSyncBvh)
+				{
+					flatAo = ComputeBvhSelfAo(surfaceGeos, totalVertices, includeGroundPlane: includeGround);
+					if (fullKey.Length != 0 && MemoryCache.Count < 512)
+					{
+						MemoryCache[fullKey] = flatAo;
+					}
+					if (diskPath is not null)
+					{
+						TryWriteDiskCache(diskPath, flatAo);
+					}
+				}
+				else
+				{
+					flatAo = ComputeFastCreviceAndBaseAo(surfaceGeos, totalVertices, includeGroundPlane: includeGround);
+					if (fullKey.Length != 0 && info.SkinnedCount <= 8)
+					{
+						QueueBackgroundSelfAoBake(surfaceGeos, totalVertices, includeGround, fullKey);
+					}
 				}
 			}
 		}

@@ -429,12 +429,12 @@ public partial class GameInput
 		// the cursor while blocking input (unpinned, or pinned and focused). Its own flag, not
 		// `GetEmbeddedSubwindows()`: that builds a Godot Array every frame, a finalizable handle
 		// for the collector.
-		bool blocksInput = GameDevMenu.BlocksInput || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive;
+		bool blocksInput = GameDevMenu.BlocksInput || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || Refii.Core.Engine_FreeCamera.DevFreeCamActive;
 		// A finger is not a mouse to capture: the touch controls own the screen in play.
 		// A guest map's cursor is a stick the mouse drives: captured there too (FeedMouseMotion).
 		bool capture = MouseInput && MouseLock && devices && (Playing || MapHasMouse) && !InOverlay && !blocksInput &&
 			!GameDevMenu.KeyboardCaptured && !Engine_UiInputMode.Touch;
-		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && !Refii.Core.Engine_FreeCamera.DevFreeCamActive)
 		{
 			Godot.Input.MouseModeEnum wanted =
 				capture ? Godot.Input.MouseModeEnum.Captured : Godot.Input.MouseModeEnum.Visible;
@@ -591,7 +591,7 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseMotion(InputEvent @event)
 	{
-		if (!MouseInput || ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive))
+		if (!MouseInput || ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive, Refii.Core.Engine_FreeCamera.DevFreeCamActive))
 		{
 			return;
 		}
@@ -636,7 +636,7 @@ public partial class GameInput
 	/// </summary>
 	private static void FeedMouseWheel(InputEvent @event)
 	{
-		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive))
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive, Refii.Core.Engine_FreeCamera.DevFreeCamActive))
 		{
 			return;
 		}
@@ -703,7 +703,7 @@ public partial class GameInput
 	{
 		// Typing into or interacting with the dev menu, or flying Culling Free-Cam, is not play;
 		// nor is the key a rebind row is capturing, nor a name typed into the host's text entry.
-		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive) ||
+		if (ShouldBlockGuestInput(GameDevMenu.BlocksInput, GamePhotoMode.Active, Refii.Core.Engine_CullingAudit.FreezeFreeCamActive, Refii.Core.Engine_FreeCamera.DevFreeCamActive) ||
 			GameDevMenu.KeyboardCaptured || Engine_UiInputCapture.Blocking || Refii.Ui.Engine_UiTextEntry.AnyOpen)
 		{
 			PostHostActions(mayRun: false);

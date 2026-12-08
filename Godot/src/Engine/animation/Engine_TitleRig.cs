@@ -329,4 +329,25 @@ public class Engine_TitleRig
 	/// model's, for a title whose skeletons rest bones where its model files do not.
 	/// </summary>
 	public virtual bool ReachIncludesGuestRest => false;
+
+	/// <summary>
+	/// Repairs known authored <c>.mdl</c> bind-pose defects for this title after parsing.
+	/// Default is a no-op; titles override to sanitize shipped model rigs without placing
+	/// title-specific bone names in shared model-loader code.
+	/// </summary>
+	public virtual bool SanitizeAuthoredRig(Refii.Models.MdlInfo info) => false;
+
+	/// <summary>
+	/// Fast filename check indicating whether <paramref name="virtualPath"/> needs authored texture repair.
+	/// </summary>
+	public virtual bool NeedsAuthoredTextureSanitization(string virtualPath) => false;
+
+	/// <summary>
+	/// Repairs known authored <c>.tex</c> pixel defects in-place on an RGBA8 buffer.
+	/// </summary>
+	public virtual bool SanitizeAuthoredTextureRgba(
+		string virtualPath,
+		byte[] rgba,
+		int width,
+		int height) => false;
 }

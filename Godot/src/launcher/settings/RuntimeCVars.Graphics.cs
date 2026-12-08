@@ -213,6 +213,13 @@ public static partial class RuntimeCVarsGodot
             + "Applies immediately.",
             "low|Low,balanced|Balanced,high|High,ultra|Ultra"),
 
+        new("fur_quality", LightingCategory, RuntimeCVarType.String, "balanced",
+            "Fur rendering fidelity on the dog and wolves in Modern mode: Low uses 6-12 shells with fast single-lobe hair lighting; "
+            + "Balanced uses 6-20 shells with Voronoi tuft clumping, Marschner dual-lobe highlights, deep scatter, and motion spring; "
+            + "High increases density to 8-28 shells with 3D tuft micro-normals and rain/snow response; "
+            + "Ultra increases density to 10-38 shells with directional tuft self-shadowing. Applies immediately.",
+            "low|Low,balanced|Balanced,high|High,ultra|Ultra"),
+
         new("gi_half_resolution", LightingCategory, RuntimeCVarType.Bool, "true",
             "Resolve the bounced light at half the screen's resolution and scale it up. The "
             + "bounce itself is unchanged; its edges where one surface meets another are a "

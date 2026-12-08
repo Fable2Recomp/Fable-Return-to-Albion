@@ -14,10 +14,19 @@ public sealed record GameDevLuaPreset(
 	string Description,
 	string LuaChunk,
 	string? OffLuaChunk = null,
-	bool DefaultOn = false);
+	bool DefaultOn = false,
+	string Tab = "General");
 
-/// <summary>One selectable entity definition in the F6 Lua tab's Entity Spawner.</summary>
+/// <summary>One selectable entity or item definition in the F6 Lua tab spawners.</summary>
 public sealed record GameDevLuaSpawnOption(string RecordName, string Label);
+
+/// <summary>One selectable level destination in the F6 Lua tab's Level Teleport section.</summary>
+public sealed record GameDevLuaLevelOption(
+	string LevelKey,
+	string Label,
+	string World = "Albion",
+	string Group = "Albion",
+	IReadOnlyList<string>? Scenarios = null);
 
 /// <summary>
 /// Title-supplied presets and spawner helpers for the F6 Lua tab so shared code stays free of
@@ -27,7 +36,12 @@ public sealed record GameDevLuaTitleKit(
 	IReadOnlyList<GameDevLuaPreset> Presets,
 	IReadOnlyList<GameDevLuaSpawnOption> Spawns,
 	Func<string, string>? BuildSpawnChunk,
-	string? ClearSpawnsChunk)
+	string? ClearSpawnsChunk,
+	IReadOnlyList<GameDevLuaSpawnOption>? Items = null,
+	Func<string, int, string>? BuildGiveItemChunk = null,
+	IReadOnlyList<GameDevLuaLevelOption>? Levels = null,
+	Func<string, string, string, string>? BuildTeleportLevelChunk = null,
+	string? ReloadLevelChunk = null)
 {
 	public static readonly GameDevLuaTitleKit Empty = new(
 		Array.Empty<GameDevLuaPreset>(),

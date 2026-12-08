@@ -394,66 +394,213 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override Refii.Game.GameDevLuaTitleKit DevLuaKit() => DevKit;
 
+	private static string BuildDogBreedChunk(string recordName, string label)
+	{
+		string recLiteral = Refii.Mods.ModLuaLane.Literal(recordName);
+		string labelLiteral = Refii.Mods.ModLuaLane.Literal(label);
+		return
+			"local dog = GetDog()\n" +
+			"assert(dog and dog:IsAlive(), 'no active dog')\n" +
+			"assert(OnCarriedActionUseBase and OnCarriedActionUseBase.ApplyDogChange, 'ApplyDogChange unavailable')\n" +
+			"local rec = GDB.GetRecord(" + recLiteral + ")\n" +
+			"assert(rec and not rec:IsNull(), 'breed record not found: ' .. " + recLiteral + ")\n" +
+			"local cur = dog:GetRecord()\n" +
+			"if cur and not cur:IsNull() and cur:GetID() == rec:GetID() then\n" +
+			"\treturn 'Dog is already ' .. " + labelLiteral + "\n" +
+			"end\n" +
+			"OnCarriedActionUseBase:ApplyDogChange(dog, rec)\n" +
+			"return 'Dog breed swapped to ' .. " + labelLiteral;
+	}
+
 	private static readonly Refii.Game.GameDevLuaTitleKit DevKit = new(
 		Presets: new Refii.Game.GameDevLuaPreset[]
 		{
+			// Hero -> Combat & Vitals
 			new(
-				"god_mode", "Hero & Combat", "God Mode",
+				"god_mode", "Combat & Vitals", "God Mode",
 				"Toggle invulnerability on the hero (Debug.SetHeroGodMode).",
 				"Debug.SetHeroGodMode(true); return 'Hero God Mode ON'",
-				"Debug.SetHeroGodMode(false); return 'Hero God Mode OFF'"),
+				"Debug.SetHeroGodMode(false); return 'Hero God Mode OFF'",
+				Tab: "Hero"),
 			new(
-				"full_heal", "Hero & Combat", "Full Heal",
+				"inf_mana", "Combat & Vitals", "Infinite Mana",
+				"Toggle infinite Will/mana on the hero (Debug.SetHeroManaInfinite).",
+				"Debug.SetHeroManaInfinite(true); return 'Infinite Mana ON'",
+				"Debug.SetHeroManaInfinite(false); return 'Infinite Mana OFF'",
+				Tab: "Hero"),
+			new(
+				"full_heal", "Combat & Vitals", "Full Heal",
 				"Restore hero health to maximum.",
 				"local h = Refii.player_hero(1) or (QuestManager and QuestManager.HeroEntity and Refii.handle(QuestManager.HeroEntity))\n" +
 				"assert(h, 'no active hero')\n" +
 				"local _, max = Refii.health(h)\n" +
 				"assert(max, 'health unavailable')\n" +
 				"Refii.set_health(h, max)\n" +
-				"return 'Healed to ' .. tostring(max)"),
+				"return 'Healed to ' .. tostring(max)",
+				Tab: "Hero"),
 			new(
-				"give_gold", "Hero & Combat", "+10,000 Gold",
+				"max_abilities", "Combat & Vitals", "Max All Abilities",
+				"Set all hero Strength, Skill, and Will abilities to maximum level.",
+				"Debug.SetHeroAbilityLevelsToMax(); return 'All hero abilities set to max'",
+				Tab: "Hero"),
+			new(
+				"give_gold", "Combat & Vitals", "+10,000 Gold",
 				"Add 10,000 gold to player 1's hero.",
-				"local h = Refii.player_hero(1); assert(h, 'no active hero'); Refii.give_gold(h, 10000); return 'Gold: ' .. tostring(Refii.gold(h))"),
+				"local h = Refii.player_hero(1); assert(h, 'no active hero'); Refii.give_gold(h, 10000); return 'Gold: ' .. tostring(Refii.gold(h))",
+				Tab: "Hero"),
 			new(
-				"give_xp", "Hero & Combat", "+10,000 All XP",
+				"give_xp", "Combat & Vitals", "+10,000 All XP",
 				"Add 10,000 General, Strength, Skill, and Will experience.",
 				"local h = Refii.player_hero(1); assert(h, 'no active hero')\n" +
 				"for pool = 0, 3 do Refii.give_experience(h, pool, 10000) end\n" +
-				"return 'Added 10,000 XP to all 4 pools'"),
+				"return 'Added 10,000 XP to all 4 pools'",
+				Tab: "Hero"),
 			new(
-				"hero_pos", "Hero & Combat", "Print Hero Position",
+				"hero_pos", "Combat & Vitals", "Print Hero Position",
 				"Print the hero entity address and current coordinates.",
 				"local h = QuestManager.HeroEntity; assert(h, 'no QuestManager.HeroEntity')\n" +
 				"local p = h:GetPosition()\n" +
-				"print(string.format('hero=0x%X pos=(%.3f, %.3f, %.3f)', Refii.handle(h) or 0, p:GetX(), p:GetY(), p:GetZ()))"),
+				"print(string.format('hero=0x%X pos=(%.3f, %.3f, %.3f)', Refii.handle(h) or 0, p:GetX(), p:GetY(), p:GetZ()))",
+				Tab: "Hero"),
+			// Hero -> Alignment & Physique
 			new(
-				"time_dawn", "World & Time", "Dawn (06:00)",
+				"morality_good", "Alignment & Physique", "Morality: Pure Good (+1000)",
+				"Set hero morality to +1000 (Pure Good).",
+				"Debug.SetHeroMorality(1000); return 'Morality set to +1000 (Pure Good)'",
+				Tab: "Hero"),
+			new(
+				"morality_neutral", "Alignment & Physique", "Morality: Neutral (0)",
+				"Set hero morality to 0 (Neutral).",
+				"Debug.SetHeroMorality(0); return 'Morality set to 0 (Neutral)'",
+				Tab: "Hero"),
+			new(
+				"morality_evil", "Alignment & Physique", "Morality: Pure Evil (-1000)",
+				"Set hero morality to -1000 (Pure Evil).",
+				"Debug.SetHeroMorality(-1000); return 'Morality set to -1000 (Pure Evil)'",
+				Tab: "Hero"),
+			new(
+				"purity_pure", "Alignment & Physique", "Purity: Pure (+1000)",
+				"Set hero purity to +1000 (Pure).",
+				"Debug.SetHeroPurity(1000); return 'Purity set to +1000 (Pure)'",
+				Tab: "Hero"),
+			new(
+				"purity_corrupt", "Alignment & Physique", "Purity: Corrupt (-1000)",
+				"Set hero purity to -1000 (Corrupt).",
+				"Debug.SetHeroPurity(-1000); return 'Purity set to -1000 (Corrupt)'",
+				Tab: "Hero"),
+			new(
+				"give_renown", "Alignment & Physique", "+10,000 Renown",
+				"Add 10,000 renown to player 1's hero.",
+				"local h = Refii.player_hero(1); assert(h, 'no active hero'); Refii.modify_renown(h, 10000); return 'Added 10,000 Renown'",
+				Tab: "Hero"),
+			new(
+				"fat_thin", "Alignment & Physique", "Body: Thin (0.0)",
+				"Set hero fatness to 0.0.",
+				"Debug.SetHeroFat(0.0); return 'Hero fatness set to 0.0'",
+				Tab: "Hero"),
+			new(
+				"fat_heavy", "Alignment & Physique", "Body: Heavy (1.0)",
+				"Set hero fatness to 1.0.",
+				"Debug.SetHeroFat(1.0); return 'Hero fatness set to 1.0'",
+				Tab: "Hero"),
+			new(
+				"age_young", "Alignment & Physique", "Age: Young (18)",
+				"Set hero age to 18.",
+				"Debug.SetHeroAge(18); return 'Hero age set to 18'",
+				Tab: "Hero"),
+			new(
+				"age_old", "Alignment & Physique", "Age: Old (65)",
+				"Set hero age to 65.",
+				"Debug.SetHeroAge(65); return 'Hero age set to 65'",
+				Tab: "Hero"),
+			// Hero -> Dog
+			new(
+				"dog_breed_default", "Dog", "Default Dog",
+				"Swap your dog to the classic default breed (CreatureDogHero), preserving collars, levels, and tricks.",
+				BuildDogBreedChunk("CreatureDogHero", "Default Dog"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_husky", "Dog", "Husky",
+				"Swap your dog to the Husky breed (CreatureDogHeroHusky), preserving collars, levels, and tricks.",
+				BuildDogBreedChunk("CreatureDogHeroHusky", "Husky"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_bloodhound", "Dog", "Bloodhound",
+				"Swap your dog to the Bloodhound breed (CreatureDogHeroBloodhound), preserving collars, levels, and tricks.",
+				BuildDogBreedChunk("CreatureDogHeroBloodhound", "Bloodhound"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_dalmatian", "Dog", "Dalmatian",
+				"Swap your dog to the Dalmatian breed (CreatureDogHeroDalmation), preserving collars, levels, and tricks.",
+				BuildDogBreedChunk("CreatureDogHeroDalmation", "Dalmatian"),
+				Tab: "Hero"),
+			new(
+				"dog_teleport", "Dog", "Teleport Dog to Hero",
+				"Teleport your dog near the hero.",
+				"local d = GetDog(); assert(d and d:IsAlive(), 'no active dog'); Dog.TeleportNearMasterOffScreen(d); return 'Teleported dog near hero'",
+				Tab: "Hero"),
+			// World -> Camera & Time
+			new(
+				"free_cam", "Camera & Time", "Free Camera",
+				"Toggle free camera (mouse looks when dev menu unfocused, WASD + E/Q move, Shift fast, Ctrl slow).",
+				"Debug.SetUseFreeCamera(true); return 'Free Camera ON (unfocus dev menu to fly)'",
+				"Debug.SetUseFreeCamera(false); return 'Free Camera OFF'",
+				Tab: "World"),
+			new(
+				"time_dawn", "Camera & Time", "Dawn (06:00)",
 				"Set world time of day to 06:00.",
-				"Refii.set_time_of_day(6); return 'Time set to 06:00'"),
+				"Refii.set_time_of_day(6); return 'Time set to 06:00'",
+				Tab: "World"),
 			new(
-				"time_noon", "World & Time", "Noon (12:00)",
+				"time_noon", "Camera & Time", "Noon (12:00)",
 				"Set world time of day to 12:00.",
-				"Refii.set_time_of_day(12); return 'Time set to 12:00'"),
+				"Refii.set_time_of_day(12); return 'Time set to 12:00'",
+				Tab: "World"),
 			new(
-				"time_dusk", "World & Time", "Dusk (18:00)",
+				"time_dusk", "Camera & Time", "Dusk (18:00)",
 				"Set world time of day to 18:00.",
-				"Refii.set_time_of_day(18); return 'Time set to 18:00'"),
+				"Refii.set_time_of_day(18); return 'Time set to 18:00'",
+				Tab: "World"),
 			new(
-				"time_night", "World & Time", "Midnight (00:00)",
+				"time_night", "Camera & Time", "Midnight (00:00)",
 				"Set world time of day to 00:00.",
-				"Refii.set_time_of_day(0); return 'Time set to 00:00'"),
+				"Refii.set_time_of_day(0); return 'Time set to 00:00'",
+				Tab: "World"),
 			new(
-				"free_cam", "World & Time", "Free Camera",
-				"Toggle debug free camera (Debug.SetUseFreeCamera).",
-				"Debug.SetUseFreeCamera(true); return 'Free Camera ON'",
-				"Debug.SetUseFreeCamera(false); return 'Free Camera OFF'"),
+				"speed_pause", "Camera & Time", "Game Speed: Pause (0x)",
+				"Freeze the guest simulation via GameGuestHold while host Free Camera keeps flying.",
+				"return 'World Simulation PAUSED'",
+				"return 'World Simulation RESUMED'",
+				Tab: "World"),
 			new(
-				"ai_scripts", "World & Time", "AI Scripts",
+				"bullet_slow", "Camera & Time", "Game Speed: 0.25x (Slow-Mo)",
+				"Set world time speed to 0.25x (Timing.SetWorldSecondsPerSecond).",
+				"Timing.SetWorldSecondsPerSecond(0.25); return 'World speed set to 0.25x'",
+				Tab: "World"),
+			new(
+				"bullet_normal", "Camera & Time", "Game Speed: 1.0x (Normal)",
+				"Restore normal world time speed (1.0x).",
+				"Timing.SetWorldSecondsPerSecond(1.0); return 'World speed set to 1.0x'",
+				Tab: "World"),
+			new(
+				"bullet_fast", "Camera & Time", "Game Speed: 2.0x (Fast)",
+				"Set world time speed to 2.0x (Timing.SetWorldSecondsPerSecond).",
+				"Timing.SetWorldSecondsPerSecond(2.0); return 'World speed set to 2.0x'",
+				Tab: "World"),
+			new(
+				"ai_scripts", "Camera & Time", "AI Scripts",
 				"Toggle NPC AI script updates (Debug.SetUpdateAIScripts).",
 				"Debug.SetUpdateAIScripts(true); return 'AI Scripts ON'",
 				"Debug.SetUpdateAIScripts(false); return 'AI Scripts OFF'",
-				DefaultOn: true),
+				DefaultOn: true,
+				Tab: "World"),
+			new(
+				"use_physics", "Camera & Time", "Physics",
+				"Toggle physics simulation (Debug.SetUsePhysics).",
+				"Debug.SetUsePhysics(true); return 'Physics ON'",
+				"Debug.SetUsePhysics(false); return 'Physics OFF'",
+				DefaultOn: true,
+				Tab: "World"),
 		},
 		Spawns: new Refii.Game.GameDevLuaSpawnOption[]
 		{
@@ -487,7 +634,70 @@ public sealed class Fable2Title : Engine_TitleGame
 			"\tif ent and ent:IsAlive() then ent:Destroy(); n = n + 1 end\n" +
 			"end\n" +
 			"_G._RefiiDevSpawns = {}\n" +
-			"return 'Despawned ' .. n .. ' dev entity(ies)'");
+			"return 'Despawned ' .. n .. ' dev entity(ies)'",
+		Items: new Refii.Game.GameDevLuaSpawnOption[]
+		{
+			new("ObjectInventoryPotionHealth_5", "Health Potion (5-Star)"),
+			new("ObjectInventoryPotionResurrection", "Resurrection Phial"),
+			new("ObjectInventoryPotionExperienceGeneral_5", "General XP Potion (5-Star)"),
+			new("ObjectInventoryPotionExperienceStrength_5", "Strength XP Potion (5-Star)"),
+			new("ObjectInventoryPotionExperienceSkill_5", "Skill XP Potion (5-Star)"),
+			new("ObjectInventoryPotionExperienceWill_5", "Will XP Potion (5-Star)"),
+			new("ObjectInventoryPotionYouth", "Potion of Youth"),
+			new("ObjectInventoryPotionScarReduction_5", "Scar Reduction Potion"),
+			new("ObjectInventoryPotionFatReduction_5", "Fat Reduction Potion"),
+			new("ObjectInventoryPotionAttractiveness", "Attractiveness Potion"),
+			new("ObjectInventoryFoodAndDrinkCrunchyChick", "Crunchy Chick"),
+			new("ObjectInventorySilverKey", "Silver Key"),
+			new("ObjectInventoryLantern", "Lantern"),
+			new("ObjectInventory_L_Longsword_Spartan", "Hal's Sword"),
+			new("ObjectInventory_Legend_Axe", "The Chopper"),
+		},
+		BuildGiveItemChunk: (recordName, count) =>
+		{
+			string literal = Refii.Mods.ModLuaLane.Literal(recordName.Trim());
+			int qty = System.Math.Clamp(count, 1, 999);
+			return
+				"local h = Refii.player_hero(1); assert(h, 'no active hero')\n" +
+				"local rec = " + literal + "\n" +
+				"local def = Refii.hash(rec)\n" +
+				"assert(Refii.record_exists(def), 'item record not found: ' .. rec)\n" +
+				"local _, added = Refii.add_item(h, def, " + qty + ")\n" +
+				"return 'Added ' .. tostring(added or " + qty + ") .. 'x ' .. rec";
+		},
+		Levels: new Refii.Game.GameDevLuaLevelOption[]
+		{
+			new("BWSMarket", "Bowerstone Market"),
+			new("BWSSlums", "Bowerstone Old Town"),
+			new("BWSCastle", "Bowerstone Castle"),
+			new("BWSCemetery", "Bowerstone Cemetery"),
+			new("BowerLake", "Bower Lake"),
+			new("GuildCave", "Guild Cave"),
+			new("Oakfield", "Oakfield"),
+			new("Rookridge", "Rookridge"),
+			new("Brightwood", "Brightwood"),
+			new("Westcliff", "Westcliff"),
+			new("Wraithmarsh", "Wraithmarsh"),
+			new("Bloodstone", "Bloodstone"),
+			new("FairfaxGardens", "Fairfax Gardens"),
+			new("TatteredSpire", "The Tattered Spire"),
+			new("Ravenscar", "Ravenscar Keep"),
+		},
+		BuildTeleportLevelChunk: (world, levelKey, scenario) =>
+		{
+			string worldLit = Refii.Mods.ModLuaLane.Literal(string.IsNullOrWhiteSpace(world) ? "Albion" : world.Trim());
+			string levelLit = Refii.Mods.ModLuaLane.Literal(levelKey.Trim());
+			string scenarioLit = Refii.Mods.ModLuaLane.Literal(scenario?.Trim() ?? string.Empty);
+			return
+				"local world, level, scenario = " + worldLit + ", " + levelLit + ", " + scenarioLit + "\n" +
+				"if scenario ~= '' and Layers and Layers.ActivateScenario then\n" +
+				"\tLayers.ActivateScenario(world, level, scenario)\n" +
+				"end\n" +
+				"Debug.LoadLevel(world, level, '')\n" +
+				"return 'Loading ' .. world .. '/' .. level .. (scenario ~= '' and (' [' .. scenario .. ']') or '')";
+		},
+		ReloadLevelChunk:
+			"Debug.ReloadCurrentLevel(); return 'Reloading current level'");
 
 	public override uint? PlayerBuilding(int player) =>
 		player == 2 ? Fable2Bridge.PlayerTwoBuilding() : Fable2Bridge.HeroBuilding();

@@ -1,8 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using Godot;
+using Refii.Assets;
 using Refii.Core;
+using Refii.Gdb;
 using Refii.Host;
+using Refii.Level;
 using Refii.Mods;
 
 namespace Refii.Game;
@@ -51,10 +56,26 @@ public partial class GameDevTabLua : GameDevTab
 	private readonly GameDevLuaRunner.LuaCommandHistory _history = new(100);
 	private readonly List<PendingEval> _pending = new();
 	private readonly Dictionary<string, bool> _toggleStates = new(StringComparer.Ordinal);
+	private readonly HashSet<string> _collapsedSections = new(StringComparer.Ordinal);
 	private readonly List<string> _plainLog = new();
+
+	private static GameGuestHold? _worldPauseHold;
+	public static bool WorldPaused => _worldPauseHold is not null;
+
+	public static void ReleaseWorldPause()
+	{
+		if (_worldPauseHold is not null)
+		{
+			_worldPauseHold.Release();
+			_worldPauseHold = null;
+		}
+
+		Engine_StatedPause.HostHold = false;
+	}
 
 	private long _nextEvalId = 1;
 	private bool _subscribed;
+	private Button? _worldPauseToggle;
 
 	public GameDevTabLua()
 	{
@@ -64,7 +85,7 @@ public partial class GameDevTabLua : GameDevTab
 		{
 			SizeFlagsVertical = SizeFlags.ExpandFill,
 			SizeFlagsHorizontal = SizeFlags.ExpandFill,
-			SplitOffsets = new[] { 280 },
+			SplitOffsets = new[] { 300 },
 		};
 		AddChild(split);
 
@@ -94,178 +115,1010 @@ public partial class GameDevTabLua : GameDevTab
 
 	private Control BuildQuickActionsPane()
 	{
-		var scroll = new ScrollContainer
+		var pane = new VBoxContainer
 		{
-			CustomMinimumSize = new Vector2(260, 0),
+			CustomMinimumSize = new Vector2(280, 0),
 			SizeFlagsVertical = SizeFlags.ExpandFill,
-			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
 		};
-
-		var margin = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-		margin.AddThemeConstantOverride("margin_right", 6);
-		scroll.AddChild(margin);
-
-		var col = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-		col.AddThemeConstantOverride("separation", 6);
-		margin.AddChild(col);
+		pane.AddThemeConstantOverride("separation", 6);
 
 		GameDevLuaTitleKit kit = Engine_TitleGame.Active.DevLuaKit();
+		bool hasTeleport = kit.BuildTeleportLevelChunk is not null || !string.IsNullOrEmpty(kit.ReloadLevelChunk);
+		bool hasSpawn = kit.BuildSpawnChunk is not null || kit.BuildGiveItemChunk is not null;
 
-		if (kit.Presets.Count == 0 && kit.BuildSpawnChunk is null)
+		if (kit.Presets.Count == 0 && !hasTeleport && !hasSpawn)
 		{
-			col.AddChild(new Label
+			pane.AddChild(new Label
 			{
 				Text = "No presets registered for this title.\nUse the Lua terminal on the right.",
 				AutowrapMode = TextServer.AutowrapMode.WordSmart,
 			});
-			return scroll;
+			return pane;
 		}
 
-		// Group presets by category preserving declaration order.
-		var categories = new List<(string Name, List<GameDevLuaPreset> Items)>();
-		var byName = new Dictionary<string, List<GameDevLuaPreset>>(StringComparer.Ordinal);
+		// Collect top-level tabs preserving declaration order.
+		var tabNames = new List<string>();
+		var tabPresets = new Dictionary<string, List<GameDevLuaPreset>>(StringComparer.Ordinal);
+		void EnsureTab(string name)
+		{
+			if (!tabPresets.ContainsKey(name))
+			{
+				tabPresets[name] = new List<GameDevLuaPreset>();
+				tabNames.Add(name);
+			}
+		}
+
 		foreach (GameDevLuaPreset preset in kit.Presets)
 		{
-			if (!byName.TryGetValue(preset.Category, out List<GameDevLuaPreset>? list))
-			{
-				list = new List<GameDevLuaPreset>();
-				byName[preset.Category] = list;
-				categories.Add((preset.Category, list));
-			}
-
-			list.Add(preset);
+			string tab = string.IsNullOrEmpty(preset.Tab) ? "General" : preset.Tab;
+			EnsureTab(tab);
+			tabPresets[tab].Add(preset);
+		}
+		if (hasTeleport)
+		{
+			EnsureTab("World");
+		}
+		if (hasSpawn)
+		{
+			EnsureTab("Spawn");
 		}
 
-		foreach ((string catName, List<GameDevLuaPreset> items) in categories)
+		var tabBar = new HBoxContainer();
+		tabBar.AddThemeConstantOverride("separation", 4);
+		var tabButtons = new Dictionary<string, Button>(StringComparer.Ordinal);
+		var tabBodies = new Dictionary<string, ScrollContainer>(StringComparer.Ordinal);
+		string activeTab = tabNames[0];
+
+		void SelectTab(string selected)
 		{
-			var header = new Label
+			activeTab = selected;
+			foreach (string name in tabNames)
 			{
-				Text = catName,
-				Modulate = new Color(0.7f, 0.85f, 1f),
-			};
-			header.AddThemeFontSizeOverride("font_size", 14);
-			col.AddChild(header);
-
-			foreach (GameDevLuaPreset preset in items)
-			{
-				if (preset.OffLuaChunk is not null)
+				bool active = string.Equals(name, selected, StringComparison.Ordinal);
+				if (tabButtons.TryGetValue(name, out Button? btn))
 				{
-					bool state = _toggleStates.TryGetValue(preset.Id, out bool saved)
-						? saved
-						: preset.DefaultOn;
-					_toggleStates[preset.Id] = state;
-
-					var toggle = new Button
-					{
-						Text = $"{preset.Label}: {(state ? "ON" : "OFF")}",
-						TooltipText = preset.Description,
-						ToggleMode = true,
-						ButtonPressed = state,
-						SizeFlagsHorizontal = SizeFlags.ExpandFill,
-					};
-					toggle.Pressed += () =>
-					{
-						bool next = toggle.ButtonPressed;
-						_toggleStates[preset.Id] = next;
-						toggle.Text = $"{preset.Label}: {(next ? "ON" : "OFF")}";
-						string chunk = next ? preset.LuaChunk : preset.OffLuaChunk;
-						ExecuteLua(chunk, $"{preset.Label} -> {(next ? "ON" : "OFF")}", addToHistory: false);
-					};
-					col.AddChild(toggle);
+					btn.ButtonPressed = active;
 				}
-				else
+				if (tabBodies.TryGetValue(name, out ScrollContainer? body))
 				{
-					var btn = new Button
-					{
-						Text = preset.Label,
-						TooltipText = preset.Description,
-						SizeFlagsHorizontal = SizeFlags.ExpandFill,
-					};
-					btn.Pressed += () => ExecuteLua(preset.LuaChunk, preset.Label, addToHistory: false);
-					col.AddChild(btn);
+					body.Visible = active;
 				}
 			}
-
-			col.AddChild(new HSeparator());
 		}
 
-		// Entity Spawner section
-		if (kit.BuildSpawnChunk is not null)
+		if (tabNames.Count > 1)
 		{
-			var spawnerTitle = new Label
-			{
-				Text = "Entity Spawner",
-				Modulate = new Color(0.7f, 0.85f, 1f),
-			};
-			spawnerTitle.AddThemeFontSizeOverride("font_size", 14);
-			col.AddChild(spawnerTitle);
+			pane.AddChild(tabBar);
+		}
 
-			var recordEdit = new LineEdit
+		foreach (string tabName in tabNames)
+		{
+			var tabBtn = new Button
 			{
-				PlaceholderText = "Entity record name…",
+				Text = tabName,
+				ToggleMode = true,
+				ButtonPressed = string.Equals(tabName, activeTab, StringComparison.Ordinal),
 				SizeFlagsHorizontal = SizeFlags.ExpandFill,
 			};
+			tabBtn.Pressed += () => SelectTab(tabName);
+			tabButtons[tabName] = tabBtn;
+			tabBar.AddChild(tabBtn);
 
-			if (kit.Spawns.Count > 0)
+			var scroll = new ScrollContainer
 			{
-				var spawnOpt = new OptionButton
+				SizeFlagsVertical = SizeFlags.ExpandFill,
+				SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+				Visible = string.Equals(tabName, activeTab, StringComparison.Ordinal),
+			};
+			tabBodies[tabName] = scroll;
+			pane.AddChild(scroll);
+
+			var margin = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+			margin.AddThemeConstantOverride("margin_right", 6);
+			scroll.AddChild(margin);
+
+			var col = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+			col.AddThemeConstantOverride("separation", 6);
+			margin.AddChild(col);
+
+			// Group presets by category within this tab.
+			var categories = new List<(string Name, List<GameDevLuaPreset> Items)>();
+			var byName = new Dictionary<string, List<GameDevLuaPreset>>(StringComparer.Ordinal);
+			foreach (GameDevLuaPreset preset in tabPresets[tabName])
+			{
+				if (!byName.TryGetValue(preset.Category, out List<GameDevLuaPreset>? list))
 				{
-					SizeFlagsHorizontal = SizeFlags.ExpandFill,
-					FitToLongestItem = false,
-					TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-				};
-				for (int i = 0; i < kit.Spawns.Count; ++i)
-				{
-					spawnOpt.AddItem(kit.Spawns[i].Label, i);
+					list = new List<GameDevLuaPreset>();
+					byName[preset.Category] = list;
+					categories.Add((preset.Category, list));
 				}
 
-				recordEdit.Text = kit.Spawns[0].RecordName;
-				spawnOpt.ItemSelected += idx =>
+				list.Add(preset);
+			}
+
+			foreach ((string catName, List<GameDevLuaPreset> items) in categories)
+			{
+				VBoxContainer sectionBody = AddCollapsibleSection(col, $"{tabName}:{catName}", catName, items.Count);
+				foreach (GameDevLuaPreset preset in items)
 				{
-					int i = (int)idx;
-					if (i >= 0 && i < kit.Spawns.Count)
+					if (preset.OffLuaChunk is not null)
 					{
-						recordEdit.Text = kit.Spawns[i].RecordName;
+						bool isPausePreset = string.Equals(preset.Id, "speed_pause", StringComparison.Ordinal);
+						bool state = isPausePreset
+							? WorldPaused
+							: _toggleStates.TryGetValue(preset.Id, out bool saved)
+								? saved
+								: preset.DefaultOn;
+						_toggleStates[preset.Id] = state;
+
+						var toggle = new Button
+						{
+							Text = $"{preset.Label}: {(state ? "ON" : "OFF")}",
+							TooltipText = preset.Description,
+							ToggleMode = true,
+							ButtonPressed = state,
+							SizeFlagsHorizontal = SizeFlags.ExpandFill,
+						};
+						if (isPausePreset)
+						{
+							_worldPauseToggle = toggle;
+						}
+						toggle.Pressed += () =>
+						{
+							bool next = toggle.ButtonPressed;
+							if (isPausePreset)
+							{
+								if (next)
+								{
+									_worldPauseHold ??= GameGuestHold.Take(null, GameSession.Current);
+									if (_worldPauseHold is null)
+									{
+										toggle.ButtonPressed = false;
+										toggle.Text = $"{preset.Label}: OFF";
+										_toggleStates[preset.Id] = false;
+										AppendError("No active game session to pause.");
+										return;
+									}
+									Engine_StatedPause.HostHold = true;
+									AppendInfo("World simulation PAUSED (Free Camera remains active).");
+								}
+								else
+								{
+									ReleaseWorldPause();
+									AppendInfo("World simulation RESUMED.");
+								}
+								_toggleStates[preset.Id] = next;
+								toggle.Text = $"{preset.Label}: {(next ? "ON" : "OFF")}";
+								return;
+							}
+							_toggleStates[preset.Id] = next;
+							toggle.Text = $"{preset.Label}: {(next ? "ON" : "OFF")}";
+							if (string.Equals(preset.Id, "free_cam", StringComparison.Ordinal))
+							{
+								Engine_FreeCamera.DevFreeCamActive = next;
+							}
+							string chunk = next ? preset.LuaChunk : preset.OffLuaChunk;
+							ExecuteLua(chunk, $"{preset.Label} -> {(next ? "ON" : "OFF")}", addToHistory: false);
+						};
+						sectionBody.AddChild(toggle);
 					}
-				};
-				col.AddChild(spawnOpt);
+					else
+					{
+						var btn = new Button
+						{
+							Text = preset.Label,
+							TooltipText = preset.Description,
+							SizeFlagsHorizontal = SizeFlags.ExpandFill,
+						};
+						btn.Pressed += () =>
+						{
+							if (preset.Id is "bullet_slow" or "bullet_normal" or "bullet_fast")
+							{
+								EnsureWorldUnpausedForLua();
+							}
+							ExecuteLua(preset.LuaChunk, preset.Label, addToHistory: false);
+						};
+						sectionBody.AddChild(btn);
+					}
+				}
+
+				if (string.Equals(tabName, "World", StringComparison.Ordinal) &&
+					string.Equals(catName, "Camera & Time", StringComparison.Ordinal))
+				{
+					var tpHeroBtn = new Button
+					{
+						Text = "Teleport Hero to Free Cam",
+						TooltipText = "Teleport the hero to the current Dev Free Camera position.",
+						SizeFlagsHorizontal = SizeFlags.ExpandFill,
+					};
+					tpHeroBtn.Pressed += TeleportHeroToFreeCam;
+					sectionBody.AddChild(tpHeroBtn);
+				}
 			}
 
-			col.AddChild(recordEdit);
-
-			var spawnRow = new HBoxContainer();
-			spawnRow.AddThemeConstantOverride("separation", 6);
-
-			var spawnBtn = new Button
+			if (string.Equals(tabName, "World", StringComparison.Ordinal) && hasTeleport)
 			{
-				Text = "Spawn",
+				BuildLevelTeleportSection(col, kit);
+			}
+
+			if (string.Equals(tabName, "Spawn", StringComparison.Ordinal))
+			{
+				if (kit.BuildSpawnChunk is not null)
+				{
+					BuildEntitySpawnerSection(col, kit);
+				}
+				if (kit.BuildGiveItemChunk is not null)
+				{
+					BuildItemSpawnerSection(col, kit);
+				}
+			}
+		}
+
+		return pane;
+	}
+
+	private VBoxContainer AddCollapsibleSection(VBoxContainer parent, string sectionKey, string title, int? count = null)
+	{
+		bool collapsed = _collapsedSections.Contains(sectionKey);
+		string suffix = count.HasValue ? $" ({count.Value})" : string.Empty;
+		var headerBtn = new Button
+		{
+			Text = $"{(collapsed ? "\u25B8" : "\u25BE")} {title}{suffix}",
+			Alignment = HorizontalAlignment.Left,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		headerBtn.AddThemeFontSizeOverride("font_size", 14);
+		headerBtn.AddThemeColorOverride("font_color", new Color(0.75f, 0.88f, 1f));
+		parent.AddChild(headerBtn);
+
+		var body = new VBoxContainer
+		{
+			Visible = !collapsed,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		body.AddThemeConstantOverride("separation", 5);
+		parent.AddChild(body);
+
+		headerBtn.Pressed += () =>
+		{
+			bool nowCollapsed = _collapsedSections.Add(sectionKey);
+			if (!nowCollapsed)
+			{
+				_collapsedSections.Remove(sectionKey);
+			}
+
+			body.Visible = !nowCollapsed;
+			headerBtn.Text = $"{(nowCollapsed ? "\u25B8" : "\u25BE")} {title}{suffix}";
+		};
+
+		return body;
+	}
+
+	private void EnsureWorldUnpausedForLua()
+	{
+		if (!WorldPaused)
+		{
+			return;
+		}
+
+		ReleaseWorldPause();
+		_toggleStates["speed_pause"] = false;
+		if (_worldPauseToggle is not null && GodotObject.IsInstanceValid(_worldPauseToggle))
+		{
+			_worldPauseToggle.ButtonPressed = false;
+			_worldPauseToggle.Text = "Game Speed: Pause (0x): OFF";
+		}
+	}
+
+	private void TeleportHeroToFreeCam()
+	{
+		if (!Engine_FreeCamera.DevFreeCamActive || !Engine_FreeCamera.DevController.HasCaptured)
+		{
+			AppendError("Enable Free Camera and fly to a position first.");
+			return;
+		}
+
+		EnsureWorldUnpausedForLua();
+		Vector3 guest = Engine_GuestCoords.GodotToGuest(Engine_FreeCamera.DevController.Position);
+		string chunk = string.Format(
+			CultureInfo.InvariantCulture,
+			"local h = QuestManager.HeroEntity; assert(h, 'no QuestManager.HeroEntity'); Physics.TeleportToPosition(h, CVector3({0:0.###}, {1:0.###}, {2:0.###})); return 'Teleported hero to ({0:0.##}, {1:0.##}, {2:0.##})'",
+			guest.X, guest.Y, guest.Z);
+		ExecuteLua(chunk, "Teleport Hero to Free Cam", addToHistory: false);
+	}
+
+	public readonly record struct SpawnerRecordEntry(
+		string RecordName,
+		string Label,
+		string Category,
+		bool IsCurated);
+
+	public static string ClassifyCreature(string recordName)
+	{
+		if (recordName.Contains("Dog", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Chicken", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Rabbit", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Bird", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Gull", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Rat", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Dogs / Animals";
+		}
+
+		if (recordName.Contains("Villager", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Shopkeeper", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Trader", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Monk", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Child", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Gypsy", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Farmer", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Noble", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Bowerstone", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Villagers / NPCs";
+		}
+
+		if (recordName.Contains("Bandit", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Balverine", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Hobbe", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("HollowMan", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Troll", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Banshee", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Beetle", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Highwayman", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Guard", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Commandant", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Shard", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Lucien", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Enemies / Monsters";
+		}
+
+		return "Other";
+	}
+
+	public static string ClassifyItem(string recordName)
+	{
+		if (recordName.Contains("Potion", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Potions";
+		}
+		if (recordName.Contains("Weapon", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Longsword", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Katana", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Axe", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Hammer", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Cutlass", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Cleaver", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Pistol", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Rifle", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("_L_", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("_Legend_", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Weapons";
+		}
+		if (recordName.Contains("Clothing", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Hat", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Coat", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Shirt", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Trousers", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Dress", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Skirt", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Clothing";
+		}
+		if (recordName.Contains("Food", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Drink", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Beer", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Wine", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Meat", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Pie", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Apple", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Food & Drink";
+		}
+		if (recordName.Contains("Gift", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Ring", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Gifts & Gems";
+		}
+		if (recordName.Contains("Book", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Diary", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Note", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Books";
+		}
+		if (recordName.Contains("Dye", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Dyes";
+		}
+		if (recordName.Contains("Augment", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Augments";
+		}
+
+		return "Other";
+	}
+
+	public static List<SpawnerRecordEntry> CollectGdbRecords(
+		IEnumerable<string> allRecordNames,
+		string prefix,
+		IReadOnlyList<GameDevLuaSpawnOption>? curated,
+		Func<string, string> classifier)
+	{
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var result = new List<SpawnerRecordEntry>();
+
+		if (curated is not null)
+		{
+			foreach (GameDevLuaSpawnOption item in curated)
+			{
+				if (!string.IsNullOrWhiteSpace(item.RecordName) && seen.Add(item.RecordName))
+				{
+					result.Add(new SpawnerRecordEntry(item.RecordName, item.Label, classifier(item.RecordName), IsCurated: true));
+				}
+			}
+		}
+
+		var extras = new List<SpawnerRecordEntry>();
+		foreach (string name in allRecordNames)
+		{
+			if (!string.IsNullOrWhiteSpace(name) &&
+				name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+				seen.Add(name))
+			{
+				extras.Add(new SpawnerRecordEntry(name, name, classifier(name), IsCurated: false));
+			}
+		}
+
+		extras.Sort((a, b) => string.Compare(a.RecordName, b.RecordName, StringComparison.OrdinalIgnoreCase));
+		result.AddRange(extras);
+		return result;
+	}
+
+	private static IEnumerable<string> EnumerateSupplementalRecordNames()
+	{
+		foreach (GdbView view in Engine_GameGdb.GetSupplementalViews())
+		{
+			for (int i = 0; i < view.RecordCount; ++i)
+			{
+				string name = view.RecordName(i);
+				if (name.Length > 0)
+				{
+					yield return name;
+				}
+			}
+		}
+	}
+
+	private static string NormalizeGroupOrWorld(string raw)
+	{
+		if (string.IsNullOrWhiteSpace(raw))
+		{
+			return "Albion";
+		}
+		if (string.Equals(raw, "albion", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Albion";
+		}
+		return char.ToUpperInvariant(raw[0]) + raw[1..];
+	}
+
+	public static IReadOnlyList<(string Group, List<GameDevLuaLevelOption> Levels)> BuildLevelCatalog(
+		IReadOnlyList<LevelEntry> discovered,
+		IReadOnlyList<GameDevLuaLevelOption>? fallback)
+	{
+		var merged = new Dictionary<string, (string LevelKey, string Label, string World, string Group, List<string> Scenarios)>(
+			StringComparer.OrdinalIgnoreCase);
+
+		if (discovered.Count > 0)
+		{
+			foreach (LevelEntry entry in discovered)
+			{
+				string world = NormalizeGroupOrWorld(entry.World);
+				string group = NormalizeGroupOrWorld(string.IsNullOrWhiteSpace(entry.Group) ? entry.World : entry.Group);
+				string key = entry.LevelPath.Replace('/', '\\');
+				string dedupKey = world + "|" + key;
+
+				if (!merged.TryGetValue(dedupKey, out var item))
+				{
+					string label = string.IsNullOrWhiteSpace(entry.Name) ? key : entry.Name;
+					item = (key, label, world, group, new List<string>());
+					merged[dedupKey] = item;
+				}
+
+				foreach (string s in entry.Scenarios)
+				{
+					if (!string.IsNullOrWhiteSpace(s) && !item.Scenarios.Contains(s, StringComparer.OrdinalIgnoreCase))
+					{
+						item.Scenarios.Add(s);
+					}
+				}
+			}
+		}
+		else if (fallback is not null)
+		{
+			foreach (GameDevLuaLevelOption opt in fallback)
+			{
+				string world = NormalizeGroupOrWorld(opt.World);
+				string group = NormalizeGroupOrWorld(opt.Group);
+				string dedupKey = world + "|" + opt.LevelKey;
+				if (!merged.ContainsKey(dedupKey))
+				{
+					var scenarios = opt.Scenarios is not null ? new List<string>(opt.Scenarios) : new List<string>();
+					merged[dedupKey] = (opt.LevelKey, opt.Label, world, group, scenarios);
+				}
+			}
+		}
+
+		var byGroup = new Dictionary<string, List<GameDevLuaLevelOption>>(StringComparer.OrdinalIgnoreCase);
+		foreach (var item in merged.Values)
+		{
+			if (!item.Scenarios.Contains("DefaultScenario", StringComparer.OrdinalIgnoreCase))
+			{
+				item.Scenarios.Insert(0, "DefaultScenario");
+			}
+			if (!byGroup.TryGetValue(item.Group, out List<GameDevLuaLevelOption>? list))
+			{
+				list = new List<GameDevLuaLevelOption>();
+				byGroup[item.Group] = list;
+			}
+			list.Add(new GameDevLuaLevelOption(item.LevelKey, item.Label, item.World, item.Group, item.Scenarios));
+		}
+
+		var groups = new List<(string Group, List<GameDevLuaLevelOption> Levels)>();
+		foreach (KeyValuePair<string, List<GameDevLuaLevelOption>> kv in byGroup)
+		{
+			kv.Value.Sort((a, b) => string.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase));
+			groups.Add((kv.Key, kv.Value));
+		}
+
+		groups.Sort((a, b) =>
+		{
+			if (string.Equals(a.Group, "Albion", StringComparison.OrdinalIgnoreCase) &&
+				!string.Equals(b.Group, "Albion", StringComparison.OrdinalIgnoreCase))
+			{
+				return -1;
+			}
+			if (!string.Equals(a.Group, "Albion", StringComparison.OrdinalIgnoreCase) &&
+				string.Equals(b.Group, "Albion", StringComparison.OrdinalIgnoreCase))
+			{
+				return 1;
+			}
+			return string.Compare(a.Group, b.Group, StringComparison.OrdinalIgnoreCase);
+		});
+
+		return groups;
+	}
+
+	private void BuildLevelTeleportSection(VBoxContainer col, GameDevLuaTitleKit kit)
+	{
+		IReadOnlyList<LevelEntry> discovered = Engine_GameAssets.Instance?.DiscoveredLevels() ?? Array.Empty<LevelEntry>();
+		IReadOnlyList<(string Group, List<GameDevLuaLevelOption> Levels)> catalog = BuildLevelCatalog(discovered, kit.Levels);
+		int totalLevels = catalog.Sum(g => g.Levels.Count);
+
+		VBoxContainer body = AddCollapsibleSection(col, "World:Level Teleport", "Level Teleport", totalLevels > 0 ? totalLevels : null);
+
+		var filterEdit = new LineEdit
+		{
+			PlaceholderText = "Filter levels…",
+			ClearButtonEnabled = true,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		body.AddChild(filterEdit);
+
+		var areasScroll = new ScrollContainer
+		{
+			CustomMinimumSize = new Vector2(0, 175),
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+		};
+		var areasBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+		areasBox.AddThemeConstantOverride("separation", 3);
+		areasScroll.AddChild(areasBox);
+		body.AddChild(areasScroll);
+
+		var levelEdit = new LineEdit
+		{
+			PlaceholderText = "Level key (e.g. BWSMarket or Caves\\GargoylesCave)…",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		var scenarioOpt = new OptionButton
+		{
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			FitToLongestItem = false,
+			TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+		};
+		string currentWorld = "Albion";
+		var currentScenarios = new List<string>();
+
+		void PopulateScenarios(IReadOnlyList<string>? scenarios)
+		{
+			scenarioOpt.Clear();
+			currentScenarios.Clear();
+			scenarioOpt.AddItem("(Keep Current / Default)", 0);
+			currentScenarios.Add(string.Empty);
+
+			int defaultIdx = 0;
+			if (scenarios is not null)
+			{
+				foreach (string s in scenarios)
+				{
+					if (string.IsNullOrWhiteSpace(s))
+					{
+						continue;
+					}
+					int idx = currentScenarios.Count;
+					currentScenarios.Add(s);
+					scenarioOpt.AddItem(s, idx);
+					if (string.Equals(s, "DefaultScenario", StringComparison.OrdinalIgnoreCase))
+					{
+						defaultIdx = idx;
+					}
+				}
+			}
+
+			scenarioOpt.Selected = defaultIdx;
+		}
+
+		void SelectLevel(GameDevLuaLevelOption opt)
+		{
+			levelEdit.Text = opt.LevelKey;
+			currentWorld = opt.World;
+			PopulateScenarios(opt.Scenarios);
+		}
+
+		if (catalog.Count > 0 && catalog[0].Levels.Count > 0)
+		{
+			SelectLevel(catalog[0].Levels[0]);
+		}
+		else
+		{
+			PopulateScenarios(null);
+		}
+
+		var expandedAreas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+		void RebuildAreas()
+		{
+			foreach (Node child in areasBox.GetChildren())
+			{
+				child.QueueFree();
+			}
+
+			string q = filterEdit.Text.Trim();
+			bool searching = q.Length > 0;
+
+			foreach ((string groupName, List<GameDevLuaLevelOption> groupLevels) in catalog)
+			{
+				List<GameDevLuaLevelOption> matching = searching
+					? groupLevels.Where(l =>
+						l.Label.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+						l.LevelKey.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList()
+					: groupLevels;
+
+				if (matching.Count == 0)
+				{
+					continue;
+				}
+
+				bool expanded = searching || expandedAreas.Contains(groupName);
+				var areaHeader = new Button
+				{
+					Text = $"{(expanded ? "\u25BE" : "\u25B8")} {groupName} ({matching.Count})",
+					Alignment = HorizontalAlignment.Left,
+					SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				};
+				areaHeader.AddThemeFontSizeOverride("font_size", 13);
+				areasBox.AddChild(areaHeader);
+
+				var areaBody = new VBoxContainer
+				{
+					Visible = expanded,
+					SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				};
+				areaBody.AddThemeConstantOverride("separation", 2);
+				areasBox.AddChild(areaBody);
+
+				areaHeader.Pressed += () =>
+				{
+					bool nowExpanded = !areaBody.Visible;
+					if (nowExpanded)
+					{
+						expandedAreas.Add(groupName);
+					}
+					else
+					{
+						expandedAreas.Remove(groupName);
+					}
+					areaBody.Visible = nowExpanded;
+					areaHeader.Text = $"{(nowExpanded ? "\u25BE" : "\u25B8")} {groupName} ({matching.Count})";
+				};
+
+				foreach (GameDevLuaLevelOption opt in matching)
+				{
+					string display = string.Equals(opt.Label, opt.LevelKey, StringComparison.OrdinalIgnoreCase)
+						? opt.Label
+						: $"{opt.Label}  [{opt.LevelKey}]";
+					var lvlBtn = new Button
+					{
+						Text = "  " + display,
+						Alignment = HorizontalAlignment.Left,
+						TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+						SizeFlagsHorizontal = SizeFlags.ExpandFill,
+						TooltipText = $"{opt.World}/{opt.LevelKey}",
+					};
+					lvlBtn.AddThemeFontSizeOverride("font_size", 12);
+					lvlBtn.Pressed += () => SelectLevel(opt);
+					areaBody.AddChild(lvlBtn);
+				}
+			}
+		}
+
+		filterEdit.TextChanged += _ => RebuildAreas();
+		RebuildAreas();
+
+		body.AddChild(levelEdit);
+		body.AddChild(scenarioOpt);
+
+		var row = new HBoxContainer();
+		row.AddThemeConstantOverride("separation", 6);
+
+		if (kit.BuildTeleportLevelChunk is not null)
+		{
+			var tpBtn = new Button
+			{
+				Text = "Load Level",
+				TooltipText = "Activate selected scenario (if any) and load level (Debug.LoadLevel).",
 				SizeFlagsHorizontal = SizeFlags.ExpandFill,
 			};
-			spawnBtn.Pressed += () =>
+			tpBtn.Pressed += () =>
 			{
-				string rec = recordEdit.Text.Trim();
-				if (rec.Length == 0)
+				string key = levelEdit.Text.Trim();
+				if (key.Length == 0)
 				{
-					AppendError("Enter an entity record name to spawn.");
+					AppendError("Enter a level key to load.");
 					return;
 				}
 
-				ExecuteLua(kit.BuildSpawnChunk(rec), $"Spawn {rec}", addToHistory: false);
+				int sel = scenarioOpt.Selected;
+				string scenario = sel >= 0 && sel < currentScenarios.Count ? currentScenarios[sel] : string.Empty;
+				EnsureWorldUnpausedForLua();
+				ExecuteLua(kit.BuildTeleportLevelChunk(currentWorld, key, scenario), $"LoadLevel {key}", addToHistory: false);
 			};
-			spawnRow.AddChild(spawnBtn);
-
-			if (!string.IsNullOrEmpty(kit.ClearSpawnsChunk))
-			{
-				var clearBtn = new Button { Text = "Despawn All" };
-				clearBtn.TooltipText = "Destroy all entities spawned from this menu.";
-				clearBtn.Pressed += () => ExecuteLua(kit.ClearSpawnsChunk!, "Despawn All", addToHistory: false);
-				spawnRow.AddChild(clearBtn);
-			}
-
-			col.AddChild(spawnRow);
+			row.AddChild(tpBtn);
 		}
 
-		return scroll;
+		if (!string.IsNullOrEmpty(kit.ReloadLevelChunk))
+		{
+			var reloadBtn = new Button
+			{
+				Text = "Reload Level",
+				TooltipText = "Reload the current level (Debug.ReloadCurrentLevel).",
+			};
+			reloadBtn.Pressed += () =>
+			{
+				EnsureWorldUnpausedForLua();
+				ExecuteLua(kit.ReloadLevelChunk!, "Reload Current Level", addToHistory: false);
+			};
+			row.AddChild(reloadBtn);
+		}
+
+		body.AddChild(row);
+	}
+
+	private void BuildEntitySpawnerSection(VBoxContainer col, GameDevLuaTitleKit kit)
+	{
+		List<SpawnerRecordEntry> records = CollectGdbRecords(
+			EnumerateSupplementalRecordNames(), "Creature", kit.Spawns, ClassifyCreature);
+		VBoxContainer body = AddCollapsibleSection(col, "Spawn:Entity Spawner", "Entity Spawner", records.Count);
+
+		LineEdit recordEdit = BuildGdbRecordBrowser(
+			body,
+			records,
+			placeholder: "Entity record name…",
+			onActivate: rec => ExecuteLua(kit.BuildSpawnChunk!(rec), $"Spawn {rec}", addToHistory: false));
+
+		var spawnRow = new HBoxContainer();
+		spawnRow.AddThemeConstantOverride("separation", 6);
+
+		var spawnBtn = new Button
+		{
+			Text = "Spawn",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		spawnBtn.Pressed += () =>
+		{
+			string rec = recordEdit.Text.Trim();
+			if (rec.Length == 0)
+			{
+				AppendError("Enter an entity record name to spawn.");
+				return;
+			}
+
+			ExecuteLua(kit.BuildSpawnChunk!(rec), $"Spawn {rec}", addToHistory: false);
+		};
+		spawnRow.AddChild(spawnBtn);
+
+		if (!string.IsNullOrEmpty(kit.ClearSpawnsChunk))
+		{
+			var clearBtn = new Button { Text = "Despawn All" };
+			clearBtn.TooltipText = "Destroy all entities spawned from this menu.";
+			clearBtn.Pressed += () => ExecuteLua(kit.ClearSpawnsChunk!, "Despawn All", addToHistory: false);
+			spawnRow.AddChild(clearBtn);
+		}
+
+		body.AddChild(spawnRow);
+	}
+
+	private void BuildItemSpawnerSection(VBoxContainer col, GameDevLuaTitleKit kit)
+	{
+		List<SpawnerRecordEntry> records = CollectGdbRecords(
+			EnumerateSupplementalRecordNames(), "ObjectInventory", kit.Items, ClassifyItem);
+		VBoxContainer body = AddCollapsibleSection(col, "Spawn:Item Spawner", "Item Spawner", records.Count);
+
+		var qty = new SpinBox
+		{
+			MinValue = 1,
+			MaxValue = 999,
+			Step = 1,
+			Value = 1,
+			Prefix = "Qty: ",
+			CustomMinimumSize = new Vector2(96, 0),
+		};
+
+		LineEdit itemEdit = BuildGdbRecordBrowser(
+			body,
+			records,
+			placeholder: "Item record name…",
+			onActivate: rec =>
+			{
+				int count = Math.Clamp((int)qty.Value, 1, 999);
+				ExecuteLua(kit.BuildGiveItemChunk!(rec, count), $"Give {rec} x{count}", addToHistory: false);
+			});
+
+		var row = new HBoxContainer();
+		row.AddThemeConstantOverride("separation", 6);
+		row.AddChild(qty);
+
+		var giveBtn = new Button
+		{
+			Text = "Give Item",
+			TooltipText = "Add the specified item to player 1's hero inventory.",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		giveBtn.Pressed += () =>
+		{
+			string rec = itemEdit.Text.Trim();
+			if (rec.Length == 0)
+			{
+				AppendError("Enter an item record name to give.");
+				return;
+			}
+
+			int count = Math.Clamp((int)qty.Value, 1, 999);
+			ExecuteLua(kit.BuildGiveItemChunk!(rec, count), $"Give {rec} x{count}", addToHistory: false);
+		};
+		row.AddChild(giveBtn);
+
+		body.AddChild(row);
+	}
+
+	private static LineEdit BuildGdbRecordBrowser(
+		VBoxContainer body,
+		List<SpawnerRecordEntry> records,
+		string placeholder,
+		Action<string> onActivate)
+	{
+		var filterRow = new HBoxContainer();
+		filterRow.AddThemeConstantOverride("separation", 4);
+
+		var catOpt = new OptionButton
+		{
+			CustomMinimumSize = new Vector2(115, 0),
+			FitToLongestItem = false,
+			TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+		};
+		catOpt.AddItem("All", 0);
+		catOpt.AddItem("Curated", 1);
+		var catNames = new List<string> { "All", "Curated" };
+		foreach (string cat in records.Select(r => r.Category).Distinct(StringComparer.Ordinal).OrderBy(c => c, StringComparer.Ordinal))
+		{
+			catOpt.AddItem(cat, catNames.Count);
+			catNames.Add(cat);
+		}
+		filterRow.AddChild(catOpt);
+
+		var searchEdit = new LineEdit
+		{
+			PlaceholderText = "Search…",
+			ClearButtonEnabled = true,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		filterRow.AddChild(searchEdit);
+		body.AddChild(filterRow);
+
+		var list = new ItemList
+		{
+			CustomMinimumSize = new Vector2(0, 140),
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			AllowReselect = true,
+		};
+		list.AddThemeFontSizeOverride("font_size", 12);
+		body.AddChild(list);
+
+		var recordEdit = new LineEdit
+		{
+			PlaceholderText = placeholder,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		if (records.Count > 0)
+		{
+			recordEdit.Text = records[0].RecordName;
+		}
+		body.AddChild(recordEdit);
+
+		var visibleRecords = new List<SpawnerRecordEntry>();
+		void RefreshList()
+		{
+			list.Clear();
+			visibleRecords.Clear();
+			int catIdx = catOpt.Selected;
+			string selectedCat = catIdx >= 0 && catIdx < catNames.Count ? catNames[catIdx] : "All";
+			string q = searchEdit.Text.Trim();
+
+			foreach (SpawnerRecordEntry entry in records)
+			{
+				if (selectedCat == "Curated" && !entry.IsCurated)
+				{
+					continue;
+				}
+				if (selectedCat is not ("All" or "Curated") && !string.Equals(entry.Category, selectedCat, StringComparison.Ordinal))
+				{
+					continue;
+				}
+				if (q.Length > 0 &&
+					!entry.RecordName.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+					!entry.Label.Contains(q, StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+
+				string text = string.Equals(entry.Label, entry.RecordName, StringComparison.Ordinal)
+					? entry.RecordName
+					: $"{entry.Label} ({entry.RecordName})";
+				list.AddItem(text);
+				visibleRecords.Add(entry);
+			}
+		}
+
+		list.ItemSelected += idx =>
+		{
+			int i = (int)idx;
+			if (i >= 0 && i < visibleRecords.Count)
+			{
+				recordEdit.Text = visibleRecords[i].RecordName;
+			}
+		};
+		list.ItemActivated += idx =>
+		{
+			int i = (int)idx;
+			if (i >= 0 && i < visibleRecords.Count)
+			{
+				recordEdit.Text = visibleRecords[i].RecordName;
+				onActivate(visibleRecords[i].RecordName);
+			}
+		};
+		catOpt.ItemSelected += _ => RefreshList();
+		searchEdit.TextChanged += _ => RefreshList();
+		RefreshList();
+
+		return recordEdit;
 	}
 
 	private Control BuildTerminalPane()

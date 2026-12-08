@@ -6,26 +6,19 @@ namespace Refii.Models;
 
 /// <summary>
 /// The modern renderer's shell fur (the dog and the wolves): the furred surface drawn again once
-/// per shell on our own shader (fur_shell.gdshader), lit by Godot's lights.
+/// per shell on our modernized groom shader (fur_shell.gdshader), lit by Godot's lights with
+/// Marschner dual-lobe hair specular, deep scattering, tuft clumping, spring inertia, and <c>fur_quality</c> scaling.
 /// </summary>
 /// <remarks>
-/// The title's rule is Engine_ClassicFur's: N - 1 shells, N = clamp(int((L / d) / (2 tan(fovy / 2))
-/// x 142.857 + 1), 16, 30) with d the distance to the bound sphere and L the material's fur
-/// length; the shells reach L (1 + 0.1 d). The shell mesh and the slices are that class's. The
-/// classic shells read two prelit textures (the skin and the fur lit in uv space, at an exposure
-/// the shells' own 0.3 B undoes); here Godot lights each shell directly, so neither exists.
-///
-/// The shells are a child of the furred instance on its skeleton, one pass per shell chained with
-/// NextPass; the count and length are instance uniforms, the layer a pass's own.
+/// The shell mesh topology and per-vertex fur attributes (<c>COLOR.a</c> length share, <c>CUSTOM0</c>
+/// root UV + comb drift) come from <see cref="Engine_ClassicFur.Shells"/>, while Modern mode binds
+/// <see cref="Engine_ModernFurTexture"/> and <see cref="Engine_FurQuality"/> independently of
+/// <see cref="Engine_ClassicFur"/> so Classic mode stays 100% untouched.
 ///
 /// THE SHELLS FADE WITH THE BODY, A REMASTER CHOICE (the title's never do: Engine_EntityAppearance,
-/// "THE FUR SHELLS FADE WITH THE BODY"). The shell node takes the body's Transparency, the cut
-/// staying at 16 on the slice's alpha; while the body keeps its depth the chain also draws each
-/// shell's depth first (fur_shell_depth.gdshader, render priority -128), so only the nearest
-/// surviving texel blends. At rest neither exists. The shells go when the colour pass is not
-/// built, as the title's do. They cast no shadow: the shell item draws only in pass type 2
-/// (`sub_82279378` 0x82279384 `lwz r11, 0x6FC(r4)` / `cmpwi cr6, r11, 2`; disc `sub_82279238`
-/// 0x82279244).
+/// "THE FUR SHELLS FADE WITH THE BODY"). The shell node takes the body's Transparency, while the body
+/// keeps its depth the chain also draws each shell's depth first (fur_shell_depth.gdshader, render
+/// priority -128), so only the nearest surviving texel blends. At rest neither exists.
 /// </remarks>
 public static class Engine_ModernFur
 {
@@ -36,7 +29,10 @@ public static class Engine_ModernFur
     private static readonly StringName LengthName = "fur_length";
     private static readonly StringName LayerName = "fur_layer";
     private static readonly StringName OcclusionName = "fur_occlusion";
-    private static readonly StringName SlicesName = "fur_slices";
+    private static readonly StringName FalloffName = "fur_falloff";
+    private static readonly StringName CoatTexName = "fur_coat_tex";
+    private static readonly StringName QualityTierName = "fur_quality_tier";
+    private static readonly StringName DisplacementName = "fur_displacement";
     private static readonly StringName AlbedoName = "albedo_tex";
     private static readonly StringName NormalName = "normal_tex";
     private static readonly StringName HasNormalName = "has_normal";
@@ -62,6 +58,9 @@ public static class Engine_ModernFur
         public ArrayMesh? LastSourceMesh;
         public ShaderMaterial? LastSkin;
         public required float Length;
+        public float Occlusion;
+        public float Falloff;
+        public bool HasFurMesh = true;
         public int Linked = -1;
         public int Stagger;
         public int LastShells = -1;
@@ -74,6 +73,12 @@ public static class Engine_ModernFur
         public Vector4 LastLightmapColour;
         public Vector4 LastEntityTint = Vector4.One;
         public float LastAmbientScale = -1f;
+        /// <summary>Spring inertia state for world-space tip lag/bounce.</summary>
+        public bool HasLastCenter;
+        public Vector3 LastCenter;
+        public Vector3 SmoothedVelocity;
+        public Vector3 SpringOffset;
+        public Vector3 LastDisplacement;
         /// <summary>The shell node's visibility: the source's colour pass is built (Engine_EntityAppearance.IsSubmitted).</summary>
         public bool Shown = true;
         /// <summary>The body's fade on the shell node (Engine_EntityAppearance.FadeOf).</summary>
@@ -87,6 +92,7 @@ public static class Engine_ModernFur
         public ShaderMaterial[]? DepthPasses;
     }
 
+    private static readonly object StateGate = new();
     private static readonly System.Collections.Concurrent.ConcurrentQueue<MeshInstance3D> Pending = new();
     private static readonly Dictionary<ulong, Furred> FurredById = new();
     private static readonly List<ulong> Gone = new();
@@ -94,6 +100,93 @@ public static class Engine_ModernFur
     private static Shader? _depthShader;
     private static bool _depthTried;
     private static long _frame;
+    private static ulong _lastTickUsec;
+    private static bool _initialized;
+    private static int _checkedGeneration = int.MinValue;
+    private static FurQualityTier _currentQuality = FurQualityTier.Balanced;
+
+    /// <summary>Active Modern fur quality tier resolved from <c>fur_quality</c>.</summary>
+    public static FurQualityTier CurrentQuality
+    {
+        get
+        {
+            EnsureInitialized();
+            return _currentQuality;
+        }
+    }
+
+    private static void EnsureInitialized()
+    {
+        lock (StateGate)
+        {
+            if (_initialized)
+            {
+                return;
+            }
+
+            _initialized = true;
+            _currentQuality = Engine_FurQuality.ResolveFromValues(
+                Refii.Core.Engine_RefiiConfig.Read(out _),
+                Refii.Core.Engine_Platform.IsMobileRenderer);
+            _checkedGeneration = Refii.Core.Engine_Switches.Generation;
+
+            Refii.Core.Engine_RefiiConfig.OnConfigChanged += static (name, _) =>
+            {
+                if (string.Equals(name, Engine_FurQuality.CVarName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, Refii.Launcher.Core.GraphicsPresets.Key, StringComparison.OrdinalIgnoreCase))
+                {
+                    lock (StateGate)
+                    {
+                        _checkedGeneration = int.MinValue;
+                    }
+                }
+            };
+        }
+    }
+
+    /// <summary>Refreshes <see cref="CurrentQuality"/> when <c>refii.toml</c> or a live CVar changes.</summary>
+    public static void SyncConfigIfNeeded()
+    {
+        EnsureInitialized();
+        int gen = Refii.Core.Engine_Switches.Generation;
+        if (gen == System.Threading.Volatile.Read(ref _checkedGeneration))
+        {
+            return;
+        }
+
+        FurQualityTier next = Engine_FurQuality.ResolveFromValues(
+            Refii.Core.Engine_RefiiConfig.Read(out _),
+            Refii.Core.Engine_Platform.IsMobileRenderer);
+
+        bool changed;
+        lock (StateGate)
+        {
+            _checkedGeneration = gen;
+            changed = next != _currentQuality;
+            _currentQuality = next;
+        }
+
+        if (!changed)
+        {
+            return;
+        }
+
+        int tierValue = (int)next;
+        foreach (Furred furred in FurredById.Values)
+        {
+            for (int i = 0; i < furred.Passes.Length; i++)
+            {
+                furred.Passes[i].SetShaderParameter(QualityTierName, tierValue);
+            }
+            if (furred.DepthPasses is not null)
+            {
+                for (int i = 0; i < furred.DepthPasses.Length; i++)
+                {
+                    furred.DepthPasses[i].SetShaderParameter(QualityTierName, tierValue);
+                }
+            }
+        }
+    }
 
     /// <summary>Furred instances, and the shells drawn on the last frame.</summary>
     public static (int Instances, int Shells) Counts
@@ -103,17 +196,43 @@ public static class Engine_ModernFur
             int shells = 0;
             foreach (Furred f in FurredById.Values)
             {
-                shells += f.Shown ? Math.Max(f.Linked, 0) : 0;
+                shells += (f.Shown && f.HasFurMesh) ? Math.Max(f.Linked, 0) : 0;
             }
             return (FurredById.Count, shells);
         }
+    }
+
+    private static bool HasFurSource(ArrayMesh source) =>
+        source.HasMeta(Engine_MdlMesh.FurMeta) || Engine_ModernFurSynthesizer.IsEligible(source);
+
+    private static bool TryResolveShells(
+        ArrayMesh source,
+        out ArrayMesh shellMesh,
+        out float length,
+        out float occlusion,
+        out float falloff)
+    {
+        if (source.HasMeta(Engine_MdlMesh.FurMeta) &&
+            Engine_ClassicFur.Shells(source) is { } authoredShell &&
+            source.GetMeta(Engine_MdlMesh.FurMeta).AsGodotArray() is { Count: > 0 } blocks &&
+            blocks[0].AsGodotDictionary()["fur"].AsFloat32Array() is { Length: >= 17 } fur)
+        {
+            shellMesh = authoredShell;
+            length = fur[8];
+            occlusion = fur[9];
+            falloff = fur[16];
+            return true;
+        }
+
+        return Engine_ModernFurSynthesizer.TryGetOrBuild(
+            source, out shellMesh, out length, out occlusion, out falloff);
     }
 
     /// <summary>A lit instance; one whose mesh carries fur gets its shells at the next pump. Any thread.</summary>
     public static void Attach(GeometryInstance3D node)
     {
         if (!Engine_ClassicMaterial.Active && node is MeshInstance3D mesh && mesh.Mesh is ArrayMesh source &&
-            source.HasMeta(Engine_MdlMesh.FurMeta))
+            HasFurSource(source))
         {
             // Before the lighting this call precedes is written: Share reads it back (Engine_InstanceParams).
             Refii.Core.Engine_InstanceParams.Watch(mesh);
@@ -124,7 +243,12 @@ public static class Engine_ModernFur
     /// <summary>Sets every furred instance's shells for the frame. Main thread, once a frame.</summary>
     public static void Pump(Camera3D camera)
     {
+        SyncConfigIfNeeded();
         ++_frame;
+        ulong nowUsec = Time.GetTicksUsec();
+        float dt = _lastTickUsec == 0 ? 0f : Math.Clamp((nowUsec - _lastTickUsec) * 1e-6f, 0f, 0.05f);
+        _lastTickUsec = nowUsec;
+
         while (Pending.TryDequeue(out MeshInstance3D? mesh))
         {
             AttachNow(mesh);
@@ -134,6 +258,8 @@ public static class Engine_ModernFur
         {
             return;
         }
+        FurQualityTier quality = CurrentQuality;
+        bool springEnabled = Engine_FurQuality.SpecFor(quality).EnableSpringMotion;
         float halfTan = MathF.Tan(Mathf.DegToRad(camera.Fov) * 0.5f);
         Vector3 eye = camera.GlobalPosition;
         foreach ((ulong id, Furred furred) in FurredById)
@@ -148,7 +274,8 @@ public static class Engine_ModernFur
                 continue;
             }
             // Drawn while its colour pass is built, else not at all (the title's gate) — and never unhidden while frozen.
-            bool shown = Refii.Entities.Engine_EntityAppearance.IsSubmitted(furred.Source) &&
+            bool shown = furred.HasFurMesh &&
+                Refii.Entities.Engine_EntityAppearance.IsSubmitted(furred.Source) &&
                 !Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(id);
             if (furred.Shown != shown || furred.Shell.Visible != shown)
             {
@@ -157,6 +284,7 @@ public static class Engine_ModernFur
             }
             if (!shown)
             {
+                furred.HasLastCenter = false;
                 continue;
             }
             (float fade, bool depth) = Refii.Entities.Engine_EntityAppearance.FadeOf(furred.Source);
@@ -174,9 +302,10 @@ public static class Engine_ModernFur
                 ? furred.Source.CustomAabb
                 : furred.LocalBounds;
             Aabb box = furred.Source.GlobalTransform * localBox;
+            Vector3 center = box.GetCenter();
             float radius = box.Size.Length() * 0.5f;
-            float d = MathF.Max((eye - box.GetCenter()).Length() - radius, camera.Near);
-            int n = Math.Clamp((int)((furred.Length / d) / halfTan * 142.85713f + 1f), 16, Engine_ClassicFur.MaxShells);
+            float d = MathF.Max((eye - center).Length() - radius, camera.Near);
+            int n = Engine_FurQuality.ShellCountFor(quality, furred.Length, d, halfTan);
             // The shells are the node's: on split screen the nearer view's (the finer) count and length.
             for (int v = 0; v < Engine_ClassicViews.Count && Engine_ClassicViews.Count > 1; v++)
             {
@@ -186,22 +315,49 @@ public static class Engine_ModernFur
                 {
                     continue;
                 }
-                float dv = MathF.Max((view.GlobalPosition - box.GetCenter()).Length() - radius, view.Near);
+                float dv = MathF.Max((view.GlobalPosition - center).Length() - radius, view.Near);
                 float tv = MathF.Tan(Mathf.DegToRad(view.Fov) * 0.5f);
-                n = Math.Max(n, Math.Clamp((int)((furred.Length / dv) / tv * 142.85713f + 1f), 16, Engine_ClassicFur.MaxShells));
+                n = Math.Max(n, Engine_FurQuality.ShellCountFor(quality, furred.Length, dv, tv));
                 d = MathF.Min(d, dv);
             }
-            n = Engine_FurShells.Cap(n);
+            n = Math.Clamp(Engine_FurShells.Cap(n), 2, furred.Passes.Length + 1);
             if (furred.LastShells != n)
             {
                 furred.LastShells = n;
                 furred.Shell.SetInstanceShaderParameter(ShellsName, (float)n);
             }
-            float reach = furred.Length * (1f + 0.1f * d);
+            float reach = Engine_FurQuality.ComputeCoatReach(furred.Length, d);
             if (MathF.Abs(furred.LastLength - reach) > 1e-4f)
             {
                 furred.LastLength = reach;
                 furred.Shell.SetInstanceShaderParameter(LengthName, reach);
+            }
+            Vector3 disp = Vector3.Zero;
+            if (springEnabled)
+            {
+                if (furred.HasLastCenter && dt > 0f)
+                {
+                    disp = Engine_FurQuality.StepInertia(
+                        furred.LastCenter,
+                        center,
+                        dt,
+                        reach,
+                        ref furred.SmoothedVelocity,
+                        ref furred.SpringOffset);
+                }
+                furred.LastCenter = center;
+                furred.HasLastCenter = true;
+            }
+            else
+            {
+                furred.SmoothedVelocity = Vector3.Zero;
+                furred.SpringOffset = Vector3.Zero;
+                furred.HasLastCenter = false;
+            }
+            if ((disp - furred.LastDisplacement).LengthSquared() > 1e-8f)
+            {
+                furred.LastDisplacement = disp;
+                furred.Shell.SetInstanceShaderParameter(DisplacementName, disp);
             }
             Link(furred, n - 1);
             if ((_frame + furred.Stagger) % ShareFrames == 0)
@@ -222,9 +378,7 @@ public static class Engine_ModernFur
         {
             return;
         }
-        if (Engine_ClassicFur.Shells(source) is not { } shellMesh ||
-            source.GetMeta(Engine_MdlMesh.FurMeta).AsGodotArray() is not { Count: > 0 } blocks ||
-            blocks[0].AsGodotDictionary()["fur"].AsFloat32Array() is not { Length: >= 17 } fur)
+        if (!TryResolveShells(source, out ArrayMesh shellMesh, out float furLength, out float furOcclusion, out float furFalloff))
         {
             return;
         }
@@ -237,8 +391,9 @@ public static class Engine_ModernFur
         }
 
         ShaderMaterial? skin = SkinOf(mesh, shellMesh);
-        Texture2DArray slices = Engine_ClassicFur.SliceArrayFor(fur[16]);
-        var passes = new ShaderMaterial[Engine_ClassicFur.MaxShells - 1];
+        ImageTexture coatTex = Engine_ModernFurTexture.Get();
+        int qualityTier = (int)CurrentQuality;
+        var passes = new ShaderMaterial[Engine_FurQuality.MaxUltraShells - 1];
         for (int i = 0; i < passes.Length; i++)
         {
             var pass = new ShaderMaterial
@@ -247,8 +402,10 @@ public static class Engine_ModernFur
                 RenderPriority = Engine_MdlMaterial.CutoutRenderPriority,
             };
             pass.SetShaderParameter(LayerName, i + 1);
-            pass.SetShaderParameter(OcclusionName, fur[9]);
-            pass.SetShaderParameter(SlicesName, slices);
+            pass.SetShaderParameter(OcclusionName, furOcclusion);
+            pass.SetShaderParameter(FalloffName, furFalloff);
+            pass.SetShaderParameter(CoatTexName, coatTex);
+            pass.SetShaderParameter(QualityTierName, qualityTier);
             if (skin is not null)
             {
                 CopySkinParameters(pass, skin);
@@ -279,7 +436,9 @@ public static class Engine_ModernFur
             ShellMesh = shellMesh,
             LastSourceMesh = source,
             LastSkin = skin,
-            Length = fur[8],
+            Length = furLength,
+            Occlusion = furOcclusion,
+            Falloff = furFalloff,
             LocalBounds = mesh.Mesh?.GetAabb() ?? default,
             Stagger = FurredById.Count % ShareFrames,
         };
@@ -324,7 +483,7 @@ public static class Engine_ModernFur
         }
     }
 
-    /// <summary>The shells' depth passes, each on its colour pass's layer and slices.</summary>
+    /// <summary>The shells' depth passes, each on its colour pass's layer and coat parameters.</summary>
     private static ShaderMaterial[]? DepthPassesOf(Furred furred)
     {
         if (furred.DepthPasses is not null)
@@ -340,12 +499,16 @@ public static class Engine_ModernFur
         {
             return null;
         }
+        ImageTexture coatTex = Engine_ModernFurTexture.Get();
+        int qualityTier = (int)CurrentQuality;
         var passes = new ShaderMaterial[furred.Passes.Length];
         for (int i = 0; i < passes.Length; i++)
         {
             var pass = new ShaderMaterial { Shader = _depthShader, RenderPriority = (int)Material.RenderPriorityMin };
             pass.SetShaderParameter(LayerName, i + 1);
-            pass.SetShaderParameter(SlicesName, furred.Passes[i].GetShaderParameter(SlicesName));
+            pass.SetShaderParameter(FalloffName, furred.Falloff);
+            pass.SetShaderParameter(CoatTexName, coatTex);
+            pass.SetShaderParameter(QualityTierName, qualityTier);
             passes[i] = pass;
         }
         return furred.DepthPasses = passes;
@@ -362,7 +525,7 @@ public static class Engine_ModernFur
         pass.SetShaderParameter(PbrName, skin.GetShaderParameter(PbrName));
     }
 
-    /// <summary>Immediately synchronizes a furred instance's shells when its mesh or skin material changes.</summary>
+    /// <summary>Immediately synchronizes a furred instance's shells when its mesh, skeleton, or skin material morphs.</summary>
     public static void Refresh(MeshInstance3D? node)
     {
         if (Engine_ClassicMaterial.Active || node is null || !GodotObject.IsInstanceValid(node))
@@ -374,35 +537,65 @@ public static class Engine_ModernFur
         {
             if (GodotObject.IsInstanceValid(furred.Shell))
             {
-                Share(furred);
+                Share(furred, forceCopySkin: true);
             }
             return;
         }
 
-        if (node.Mesh is ArrayMesh source && source.HasMeta(Engine_MdlMesh.FurMeta))
+        if (node.Mesh is ArrayMesh source && HasFurSource(source))
         {
             Attach(node);
         }
     }
 
     /// <summary>The source's ambient probe, bake mode, skin maps and tint, onto the shells without calling GetInstanceShaderParameter.</summary>
-    private static void Share(Furred furred)
+    private static void Share(Furred furred, bool forceCopySkin = false)
     {
         if (furred.Source.Mesh is ArrayMesh currentSource &&
             !ReferenceEquals(furred.LastSourceMesh, currentSource))
         {
             furred.LastSourceMesh = currentSource;
-            if (Engine_ClassicFur.Shells(currentSource) is { } newShell)
+            if (TryResolveShells(currentSource, out ArrayMesh newShell, out float newLength, out float newOcclusion, out float newFalloff))
             {
+                furred.HasFurMesh = true;
                 furred.ShellMesh = newShell;
                 furred.Shell.Mesh = newShell;
                 furred.Shell.Skin = furred.Source.Skin;
+                furred.Shell.Skeleton = furred.Source.GetNodeOrNull(furred.Source.Skeleton) is { } skeleton
+                    ? furred.Shell.GetPathTo(skeleton)
+                    : new NodePath();
+                furred.Length = newLength;
+                furred.Occlusion = newOcclusion;
+                furred.Falloff = newFalloff;
+                for (int i = 0; i < furred.Passes.Length; i++)
+                {
+                    furred.Passes[i].SetShaderParameter(OcclusionName, furred.Occlusion);
+                    furred.Passes[i].SetShaderParameter(FalloffName, furred.Falloff);
+                }
+                if (furred.DepthPasses is not null)
+                {
+                    for (int i = 0; i < furred.DepthPasses.Length; i++)
+                    {
+                        furred.DepthPasses[i].SetShaderParameter(FalloffName, furred.Falloff);
+                    }
+                }
+                furred.LastLength = -1f;
             }
+            else
+            {
+                furred.HasFurMesh = false;
+                furred.Shown = false;
+                furred.Shell.Visible = false;
+            }
+            furred.HasLastCenter = false;
+            furred.SmoothedVelocity = Vector3.Zero;
+            furred.SpringOffset = Vector3.Zero;
             furred.LocalBounds = currentSource.GetAabb();
+            forceCopySkin = true;
         }
 
         ShaderMaterial? currentSkin = SkinOf(furred.Source, furred.ShellMesh);
-        if (currentSkin is not null && !ReferenceEquals(currentSkin, furred.LastSkin))
+        if (currentSkin is not null && (forceCopySkin || !ReferenceEquals(currentSkin, furred.LastSkin)))
         {
             furred.LastSkin = currentSkin;
             for (int i = 0; i < furred.Passes.Length; i++)
@@ -466,8 +659,10 @@ public static class Engine_ModernFur
     public static void ClearRegionCaches()
     {
         FurredById.Clear();
+        Engine_ModernFurSynthesizer.Clear();
         while (Pending.TryDequeue(out _)) { }
         Gone.Clear();
         _frame = 0;
+        _lastTickUsec = 0;
     }
 }
