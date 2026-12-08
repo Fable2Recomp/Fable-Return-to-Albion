@@ -136,133 +136,16 @@ public sealed class Fable2Rig : Engine_TitleRig
 		"huskey_dlc_evil.tex",
 	};
 
-	/// <summary>
-	/// Repairs authored back-tongue UVs on <c>DLC_Dalmation.mdl</c> and <c>DLC_Husky_Dog.mdl</c>,
-	/// where rear tongue vertices (<c>v &gt; 0.5</c>) were left mapped inside the solid-black
-	/// throat void (<c>(0.89..0.95, 0.89..0.91)</c>). Remaps only skin-weighted tongue vertices
-	/// onto the base of the dedicated tongue UV island while leaving throat vertices dark.
-	/// </summary>
-	public override bool SanitizeAuthoredGeometry(MdlInfo info, IReadOnlyList<MdlGeometry> geometries)
-	{
-		if (info?.Bones is not { Count: > 0 } || geometries is null || geometries.Count == 0)
-		{
-			return false;
-		}
-
-		string rootName = info.Bones[0].Name;
-		if (!string.Equals(rootName, "DLC_Dalmation_Rig_Asset", StringComparison.Ordinal) &&
-			!string.Equals(rootName, "DLC_Husky_Dog_Rig_Asset", StringComparison.Ordinal))
-		{
-			return false;
-		}
-
-		int boneCount = info.Bones.Count;
-		var isTongueBone = new bool[boneCount];
-		bool anyTongueBone = false;
-		for (int b = 0; b < boneCount; b++)
-		{
-			string boneName = info.Bones[b].Name;
-			if (!string.IsNullOrEmpty(boneName) &&
-				boneName.Contains("tongue", StringComparison.OrdinalIgnoreCase))
-			{
-				isTongueBone[b] = true;
-				anyTongueBone = true;
-			}
-		}
-
-		if (!anyTongueBone)
-		{
-			return false;
-		}
-
-		bool modified = false;
-		for (int g = 0; g < geometries.Count; g++)
-		{
-			MdlGeometry geo = geometries[g];
-			int vertexCount = geo.VertexCount;
-			if (vertexCount <= 0 ||
-				geo.Uvs.Length < vertexCount * 2 ||
-				geo.Positions.Length < vertexCount * 3 ||
-				geo.BoneIds.Length < vertexCount * 4 ||
-				geo.BoneWeights.Length < vertexCount * 4)
-			{
-				continue;
-			}
-
-			float minZ = float.MaxValue;
-			float maxZ = float.MinValue;
-			int hitCount = 0;
-			for (int v = 0; v < vertexCount; v++)
-			{
-				if (TongueBoneWeight(geo.BoneIds, geo.BoneWeights, v, boneCount, isTongueBone) <= 0.5f ||
-					geo.Uvs[v * 2 + 1] <= 0.5f)
-				{
-					continue;
-				}
-
-				float z = geo.Positions[v * 3 + 2];
-				if (z < minZ) minZ = z;
-				if (z > maxZ) maxZ = z;
-				hitCount++;
-			}
-
-			if (hitCount == 0)
-			{
-				continue;
-			}
-
-			float zSpan = maxZ - minZ;
-			for (int v = 0; v < vertexCount; v++)
-			{
-				if (TongueBoneWeight(geo.BoneIds, geo.BoneWeights, v, boneCount, isTongueBone) <= 0.5f ||
-					geo.Uvs[v * 2 + 1] <= 0.5f)
-				{
-					continue;
-				}
-
-				float x = geo.Positions[v * 3];
-				float z = geo.Positions[v * 3 + 2];
-				float tFront = zSpan > 1e-5f ? Math.Clamp((maxZ - z) / zSpan, 0f, 1f) : 0.5f;
-
-				geo.Uvs[v * 2] = Math.Clamp(0.812f - x * 2.0f, 0.775f, 0.850f);
-				geo.Uvs[v * 2 + 1] = Math.Clamp(0.016f + tFront * 0.024f, 0.016f, 0.040f);
-				modified = true;
-			}
-		}
-
-		return modified;
-	}
-
-	private static float TongueBoneWeight(
-		int[] boneIds,
-		float[] boneWeights,
-		int vertexIndex,
-		int boneCount,
-		bool[] isTongueBone)
-	{
-		float sum = 0f;
-		int bBase = vertexIndex * 4;
-		for (int k = 0; k < 4; k++)
-		{
-			int bid = boneIds[bBase + k];
-			if ((uint)bid < (uint)boneCount && isTongueBone[bid])
-			{
-				sum += boneWeights[bBase + k];
-			}
-		}
-
-		return sum;
-	}
-
 	public override bool NeedsAuthoredTextureSanitization(string virtualPath)
 	{
 		return DarkTongueTextureNames.Contains(GetTextureFileName(virtualPath));
 	}
 
 	/// <summary>
-	/// Repairs the crushed black tongue UV island (<c>u in [0.746, 0.874], v in [0.004, 0.135]</c>)
-	/// on the six Fable II Dalmatian and Husky DLC diffuse textures while leaving modded bright-pink
-	/// tongue textures untouched (<c>avgR &gt;= 105</c>).
+	/// Repairs both the front tongue island (<c>u in [0.746, 0.893], v in [0.004, 0.141]</c>)
+	/// and the welded rear-tongue / inner-mouth cavity island (<c>u in [0.852, 0.986], v in [0.866, 0.992]</c>)
+	/// on the six Fable II Dalmatian and Husky DLC diffuse textures, preserving bright outer-lip fur
+	/// and modded bright-pink tongue textures (<c>avgR &gt;= 105</c>).
 	/// </summary>
 	public override bool SanitizeAuthoredTextureRgba(
 		string virtualPath,
@@ -280,14 +163,14 @@ public sealed class Fable2Rig : Engine_TitleRig
 			return false;
 		}
 
-		int x0 = Math.Clamp((int)MathF.Floor(0.746f * width), 0, width - 1);
-		int x1 = Math.Clamp((int)MathF.Ceiling(0.874f * width) - 1, 0, width - 1);
-		int y0 = Math.Clamp((int)MathF.Floor(0.004f * height), 0, height - 1);
-		int y1 = Math.Clamp((int)MathF.Ceiling(0.135f * height) - 1, 0, height - 1);
-
+		// Preserve community texture mods that already painted a natural bright tongue.
+		int modX0 = Math.Clamp((int)MathF.Floor(0.78f * width), 0, width - 1);
+		int modX1 = Math.Clamp((int)MathF.Ceiling(0.84f * width) - 1, 0, width - 1);
+		int modY0 = Math.Clamp((int)MathF.Floor(0.03f * height), 0, height - 1);
+		int modY1 = Math.Clamp((int)MathF.Ceiling(0.08f * height) - 1, 0, height - 1);
 		long interiorSumR = 0;
 		int interiorCount = 0;
-		for (int py = y0; py <= y1; py++)
+		for (int py = modY0; py <= modY1; py++)
 		{
 			float v = (py + 0.5f) / height;
 			if (v < 0.03f || v > 0.08f)
@@ -295,7 +178,7 @@ public sealed class Fable2Rig : Engine_TitleRig
 				continue;
 			}
 
-			for (int px = x0; px <= x1; px++)
+			for (int px = modX0; px <= modX1; px++)
 			{
 				float u = (px + 0.5f) / width;
 				if (u < 0.78f || u > 0.84f)
@@ -308,11 +191,23 @@ public sealed class Fable2Rig : Engine_TitleRig
 			}
 		}
 
-		// Preserve community texture mods that already painted a natural bright tongue.
 		if (interiorCount > 0 && (float)interiorSumR / interiorCount >= 105f)
 		{
 			return false;
 		}
+
+		bool isEvil = fileName.Contains("_evil", StringComparison.OrdinalIgnoreCase);
+		bool modified = PaintFrontTongueIsland(rgba, width, height, isEvil);
+		modified |= PaintMouthCavityIsland(rgba, width, height, isEvil);
+		return modified;
+	}
+
+	private static bool PaintFrontTongueIsland(byte[] rgba, int width, int height, bool isEvil)
+	{
+		int x0 = Math.Clamp((int)MathF.Floor(0.746f * width), 0, width - 1);
+		int x1 = Math.Clamp((int)MathF.Ceiling(0.893f * width) - 1, 0, width - 1);
+		int y0 = Math.Clamp((int)MathF.Floor(0.004f * height), 0, height - 1);
+		int y1 = Math.Clamp((int)MathF.Ceiling(0.141f * height) - 1, 0, height - 1);
 
 		int boxW = x1 - x0 + 1;
 		int boxH = y1 - y0 + 1;
@@ -329,7 +224,6 @@ public sealed class Fable2Rig : Engine_TitleRig
 				}
 			}
 
-			bool isEvil = fileName.Contains("_evil", StringComparison.OrdinalIgnoreCase);
 			float baseR = isEvil ? 106f : 132f;
 			float baseG = isEvil ? 48f : 68f;
 			float baseB = isEvil ? 56f : 78f;
@@ -342,12 +236,12 @@ public sealed class Fable2Rig : Engine_TitleRig
 			{
 				int py = y0 + dy;
 				float v = (py + 0.5f) / height;
-				if (v < 0.004f || v > 0.135f)
+				if (v < 0.004f || v > 0.141f)
 				{
 					continue;
 				}
 
-				float tTip = Math.Clamp((v - 0.004f) / (0.135f - 0.004f), 0f, 1f);
+				float tTip = Math.Clamp((v - 0.004f) / (0.141f - 0.004f), 0f, 1f);
 				float rowR = baseR + (tipR - baseR) * tTip;
 				float rowG = baseG + (tipG - baseG) * tTip;
 				float rowB = baseB + (tipB - baseB) * tTip;
@@ -356,7 +250,7 @@ public sealed class Fable2Rig : Engine_TitleRig
 				{
 					int px = x0 + dx;
 					float u = (px + 0.5f) / width;
-					if (u < 0.746f || u > 0.874f)
+					if (!IsFrontTongueUv(u, v))
 					{
 						continue;
 					}
@@ -403,6 +297,105 @@ public sealed class Fable2Rig : Engine_TitleRig
 		{
 			ArrayPool<float>.Shared.Return(origLuma);
 		}
+	}
+
+	private static bool PaintMouthCavityIsland(byte[] rgba, int width, int height, bool isEvil)
+	{
+		int x0 = Math.Clamp((int)MathF.Floor(0.852f * width), 0, width - 1);
+		int x1 = Math.Clamp((int)MathF.Ceiling(0.986f * width) - 1, 0, width - 1);
+		int y0 = Math.Clamp((int)MathF.Floor(0.866f * height), 0, height - 1);
+		int y1 = Math.Clamp((int)MathF.Ceiling(0.992f * height) - 1, 0, height - 1);
+
+		float tongueR = isEvil ? 106f : 132f;
+		float tongueG = isEvil ? 48f : 68f;
+		float tongueB = isEvil ? 56f : 78f;
+
+		float fleshR = isEvil ? 42f : 56f;
+		float fleshG = isEvil ? 15f : 22f;
+		float fleshB = isEvil ? 19f : 27f;
+
+		float throatR = isEvil ? 20f : 30f;
+		float throatG = isEvil ? 7f : 11f;
+		float throatB = isEvil ? 10f : 15f;
+
+		bool modified = false;
+		for (int py = y0; py <= y1; py++)
+		{
+			float v = (py + 0.5f) / height;
+			if (v < 0.866f || v > 0.992f)
+			{
+				continue;
+			}
+
+			float fadeV = SmoothStep(0.868f, 0.882f, v) * (1.0f - SmoothStep(0.968f, 0.986f, v));
+			if (fadeV <= 0f)
+			{
+				continue;
+			}
+
+			for (int px = x0; px <= x1; px++)
+			{
+				float u = (px + 0.5f) / width;
+				if (u < 0.852f || u > 0.986f)
+				{
+					continue;
+				}
+
+				float fadeU = SmoothStep(0.862f, 0.880f, u) * (1.0f - SmoothStep(0.960f, 0.978f, u));
+				float lipEdgeFade = fadeU * fadeV;
+				if (lipEdgeFade <= 0f)
+				{
+					continue;
+				}
+
+				int idx = (py * width + px) * 4;
+				byte origR = rgba[idx];
+				byte origG = rgba[idx + 1];
+				byte origB = rgba[idx + 2];
+				byte origMax = Math.Max(origR, Math.Max(origG, origB));
+
+				float darkMask = 1.0f - SmoothStep(18f, 36f, origMax);
+				float blend = darkMask * lipEdgeFade;
+				if (blend <= 0f)
+				{
+					continue;
+				}
+
+				float du = (u - 0.920f) / 0.026f;
+				float dv = (v - 0.905f) / 0.015f;
+				float d = MathF.Sqrt(du * du + dv * dv);
+
+				float tTongue = 1.0f - SmoothStep(0.70f, 1.85f, d);
+				float tThroat = SmoothStep(1.40f, 3.20f, d);
+
+				float cavityR = fleshR + (throatR - fleshR) * tThroat;
+				float cavityG = fleshG + (throatG - fleshG) * tThroat;
+				float cavityB = fleshB + (throatB - fleshB) * tThroat;
+
+				float targetR = cavityR + (tongueR - cavityR) * tTongue;
+				float targetG = cavityG + (tongueG - cavityG) * tTongue;
+				float targetB = cavityB + (tongueB - cavityB) * tTongue;
+
+				rgba[idx] = (byte)Math.Clamp((int)MathF.Round(origR + (targetR - origR) * blend), 0, 255);
+				rgba[idx + 1] = (byte)Math.Clamp((int)MathF.Round(origG + (targetG - origG) * blend), 0, 255);
+				rgba[idx + 2] = (byte)Math.Clamp((int)MathF.Round(origB + (targetB - origB) * blend), 0, 255);
+				modified = true;
+			}
+		}
+
+		return modified;
+	}
+
+	private static bool IsFrontTongueUv(float u, float v)
+	{
+		return (u >= 0.746f && u <= 0.893f && v >= 0.004f && v <= 0.138f) ||
+			(u >= 0.780f && u <= 0.855f && v > 0.138f && v <= 0.141f);
+	}
+
+	private static float SmoothStep(float edge0, float edge1, float x)
+	{
+		float t = Math.Clamp((x - edge0) / (edge1 - edge0), 0f, 1f);
+		return t * t * (3f - 2f * t);
 	}
 
 	private static string GetTextureFileName(string? virtualPath)

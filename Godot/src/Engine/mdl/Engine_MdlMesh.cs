@@ -223,8 +223,6 @@ public static int SurfacesWithLods;
             return null;
         }
 
-        Refii.Core.Engine_TitleGame.Active.Rig.SanitizeAuthoredGeometry(info, geometry);
-
         var mesh = new ArrayMesh();
         int added = 0;
 

@@ -1093,7 +1093,7 @@ public static class Engine_TexLibrary
 		Engine_TexSourceKeys.Learn(ticket, key, source);
 
 		bool sanitizeTex = Refii.Core.Engine_TitleGame.Active.Rig.NeedsAuthoredTextureSanitization(path);
-		string cacheKey = sanitizeTex ? $"{key}_rigfix1" : key;
+		string cacheKey = sanitizeTex ? key + AuthoredTextureFixSuffix : key;
 
 		Image? cached = Engine_TexCache.TryLoad(cacheKey, out hasAlpha);
 		if (cached is not null)
@@ -1309,7 +1309,7 @@ public static class Engine_TexLibrary
 		// cache serves it to every later load whatever the player's settings say.
 		bool sanitizeTex = Refii.Core.Engine_TitleGame.Active.Rig.NeedsAuthoredTextureSanitization(path);
 		string baseKey = Engine_TexCache.BaseKey(source);
-		string baseCacheKey = sanitizeTex ? $"{baseKey}_rigfix1" : baseKey;
+		string baseCacheKey = sanitizeTex ? baseKey + AuthoredTextureFixSuffix : baseKey;
 		// Already built, as nearly every texture is on a boot after the first: no need for the pixels.
 		if (Engine_TexCache.TryPeek(baseCacheKey, out int width, out int height) &&
 			EnhancementIsCached(source, width, height, semantic, path))
@@ -1357,6 +1357,8 @@ public static class Engine_TexLibrary
 		Engine_TexCache.Store(baseKey, original, hasAlpha);
 		return original;
 	}
+
+	private const string AuthoredTextureFixSuffix = "_rigfix2";
 
 	private static void ApplyAuthoredTextureSanitization(string path, Image image)
 	{
@@ -3145,7 +3147,7 @@ public static class Engine_TexLibrary
 			string baseKey = Engine_TexCache.BaseKey(source);
 			if (sanitizeTex)
 			{
-				baseKey += "_rigfix1";
+				baseKey += AuthoredTextureFixSuffix;
 			}
 			if (Engine_TexCache.TryPeek(baseKey, out int peekW, out int peekH) &&
 				Engine_TexSemantic.TargetScale(peekW, peekH, Engine_TexSemantic.For(entry.Semantic)) > 1 &&
@@ -3234,7 +3236,7 @@ public static class Engine_TexLibrary
 		int scale = Engine_TexSemantic.TargetScale(width, height, Engine_TexSemantic.For(semantic));
 		bool sanitizeTex = !string.IsNullOrEmpty(path) &&
 			Refii.Core.Engine_TitleGame.Active.Rig.NeedsAuthoredTextureSanitization(path);
-		string backendId = sanitizeTex ? backend.Id + "_rigfix1" : backend.Id;
+		string backendId = sanitizeTex ? backend.Id + AuthoredTextureFixSuffix : backend.Id;
 		return scale <= 1 ||
 			Engine_TexCache.TryPeek(Engine_TexCache.Key(source, semantic, backendId, scale), out _, out _);
 	}
@@ -3268,7 +3270,7 @@ public static class Engine_TexLibrary
 		// with a block-compressed surface would be serving the wrong one with no way to tell.
 		bool sanitizeTex = Refii.Core.Engine_TitleGame.Active.Rig.NeedsAuthoredTextureSanitization(label);
 		string backendId = (compress ? backend.Id : backend.Id + "-raw") +
-			(sanitizeTex ? "_rigfix1" : string.Empty);
+			(sanitizeTex ? AuthoredTextureFixSuffix : string.Empty);
 		string key = Engine_TexCache.Key(source, semantic, backendId, scale);
 		string? derivedKey = compress
 			? Engine_TexCache.KeyFromBaseKey(baseKey ?? Engine_TexCache.BaseKey(source), semantic, backendId, scale)

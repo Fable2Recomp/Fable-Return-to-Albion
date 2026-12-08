@@ -338,13 +338,6 @@ public class Engine_TitleRig
 	public virtual bool SanitizeAuthoredRig(Refii.Models.MdlInfo info) => false;
 
 	/// <summary>
-	/// Repairs known authored <c>.mdl</c> vertex/UV defects for this title after geometry build.
-	/// </summary>
-	public virtual bool SanitizeAuthoredGeometry(
-		Refii.Models.MdlInfo info,
-		IReadOnlyList<Refii.Models.MdlGeometry> geometries) => false;
-
-	/// <summary>
 	/// Fast filename check indicating whether <paramref name="virtualPath"/> needs authored texture repair.
 	/// </summary>
 	public virtual bool NeedsAuthoredTextureSanitization(string virtualPath) => false;
