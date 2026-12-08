@@ -219,6 +219,7 @@ public sealed class GraphicsPresetTests
             AssertThat(read["sdfgi_enabled"]).IsEqual("false");
             AssertThat(read["placed_shadow_limit"]).IsEqual("2");
             AssertThat(read["water_quality"]).IsEqual("balanced");
+            AssertThat(read["fur_quality"]).IsEqual("balanced");
             AssertThat(read[Refii.Lighting.Engine_LeanModern.Key]).IsEqual("false");
             AssertThat(read.ContainsKey("omni_shadow_mode")).IsFalse();
             AssertThat(read.ContainsKey(GraphicsPresets.LegacyDesktopKey)).IsFalse();
@@ -312,6 +313,22 @@ public sealed class GraphicsPresetTests
 
         AssertThat(high["sun_shadows"]).IsEqual("false");
         AssertThat(ultra["sun_shadows"]).IsEqual("true");
+        AssertThat(ultraLow["fur_quality"]).IsEqual("low");
+        AssertThat(low["fur_quality"]).IsEqual("low");
+        AssertThat(balanced["fur_quality"]).IsEqual("low");
+        AssertThat(high["fur_quality"]).IsEqual("balanced");
+        AssertThat(ultra["fur_quality"]).IsEqual("high");
+
+        var fwdUltraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.DesktopForwardPlus)!;
+        var fwdLow = GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.DesktopForwardPlus)!;
+        var fwdBalanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
+        var fwdHigh = GraphicsPresets.Values(GraphicsPresets.High, SettingMetadata.DesktopForwardPlus)!;
+        var fwdUltra = GraphicsPresets.Values(GraphicsPresets.Ultra, SettingMetadata.DesktopForwardPlus)!;
+        AssertThat(fwdUltraLow["fur_quality"]).IsEqual("low");
+        AssertThat(fwdLow["fur_quality"]).IsEqual("low");
+        AssertThat(fwdBalanced["fur_quality"]).IsEqual("balanced");
+        AssertThat(fwdHigh["fur_quality"]).IsEqual("high");
+        AssertThat(fwdUltra["fur_quality"]).IsEqual("ultra");
 
         AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 640").Preset).IsEqual(GraphicsPresets.UltraLow);
         AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 640").Cap).IsEqual(GraphicsPresets.TouchFrameCap);

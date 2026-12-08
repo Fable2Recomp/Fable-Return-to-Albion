@@ -190,3 +190,179 @@ public static class Engine_FurShellLods
         return result;
     }
 }
+
+/// <summary>Modern fur rendering quality tiers controlled by the <c>fur_quality</c> CVar.</summary>
+public enum FurQualityTier
+{
+    Low = 0,
+    Balanced = 1,
+    High = 2,
+    Ultra = 3,
+}
+
+/// <summary>Shell budget and feature flags for a <see cref="FurQualityTier"/>.</summary>
+public readonly record struct FurQualitySpec(
+    int MinShells,
+    int MaxShells,
+    float DensityMultiplier,
+    bool EnableClumping,
+    bool EnableTuftNormals,
+    bool EnableSpringMotion,
+    bool EnableWeather,
+    bool EnableSelfShadow);
+
+/// <summary>
+/// Pure-managed quality tier policy, shell density budgeting, bounded coat reach, and spring
+/// inertia math for Modern fur (<see cref="Engine_ModernFur"/>). Safe to exercise headlessly.
+/// </summary>
+public static class Engine_FurQuality
+{
+    public const string CVarName = "fur_quality";
+
+    /// <summary>Maximum layer count at <see cref="FurQualityTier.Ultra"/> (37 shell passes).</summary>
+    public const int MaxUltraShells = 38;
+
+    /// <summary>Stylized coat plushness multiplier applied to authored <c>.mdl</c> fur length.</summary>
+    public const float PlushScale = 1.35f;
+
+    /// <summary>Parses a <c>fur_quality</c> value, returning <paramref name="fallback"/> on unknown tokens.</summary>
+    public static FurQualityTier Parse(string? raw, FurQualityTier fallback = FurQualityTier.Balanced)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return fallback;
+        }
+
+        return raw.Trim().Trim('"').ToLowerInvariant() switch
+        {
+            "low" or "0" => FurQualityTier.Low,
+            "balanced" or "medium" or "1" => FurQualityTier.Balanced,
+            "high" or "2" => FurQualityTier.High,
+            "ultra" or "3" => FurQualityTier.Ultra,
+            _ => fallback,
+        };
+    }
+
+    /// <summary>Formats a <see cref="FurQualityTier"/> to its canonical <c>refii.toml</c> string.</summary>
+    public static string ToConfigString(FurQualityTier tier) => tier switch
+    {
+        FurQualityTier.Low => "low",
+        FurQualityTier.Balanced => "balanced",
+        FurQualityTier.High => "high",
+        FurQualityTier.Ultra => "ultra",
+        _ => "balanced",
+    };
+
+    /// <summary>Resolves the effective fur quality tier from parsed config values and renderer capability.</summary>
+    public static FurQualityTier ResolveFromValues(
+        IReadOnlyDictionary<string, string>? values,
+        bool isMobileRenderer)
+    {
+        FurQualityTier fallback = isMobileRenderer ? FurQualityTier.Low : FurQualityTier.Balanced;
+        return values is not null && values.TryGetValue(CVarName, out string? raw) && raw.Length != 0
+            ? Parse(raw, fallback)
+            : fallback;
+    }
+
+    /// <summary>Returns the shell budget and feature switches for <paramref name="tier"/>.</summary>
+    public static FurQualitySpec SpecFor(FurQualityTier tier) => tier switch
+    {
+        FurQualityTier.Low => new(
+            MinShells: 6, MaxShells: 12, DensityMultiplier: 1.50f,
+            EnableClumping: false, EnableTuftNormals: false, EnableSpringMotion: false,
+            EnableWeather: false, EnableSelfShadow: false),
+        FurQualityTier.Balanced => new(
+            MinShells: 8, MaxShells: 20, DensityMultiplier: 2.40f,
+            EnableClumping: true, EnableTuftNormals: false, EnableSpringMotion: true,
+            EnableWeather: false, EnableSelfShadow: false),
+        FurQualityTier.High => new(
+            MinShells: 10, MaxShells: 28, DensityMultiplier: 3.30f,
+            EnableClumping: true, EnableTuftNormals: true, EnableSpringMotion: true,
+            EnableWeather: true, EnableSelfShadow: false),
+        FurQualityTier.Ultra => new(
+            MinShells: 12, MaxShells: MaxUltraShells, DensityMultiplier: 4.50f,
+            EnableClumping: true, EnableTuftNormals: true, EnableSpringMotion: true,
+            EnableWeather: true, EnableSelfShadow: true),
+        _ => SpecFor(FurQualityTier.Balanced),
+    };
+
+    /// <summary>
+    /// Computes the active shell layer count <c>N</c> (representing <c>N - 1</c> shell passes) for a
+    /// furred mesh at <paramref name="distance"/> metres and camera <paramref name="halfTan"/>.
+    /// Ramps up to <see cref="FurQualitySpec.MaxShells"/> up close and smoothly thins beyond 12 m.
+    /// </summary>
+    public static int ShellCountFor(
+        FurQualityTier tier,
+        float authoredLength,
+        float distance,
+        float halfTan)
+    {
+        FurQualitySpec spec = SpecFor(tier);
+        float safeDist = MathF.Max(distance, 0.15f);
+        float safeTan = MathF.Max(halfTan, 0.05f);
+        float safeLen = MathF.Max(authoredLength, 0.001f);
+
+        int raw = (int)(((safeLen * PlushScale / safeDist) / safeTan) * 142.85713f * spec.DensityMultiplier + 1f);
+        float farT = Math.Clamp((safeDist - 12f) / 16f, 0f, 1f);
+        int floor = Math.Max(4, (int)MathF.Round(spec.MinShells - (farT * Math.Max(spec.MinShells - 4, 0) * 0.65f)));
+        return Math.Clamp(raw, floor, spec.MaxShells);
+    }
+
+    /// <summary>
+    /// Computes bounded physical coat thickness in model units: scales authored length by
+    /// <see cref="PlushScale"/> with at most a 8% distant anti-alias margin (eliminating the
+    /// legacy <c>1 + 0.1 * d</c> marshmallow inflation).
+    /// </summary>
+    public static float ComputeCoatReach(float authoredLength, float distance)
+    {
+        float safeLen = MathF.Max(authoredLength, 0f);
+        float safeDist = MathF.Max(distance, 0f);
+        return safeLen * PlushScale * (1f + (0.08f * Math.Clamp(safeDist / 20f, 0f, 1f)));
+    }
+
+    /// <summary>
+    /// Advances a critically-damped world-space lag/bounce spring from entity bounding-box center
+    /// motion, clamping displacement tightly to coat reach so strands never clip inside skin.
+    /// </summary>
+    public static Vector3 StepInertia(
+        Vector3 prevCenter,
+        Vector3 currentCenter,
+        float dt,
+        float coatReach,
+        ref Vector3 smoothedVelocity,
+        ref Vector3 currentOffset)
+    {
+        if (!prevCenter.IsFinite() || !currentCenter.IsFinite() || !(dt > 1e-5f) || !(coatReach > 1e-5f))
+        {
+            smoothedVelocity = Vector3.Zero;
+            currentOffset = Vector3.Zero;
+            return Vector3.Zero;
+        }
+
+        Vector3 delta = currentCenter - prevCenter;
+        if (delta.LengthSquared() > 9.0f)
+        {
+            smoothedVelocity = Vector3.Zero;
+            currentOffset = Vector3.Zero;
+            return Vector3.Zero;
+        }
+
+        float safeDt = MathF.Min(dt, 0.05f);
+        Vector3 instVel = delta / safeDt;
+        float velAlpha = 1f - MathF.Exp(-safeDt * 12f);
+        smoothedVelocity += (instVel - smoothedVelocity) * velAlpha;
+
+        Vector3 targetOffset = -smoothedVelocity * 0.022f;
+        float springAlpha = 1f - MathF.Exp(-safeDt * 16f);
+        currentOffset += (targetOffset - currentOffset) * springAlpha;
+
+        float maxDisp = MathF.Min(coatReach * 0.65f, 0.045f);
+        float lenSq = currentOffset.LengthSquared();
+        if (lenSq > maxDisp * maxDisp)
+        {
+            currentOffset *= maxDisp / MathF.Sqrt(lenSq);
+        }
+
+        return currentOffset;
+    }
+}

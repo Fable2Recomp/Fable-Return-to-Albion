@@ -394,6 +394,24 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override Refii.Game.GameDevLuaTitleKit DevLuaKit() => DevKit;
 
+	private static string BuildDogBreedChunk(string recordName, string label)
+	{
+		string recLiteral = Refii.Mods.ModLuaLane.Literal(recordName);
+		string labelLiteral = Refii.Mods.ModLuaLane.Literal(label);
+		return
+			"local dog = GetDog()\n" +
+			"assert(dog and dog:IsAlive(), 'no active dog')\n" +
+			"assert(OnCarriedActionUseBase and OnCarriedActionUseBase.ApplyDogChange, 'ApplyDogChange unavailable')\n" +
+			"local rec = GDB.GetRecord(" + recLiteral + ")\n" +
+			"assert(rec and not rec:IsNull(), 'breed record not found: ' .. " + recLiteral + ")\n" +
+			"local cur = dog:GetRecord()\n" +
+			"if cur and not cur:IsNull() and cur:GetID() == rec:GetID() then\n" +
+			"\treturn 'Dog is already ' .. " + labelLiteral + "\n" +
+			"end\n" +
+			"OnCarriedActionUseBase:ApplyDogChange(dog, rec)\n" +
+			"return 'Dog breed swapped to ' .. " + labelLiteral;
+	}
+
 	private static readonly Refii.Game.GameDevLuaTitleKit DevKit = new(
 		Presets: new Refii.Game.GameDevLuaPreset[]
 		{
@@ -454,6 +472,22 @@ public sealed class Fable2Title : Engine_TitleGame
 				"Debug.SetUpdateAIScripts(true); return 'AI Scripts ON'",
 				"Debug.SetUpdateAIScripts(false); return 'AI Scripts OFF'",
 				DefaultOn: true),
+			new(
+				"dog_breed_default", "Dog Breed", "Default Dog",
+				"Swap your dog to the classic default breed (CreatureDogHero), preserving collars, levels, and tricks.",
+				BuildDogBreedChunk("CreatureDogHero", "Default Dog")),
+			new(
+				"dog_breed_husky", "Dog Breed", "Husky",
+				"Swap your dog to the Husky breed (CreatureDogHeroHusky), preserving collars, levels, and tricks.",
+				BuildDogBreedChunk("CreatureDogHeroHusky", "Husky")),
+			new(
+				"dog_breed_bloodhound", "Dog Breed", "Bloodhound",
+				"Swap your dog to the Bloodhound breed (CreatureDogHeroBloodhound), preserving collars, levels, and tricks.",
+				BuildDogBreedChunk("CreatureDogHeroBloodhound", "Bloodhound")),
+			new(
+				"dog_breed_dalmatian", "Dog Breed", "Dalmatian",
+				"Swap your dog to the Dalmatian breed (CreatureDogHeroDalmation), preserving collars, levels, and tricks.",
+				BuildDogBreedChunk("CreatureDogHeroDalmation", "Dalmatian")),
 		},
 		Spawns: new Refii.Game.GameDevLuaSpawnOption[]
 		{

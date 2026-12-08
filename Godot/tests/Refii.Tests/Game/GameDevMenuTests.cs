@@ -233,6 +233,11 @@ public sealed class GameDevMenuTests
 		AssertThat(GameDevMenu.ShouldBlockGameInput(windowOpen: true, pinned: false, windowHasFocus: false)).IsTrue();
 		AssertThat(GameDevMenu.ShouldBlockGameInput(windowOpen: true, pinned: true, windowHasFocus: true)).IsTrue();
 		AssertThat(GameDevMenu.ShouldBlockGameInput(windowOpen: true, pinned: true, windowHasFocus: false)).IsFalse();
+
+		// Open child popups (e.g. Settings/Lua OptionButton dropdowns) keep input blocked even when pinned & _window loses focus.
+		AssertThat(GameDevMenu.ShouldBlockGameInput(windowOpen: true, pinned: true, windowHasFocus: false, popupOpen: true)).IsTrue();
+		AssertThat(GameDevMenu.ShouldBlockGameInput(windowOpen: true, pinned: false, windowHasFocus: false, popupOpen: true)).IsTrue();
+		AssertThat(GameDevMenu.ShouldBlockGameInput(windowOpen: false, pinned: true, windowHasFocus: false, popupOpen: true)).IsFalse();
 	}
 
 	[TestCase]
@@ -321,6 +326,21 @@ public sealed class GameDevMenuTests
 		AssertThat(f2.ClearSpawnsChunk).IsNotNull();
 		string f2Spawn = f2.BuildSpawnChunk!("CreatureBalverine");
 		AssertThat(f2Spawn.Contains("Debug.CreateEntityAtPosition", StringComparison.Ordinal)).IsTrue();
+
+		foreach ((string id, string recordName) in new[]
+		{
+			("dog_breed_default", "CreatureDogHero"),
+			("dog_breed_husky", "CreatureDogHeroHusky"),
+			("dog_breed_bloodhound", "CreatureDogHeroBloodhound"),
+			("dog_breed_dalmatian", "CreatureDogHeroDalmation"),
+		})
+		{
+			GameDevLuaPreset? breed = f2.Presets.FirstOrDefault(p => p.Id == id);
+			AssertThat(breed).OverrideFailureMessage($"Missing Fable 2 preset '{id}'").IsNotNull();
+			AssertThat(breed!.Category).IsEqual("Dog Breed");
+			AssertThat(breed.LuaChunk.Contains("OnCarriedActionUseBase:ApplyDogChange", StringComparison.Ordinal)).IsTrue();
+			AssertThat(breed.LuaChunk.Contains(recordName, StringComparison.Ordinal)).IsTrue();
+		}
 
 		GameDevLuaTitleKit f3 = Engine_TitleGame.For(Engine_Title.Fable3).DevLuaKit();
 		AssertThat(f3.Presets.Count).IsGreaterEqual(5);

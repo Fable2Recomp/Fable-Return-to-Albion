@@ -329,4 +329,11 @@ public class Engine_TitleRig
 	/// model's, for a title whose skeletons rest bones where its model files do not.
 	/// </summary>
 	public virtual bool ReachIncludesGuestRest => false;
+
+	/// <summary>
+	/// Repairs known authored <c>.mdl</c> bind-pose defects for this title after parsing.
+	/// Default is a no-op; titles override to sanitize shipped model rigs without placing
+	/// title-specific bone names in shared model-loader code.
+	/// </summary>
+	public virtual bool SanitizeAuthoredRig(Refii.Models.MdlInfo info) => false;
 }

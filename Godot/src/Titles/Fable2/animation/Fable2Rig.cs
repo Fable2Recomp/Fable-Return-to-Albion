@@ -49,4 +49,78 @@ public sealed class Fable2Rig : Engine_TitleRig
 	public override float CrossfadeTopAlone => 0.98333f;
 
 	public override float CrossfadePartnerAlone => 0.016667f;
+
+	/// <summary>
+	/// Repairs known authored rig export defects in shipped Fable II models after parsing.
+	///
+	/// Specifically, the shipped 2009 See the Future <c>DLC_Dalmation.mdl</c> exports leaf bone
+	/// <c>Shadow_R_earBone2</c> with local rest quaternion <c>(0, +0.7071, 0, +0.7071)</c> (+90° Y)
+	/// instead of <c>(0, -0.7071, 0, +0.7071)</c> (-90° Y) used by <c>Shadow_L_earBone2</c>,
+	/// <c>NeutralDog.mdl</c>, <c>DLC_Husky_Dog.mdl</c>, <c>DLC_BloodHound.mdl</c>, and the shared
+	/// runtime dog animations. Because the vertex skinning mesh is symmetric in rest pose, that 180°
+	/// bind-pose sign flip twists the lower right ear upward/backward when any dog animation plays.
+	/// </summary>
+	public override bool SanitizeAuthoredRig(Refii.Models.MdlInfo info)
+	{
+		if (!info.HasBoneTransforms ||
+			info.Bones.Count == 0 ||
+			info.BoneTransforms.Count != info.Bones.Count ||
+			!string.Equals(info.Bones[0].Name, "DLC_Dalmation_Rig_Asset", StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		int leftIdx = -1;
+		int rightIdx = -1;
+		for (int i = 0; i < info.Bones.Count; i++)
+		{
+			string name = info.Bones[i].Name;
+			if (string.Equals(name, "Shadow_L_earBone2", StringComparison.Ordinal))
+			{
+				leftIdx = i;
+			}
+			else if (string.Equals(name, "Shadow_R_earBone2", StringComparison.Ordinal))
+			{
+				rightIdx = i;
+			}
+		}
+
+		if (leftIdx < 0 || rightIdx < 0)
+		{
+			return false;
+		}
+
+		for (int i = 0; i < info.Bones.Count; i++)
+		{
+			if (info.Bones[i].ParentId == rightIdx)
+			{
+				return false;
+			}
+		}
+
+		float[] ql = info.BoneTransforms[leftIdx];
+		float[] qr = info.BoneTransforms[rightIdx];
+		if (ql.Length < 4 || qr.Length < 4)
+		{
+			return false;
+		}
+
+		bool leftIsExpected =
+			MathF.Abs(ql[0]) < 0.01f &&
+			ql[1] < -0.5f &&
+			MathF.Abs(ql[2]) < 0.01f &&
+			ql[3] > 0.5f;
+		bool rightIsFlipped =
+			MathF.Abs(qr[0]) < 0.01f &&
+			qr[1] > 0.5f &&
+			MathF.Abs(qr[2]) < 0.01f &&
+			qr[3] > 0.5f;
+		if (!leftIsExpected || !rightIsFlipped)
+		{
+			return false;
+		}
+
+		qr[1] = -qr[1];
+		return true;
+	}
 }

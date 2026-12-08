@@ -35,7 +35,14 @@ public partial class GameDevMenu : CanvasLayer
 
 	/// <summary>Pure input-blocking policy for headless unit testing.</summary>
 	public static bool ShouldBlockGameInput(bool windowOpen, bool pinned, bool windowHasFocus) =>
-		windowOpen && (!pinned || windowHasFocus);
+		ShouldBlockGameInput(windowOpen, pinned, windowHasFocus, popupOpen: false);
+
+	/// <summary>
+	/// Pure input-blocking policy including child popup windows (e.g. OptionButton dropdowns):
+	/// an open dropdown inside a pinned dev menu keeps input blocked even while the popup holds window focus.
+	/// </summary>
+	public static bool ShouldBlockGameInput(bool windowOpen, bool pinned, bool windowHasFocus, bool popupOpen) =>
+		windowOpen && (!pinned || windowHasFocus || popupOpen);
 
 	/// <summary>Only the primary tab (index 0) is built eagerly on open; remaining tabs materialize lazily on selection.</summary>
 	public static bool ShouldEagerlyBuildTab(int tabIndex) => tabIndex == 0;
@@ -72,11 +79,15 @@ public partial class GameDevMenu : CanvasLayer
 
 	private readonly List<GameDevTab> _tabs = new();
 	private readonly Dictionary<GameDevTab, double> _sinceRefresh = new();
+	private readonly HashSet<Window> _trackedPopups = new();
+	private readonly List<Window> _deadPopups = new();
 	private TabContainer? _container;
 	private Control? _clickCatcher;
 	private CheckBox? _pin;
 	private Label? _hint;
 	private bool _pinned;
+	private ulong _lastPopupHideFrame;
+	private bool _treeNodeAddedHooked;
 
 	/// <summary>
 	/// A real (embedded) window: dragged by its title bar, resized from any edge or corner,
@@ -92,6 +103,8 @@ public partial class GameDevMenu : CanvasLayer
 		// From startup, so the Errors tab has the whole run whenever it is opened.
 		GameDevErrorLog.Install();
 		ProcessMode = ProcessModeEnum.Always;
+		// Update BlocksInput/KeyboardCaptured before GameInput._Process runs each frame.
+		ProcessPriority = -100;
 	}
 
 	private void EnsureWindow()
@@ -117,6 +130,12 @@ public partial class GameDevMenu : CanvasLayer
 					ButtonIndex: MouseButton.Left or MouseButton.Right or MouseButton.Middle,
 				})
 			{
+				if (HasActivePopup() || (_lastPopupHideFrame != 0 && Engine.GetProcessFrames() <= _lastPopupHideFrame + 1))
+				{
+					_clickCatcher.AcceptEvent();
+					return;
+				}
+
 				Close();
 				_clickCatcher.AcceptEvent();
 			}
@@ -137,6 +156,8 @@ public partial class GameDevMenu : CanvasLayer
 			Position = new Vector2I(40, 60),
 		};
 		_window.CloseRequested += Close;
+		_window.FocusEntered += UpdateInputCaptureState;
+		_window.FocusExited += UpdateInputCaptureState;
 		_window.WindowInput += @event =>
 		{
 			if (IsToggle(@event))
@@ -146,6 +167,11 @@ public partial class GameDevMenu : CanvasLayer
 			}
 			else if (@event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape })
 			{
+				if (HasActivePopup())
+				{
+					_window.SetInputAsHandled();
+					return;
+				}
 				if (_window.GuiGetFocusOwner() is Control focused && focused is LineEdit or TextEdit or CodeEdit)
 				{
 					focused.ReleaseFocus();
@@ -159,6 +185,12 @@ public partial class GameDevMenu : CanvasLayer
 			}
 		};
 		AddChild(_window);
+
+		if (!_treeNodeAddedHooked && GetTree() is { } tree)
+		{
+			tree.NodeAdded += OnSceneNodeAdded;
+			_treeNodeAddedHooked = true;
+		}
 
 		var backdrop = new Panel
 		{
@@ -238,6 +270,8 @@ public partial class GameDevMenu : CanvasLayer
 			AddLazy("Tracy plots", () => new GameDevTabTracyPlots());
 			AddLazy("Tracy locks & memory", () => new GameDevTabTracyLocks());
 		}
+
+		RegisterSubtreePopups(_window);
 	}
 
 	private void AddLazy(string title, System.Func<GameDevTab> factory)
@@ -281,6 +315,7 @@ public partial class GameDevMenu : CanvasLayer
 			{
 				_tabs.Add(built);
 				_sinceRefresh[built] = double.MaxValue;
+				RegisterSubtreePopups(built);
 			}
 			return built;
 		}
@@ -318,6 +353,154 @@ public partial class GameDevMenu : CanvasLayer
 
 	private bool Open => IsOpen;
 
+	private void OnSceneNodeAdded(Node node)
+	{
+		if (_window is null || !GodotObject.IsInstanceValid(_window) || !GodotObject.IsInstanceValid(node))
+		{
+			return;
+		}
+
+		if (ReferenceEquals(node, _window) || _window.IsAncestorOf(node))
+		{
+			RegisterControlPopups(node);
+		}
+	}
+
+	private void RegisterSubtreePopups(Node root)
+	{
+		if (!GodotObject.IsInstanceValid(root))
+		{
+			return;
+		}
+
+		RegisterControlPopups(root);
+		foreach (Node child in root.GetChildren())
+		{
+			RegisterSubtreePopups(child);
+		}
+	}
+
+	private void RegisterControlPopups(Node node)
+	{
+		if (node is OptionButton opt && opt.GetPopup() is { } optPopup)
+		{
+			TrackPopup(optPopup);
+		}
+		if (node is MenuButton menu && menu.GetPopup() is { } menuPopup)
+		{
+			TrackPopup(menuPopup);
+		}
+		if (node is Popup popup)
+		{
+			TrackPopup(popup);
+		}
+	}
+
+	private void TrackPopup(Popup popup)
+	{
+		if (!GodotObject.IsInstanceValid(popup) || !_trackedPopups.Add(popup))
+		{
+			return;
+		}
+
+		popup.AboutToPopup += () => OnPopupOpened(popup);
+		popup.VisibilityChanged += () =>
+		{
+			if (popup.Visible)
+			{
+				OnPopupOpened(popup);
+			}
+			else
+			{
+				OnPopupClosed();
+			}
+		};
+		popup.PopupHide += OnPopupClosed;
+		popup.TreeExiting += () =>
+		{
+			_trackedPopups.Remove(popup);
+			UpdateInputCaptureState();
+		};
+	}
+
+	private void OnPopupOpened(Popup popup)
+	{
+		if (!IsOpen || !GodotObject.IsInstanceValid(popup))
+		{
+			return;
+		}
+
+		BlocksInput = true;
+		KeyboardCaptured = true;
+		GameInput.ReleasePlayButtons();
+		UpdateInputCaptureState();
+	}
+
+	private void OnPopupClosed()
+	{
+		_lastPopupHideFrame = Engine.GetProcessFrames();
+		UpdateInputCaptureState();
+		if (IsOpen)
+		{
+			Callable.From(RestoreFocusAfterPopup).CallDeferred();
+		}
+	}
+
+	private void RestoreFocusAfterPopup()
+	{
+		if (IsOpen && _window is not null && GodotObject.IsInstanceValid(_window) && !HasActivePopup())
+		{
+			_window.GrabFocus();
+			UpdateInputCaptureState();
+		}
+	}
+
+	private bool HasActivePopup()
+	{
+		if (_trackedPopups.Count == 0)
+		{
+			return false;
+		}
+
+		bool active = false;
+		_deadPopups.Clear();
+		foreach (Window popup in _trackedPopups)
+		{
+			if (!GodotObject.IsInstanceValid(popup))
+			{
+				_deadPopups.Add(popup);
+				continue;
+			}
+
+			if (popup.Visible || popup.HasFocus())
+			{
+				active = true;
+			}
+		}
+
+		if (_deadPopups.Count > 0)
+		{
+			foreach (Window dead in _deadPopups)
+			{
+				_trackedPopups.Remove(dead);
+			}
+			_deadPopups.Clear();
+		}
+
+		return active;
+	}
+
+	private void UpdateInputCaptureState()
+	{
+		bool open = IsOpen;
+		bool popupOpen = open && HasActivePopup();
+		bool justClosedPopup = open && _lastPopupHideFrame != 0 && Engine.GetProcessFrames() <= _lastPopupHideFrame + 1;
+		bool hasFocus = open && _window is not null && _window.HasFocus();
+		BlocksInput = ShouldBlockGameInput(open, _pinned, hasFocus, popupOpen || justClosedPopup);
+		KeyboardCaptured = BlocksInput ||
+			(open && hasFocus && _window!.GuiGetFocusOwner() is LineEdit or TextEdit or CodeEdit);
+	}
+
 	private void UpdateChromeState()
 	{
 		if (_clickCatcher is not null)
@@ -332,10 +515,7 @@ public partial class GameDevMenu : CanvasLayer
 				: "Click outside, Esc, or F6 to close";
 		}
 
-		bool hasFocus = _window is not null && _window.HasFocus();
-		BlocksInput = ShouldBlockGameInput(IsOpen, _pinned, hasFocus);
-		KeyboardCaptured = BlocksInput ||
-			(IsOpen && hasFocus && _window!.GuiGetFocusOwner() is LineEdit or TextEdit or CodeEdit);
+		UpdateInputCaptureState();
 	}
 
 	private void Close()
@@ -345,6 +525,15 @@ public partial class GameDevMenu : CanvasLayer
 			return;
 		}
 
+		foreach (Window popup in _trackedPopups)
+		{
+			if (GodotObject.IsInstanceValid(popup) && popup.Visible)
+			{
+				popup.Hide();
+			}
+		}
+
+		_lastPopupHideFrame = 0;
 		_window.Hide();
 		if (_clickCatcher is not null)
 		{
@@ -402,6 +591,15 @@ public partial class GameDevMenu : CanvasLayer
 	/// <summary>Releases keyboard capture when the scene owning the diagnostic window ends.</summary>
 	public override void _ExitTree()
 	{
+		if (_treeNodeAddedHooked && GetTree() is { } tree)
+		{
+			tree.NodeAdded -= OnSceneNodeAdded;
+			_treeNodeAddedHooked = false;
+		}
+
+		_trackedPopups.Clear();
+		_deadPopups.Clear();
+		_lastPopupHideFrame = 0;
 		WindowOpen = false;
 		BlocksInput = false;
 		KeyboardCaptured = false;
@@ -414,10 +612,7 @@ public partial class GameDevMenu : CanvasLayer
 			return;
 		}
 
-		bool hasFocus = _window!.HasFocus();
-		BlocksInput = ShouldBlockGameInput(true, _pinned, hasFocus);
-		KeyboardCaptured = BlocksInput ||
-			(hasFocus && _window.GuiGetFocusOwner() is LineEdit or TextEdit or CodeEdit);
+		UpdateInputCaptureState();
 
 		foreach (GameDevTab tab in _tabs)
 		{

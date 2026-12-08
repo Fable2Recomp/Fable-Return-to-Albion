@@ -547,6 +547,7 @@ public static class Engine_MdlData
 
         if (Engine_MdlEngine.TryParse(data, info))
         {
+            Refii.Core.Engine_TitleGame.Active.Rig.SanitizeAuthoredRig(info);
             return true;
         }
 

@@ -911,6 +911,7 @@ public static class SettingMetadata
         ["android_eac_normals"] = ("EAC RG11 normal compression", "Stores normal maps as EAC RG11 instead of RG8 on mobile GPUs without BC, using half the memory."),
         ["lite_extra_defines"] = ("Extra lite shader defines", "Comma-separated preprocessor defines added to lite shader builds. Applies at the next start."),
         ["water_quality"] = ("Water quality", "Controls lake and ocean reflections, wave detail, and shoreline clarity. Applies immediately."),
+        ["fur_quality"] = ("Fur quality", "Controls dog and creature fur fluffiness, tuft clumping, lighting, and movement. Applies immediately."),
         ["anisotropic_filtering"] = ("Texture sharpness at angles", "Keeps roads, cobbles, and floors sharp when viewed at shallow angles."),
         ["fx_freeze_distance"] = ("Particle simulation distance", "How far away particle effects keep simulating before freezing."),
         ["decal_fade_distance"] = ("Decal fade distance", "How far away world decals fade out completely."),
@@ -1108,6 +1109,10 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Water Quality",
                 "Controls lake and ocean reflections, underwater clarity, wave detail, and shoreline foam (applies immediately).",
                 Order: 235),
+            ["fur_quality"] = new(
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Fur Quality",
+                "Controls dog and creature fur shell density, tuft clumping, Marschner hair highlights, and motion bounce (applies immediately).",
+                Order: 236),
             ["dynamic_sky_and_weather"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Dynamic Procedural Sky & Weather",
                 "Optional procedural sky dome with moving clouds, storms, and surface wetness.",

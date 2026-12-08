@@ -95,7 +95,7 @@ public sealed class Round2HitchAndPerformanceTests
                 [Engine_TreeCardLods.TrunkKey] = "false",
             };
             AssertThat(GraphicsPresets.Upgrade(balanced, SettingMetadata.DesktopForwardPlus)).IsTrue();
-            AssertThat(balanced[GraphicsPresets.RevisionKey]).IsEqual("31");
+            AssertThat(balanced[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
             AssertThat(balanced[Engine_TreeCardLods.ClusterKey]).IsEqual("true");
             AssertThat(balanced[Engine_TreeCardLods.TrunkKey]).IsEqual("true");
 
@@ -108,7 +108,7 @@ public sealed class Round2HitchAndPerformanceTests
             };
             AssertThat(GraphicsPresets.Upgrade(custom, SettingMetadata.DesktopForwardPlus)).IsTrue();
             AssertThat(custom[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Custom);
-            AssertThat(custom[GraphicsPresets.RevisionKey]).IsEqual("31");
+            AssertThat(custom[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
             AssertThat(custom[Engine_TreeCardLods.ClusterKey]).IsEqual("false");
             AssertThat(custom[Engine_TreeCardLods.TrunkKey]).IsEqual("false");
         }
