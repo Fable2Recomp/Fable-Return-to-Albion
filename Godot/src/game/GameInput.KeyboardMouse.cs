@@ -205,6 +205,7 @@ public partial class GameInput
 
 	private static AttackMode _attackMode = AttackMode.Melee;
 	private static bool? _lastMouseLookDevice;
+	private static int? _lastFreeCamSpeedMode;
 
 	/// <summary>The mode last stated to the guest tick (<see cref="StateAttackMode"/>), 0 for none since it came up.</summary>
 	private static int _attackModeStated;
@@ -228,6 +229,7 @@ public partial class GameInput
 		{
 			_attackModeStated = 0;
 			_lastMouseLookDevice = null;
+			_lastFreeCamSpeedMode = null;
 			return;
 		}
 
@@ -466,6 +468,15 @@ public partial class GameInput
 		{
 			_lastMouseLookDevice = mouseLookDevice;
 			HostBridge.SetMouseLookDevice(mouseLookDevice);
+		}
+
+		int freeCamSpeedMode = !blocksInput && !GameDevMenu.KeyboardCaptured && devices && Playing
+			? (Godot.Input.IsKeyPressed(Key.Shift) ? 1 : Godot.Input.IsKeyPressed(Key.Ctrl) ? -1 : 0)
+			: 0;
+		if (_lastFreeCamSpeedMode != freeCamSpeedMode)
+		{
+			_lastFreeCamSpeedMode = freeCamSpeedMode;
+			HostBridge.SetFreeCamSpeedMode(freeCamSpeedMode);
 		}
 
 		Engine_UiKeyGlyphs.LabelFor ??= KeyLabel;

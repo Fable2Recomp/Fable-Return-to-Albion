@@ -344,6 +344,8 @@ int32_t refii_bridge_mouse_look_host_aim(float* out_fwd_x, float* out_fwd_y, flo
 // - whether the mouse is the player's look device (the host's device switch): nonzero while the
 //   keyboard and mouse were touched last;
 int32_t refii_bridge_mouse_look_device(void);
+// - free camera speed modifier from the host keyboard (0 = normal, 1 = fast/Shift, -1 = slow/Ctrl);
+int32_t refii_bridge_mouse_look_free_cam_speed_mode(void);
 // - take every mouse-wheel notch the host posted since the last take, rightward positive (a
 //   notch down +1, up -1);
 int32_t refii_bridge_mouse_look_take_wheel(void);

@@ -6552,6 +6552,79 @@ public static class CoopHeroLua
 			RangedCombatCamera.GetDesiredDirection = C.AimGetDesiredDirection
 		end
 
+		-- DEBUG FREE CAMERA: mouse turning + Shift (fast) / Ctrl (slow) speed modifiers.
+		if Camera ~= nil and Camera.IsMovingQuickly ~= nil and Camera.IsMovingQuickly ~= C.FreeCamIsMovingQuickly then
+			local shipped = Camera.IsMovingQuickly
+			C.FreeCamIsMovingQuickly = C.Permanent(function(...)
+				if RefiiMouseLookCamera ~= nil and RefiiMouseLookCamera.RefiiFreeCamSpeedMode == 1 then
+					return true
+				end
+				return shipped(...)
+			end, "FreeCamIsMovingQuickly")
+			Camera.IsMovingQuickly = C.FreeCamIsMovingQuickly
+		end
+		if Camera ~= nil and Camera.IsMovingSlowly ~= nil and Camera.IsMovingSlowly ~= C.FreeCamIsMovingSlowly then
+			local shipped = Camera.IsMovingSlowly
+			C.FreeCamIsMovingSlowly = C.Permanent(function(...)
+				if RefiiMouseLookCamera ~= nil and RefiiMouseLookCamera.RefiiFreeCamSpeedMode == -1 then
+					return true
+				end
+				return shipped(...)
+			end, "FreeCamIsMovingSlowly")
+			Camera.IsMovingSlowly = C.FreeCamIsMovingSlowly
+		end
+		if FreeCamera ~= nil and FreeCamera.FrameUpdate ~= nil and FreeCamera.FrameUpdate ~= C.FreeCamFrameUpdate then
+			local shipped = FreeCamera.FrameUpdate
+			C.FreeCamFrameUpdate = C.Permanent(function(self, ...)
+				local yaw, tilt = self.RefiiFreeCamYaw, self.RefiiFreeCamTilt
+				self.RefiiFreeCamYaw, self.RefiiFreeCamTilt = nil, nil
+				local rotatedDir = nil
+				local oldDir = self.CurrentDirection
+				if self == RefiiMouseLookCamera and yaw ~= nil and tilt ~= nil and oldDir ~= nil and
+						(yaw ~= 0 or tilt ~= 0) then
+					local dx, dy, dz = oldDir:GetX(), oldDir:GetY(), oldDir:GetZ()
+					local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+					if len >= 0.0001 then
+						local radians = math.pi / 180
+						local y = -yaw * radians
+						local cy, sy = math.cos(y), math.sin(y)
+						local hx, hy, hz = dx * cy - dy * sy, dx * sy + dy * cy, dz
+						local elev = math.asin(math.max(-1, math.min(1, hz / len)))
+						local limit = 85 * radians
+						local newElev = math.max(-limit, math.min(limit, elev + tilt * radians))
+						local hlen = math.sqrt(hx * hx + hy * hy)
+						if hlen >= 0.0001 then
+							local c = math.cos(newElev)
+							rotatedDir = CVector3((hx / hlen) * c, (hy / hlen) * c, math.sin(newElev))
+							self.CurrentDirection = rotatedDir
+							if self.CurrentDesired ~= nil then
+								self.CurrentDesired = rotatedDir
+							end
+						end
+					end
+				end
+				local ok, result = pcall(shipped, self, ...)
+				if not ok then
+					error(result, 0)
+				end
+				if rotatedDir ~= nil and self.CurrentDirection ~= nil and oldDir ~= nil then
+					local cx, cy2, cz = self.CurrentDirection:GetX(), self.CurrentDirection:GetY(), self.CurrentDirection:GetZ()
+					local ox, oy, oz = oldDir:GetX(), oldDir:GetY(), oldDir:GetZ()
+					if math.abs(cx - ox) < 1e-4 and math.abs(cy2 - oy) < 1e-4 and math.abs(cz - oz) < 1e-4 then
+						self.CurrentDirection = rotatedDir
+						if self.CurrentDesired ~= nil then
+							self.CurrentDesired = rotatedDir
+						end
+						if self.SetDesiredDirection ~= nil then
+							self:SetDesiredDirection(rotatedDir)
+						end
+					end
+				end
+				return result
+			end, "FreeCamFrameUpdate")
+			FreeCamera.FrameUpdate = C.FreeCamFrameUpdate
+		end
+
 		-- THE ROUTE's camera calls (SACCamera.AddInterestingEntity, ..., and the canned-action camera a
 		-- use script switches on for its user, CannedActionCamera.SwitchOn / SwitchOff): these tables are
 		-- new each time the camera scripts run (camera/stringandcagecamera.lua,

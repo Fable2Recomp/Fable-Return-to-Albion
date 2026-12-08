@@ -337,10 +337,26 @@ public sealed class GameDevMenuTests
 		{
 			GameDevLuaPreset? breed = f2.Presets.FirstOrDefault(p => p.Id == id);
 			AssertThat(breed).OverrideFailureMessage($"Missing Fable 2 preset '{id}'").IsNotNull();
-			AssertThat(breed!.Category).IsEqual("Dog Breed");
+			AssertThat(breed!.Category).IsEqual("Dog");
+			AssertThat(breed.Tab).IsEqual("Hero");
 			AssertThat(breed.LuaChunk.Contains("OnCarriedActionUseBase:ApplyDogChange", StringComparison.Ordinal)).IsTrue();
 			AssertThat(breed.LuaChunk.Contains(recordName, StringComparison.Ordinal)).IsTrue();
 		}
+
+		AssertThat(f2.Items).IsNotNull();
+		AssertThat(f2.Items!.Count).IsGreaterEqual(5);
+		AssertThat(f2.BuildGiveItemChunk).IsNotNull();
+		string itemChunk = f2.BuildGiveItemChunk!("ObjectInventoryPotionHealth_5", 3);
+		AssertThat(itemChunk.Contains("Refii.add_item", StringComparison.Ordinal)).IsTrue();
+		AssertThat(itemChunk.Contains("ObjectInventoryPotionHealth_5", StringComparison.Ordinal)).IsTrue();
+
+		AssertThat(f2.Levels).IsNotNull();
+		AssertThat(f2.Levels!.Count).IsGreaterEqual(5);
+		AssertThat(f2.BuildTeleportLevelChunk).IsNotNull();
+		string tpChunk = f2.BuildTeleportLevelChunk!("Albion", "BWSMarket");
+		AssertThat(tpChunk.Contains("Debug.LoadLevel", StringComparison.Ordinal)).IsTrue();
+		AssertThat(tpChunk.Contains("BWSMarket", StringComparison.Ordinal)).IsTrue();
+		AssertThat(f2.ReloadLevelChunk).IsNotNull();
 
 		GameDevLuaTitleKit f3 = Engine_TitleGame.For(Engine_Title.Fable3).DevLuaKit();
 		AssertThat(f3.Presets.Count).IsGreaterEqual(5);

@@ -51,6 +51,7 @@ public partial class GameDevTabLua : GameDevTab
 	private readonly GameDevLuaRunner.LuaCommandHistory _history = new(100);
 	private readonly List<PendingEval> _pending = new();
 	private readonly Dictionary<string, bool> _toggleStates = new(StringComparer.Ordinal);
+	private readonly HashSet<string> _collapsedSections = new(StringComparer.Ordinal);
 	private readonly List<string> _plainLog = new();
 
 	private long _nextEvalId = 1;
@@ -64,7 +65,7 @@ public partial class GameDevTabLua : GameDevTab
 		{
 			SizeFlagsVertical = SizeFlags.ExpandFill,
 			SizeFlagsHorizontal = SizeFlags.ExpandFill,
-			SplitOffsets = new[] { 280 },
+			SplitOffsets = new[] { 300 },
 		};
 		AddChild(split);
 
@@ -94,178 +95,450 @@ public partial class GameDevTabLua : GameDevTab
 
 	private Control BuildQuickActionsPane()
 	{
-		var scroll = new ScrollContainer
+		var pane = new VBoxContainer
 		{
-			CustomMinimumSize = new Vector2(260, 0),
+			CustomMinimumSize = new Vector2(280, 0),
 			SizeFlagsVertical = SizeFlags.ExpandFill,
-			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
 		};
-
-		var margin = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-		margin.AddThemeConstantOverride("margin_right", 6);
-		scroll.AddChild(margin);
-
-		var col = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-		col.AddThemeConstantOverride("separation", 6);
-		margin.AddChild(col);
+		pane.AddThemeConstantOverride("separation", 6);
 
 		GameDevLuaTitleKit kit = Engine_TitleGame.Active.DevLuaKit();
+		bool hasTeleport = kit.BuildTeleportLevelChunk is not null || !string.IsNullOrEmpty(kit.ReloadLevelChunk);
+		bool hasSpawn = kit.BuildSpawnChunk is not null || kit.BuildGiveItemChunk is not null;
 
-		if (kit.Presets.Count == 0 && kit.BuildSpawnChunk is null)
+		if (kit.Presets.Count == 0 && !hasTeleport && !hasSpawn)
 		{
-			col.AddChild(new Label
+			pane.AddChild(new Label
 			{
 				Text = "No presets registered for this title.\nUse the Lua terminal on the right.",
 				AutowrapMode = TextServer.AutowrapMode.WordSmart,
 			});
-			return scroll;
+			return pane;
 		}
 
-		// Group presets by category preserving declaration order.
-		var categories = new List<(string Name, List<GameDevLuaPreset> Items)>();
-		var byName = new Dictionary<string, List<GameDevLuaPreset>>(StringComparer.Ordinal);
+		// Collect top-level tabs preserving declaration order.
+		var tabNames = new List<string>();
+		var tabPresets = new Dictionary<string, List<GameDevLuaPreset>>(StringComparer.Ordinal);
+		void EnsureTab(string name)
+		{
+			if (!tabPresets.ContainsKey(name))
+			{
+				tabPresets[name] = new List<GameDevLuaPreset>();
+				tabNames.Add(name);
+			}
+		}
+
 		foreach (GameDevLuaPreset preset in kit.Presets)
 		{
-			if (!byName.TryGetValue(preset.Category, out List<GameDevLuaPreset>? list))
-			{
-				list = new List<GameDevLuaPreset>();
-				byName[preset.Category] = list;
-				categories.Add((preset.Category, list));
-			}
-
-			list.Add(preset);
+			string tab = string.IsNullOrEmpty(preset.Tab) ? "General" : preset.Tab;
+			EnsureTab(tab);
+			tabPresets[tab].Add(preset);
+		}
+		if (hasTeleport)
+		{
+			EnsureTab("World");
+		}
+		if (hasSpawn)
+		{
+			EnsureTab("Spawn");
 		}
 
-		foreach ((string catName, List<GameDevLuaPreset> items) in categories)
+		var tabBar = new HBoxContainer();
+		tabBar.AddThemeConstantOverride("separation", 4);
+		var tabButtons = new Dictionary<string, Button>(StringComparer.Ordinal);
+		var tabBodies = new Dictionary<string, ScrollContainer>(StringComparer.Ordinal);
+		string activeTab = tabNames[0];
+
+		void SelectTab(string selected)
 		{
-			var header = new Label
+			activeTab = selected;
+			foreach (string name in tabNames)
 			{
-				Text = catName,
-				Modulate = new Color(0.7f, 0.85f, 1f),
-			};
-			header.AddThemeFontSizeOverride("font_size", 14);
-			col.AddChild(header);
-
-			foreach (GameDevLuaPreset preset in items)
-			{
-				if (preset.OffLuaChunk is not null)
+				bool active = string.Equals(name, selected, StringComparison.Ordinal);
+				if (tabButtons.TryGetValue(name, out Button? btn))
 				{
-					bool state = _toggleStates.TryGetValue(preset.Id, out bool saved)
-						? saved
-						: preset.DefaultOn;
-					_toggleStates[preset.Id] = state;
-
-					var toggle = new Button
-					{
-						Text = $"{preset.Label}: {(state ? "ON" : "OFF")}",
-						TooltipText = preset.Description,
-						ToggleMode = true,
-						ButtonPressed = state,
-						SizeFlagsHorizontal = SizeFlags.ExpandFill,
-					};
-					toggle.Pressed += () =>
-					{
-						bool next = toggle.ButtonPressed;
-						_toggleStates[preset.Id] = next;
-						toggle.Text = $"{preset.Label}: {(next ? "ON" : "OFF")}";
-						string chunk = next ? preset.LuaChunk : preset.OffLuaChunk;
-						ExecuteLua(chunk, $"{preset.Label} -> {(next ? "ON" : "OFF")}", addToHistory: false);
-					};
-					col.AddChild(toggle);
+					btn.ButtonPressed = active;
 				}
-				else
+				if (tabBodies.TryGetValue(name, out ScrollContainer? body))
 				{
-					var btn = new Button
-					{
-						Text = preset.Label,
-						TooltipText = preset.Description,
-						SizeFlagsHorizontal = SizeFlags.ExpandFill,
-					};
-					btn.Pressed += () => ExecuteLua(preset.LuaChunk, preset.Label, addToHistory: false);
-					col.AddChild(btn);
+					body.Visible = active;
 				}
 			}
-
-			col.AddChild(new HSeparator());
 		}
 
-		// Entity Spawner section
-		if (kit.BuildSpawnChunk is not null)
+		if (tabNames.Count > 1)
 		{
-			var spawnerTitle = new Label
-			{
-				Text = "Entity Spawner",
-				Modulate = new Color(0.7f, 0.85f, 1f),
-			};
-			spawnerTitle.AddThemeFontSizeOverride("font_size", 14);
-			col.AddChild(spawnerTitle);
+			pane.AddChild(tabBar);
+		}
 
-			var recordEdit = new LineEdit
+		foreach (string tabName in tabNames)
+		{
+			var tabBtn = new Button
 			{
-				PlaceholderText = "Entity record name…",
+				Text = tabName,
+				ToggleMode = true,
+				ButtonPressed = string.Equals(tabName, activeTab, StringComparison.Ordinal),
 				SizeFlagsHorizontal = SizeFlags.ExpandFill,
 			};
+			tabBtn.Pressed += () => SelectTab(tabName);
+			tabButtons[tabName] = tabBtn;
+			tabBar.AddChild(tabBtn);
 
-			if (kit.Spawns.Count > 0)
+			var scroll = new ScrollContainer
 			{
-				var spawnOpt = new OptionButton
+				SizeFlagsVertical = SizeFlags.ExpandFill,
+				SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+				Visible = string.Equals(tabName, activeTab, StringComparison.Ordinal),
+			};
+			tabBodies[tabName] = scroll;
+			pane.AddChild(scroll);
+
+			var margin = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+			margin.AddThemeConstantOverride("margin_right", 6);
+			scroll.AddChild(margin);
+
+			var col = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+			col.AddThemeConstantOverride("separation", 6);
+			margin.AddChild(col);
+
+			// Group presets by category within this tab.
+			var categories = new List<(string Name, List<GameDevLuaPreset> Items)>();
+			var byName = new Dictionary<string, List<GameDevLuaPreset>>(StringComparer.Ordinal);
+			foreach (GameDevLuaPreset preset in tabPresets[tabName])
+			{
+				if (!byName.TryGetValue(preset.Category, out List<GameDevLuaPreset>? list))
 				{
-					SizeFlagsHorizontal = SizeFlags.ExpandFill,
-					FitToLongestItem = false,
-					TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-				};
-				for (int i = 0; i < kit.Spawns.Count; ++i)
-				{
-					spawnOpt.AddItem(kit.Spawns[i].Label, i);
+					list = new List<GameDevLuaPreset>();
+					byName[preset.Category] = list;
+					categories.Add((preset.Category, list));
 				}
 
-				recordEdit.Text = kit.Spawns[0].RecordName;
-				spawnOpt.ItemSelected += idx =>
+				list.Add(preset);
+			}
+
+			foreach ((string catName, List<GameDevLuaPreset> items) in categories)
+			{
+				VBoxContainer sectionBody = AddCollapsibleSection(col, $"{tabName}:{catName}", catName, items.Count);
+				foreach (GameDevLuaPreset preset in items)
 				{
-					int i = (int)idx;
-					if (i >= 0 && i < kit.Spawns.Count)
+					if (preset.OffLuaChunk is not null)
 					{
-						recordEdit.Text = kit.Spawns[i].RecordName;
+						bool state = _toggleStates.TryGetValue(preset.Id, out bool saved)
+							? saved
+							: preset.DefaultOn;
+						_toggleStates[preset.Id] = state;
+
+						var toggle = new Button
+						{
+							Text = $"{preset.Label}: {(state ? "ON" : "OFF")}",
+							TooltipText = preset.Description,
+							ToggleMode = true,
+							ButtonPressed = state,
+							SizeFlagsHorizontal = SizeFlags.ExpandFill,
+						};
+						toggle.Pressed += () =>
+						{
+							bool next = toggle.ButtonPressed;
+							_toggleStates[preset.Id] = next;
+							toggle.Text = $"{preset.Label}: {(next ? "ON" : "OFF")}";
+							string chunk = next ? preset.LuaChunk : preset.OffLuaChunk;
+							ExecuteLua(chunk, $"{preset.Label} -> {(next ? "ON" : "OFF")}", addToHistory: false);
+						};
+						sectionBody.AddChild(toggle);
 					}
-				};
-				col.AddChild(spawnOpt);
+					else
+					{
+						var btn = new Button
+						{
+							Text = preset.Label,
+							TooltipText = preset.Description,
+							SizeFlagsHorizontal = SizeFlags.ExpandFill,
+						};
+						btn.Pressed += () => ExecuteLua(preset.LuaChunk, preset.Label, addToHistory: false);
+						sectionBody.AddChild(btn);
+					}
+				}
 			}
 
-			col.AddChild(recordEdit);
-
-			var spawnRow = new HBoxContainer();
-			spawnRow.AddThemeConstantOverride("separation", 6);
-
-			var spawnBtn = new Button
+			if (string.Equals(tabName, "World", StringComparison.Ordinal) && hasTeleport)
 			{
-				Text = "Spawn",
+				BuildLevelTeleportSection(col, kit);
+			}
+
+			if (string.Equals(tabName, "Spawn", StringComparison.Ordinal))
+			{
+				if (kit.BuildSpawnChunk is not null)
+				{
+					BuildEntitySpawnerSection(col, kit);
+				}
+				if (kit.BuildGiveItemChunk is not null)
+				{
+					BuildItemSpawnerSection(col, kit);
+				}
+			}
+		}
+
+		return pane;
+	}
+
+	private VBoxContainer AddCollapsibleSection(VBoxContainer parent, string sectionKey, string title, int? count = null)
+	{
+		bool collapsed = _collapsedSections.Contains(sectionKey);
+		string suffix = count.HasValue ? $" ({count.Value})" : string.Empty;
+		var headerBtn = new Button
+		{
+			Text = $"{(collapsed ? "\u25B8" : "\u25BE")} {title}{suffix}",
+			Alignment = HorizontalAlignment.Left,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		headerBtn.AddThemeFontSizeOverride("font_size", 14);
+		headerBtn.AddThemeColorOverride("font_color", new Color(0.75f, 0.88f, 1f));
+		parent.AddChild(headerBtn);
+
+		var body = new VBoxContainer
+		{
+			Visible = !collapsed,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		body.AddThemeConstantOverride("separation", 5);
+		parent.AddChild(body);
+
+		headerBtn.Pressed += () =>
+		{
+			bool nowCollapsed = _collapsedSections.Add(sectionKey);
+			if (!nowCollapsed)
+			{
+				_collapsedSections.Remove(sectionKey);
+			}
+
+			body.Visible = !nowCollapsed;
+			headerBtn.Text = $"{(nowCollapsed ? "\u25B8" : "\u25BE")} {title}{suffix}";
+		};
+
+		return body;
+	}
+
+	private void BuildLevelTeleportSection(VBoxContainer col, GameDevLuaTitleKit kit)
+	{
+		VBoxContainer body = AddCollapsibleSection(col, "World:Level Teleport", "Level Teleport", kit.Levels?.Count);
+
+		var levelEdit = new LineEdit
+		{
+			PlaceholderText = "Level key (e.g. BWSMarket)…",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		string currentWorld = "Albion";
+
+		if (kit.Levels is { Count: > 0 } levels)
+		{
+			var levelOpt = new OptionButton
+			{
+				SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				FitToLongestItem = false,
+				TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+			};
+			for (int i = 0; i < levels.Count; ++i)
+			{
+				levelOpt.AddItem(levels[i].Label, i);
+			}
+
+			levelEdit.Text = levels[0].LevelKey;
+			currentWorld = levels[0].World;
+			levelOpt.ItemSelected += idx =>
+			{
+				int i = (int)idx;
+				if (i >= 0 && i < levels.Count)
+				{
+					levelEdit.Text = levels[i].LevelKey;
+					currentWorld = levels[i].World;
+				}
+			};
+			body.AddChild(levelOpt);
+		}
+
+		body.AddChild(levelEdit);
+
+		var row = new HBoxContainer();
+		row.AddThemeConstantOverride("separation", 6);
+
+		if (kit.BuildTeleportLevelChunk is not null)
+		{
+			var tpBtn = new Button
+			{
+				Text = "Teleport",
+				TooltipText = "Load the selected level (Debug.LoadLevel).",
 				SizeFlagsHorizontal = SizeFlags.ExpandFill,
 			};
-			spawnBtn.Pressed += () =>
+			tpBtn.Pressed += () =>
 			{
-				string rec = recordEdit.Text.Trim();
-				if (rec.Length == 0)
+				string key = levelEdit.Text.Trim();
+				if (key.Length == 0)
 				{
-					AppendError("Enter an entity record name to spawn.");
+					AppendError("Enter a level key to teleport to.");
 					return;
 				}
 
-				ExecuteLua(kit.BuildSpawnChunk(rec), $"Spawn {rec}", addToHistory: false);
+				ExecuteLua(kit.BuildTeleportLevelChunk(currentWorld, key), $"Teleport -> {key}", addToHistory: false);
 			};
-			spawnRow.AddChild(spawnBtn);
-
-			if (!string.IsNullOrEmpty(kit.ClearSpawnsChunk))
-			{
-				var clearBtn = new Button { Text = "Despawn All" };
-				clearBtn.TooltipText = "Destroy all entities spawned from this menu.";
-				clearBtn.Pressed += () => ExecuteLua(kit.ClearSpawnsChunk!, "Despawn All", addToHistory: false);
-				spawnRow.AddChild(clearBtn);
-			}
-
-			col.AddChild(spawnRow);
+			row.AddChild(tpBtn);
 		}
 
-		return scroll;
+		if (!string.IsNullOrEmpty(kit.ReloadLevelChunk))
+		{
+			var reloadBtn = new Button
+			{
+				Text = "Reload Level",
+				TooltipText = "Reload the current level (Debug.ReloadCurrentLevel).",
+			};
+			reloadBtn.Pressed += () => ExecuteLua(kit.ReloadLevelChunk!, "Reload Current Level", addToHistory: false);
+			row.AddChild(reloadBtn);
+		}
+
+		body.AddChild(row);
+	}
+
+	private void BuildEntitySpawnerSection(VBoxContainer col, GameDevLuaTitleKit kit)
+	{
+		VBoxContainer body = AddCollapsibleSection(col, "Spawn:Entity Spawner", "Entity Spawner");
+
+		var recordEdit = new LineEdit
+		{
+			PlaceholderText = "Entity record name…",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+
+		if (kit.Spawns.Count > 0)
+		{
+			var spawnOpt = new OptionButton
+			{
+				SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				FitToLongestItem = false,
+				TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+			};
+			for (int i = 0; i < kit.Spawns.Count; ++i)
+			{
+				spawnOpt.AddItem(kit.Spawns[i].Label, i);
+			}
+
+			recordEdit.Text = kit.Spawns[0].RecordName;
+			spawnOpt.ItemSelected += idx =>
+			{
+				int i = (int)idx;
+				if (i >= 0 && i < kit.Spawns.Count)
+				{
+					recordEdit.Text = kit.Spawns[i].RecordName;
+				}
+			};
+			body.AddChild(spawnOpt);
+		}
+
+		body.AddChild(recordEdit);
+
+		var spawnRow = new HBoxContainer();
+		spawnRow.AddThemeConstantOverride("separation", 6);
+
+		var spawnBtn = new Button
+		{
+			Text = "Spawn",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		spawnBtn.Pressed += () =>
+		{
+			string rec = recordEdit.Text.Trim();
+			if (rec.Length == 0)
+			{
+				AppendError("Enter an entity record name to spawn.");
+				return;
+			}
+
+			ExecuteLua(kit.BuildSpawnChunk!(rec), $"Spawn {rec}", addToHistory: false);
+		};
+		spawnRow.AddChild(spawnBtn);
+
+		if (!string.IsNullOrEmpty(kit.ClearSpawnsChunk))
+		{
+			var clearBtn = new Button { Text = "Despawn All" };
+			clearBtn.TooltipText = "Destroy all entities spawned from this menu.";
+			clearBtn.Pressed += () => ExecuteLua(kit.ClearSpawnsChunk!, "Despawn All", addToHistory: false);
+			spawnRow.AddChild(clearBtn);
+		}
+
+		body.AddChild(spawnRow);
+	}
+
+	private void BuildItemSpawnerSection(VBoxContainer col, GameDevLuaTitleKit kit)
+	{
+		VBoxContainer body = AddCollapsibleSection(col, "Spawn:Item Spawner", "Item Spawner", kit.Items?.Count);
+
+		var itemEdit = new LineEdit
+		{
+			PlaceholderText = "Item record name…",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+
+		if (kit.Items is { Count: > 0 } items)
+		{
+			var itemOpt = new OptionButton
+			{
+				SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				FitToLongestItem = false,
+				TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+			};
+			for (int i = 0; i < items.Count; ++i)
+			{
+				itemOpt.AddItem(items[i].Label, i);
+			}
+
+			itemEdit.Text = items[0].RecordName;
+			itemOpt.ItemSelected += idx =>
+			{
+				int i = (int)idx;
+				if (i >= 0 && i < items.Count)
+				{
+					itemEdit.Text = items[i].RecordName;
+				}
+			};
+			body.AddChild(itemOpt);
+		}
+
+		body.AddChild(itemEdit);
+
+		var row = new HBoxContainer();
+		row.AddThemeConstantOverride("separation", 6);
+
+		var qty = new SpinBox
+		{
+			MinValue = 1,
+			MaxValue = 999,
+			Step = 1,
+			Value = 1,
+			Prefix = "Qty: ",
+			CustomMinimumSize = new Vector2(96, 0),
+		};
+		row.AddChild(qty);
+
+		var giveBtn = new Button
+		{
+			Text = "Give Item",
+			TooltipText = "Add the specified item to player 1's hero inventory.",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+		};
+		giveBtn.Pressed += () =>
+		{
+			string rec = itemEdit.Text.Trim();
+			if (rec.Length == 0)
+			{
+				AppendError("Enter an item record name to give.");
+				return;
+			}
+
+			int count = Math.Clamp((int)qty.Value, 1, 999);
+			ExecuteLua(kit.BuildGiveItemChunk!(rec, count), $"Give {rec} x{count}", addToHistory: false);
+		};
+		row.AddChild(giveBtn);
+
+		body.AddChild(row);
 	}
 
 	private Control BuildTerminalPane()
