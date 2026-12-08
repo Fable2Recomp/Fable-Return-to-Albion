@@ -1818,6 +1818,11 @@ public static class Engine_HeroTextureMorph
                 {
                     value.HasAlpha = hasAlpha;
                     Fill(value, image);
+                    if (value.Ok)
+                    {
+                        Refii.Core.Engine_TitleGame.Active.Rig.SanitizeAuthoredTextureRgba(
+                            path, value.Rgba, value.Width, value.Height);
+                    }
                 }
             }
             catch (Exception)

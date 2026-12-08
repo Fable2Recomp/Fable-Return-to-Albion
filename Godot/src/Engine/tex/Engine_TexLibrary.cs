@@ -1092,7 +1092,10 @@ public static class Engine_TexLibrary
 		learnedBaseKey = key;
 		Engine_TexSourceKeys.Learn(ticket, key, source);
 
-		Image? cached = Engine_TexCache.TryLoad(key, out hasAlpha);
+		bool sanitizeTex = Refii.Core.Engine_TitleGame.Active.Rig.NeedsAuthoredTextureSanitization(path);
+		string cacheKey = sanitizeTex ? $"{key}_rigfix1" : key;
+
+		Image? cached = Engine_TexCache.TryLoad(cacheKey, out hasAlpha);
 		if (cached is not null)
 		{
 			return cached;
@@ -1114,7 +1117,12 @@ public static class Engine_TexLibrary
 			return null;
 		}
 
-		Engine_TexCache.Store(key, image, hasAlpha);
+		if (sanitizeTex)
+		{
+			ApplyAuthoredTextureSanitization(path, image);
+		}
+
+		Engine_TexCache.Store(cacheKey, image, hasAlpha);
 		return image;
 	}
 
@@ -1299,16 +1307,18 @@ public static class Engine_TexLibrary
 
 		// The base decode first, and it is the half that pays off even with enhancement off — the
 		// cache serves it to every later load whatever the player's settings say.
+		bool sanitizeTex = Refii.Core.Engine_TitleGame.Active.Rig.NeedsAuthoredTextureSanitization(path);
 		string baseKey = Engine_TexCache.BaseKey(source);
+		string baseCacheKey = sanitizeTex ? $"{baseKey}_rigfix1" : baseKey;
 		// Already built, as nearly every texture is on a boot after the first: no need for the pixels.
-		if (Engine_TexCache.TryPeek(baseKey, out int width, out int height) &&
-			EnhancementIsCached(source, width, height, semantic))
+		if (Engine_TexCache.TryPeek(baseCacheKey, out int width, out int height) &&
+			EnhancementIsCached(source, width, height, semantic, path))
 		{
 			return true;
 		}
 
-		using Image? original = Engine_TexCache.TryLoad(baseKey, out bool hasAlpha)
-			?? TryDecodeAndStoreBase(source, baseKey, out hasAlpha);
+		using Image? original = Engine_TexCache.TryLoad(baseCacheKey, out bool hasAlpha)
+			?? TryDecodeAndStoreBase(source, baseCacheKey, sanitizeTex ? path : null, out hasAlpha);
 		if (original is null)
 		{
 			return false;
@@ -1320,7 +1330,8 @@ public static class Engine_TexLibrary
 		return true;
 	}
 
-	private static Image? TryDecodeAndStoreBase(byte[] source, string baseKey, out bool hasAlpha)
+	private static Image? TryDecodeAndStoreBase(
+		byte[] source, string baseKey, string? sanitizePath, out bool hasAlpha)
 	{
 		hasAlpha = false;
 		Image? original;
@@ -1338,8 +1349,68 @@ public static class Engine_TexLibrary
 			return null;
 		}
 
+		if (!string.IsNullOrEmpty(sanitizePath))
+		{
+			ApplyAuthoredTextureSanitization(sanitizePath, original);
+		}
+
 		Engine_TexCache.Store(baseKey, original, hasAlpha);
 		return original;
+	}
+
+	private static void ApplyAuthoredTextureSanitization(string path, Image image)
+	{
+		bool wasCompressed = image.IsCompressed();
+		Image.Format originalFormat = image.GetFormat();
+		bool hadMipmaps = image.HasMipmaps();
+
+		using Image work = (Image)image.Duplicate();
+		if (wasCompressed && work.Decompress() != Error.Ok)
+		{
+			return;
+		}
+
+		if (work.GetFormat() != Image.Format.Rgba8)
+		{
+			work.Convert(Image.Format.Rgba8);
+		}
+
+		if (work.GetFormat() != Image.Format.Rgba8)
+		{
+			return;
+		}
+
+		int width = work.GetWidth();
+		int height = work.GetHeight();
+		int topLevelBytes = width * height * 4;
+		byte[] data = work.GetData();
+		if (topLevelBytes <= 0 || data.Length < topLevelBytes)
+		{
+			return;
+		}
+
+		byte[] rgba = data.Length == topLevelBytes ? data : data[..topLevelBytes];
+		if (!Refii.Core.Engine_TitleGame.Active.Rig.SanitizeAuthoredTextureRgba(path, rgba, width, height))
+		{
+			return;
+		}
+
+		image.SetData(width, height, false, Image.Format.Rgba8, rgba);
+		if (hadMipmaps)
+		{
+			image.GenerateMipmaps();
+		}
+
+		if (wasCompressed)
+		{
+			TexSurfaceFormat? forced = originalFormat switch
+			{
+				Image.Format.Dxt1 => TexSurfaceFormat.Bc1,
+				Image.Format.Dxt5 => TexSurfaceFormat.Bc3,
+				_ => null,
+			};
+			Engine_TexImage.CompressBlocks(image, isNormalMap: false, forced);
+		}
 	}
 
 	/// <summary>
@@ -3068,12 +3139,17 @@ public static class Engine_TexLibrary
 			return null;
 		}
 
+		bool sanitizeTex = Refii.Core.Engine_TitleGame.Active.Rig.NeedsAuthoredTextureSanitization(entry.Path);
 		if (Engine_TextureUpload.IsD3D12Driver || entry.Semantic == TexSemantic.Ui)
 		{
 			string baseKey = Engine_TexCache.BaseKey(source);
+			if (sanitizeTex)
+			{
+				baseKey += "_rigfix1";
+			}
 			if (Engine_TexCache.TryPeek(baseKey, out int peekW, out int peekH) &&
 				Engine_TexSemantic.TargetScale(peekW, peekH, Engine_TexSemantic.For(entry.Semantic)) > 1 &&
-				EnhancementIsCached(source, peekW, peekH, entry.Semantic))
+				EnhancementIsCached(source, peekW, peekH, entry.Semantic, entry.Path))
 			{
 				lock (Gate)
 				{
@@ -3092,11 +3168,16 @@ public static class Engine_TexLibrary
 			return null;
 		}
 
+		if (sanitizeTex)
+		{
+			ApplyAuthoredTextureSanitization(entry.Path, original);
+		}
+
 		int scale = Engine_TexSemantic.TargetScale(
 			original.GetWidth(), original.GetHeight(), Engine_TexSemantic.For(entry.Semantic));
 		if (scale > 1 &&
 			(Engine_TextureUpload.IsD3D12Driver || entry.Semantic == TexSemantic.Ui) &&
-			EnhancementIsCached(source, original.GetWidth(), original.GetHeight(), entry.Semantic))
+			EnhancementIsCached(source, original.GetWidth(), original.GetHeight(), entry.Semantic, entry.Path))
 		{
 			// On D3D12 and live UI textures, scaled replacements hit `skipLiveReplace` and drop the
 			// decoded image; when the upscaled entry is already cached on disk for the next load,
@@ -3141,7 +3222,8 @@ public static class Engine_TexLibrary
 	/// <c>Decompress</c> on it — which is exactly what the SWF rasterizer's sampler does.
 	/// </param>
 	/// <summary>Whether <see cref="EnhanceDecoded"/>, with its defaults, would have nothing to make.</summary>
-	private static bool EnhancementIsCached(byte[] source, int width, int height, TexSemantic semantic)
+	private static bool EnhancementIsCached(
+		byte[] source, int width, int height, TexSemantic semantic, string? path = null)
 	{
 		ITexUpscaler? backend = Engine_TexEnhance.Backend;
 		if (!Engine_TexEnhance.Enabled || backend is null)
@@ -3150,8 +3232,11 @@ public static class Engine_TexLibrary
 		}
 
 		int scale = Engine_TexSemantic.TargetScale(width, height, Engine_TexSemantic.For(semantic));
+		bool sanitizeTex = !string.IsNullOrEmpty(path) &&
+			Refii.Core.Engine_TitleGame.Active.Rig.NeedsAuthoredTextureSanitization(path);
+		string backendId = sanitizeTex ? backend.Id + "_rigfix1" : backend.Id;
 		return scale <= 1 ||
-			Engine_TexCache.TryPeek(Engine_TexCache.Key(source, semantic, backend.Id, scale), out _, out _);
+			Engine_TexCache.TryPeek(Engine_TexCache.Key(source, semantic, backendId, scale), out _, out _);
 	}
 
 	public static Image? EnhanceDecoded(
@@ -3181,7 +3266,9 @@ public static class Engine_TexLibrary
 		// The compression IS part of the identity. Two callers can hand over the same bytes and the
 		// same semantic and want different artefacts back, and a cache that answered a CPU sampler
 		// with a block-compressed surface would be serving the wrong one with no way to tell.
-		string backendId = compress ? backend.Id : backend.Id + "-raw";
+		bool sanitizeTex = Refii.Core.Engine_TitleGame.Active.Rig.NeedsAuthoredTextureSanitization(label);
+		string backendId = (compress ? backend.Id : backend.Id + "-raw") +
+			(sanitizeTex ? "_rigfix1" : string.Empty);
 		string key = Engine_TexCache.Key(source, semantic, backendId, scale);
 		string? derivedKey = compress
 			? Engine_TexCache.KeyFromBaseKey(baseKey ?? Engine_TexCache.BaseKey(source), semantic, backendId, scale)
