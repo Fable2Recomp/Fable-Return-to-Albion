@@ -29,7 +29,7 @@ public static partial class Engine_FreeCamera
         }
     }
 
-    public static Controller DevController { get; } = new("DevFreeCamInput");
+    public static Controller DevController { get; } = new("DevFreeCamInput", requireRightMouseButton: false);
 
     public static Transform3D Step(ref Vector3 position, ref float yaw, ref float pitch,
         Vector3 movement, Vector2 turn, Vector2 mouse, float seconds, float speed, float roll = 0)
@@ -46,10 +46,14 @@ public static partial class Engine_FreeCamera
     public sealed partial class MouseCaptureNode : Node
     {
         public Vector2 AccumulatedMotion;
+        public bool RequireRightMouseButton { get; set; } = true;
 
         public override void _Input(InputEvent @event)
         {
-            if (@event is InputEventMouseMotion mm && Input.IsMouseButtonPressed(MouseButton.Right))
+            if (@event is InputEventMouseMotion mm &&
+                (RequireRightMouseButton
+                    ? Input.IsMouseButtonPressed(MouseButton.Right)
+                    : Input.MouseMode == Input.MouseModeEnum.Captured))
             {
                 AccumulatedMotion += mm.Relative;
             }
@@ -59,18 +63,23 @@ public static partial class Engine_FreeCamera
     public sealed class Controller
     {
         private readonly string _captureNodeName;
+        private readonly bool _requireRightMouseButton;
         private MouseCaptureNode? _mouseCaptureNode;
         private Vector3 _position;
         private float _yaw;
         private float _pitch;
         private bool _needsCapture = true;
 
-        public Controller(string captureNodeName)
+        public Controller(string captureNodeName, bool requireRightMouseButton = true)
         {
             _captureNodeName = captureNodeName;
+            _requireRightMouseButton = requireRightMouseButton;
         }
 
+        public bool RequireRightMouseButton => _requireRightMouseButton;
         public bool NeedsCapture => _needsCapture;
+        public bool HasCaptured => !_needsCapture;
+        public Vector3 Position => _position;
 
         public void MarkNeedsCapture() => _needsCapture = true;
 
@@ -83,15 +92,29 @@ public static partial class Engine_FreeCamera
             _pitch = Math.Clamp(euler.X, -1.55f, 1.55f);
         }
 
-        public Transform3D StepFromKeyboardAndMouse(float delta, Node treeOwner, float baseSpeed = 18f)
+        public Transform3D StepFromKeyboardAndMouse(float delta, Node treeOwner, float baseSpeed = 18f, bool inputPaused = false)
         {
             if (_mouseCaptureNode is null || !GodotObject.IsInstanceValid(_mouseCaptureNode))
             {
-                _mouseCaptureNode = new MouseCaptureNode { Name = _captureNodeName };
+                _mouseCaptureNode = new MouseCaptureNode
+                {
+                    Name = _captureNodeName,
+                    RequireRightMouseButton = _requireRightMouseButton,
+                };
                 treeOwner.GetTree().Root.AddChild(_mouseCaptureNode);
             }
 
-            bool looking = Input.IsMouseButtonPressed(MouseButton.Right);
+            if (inputPaused)
+            {
+                _mouseCaptureNode.AccumulatedMotion = Vector2.Zero;
+                if (DisplayServer.GetName() != "headless" && Input.MouseMode != Input.MouseModeEnum.Visible)
+                {
+                    Input.MouseMode = Input.MouseModeEnum.Visible;
+                }
+                return new Transform3D(Basis.FromEuler(new Vector3(_pitch, _yaw, 0f)), _position);
+            }
+
+            bool looking = !_requireRightMouseButton || Input.IsMouseButtonPressed(MouseButton.Right);
             Input.MouseModeEnum wanted = looking ? Input.MouseModeEnum.Captured : Input.MouseModeEnum.Visible;
             if (Input.MouseMode != wanted)
             {

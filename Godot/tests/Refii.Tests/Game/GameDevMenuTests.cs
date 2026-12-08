@@ -6,6 +6,7 @@ using GdUnit4;
 using Refii.Core;
 using Refii.Game;
 using Refii.Launcher.Core;
+using Refii.Level;
 using static GdUnit4.Assertions;
 
 namespace Refii.Tests.Game;
@@ -353,9 +354,11 @@ public sealed class GameDevMenuTests
 		AssertThat(f2.Levels).IsNotNull();
 		AssertThat(f2.Levels!.Count).IsGreaterEqual(5);
 		AssertThat(f2.BuildTeleportLevelChunk).IsNotNull();
-		string tpChunk = f2.BuildTeleportLevelChunk!("Albion", "BWSMarket");
+		string tpChunk = f2.BuildTeleportLevelChunk!("Albion", "BWSMarket", "DefaultScenario");
+		AssertThat(tpChunk.Contains("Layers.ActivateScenario", StringComparison.Ordinal)).IsTrue();
 		AssertThat(tpChunk.Contains("Debug.LoadLevel", StringComparison.Ordinal)).IsTrue();
 		AssertThat(tpChunk.Contains("BWSMarket", StringComparison.Ordinal)).IsTrue();
+		AssertThat(tpChunk.Contains("DefaultScenario", StringComparison.Ordinal)).IsTrue();
 		AssertThat(f2.ReloadLevelChunk).IsNotNull();
 
 		GameDevLuaTitleKit f3 = Engine_TitleGame.For(Engine_Title.Fable3).DevLuaKit();
@@ -364,5 +367,73 @@ public sealed class GameDevMenuTests
 		AssertThat(f3.Spawns.Count).IsGreaterEqual(2);
 		AssertThat(f3.BuildSpawnChunk).IsNotNull();
 		AssertThat(f3.ClearSpawnsChunk).IsNotNull();
+	}
+
+	[TestCase]
+	public void DevLuaCatalogAndSpawners_GroupLevelsAndClassifyGdbRecords()
+	{
+		var discovered = new List<LevelEntry>
+		{
+			new()
+			{
+				World = "albion",
+				LevelPath = "Caves/GargoylesCave",
+				Group = "Caves",
+				Name = "GargoylesCave",
+				Scenarios = new[] { "DefaultScenario", "QC090_Garth" },
+			},
+			new()
+			{
+				World = "albion",
+				LevelPath = "Caves/GargoylesCave",
+				Group = "Caves",
+				Name = "GargoylesCave",
+				Scenarios = new[] { "QC090_Garth", "EndGame" },
+			},
+			new()
+			{
+				World = "albion",
+				LevelPath = "BWSMarket",
+				Group = "albion",
+				Name = "BWSMarket",
+				Scenarios = Array.Empty<string>(),
+			},
+		};
+
+		IReadOnlyList<(string Group, List<GameDevLuaLevelOption> Levels)> catalog =
+			GameDevTabLua.BuildLevelCatalog(discovered, Array.Empty<GameDevLuaLevelOption>());
+
+		AssertThat(catalog.Count).IsEqual(2);
+		AssertThat(catalog[0].Group).IsEqual("Albion");
+		AssertThat(catalog[0].Levels.Count).IsEqual(1);
+		AssertThat(catalog[0].Levels[0].LevelKey).IsEqual("BWSMarket");
+		AssertThat(catalog[0].Levels[0].Scenarios!).ContainsExactly("DefaultScenario");
+
+		AssertThat(catalog[1].Group).IsEqual("Caves");
+		AssertThat(catalog[1].Levels.Count).IsEqual(1);
+		AssertThat(catalog[1].Levels[0].LevelKey).IsEqual("Caves\\GargoylesCave");
+		AssertThat(catalog[1].Levels[0].Scenarios!).ContainsExactly("DefaultScenario", "QC090_Garth", "EndGame");
+
+		AssertThat(GameDevTabLua.ClassifyCreature("CreatureBalverine")).IsEqual("Enemies / Monsters");
+		AssertThat(GameDevTabLua.ClassifyCreature("CreatureVillagerBowerstone")).IsEqual("Villagers / NPCs");
+		AssertThat(GameDevTabLua.ClassifyCreature("CreatureDogHeroHusky")).IsEqual("Dogs / Animals");
+
+		AssertThat(GameDevTabLua.ClassifyItem("ObjectInventoryPotionHealth_5")).IsEqual("Potions");
+		AssertThat(GameDevTabLua.ClassifyItem("ObjectInventory_L_Longsword_Spartan")).IsEqual("Weapons");
+		AssertThat(GameDevTabLua.ClassifyItem("ObjectInventoryDyeRed")).IsEqual("Dyes");
+
+		var curated = new GameDevLuaSpawnOption[] { new("CreatureBalverine", "Balverine") };
+		List<GameDevTabLua.SpawnerRecordEntry> creatures = GameDevTabLua.CollectGdbRecords(
+			new[] { "CreatureBalverine", "CreatureTroll", "ObjectInventoryPotionHealth_5" },
+			"Creature",
+			curated,
+			GameDevTabLua.ClassifyCreature);
+		AssertThat(creatures.Count).IsEqual(2);
+		AssertThat(creatures[0].IsCurated).IsTrue();
+		AssertThat(creatures[0].Label).IsEqual("Balverine");
+		AssertThat(creatures[1].IsCurated).IsFalse();
+		AssertThat(creatures[1].RecordName).IsEqual("CreatureTroll");
+
+		AssertThat(Engine_FreeCamera.DevController.RequireRightMouseButton).IsFalse();
 	}
 }

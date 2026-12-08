@@ -97,7 +97,7 @@ public partial class GameWorld
 			return;
 		}
 
-		if (Refii.Core.Engine_FreeCamera.DevFreeCamActive && _camera is not null && GodotObject.IsInstanceValid(_camera))
+		if (Refii.Core.Engine_FreeCamera.DevFreeCamActive && GodotObject.IsInstanceValid(_camera))
 		{
 			if (Refii.Core.Engine_FreeCamera.DevController.NeedsCapture)
 			{
@@ -105,7 +105,7 @@ public partial class GameWorld
 			}
 
 			_camera.GlobalTransform = Refii.Core.Engine_FreeCamera.DevController.StepFromKeyboardAndMouse(
-				(float)delta, _camera);
+				(float)delta, _camera, inputPaused: GameDevMenu.BlocksInput);
 			_cameraDirty = true;
 			EndHostAim(forwardResidualDelta: false);
 			return;
@@ -1360,6 +1360,7 @@ public partial class GameWorld
 	private void TearDownRegion()
 	{
 		Refii.Core.Engine_FreeCamera.DevFreeCamActive = false;
+		GameDevTabLua.ReleaseWorldPause();
 		Refii.Level.Engine_PropStreamer.StopAll();
 		Refii.Level.Engine_GpuIndirectFoliage.DetachAllOnMainThread();
 

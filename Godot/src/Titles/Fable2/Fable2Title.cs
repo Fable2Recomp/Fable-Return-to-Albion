@@ -542,8 +542,8 @@ public sealed class Fable2Title : Engine_TitleGame
 			// World -> Camera & Time
 			new(
 				"free_cam", "Camera & Time", "Free Camera",
-				"Toggle free camera (RMB drag to look, WASD + E/Q to move, Shift fast, Ctrl slow).",
-				"Debug.SetUseFreeCamera(true); return 'Free Camera ON (RMB look, WASD+EQ move, Shift fast, Ctrl slow)'",
+				"Toggle free camera (mouse looks when dev menu unfocused, WASD + E/Q move, Shift fast, Ctrl slow).",
+				"Debug.SetUseFreeCamera(true); return 'Free Camera ON (unfocus dev menu to fly)'",
 				"Debug.SetUseFreeCamera(false); return 'Free Camera OFF'",
 				Tab: "World"),
 			new(
@@ -568,23 +568,24 @@ public sealed class Fable2Title : Engine_TitleGame
 				Tab: "World"),
 			new(
 				"speed_pause", "Camera & Time", "Game Speed: Pause (0x)",
-				"Pause world simulation time (Timing.SetTimeAsStopped).",
-				"if _G._RefiiTimeStopKey == nil then _G._RefiiTimeStopKey = Timing.SetTimeAsStopped(true) end; return 'World Time PAUSED'",
+				"Freeze the guest simulation via GameGuestHold while host Free Camera keeps flying.",
+				"return 'World Simulation PAUSED'",
+				"return 'World Simulation RESUMED'",
 				Tab: "World"),
 			new(
 				"bullet_slow", "Camera & Time", "Game Speed: 0.25x (Slow-Mo)",
 				"Set world time speed to 0.25x (Timing.SetWorldSecondsPerSecond).",
-				"if _G._RefiiTimeStopKey ~= nil then Timing.SetTimeAsStopped(false, _G._RefiiTimeStopKey); _G._RefiiTimeStopKey = nil end; Timing.SetWorldSecondsPerSecond(0.25); return 'World speed set to 0.25x'",
+				"Timing.SetWorldSecondsPerSecond(0.25); return 'World speed set to 0.25x'",
 				Tab: "World"),
 			new(
 				"bullet_normal", "Camera & Time", "Game Speed: 1.0x (Normal)",
-				"Restore normal world time speed (1.0x) and unpause.",
-				"if _G._RefiiTimeStopKey ~= nil then Timing.SetTimeAsStopped(false, _G._RefiiTimeStopKey); _G._RefiiTimeStopKey = nil end; Timing.SetWorldSecondsPerSecond(1.0); return 'World speed set to 1.0x'",
+				"Restore normal world time speed (1.0x).",
+				"Timing.SetWorldSecondsPerSecond(1.0); return 'World speed set to 1.0x'",
 				Tab: "World"),
 			new(
 				"bullet_fast", "Camera & Time", "Game Speed: 2.0x (Fast)",
 				"Set world time speed to 2.0x (Timing.SetWorldSecondsPerSecond).",
-				"if _G._RefiiTimeStopKey ~= nil then Timing.SetTimeAsStopped(false, _G._RefiiTimeStopKey); _G._RefiiTimeStopKey = nil end; Timing.SetWorldSecondsPerSecond(2.0); return 'World speed set to 2.0x'",
+				"Timing.SetWorldSecondsPerSecond(2.0); return 'World speed set to 2.0x'",
 				Tab: "World"),
 			new(
 				"ai_scripts", "Camera & Time", "AI Scripts",
@@ -682,14 +683,18 @@ public sealed class Fable2Title : Engine_TitleGame
 			new("TatteredSpire", "The Tattered Spire"),
 			new("Ravenscar", "Ravenscar Keep"),
 		},
-		BuildTeleportLevelChunk: (world, levelKey) =>
+		BuildTeleportLevelChunk: (world, levelKey, scenario) =>
 		{
 			string worldLit = Refii.Mods.ModLuaLane.Literal(string.IsNullOrWhiteSpace(world) ? "Albion" : world.Trim());
 			string levelLit = Refii.Mods.ModLuaLane.Literal(levelKey.Trim());
+			string scenarioLit = Refii.Mods.ModLuaLane.Literal(scenario?.Trim() ?? string.Empty);
 			return
-				"local world, level = " + worldLit + ", " + levelLit + "\n" +
+				"local world, level, scenario = " + worldLit + ", " + levelLit + ", " + scenarioLit + "\n" +
+				"if scenario ~= '' and Layers and Layers.ActivateScenario then\n" +
+				"\tLayers.ActivateScenario(world, level, scenario)\n" +
+				"end\n" +
 				"Debug.LoadLevel(world, level, '')\n" +
-				"return 'Loading ' .. world .. '/' .. level";
+				"return 'Loading ' .. world .. '/' .. level .. (scenario ~= '' and (' [' .. scenario .. ']') or '')";
 		},
 		ReloadLevelChunk:
 			"Debug.ReloadCurrentLevel(); return 'Reloading current level'");

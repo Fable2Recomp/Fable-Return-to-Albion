@@ -21,7 +21,12 @@ public sealed record GameDevLuaPreset(
 public sealed record GameDevLuaSpawnOption(string RecordName, string Label);
 
 /// <summary>One selectable level destination in the F6 Lua tab's Level Teleport section.</summary>
-public sealed record GameDevLuaLevelOption(string LevelKey, string Label, string World = "Albion");
+public sealed record GameDevLuaLevelOption(
+	string LevelKey,
+	string Label,
+	string World = "Albion",
+	string Group = "Albion",
+	IReadOnlyList<string>? Scenarios = null);
 
 /// <summary>
 /// Title-supplied presets and spawner helpers for the F6 Lua tab so shared code stays free of
@@ -35,7 +40,7 @@ public sealed record GameDevLuaTitleKit(
 	IReadOnlyList<GameDevLuaSpawnOption>? Items = null,
 	Func<string, int, string>? BuildGiveItemChunk = null,
 	IReadOnlyList<GameDevLuaLevelOption>? Levels = null,
-	Func<string, string, string>? BuildTeleportLevelChunk = null,
+	Func<string, string, string, string>? BuildTeleportLevelChunk = null,
 	string? ReloadLevelChunk = null)
 {
 	public static readonly GameDevLuaTitleKit Empty = new(
