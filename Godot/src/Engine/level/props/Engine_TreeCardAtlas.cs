@@ -23,7 +23,7 @@ public partial class Engine_TreeCardAtlas : CompositorEffect
     public const string ShaderPath = "res://src/Engine/material/tree_card_atlas.glsl";
 
     /// <summary>What the cards sample; empty until the first job lands.</summary>
-    public Texture2Drd Texture { get; } = new();
+    public Texture2Drd Texture { get; private set; } = new();
 
     /// <summary>Called on the main thread with the rows of the atlas just bound to <see cref="Texture"/>.</summary>
     public Action<int>? Resized;
@@ -114,13 +114,16 @@ public partial class Engine_TreeCardAtlas : CompositorEffect
                     Write(source, job);
                     if (resizedTarget.IsValid)
                     {
-                        Texture2Drd texture = Texture;
+                        // Attach the RID before a material can ask the wrapper for a placeholder.
+                        // A new wrapper keeps the old texture paired with its old row count until
+                        // the main thread switches both parameters.
+                        var texture = new Texture2Drd { TextureRdRid = resizedTarget };
                         Action<int>? resized = Resized;
                         long jobId = job.Id;
                         int jobRows = job.Rows;
                         Callable.From(() =>
                         {
-                            texture.TextureRdRid = resizedTarget;
+                            Texture = texture;
                             resized?.Invoke(jobRows);
                             Interlocked.Exchange(ref _done, jobId);
                         }).CallDeferred();

@@ -12,7 +12,7 @@ namespace Refii.Lighting;
 /// </summary>
 public static class Engine_BakePolicy
 {
-	/// <summary>The refii.toml setting. Off on Mobile unless the player picks a bake.</summary>
+	/// <summary>The refii.toml setting for on-device baking and use of baked lighting.</summary>
 	public const string Key = "android_baked_shadows";
 
 	/// <summary>When a Mobile-renderer device bakes lamp shadows.</summary>
@@ -37,6 +37,22 @@ public static class Engine_BakePolicy
 	/// <summary><see cref="Mode.Off"/>'s stored value.</summary>
 	public const string OffValue = "false";
 
+	/// <summary>Mobile devices at or below this physical RAM size leave on-device bakes off by default.</summary>
+	public const long MobileBakeRamThresholdBytes = 8L << 30;
+
+	private static readonly Lazy<string> _defaultValue = new(() =>
+		DefaultForHardware(Engine_Platform.IsMobileOs, Engine_MemoryTier.ReadTotalMemoryBytes()));
+
+	/// <summary>The bake choice for a new configuration or a settings reset.</summary>
+	public static string DefaultValue => _defaultValue.Value;
+
+	/// <summary>Resolves the default bake choice from the platform and detected physical memory.</summary>
+	/// <param name="mobileOs">Whether the app is running on a mobile OS.</param>
+	/// <param name="totalBytes">Detected physical memory, or zero if unavailable.</param>
+	/// <returns>The stored value for the default bake choice.</returns>
+	internal static string DefaultForHardware(bool mobileOs, long totalBytes) =>
+		mobileOs && totalBytes <= MobileBakeRamThresholdBytes ? OffValue : WhilePlayingValue;
+
 	/// <summary>The launcher's options, in the order it lists them.</summary>
 	public const string Options = BeforePlayingValue + "|Before playing," + WhilePlayingValue + "|While playing," + OffValue + "|Off";
 
@@ -55,10 +71,10 @@ public static class Engine_BakePolicy
 	/// <summary>True on low-RAM hardware or when running the Mobile renderer, where bake memory and TDR budgets are tight.</summary>
 	public static bool ConstrainedBake => Engine_MemoryTier.IsLowRam || Engine_Platform.IsMobileRenderer;
 
-	/// <summary>The player's choice. Defaults to While playing when unset; anything unknown reads as off.</summary>
+	/// <summary>The stored bake choice, or the hardware default when no choice has been saved.</summary>
 	/// <param name="values">The runtime configuration's values.</param>
 	public static Mode Chosen(IReadOnlyDictionary<string, string> values) =>
-		values.TryGetValue(Key, out string? raw) ? Parse(raw) : Mode.WhilePlaying;
+		Parse(values.TryGetValue(Key, out string? raw) ? raw : DefaultValue);
 
 	/// <summary>A stored value's mode: "true" or "1" before playing, "while_playing" while playing, anything else off.</summary>
 	/// <param name="raw">The value as refii.toml stores it, quoted or not.</param>

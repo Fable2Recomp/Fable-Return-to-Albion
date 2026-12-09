@@ -154,6 +154,15 @@ def pack(repo: Path, native: Path, tools_from: Path, out: Path, built_from: Path
         raise ValueError('No payload hook compile commands in ' + str(build / 'compile_commands.json'))
     if not any('refiii_hooks.dir' in row.get('command', '') for row in commands):
         raise ValueError('No Fable 3 hook compile commands (refiii_hooks) in ' + str(build / 'compile_commands.json'))
+    # The Fable II frontend VM includes Lua's vendored implementation files in one TU.
+    vm = repo / 'Fable2/src/vfs/src/hooks/mod_frontend_lua_vm.cpp'
+    lua_source = repo / 'Fable2/src/lua/thirdparty/lua512/src'
+    for line in vm.read_text(encoding='utf-8').splitlines():
+        if line.startswith('#include "../../../lua/thirdparty/lua512/src/') and line.endswith('.c"'):
+            dependency = lua_source / Path(line.split('"')[1]).name
+            target = data / dependency.relative_to(repo)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(dependency, target)
     recipe['Hooks'] = hooks + ['sdk/thirdparty/fmt/src/format.cpp']
     recipe['Fable3Hooks'] = fable3_hooks + ['sdk/thirdparty/fmt/src/format.cpp']
     # The hooks' include directories as this build compiled them, in its order: the earlier bundle's list
