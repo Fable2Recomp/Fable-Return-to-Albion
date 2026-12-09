@@ -138,11 +138,21 @@ extern "C" double refii_mod_bus_number(const char* fields, size_t length, const 
     if ((at == 0 || text[at - 1] == ',') && eq < text.size() && text[eq] == '=') {
       const char* const val_begin = text.data() + eq + 1;
       const char* const val_end = text.data() + text.size();
+#if defined(__APPLE__)
+      // Apple's libc++ has no floating-point from_chars before macOS 26: parse this field alone.
+      const char* const field_end = std::find(val_begin, val_end, ',');
+      char field[64];
+      const size_t field_len = std::min<size_t>(static_cast<size_t>(field_end - val_begin), sizeof(field) - 1);
+      std::memcpy(field, val_begin, field_len);
+      field[field_len] = '\0';
+      return std::strtod(field, nullptr);
+#else
       double out_val = 0.0;
       const auto [ptr, ec] = std::from_chars(val_begin, val_end, out_val);
       if (ec == std::errc{}) {
         return out_val;
       }
+#endif
       if (val_end - val_begin < 64) {
         char buf[64];
         const size_t n = static_cast<size_t>(val_end - val_begin);

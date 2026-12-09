@@ -36,6 +36,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #else
 #include <sys/uio.h>
 #include <unistd.h>
@@ -89,6 +92,11 @@ bool GuardedRead(const void* src, void* dst, size_t size) {
 #ifdef _WIN32
   SIZE_T copied = 0;
   return ::ReadProcessMemory(::GetCurrentProcess(), src, dst, size, &copied) != 0 &&
+         copied == size;
+#elif defined(__APPLE__)
+  mach_vm_size_t copied = 0;
+  return ::mach_vm_read_overwrite(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(src), size,
+                                  reinterpret_cast<mach_vm_address_t>(dst), &copied) == KERN_SUCCESS &&
          copied == size;
 #else
   struct iovec local{dst, size};
