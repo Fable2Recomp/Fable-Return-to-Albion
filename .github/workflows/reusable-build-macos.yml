@@ -106,8 +106,10 @@ jobs:
 
       # No virtual display: packaging compiles every shader first (refii_shader_check), on the
       # runner's own Metal device.
+      # -k 0: ninja keeps compiling past a failed unit, so one run lists every error the Mac build
+      # has rather than the first; the step still fails on any.
       - name: Build, test and package
-        run: cmake --build --preset "${{ inputs.preset }}"
+        run: cmake --build --preset "${{ inputs.preset }}" -- -k 0
 
       # The zip as a player gets it: unpacked by ditto, the bundle's seal intact, the executable
       # thinned to this architecture, and no Mach-O in it linked against a path that exists only

@@ -67,7 +67,11 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/templates-work"
           mkdir -p "$work/official"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_TEMPLATES" > /dev/null
+          # yes only accepts the licences; it ends on a broken pipe when sdkmanager is done, which
+          # pipefail would report, so its status is dropped and sdkmanager's kept.
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_TEMPLATES" \
+            > "$RUNNER_TEMP/sdkmanager.log" || { cat "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          test -f "$ANDROID_HOME/ndk/$NDK_TEMPLATES/source.properties"
           # Only the Android files: build-templates.py copies every file of the folder it is given.
           curl -fsSLo "$work/templates.tpz" \
             "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_mono_export_templates.tpz"
@@ -119,7 +123,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_RUNTIME" > /dev/null
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_RUNTIME" \
+            > "$RUNNER_TEMP/sdkmanager.log" || { cat "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          test -f "$ANDROID_HOME/ndk/$NDK_RUNTIME/source.properties"
           llvm="$RUNNER_TEMP/llvm-project"
           git init -q "$llvm"
           git -C "$llvm" remote add origin https://github.com/llvm/llvm-project.git
@@ -167,13 +173,20 @@ jobs:
           set -euo pipefail
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
           # Godot's export refuses to run without platform-tools/adb, though no device is used.
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_RUNTIME" \
-            "platforms;android-36" "build-tools;36.1.0" "platform-tools" > /dev/null
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_RUNTIME" \
+            "platforms;android-36" "build-tools;36.1.0" "platform-tools" \
+            > "$RUNNER_TEMP/sdkmanager.log" || { cat "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          test -f "$ANDROID_HOME/ndk/$NDK_RUNTIME/source.properties"
+          test -x "$ANDROID_HOME/platform-tools/adb"
 
       # The Android launcher targets net9.0 (docs/android.md); global.json below pins it, because
-      # the image's newest SDK would otherwise build it.
+      # the image's newest SDK would otherwise build it. Installed into a folder the runner's user
+      # owns: a workload installs into the SDK's own folder, and the image's /usr/share/dotnet
+      # belongs to root, where `sudo dotnet` fails its first-run setup on the user's /run/user.
       - uses: actions/setup-dotnet@v4
         id: dotnet
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           dotnet-version: |
             8.0.x
@@ -185,7 +198,8 @@ jobs:
           sdk9=$(dotnet --list-sdks | awk '/^9\./ {print $1}' | sort -V | tail -1)
           mkdir -p "$RUNNER_TEMP/work"
           printf '{"sdk":{"version":"%s","rollForward":"latestPatch"}}\n' "$sdk9" > "$RUNNER_TEMP/work/global.json"
-          (cd "$RUNNER_TEMP/work" && dotnet --version && sudo "$(command -v dotnet)" workload install android)
+          command -v dotnet
+          (cd "$RUNNER_TEMP/work" && dotnet --version && dotnet workload install android)
 
       - uses: dtolnay/rust-toolchain@stable
         with:

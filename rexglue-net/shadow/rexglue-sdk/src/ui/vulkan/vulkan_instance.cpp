@@ -22,7 +22,9 @@
 #include <rex/ui/vulkan/presenter.h>
 
 #if REX_PLATFORM_MAC
-#include "vulkan_moltenvk.h"
+// By its path under src/: this shadow copy compiles from the shadow folder, where the SDK's
+// vulkan_moltenvk.h does not sit beside it (refii_rexglue_replace_target_source).
+#include "ui/vulkan/vulkan_moltenvk.h"
 #endif
 
 REXCVAR_DEFINE_BOOL(vulkan_log_debug_messages, true, "UI/Vulkan", "Log Vulkan debug messages");
