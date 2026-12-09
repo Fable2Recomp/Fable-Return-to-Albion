@@ -218,6 +218,7 @@ public sealed partial class Engine_ClipAnimator
 		_layerScaleWeight = new float[bones];
 		_clipScale = new Vector3[bones];
 		System.Array.Fill(_clipScale, Vector3.One);
+		_boneEverClipScaled = new bool[bones];
 		_restRotation = new Quaternion[bones];
 		_restPosition = new Vector3[bones];
 		_parents = new int[bones];
@@ -365,9 +366,12 @@ public sealed partial class Engine_ClipAnimator
 			_laneCapturesSeen = rig.FoldedCaptures;
 			for (int b = 0; b < bones; ++b)
 			{
-				_skinScale[b] = _laneCapturesSeen == 0
-					? _finalScale[b]
-					: SkinScale(rig.FoldedLane(b), rig.FoldedRecord(b), _finalScale[b]);
+				_skinScale[b] = ResolveSkinScale(
+					_boneEverClipScaled[b],
+					_laneCapturesSeen,
+					rig.FoldedLane(b),
+					rig.FoldedRecord(b),
+					_finalScale[b]);
 			}
 
 			rig.SetBoneScales(_skinScale);
@@ -593,12 +597,41 @@ public sealed partial class Engine_ClipAnimator
 		}
 	}
 
+	/// <summary>
+	/// Guest <c>sub_821E5AC0</c> (called unconditionally from <c>sub_82208040</c> @ <c>0x822081A8</c>
+	/// before <c>sub_821F58D8</c> composes R+T): multiplies each child bone's local translation
+	/// component-wise by its parent bone's local scale.
+	/// </summary>
+	internal static void ApplyParentScaleToPositions(
+		ReadOnlySpan<int> parents,
+		ReadOnlySpan<Vector3> parentScales,
+		Span<Vector3> positions)
+	{
+		int count = Math.Min(parents.Length, positions.Length);
+		for (int b = 0; b < count; ++b)
+		{
+			int parent = parents[b];
+			if ((uint)parent < (uint)parentScales.Length)
+			{
+				positions[b] *= parentScales[parent];
+			}
+		}
+	}
+
 	private void ApplyMorph(int bones)
 	{
 		if (!_hasMorph)
 		{
 			if (_hasClipScale || _lastHadClipScale)
 			{
+				if (_hasClipScale)
+				{
+					ApplyParentScaleToPositions(
+						_parents!.AsSpan(0, bones),
+						_clipScale.AsSpan(0, bones),
+						_finalPosition.AsSpan(0, bones));
+				}
+
 				for (int b = 0; b < bones; ++b)
 				{
 					Vector3 nextScale = _clipScale[b];
@@ -632,7 +665,9 @@ public sealed partial class Engine_ClipAnimator
 		for (int b = 0; b < bones; ++b)
 		{
 			int parent = _parents![b];
-			Vector3 parentScale = parent >= 0 ? _morphScale[parent] : Vector3.One;
+			Vector3 parentScale = parent >= 0
+				? (_hasClipScale ? _morphScale[parent] * _clipScale[parent] : _morphScale[parent])
+				: Vector3.One;
 			Vector3 offset = _morphOffset[b];
 			Vector3 t = _finalPosition[b];
 			if (b == _morphHeightBone)
