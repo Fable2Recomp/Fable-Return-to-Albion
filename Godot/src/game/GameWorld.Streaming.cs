@@ -272,6 +272,25 @@ public partial class GameWorld
 			frameStamp,
 			_cameraLine.NewestTick);
 
+		bool fable2MouseYaw = Engine_TitleGame.Active.Title == Engine_Title.Fable2 &&
+			ShouldKeepFable2MouseYaw();
+		bool excessiveYawJump = fable2MouseYaw && !_cameraLine.Empty &&
+			System.Math.Abs(Refii.Core.Engine_MouseLook.YawDifferenceDegrees(stated, _cameraLine.Newest)) > 45.0;
+		bool cameraTeleport = !_cameraLine.Empty &&
+			_cameraLine.Newest.Origin.DistanceSquaredTo(stated.Origin) >
+				Refii.Core.Engine_TickTimeline.TeleportMetres * Refii.Core.Engine_TickTimeline.TeleportMetres;
+		bool cameraDiscontinuity = snap || excessiveYawJump || _cameraLine.Empty || cameraTeleport;
+		if (fable2MouseYaw &&
+			lookBefore is not null && lookAfter is not null && stepComplete && !cameraDiscontinuity)
+		{
+			// The history already includes newly absorbed mouse input. On a snap, teleport, or
+			// large yaw jump, let the new guest camera seed a fresh history instead.
+			stated = GameEntities.HeroPosition is { } heroPosition
+				? Refii.Core.Engine_MouseLook.FollowHeroOutsideYawDeadZone(
+					stated, _cameraLine.Newest, heroPosition, Fable2YawDeadZoneDegrees())
+				: Refii.Core.Engine_MouseLook.KeepYawFrom(stated, _cameraLine.Newest);
+		}
+
 		bool changed = _cameraLine.Empty ||
 			!stated.Origin.IsEqualApprox(_cameraLine.Newest.Origin) ||
 			!stated.Basis.IsEqualApprox(_cameraLine.Newest.Basis) ||
@@ -290,12 +309,10 @@ public partial class GameWorld
 			++CarriedCameras;
 			how = CameraCarried;
 		}
-		else if (snap || _cameraLine.Empty ||
-			_cameraLine.Newest.Origin.DistanceSquaredTo(stated.Origin) >
-				Refii.Core.Engine_TickTimeline.TeleportMetres * Refii.Core.Engine_TickTimeline.TeleportMetres)
+		else if (cameraDiscontinuity)
 		{
 			// A stated snap (`live+0x34`) restarts the history rather than gliding across it, and
-			// so does a jump the bodies treat as a teleport — the two restart together.
+			// so does a jump the bodies treat as a teleport or a large Fable II yaw jump.
 			_cameraLine.Reset(cameraStamp, stated, fov);
 			RecordObservedCameraPush(drawnManager!, cameraTick);
 			TakeDisplayStep(drawnManager!, restart: true);
@@ -330,6 +347,35 @@ public partial class GameWorld
 			Refii.Core.Engine_FramePhases.ArmDrawTrace("camera-drive", 5);
 		}
 	}
+
+	/// <summary>Whether the enabled camera-sway mod requests Fable II host yaw stabilization.</summary>
+	private static bool ShouldKeepFable2MouseYaw()
+	{
+		Refii.Mods.RefiiHost? host = Refii.Mods.ModGodot.Host;
+		if (host is null)
+		{
+			return false;
+		}
+
+		bool modEnabled = false;
+		foreach (string mod in host.EnabledMods)
+		{
+			if (string.Equals(mod, "camera_sway_reduction", System.StringComparison.OrdinalIgnoreCase))
+			{
+				modEnabled = true;
+				break;
+			}
+		}
+
+		return modEnabled &&
+			Refii.Mods.ModSettings.TryGet("camera_sway_reduction.keep_heading", out float keepHeading) &&
+			keepHeading >= 0.5f;
+	}
+
+	private static float Fable2YawDeadZoneDegrees() =>
+		Refii.Mods.ModSettings.TryGet("camera_sway_reduction.yaw_dead_zone", out float degrees)
+			? Mathf.Clamp(degrees, 0f, 25f)
+			: 12f;
 
 	/// <summary>
 	/// Lets the guest go once the mounted region has actually finished paging in.

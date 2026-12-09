@@ -1,0 +1,6 @@
+{
+	"camera_sway_reduction": {
+		"keep_heading": 1,
+		"yaw_dead_zone": 12
+	}
+}

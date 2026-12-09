@@ -47,6 +47,95 @@ public class EngineMouseLookTests
     }
 
     [TestCase]
+    public void TestKeepYawFromPreservesMouseHeadingAndCurrentPitchAndPosition()
+    {
+        var previous = new Transform3D(
+            Basis.FromEuler(new Vector3(Mathf.DegToRad(12f), Mathf.DegToRad(35f), 0f)),
+            new Vector3(2f, 3f, 4f));
+        Transform3D mouseTurned = Engine_MouseLook.Turn(
+            previous, Engine_MouseLook.ModeOrbit, Vector3.Zero, 20.0);
+        var guestCamera = new Transform3D(
+            Basis.FromEuler(new Vector3(Mathf.DegToRad(-8f), Mathf.DegToRad(91f), 0f)),
+            new Vector3(7f, 5f, -2f));
+
+        Transform3D stabilized = Engine_MouseLook.KeepYawFrom(guestCamera, mouseTurned);
+
+        AssertThat(Math.Abs(Heading(stabilized) - Heading(mouseTurned)) < 1e-3).IsTrue();
+        AssertThat(Math.Abs(Elevation(stabilized) - Elevation(guestCamera)) < 1e-3).IsTrue();
+        AssertThat(stabilized.Origin.IsEqualApprox(guestCamera.Origin)).IsTrue();
+    }
+
+    [TestCase]
+    public void TestHeroInsideYawDeadZoneKeepsCurrentHeading()
+    {
+        var camera = new Transform3D(new Basis(Vector3.Up, -Mathf.DegToRad(25f)), Vector3.Zero);
+        Vector3 hero = new(0.5f, 0f, -10f);
+
+        Transform3D result = Engine_MouseLook.FollowHeroOutsideYawDeadZone(
+            camera, Transform3D.Identity, hero, 8f);
+
+        AssertThat(Math.Abs(Heading(result)) < 1e-3).IsTrue();
+    }
+
+    [TestCase]
+    public void TestHeroOutsideYawDeadZoneGetsSmoothedGuestYaw()
+    {
+        var camera = new Transform3D(new Basis(Vector3.Up, -Mathf.DegToRad(30f)), Vector3.Zero);
+        double heroOffset = Mathf.DegToRad(20f);
+        Vector3 hero = new((float)(Math.Sin(heroOffset) * 10.0), 0f, (float)(-Math.Cos(heroOffset) * 10.0));
+
+        Transform3D result = Engine_MouseLook.FollowHeroOutsideYawDeadZone(
+            camera, Transform3D.Identity, hero, 10f);
+
+        AssertThat(Math.Abs(Heading(result) - 5.0) < 1e-3).IsTrue();
+    }
+
+    [TestCase]
+    public void TestYawFollowDoesNotTurnAwayFromHeroOrFollowBehindCamera()
+    {
+        var guestCamera = new Transform3D(new Basis(Vector3.Up, -Mathf.DegToRad(30f)), Vector3.Zero);
+        Vector3 heroLeft = new(-5f, 0f, -10f);
+        Vector3 heroBehind = new(0f, 0f, 10f);
+
+        Transform3D away = Engine_MouseLook.FollowHeroOutsideYawDeadZone(
+            guestCamera, Transform3D.Identity, heroLeft, 5f);
+        Transform3D behind = Engine_MouseLook.FollowHeroOutsideYawDeadZone(
+            guestCamera, Transform3D.Identity, heroBehind, 5f);
+
+        AssertThat(Math.Abs(Heading(away)) < 1e-3).IsTrue();
+        AssertThat(Math.Abs(Heading(behind)) < 1e-3).IsTrue();
+    }
+
+    [TestCase]
+    public void TestYawEasesInAtBothDeadZoneEdgesWithFixedTwentyDegreeRamp()
+    {
+        foreach (float direction in new[] { -1f, 1f })
+        {
+            var camera = new Transform3D(
+                new Basis(Vector3.Up, -Mathf.DegToRad(30f * direction)), Vector3.Zero);
+            double heroOffset = Mathf.DegToRad(14f * direction);
+            Vector3 hero = new(
+                (float)(Math.Sin(heroOffset) * 10.0),
+                0f,
+                (float)(-Math.Cos(heroOffset) * 10.0));
+
+            Transform3D result = Engine_MouseLook.FollowHeroOutsideYawDeadZone(
+                camera, Transform3D.Identity, hero, 10f);
+
+            AssertThat(Math.Abs(Heading(result) - (0.416 * direction)) < 1e-3).IsTrue();
+        }
+    }
+
+    [TestCase]
+    public void TestYawDifferenceUsesTheShortestSignedTurn()
+    {
+        var camera = new Transform3D(new Basis(Vector3.Up, -Mathf.DegToRad(179f)), Vector3.Zero);
+        var reference = new Transform3D(new Basis(Vector3.Up, Mathf.DegToRad(179f)), Vector3.Zero);
+
+        AssertThat(Math.Abs(Engine_MouseLook.YawDifferenceDegrees(camera, reference) + 2.0) < 1e-3).IsTrue();
+    }
+
+    [TestCase]
     public void TestOrbitTurnsAboutThePivotAndKeepsItInView()
     {
         var camera = new Transform3D(Basis.Identity, new Vector3(0f, 2f, 4f));

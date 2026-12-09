@@ -1,0 +1,15 @@
+{
+	"keep_heading": {
+		"label": "Keep camera heading while using mouse",
+		"type": "toggle",
+		"description": "On: keep mouse turns and only allow automatic yaw to follow when the hero leaves the horizontal dead zone. Off: use the game's original yaw behavior."
+	},
+	"yaw_dead_zone": {
+		"label": "Horizontal follow dead zone (degrees)",
+		"type": "slider",
+		"min": 0,
+		"max": 25,
+		"step": 1,
+		"description": "How far the hero may move from screen center before automatic camera yaw follows. Lower values follow sooner."
+	}
+}
