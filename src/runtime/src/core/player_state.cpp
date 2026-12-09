@@ -236,9 +236,9 @@ bool ParseFloat(std::string_view text, float& out) {
   }
   const char* const begin = text.data();
   const char* const end = begin + text.size();
-  // Apple's libc++ marks the floating-point from_chars unavailable below its newest macOS, so
-  // there the parse below is the only one.
-#if !defined(__APPLE__)
+  // libc++ has no usable floating-point from_chars (deleted in the NDK's, unavailable before
+  // macOS 26 in Apple's), so there the parse below is the only one.
+#if !defined(_LIBCPP_VERSION)
   float value = 0.0f;
   const auto [ptr, ec] = std::from_chars(begin, end, value);
   if (ec == std::errc{} && ptr == end) {

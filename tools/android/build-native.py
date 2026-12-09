@@ -76,6 +76,9 @@ def run(command: list[str], log: Path, commands: list, cwd: Path | None = None,
         result = subprocess.run(command, cwd=cwd, env=environment, stdout=stream, stderr=subprocess.STDOUT,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     if result.returncode:
+        # CI keeps no copy of the log, so its tail is the only record of why the phase failed.
+        tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-120:]
+        print("\n".join(tail), file=sys.stderr, flush=True)
         raise RuntimeError(f"Command failed ({result.returncode}); see {log}")
 
 

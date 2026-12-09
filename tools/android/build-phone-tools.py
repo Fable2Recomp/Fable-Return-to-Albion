@@ -55,6 +55,9 @@ def run(command: list[str], log: Path, env: dict | None = None, cwd: Path | None
         status = subprocess.run([str(part) for part in command], stdout=stream, stderr=subprocess.STDOUT,
                                 env={**os.environ, **(env or {})}, cwd=cwd).returncode
     if status != 0:
+        # CI keeps no copy of the log, so its tail is the only record of why the step failed.
+        print('\n'.join(log.read_text(encoding='utf-8', errors='replace').splitlines()[-120:]),
+              file=sys.stderr, flush=True)
         raise RuntimeError(f'{command[0]} exited {status}; see {log}')
 
 

@@ -114,18 +114,24 @@ endmacro()
 # codegen, including one a project assembles itself rather than taking the
 # library rexglue_setup_target() builds. The stamp comes first: the DEPFILE
 # names it.
-add_custom_command(
-    OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/generated/codegen.build.stamp"
-           ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
-    COMMAND $<TARGET_FILE:rex::rexglue> codegen "${REFII_REXGLUE_MANIFEST}"
-    DEPFILE "${CMAKE_CURRENT_SOURCE_DIR}/generated/codegen.d"
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    COMMENT "Generating recompiled code for refii"
-    USES_TERMINAL
-    VERBATIM
-)
-add_custom_target(refii_codegen
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/codegen.build.stamp")
+# An Android build given no host generator (tools/android/build-native.py without
+# --host-codegen) has no rexglue target: it builds only the libraries, never the module.
+if(TARGET rex::rexglue)
+    add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/generated/codegen.build.stamp"
+               ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
+        COMMAND $<TARGET_FILE:rex::rexglue> codegen "${REFII_REXGLUE_MANIFEST}"
+        DEPFILE "${CMAKE_CURRENT_SOURCE_DIR}/generated/codegen.d"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "Generating recompiled code for refii"
+        USES_TERMINAL
+        VERBATIM
+    )
+    add_custom_target(refii_codegen
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/codegen.build.stamp")
+else()
+    add_custom_target(refii_codegen)
+endif()
 
 # Include DLL module shared library targets if codegen has generated them
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/dll_targets.cmake")

@@ -348,10 +348,14 @@ else()
     if(REFII_ANDROID_PHONE_TOOLS)
         add_subdirectory(src/codegen)
     endif()
-    # PC preparation owns generation; an Android target binary cannot run on this host.
-    add_executable(rexglue IMPORTED GLOBAL)
-    set_property(TARGET rexglue PROPERTY IMPORTED_LOCATION "${REFII_ANDROID_HOST_CODEGEN}")
-    add_executable(rex::rexglue ALIAS rexglue)
+    # PC preparation owns generation; an Android target binary cannot run on this host. The host
+    # generator is given only when this build generates the game module; without it there is no
+    # rexglue target, since an imported one with no location fails the generate step.
+    if(REFII_ANDROID_HOST_CODEGEN)
+        add_executable(rexglue IMPORTED GLOBAL)
+        set_property(TARGET rexglue PROPERTY IMPORTED_LOCATION "${REFII_ANDROID_HOST_CODEGEN}")
+        add_executable(rex::rexglue ALIAS rexglue)
+    endif()
 endif()
 
 # Add tests subdirectory if tests are enabled
