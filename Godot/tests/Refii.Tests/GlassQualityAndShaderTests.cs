@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.RegularExpressions;
 using GdUnit4;
+using Refii.Level;
+using Refii.Lighting;
 using Refii.Models;
 using static GdUnit4.Assertions;
 
@@ -242,6 +244,8 @@ public sealed class GlassQualityAndShaderTests
 
         // 6. No texture() in wave helpers, zero cos() in polynomial thin-film, antique wave normal present
         AssertThat(glassClean.Contains("texture(", StringComparison.Ordinal)).IsFalse();
+        AssertThat(glassClean.Contains("fable_glass_live_sky_env", StringComparison.Ordinal)).IsTrue();
+        AssertThat(glassClean.Contains("textureLod(inscatter_lut,", StringComparison.Ordinal)).IsTrue();
         int thinFilmStart = glassClean.IndexOf("vec3 fable_glass_thin_film(", StringComparison.Ordinal);
         int ggxStart = glassClean.IndexOf("float fable_glass_ggx_coat(", StringComparison.Ordinal);
         AssertThat(thinFilmStart).IsGreater(0);
@@ -255,5 +259,75 @@ public sealed class GlassQualityAndShaderTests
         AssertThat(bodyClean.Contains("!defined(FABLE_LITE) && !defined(FABLE_TREE_WIND) && !defined(FABLE_WIND)", StringComparison.Ordinal)).IsTrue();
         AssertThat(bodyClean.Contains("spec_power_max > (spec_power_min + 0.5)", StringComparison.Ordinal)).IsTrue();
         AssertThat(bodyClean.Contains("smoothstep(0.015, 0.14, spec_luma)", StringComparison.Ordinal)).IsTrue();
+
+        // 8. Pass 3: roof-gated exterior sky reflection, sun globals, backlit static shadow/atten, dual sun lobe, zero return in light()
+        AssertThat(bodyClean.Contains("#if defined(FABLE_GLASS_ENABLED) && !defined(FABLE_LITE)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyRaw.Contains("#include \"res://src/Engine/level/environment/fable_roofs.gdshaderinc\"", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("global uniform vec3 fable_sun_toward;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("global uniform vec3 fable_sun_colour;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("fable_under_roof(", StringComparison.Ordinal)).IsTrue();
+        int lightStart = bodyClean.IndexOf("void light()", StringComparison.Ordinal);
+        AssertThat(lightStart).IsGreater(0);
+        string lightBlock = bodyClean.Substring(lightStart);
+        AssertThat(lightBlock.Contains("return;", StringComparison.Ordinal)).IsFalse();
+        AssertThat(lightBlock.Contains("ndotl < -1e-4", StringComparison.Ordinal)).IsTrue();
+        AssertThat(lightBlock.Contains("sun_sheen_rough", StringComparison.Ordinal)).IsTrue();
+        int backStart = lightBlock.IndexOf("ndotl < -1e-4", StringComparison.Ordinal);
+        int frontStart = lightBlock.IndexOf("ndotl > 1e-4", StringComparison.Ordinal);
+        AssertThat(frontStart).IsGreater(backStart);
+        string backBlock = lightBlock.Substring(backStart, frontStart - backStart);
+        AssertThat(backBlock.Contains("fable_attenuation_weighted_spec(", StringComparison.Ordinal)).IsTrue();
+    }
+
+    [TestCase]
+    public void WindowPortalPathAndDualZoneMask_CoverArchitecturalWindowsWithoutFalsePositives()
+    {
+        // Architectural window portals linking outdoors and interiors
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_MdBoxWin/ESA_MdBoxWin/ESA_MdBoxWin.mdl")).IsTrue();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_TIStainedWin/ESA_TIStainedWin/ESA_TIStainedWin.mdl")).IsTrue();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_TISmBoxWin_V2/ESA_TISmBoxWin_V2/ESA_TISmBoxWin_V2.mdl")).IsTrue();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_ShopBayWin/ESA_ShopBayWin/ESA_ShopBayWin.mdl")).IsTrue();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_WdArchedWin/ESA_WdArchedWin/ESA_WdArchedWin.mdl")).IsTrue();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_MdBoxWin/ESA_MdBoxWin/damaged/damaged.mdl")).IsTrue();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Regions/Bowerstone/Props/dotXSI/BS_house_basement_window/BS_house_basement_window.mdl")).IsTrue();
+
+        // Non-portal doors, indoor containers, sills, frames, and building shells must stay excluded
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_Door_Rectangle_V2/ESA_Door_Rectangle_V2.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Regions/Bowerstone/Props/dotXSI/BS_GrandfatherClock/BS_GrandfatherClock.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Regions/MysteryIsland/Props/MI_GlassBeaker.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Props/dotXSI/ESA_Crate_Wine/ESA_Crate_Wine.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Regions/Bowerstone/Buildings/dotXSI/BS_Market_LargeShop/BS_Market_LargeShop/interior.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Regions/Bowerstone/Buildings/dotXSI/BS_Market_LargeShop/BS_Market_LargeShop/exterior.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath("bw_window_boxes_01.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath("window_sill7.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath("shutter_wood.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath("lanternrustic.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath("")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(null)).IsFalse();
+
+        // Dual-zone mask bridges outdoor (1u) + indoor (IndoorMask) while stripping reflection mask
+        uint maskedFromOutdoor = Engine_LightZones.ZonedWindowPortal(1u | Engine_ReflectionLayer.Mask);
+        AssertThat((maskedFromOutdoor & 1u) != 0u).IsTrue();
+        AssertThat((maskedFromOutdoor & Engine_LightZones.IndoorMask) != 0u).IsTrue();
+        AssertThat((maskedFromOutdoor & Engine_ReflectionLayer.Mask) == 0u).IsTrue();
+
+        uint maskedFromIndoor = Engine_LightZones.ZonedWindowPortal(Engine_LightZones.IndoorMask);
+        AssertThat((maskedFromIndoor & 1u) != 0u).IsTrue();
+        AssertThat((maskedFromIndoor & Engine_LightZones.IndoorMask) != 0u).IsTrue();
+        AssertThat((maskedFromIndoor & Engine_LevelLighting.OutdoorSunCullMask) != 0u).IsTrue();
+        AssertThat((maskedFromIndoor & Engine_LightZones.IndoorCullMask) != 0u).IsTrue();
     }
 }

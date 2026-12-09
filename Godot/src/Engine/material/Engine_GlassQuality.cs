@@ -119,6 +119,26 @@ public static class Engine_GlassQuality
         "lanternrusticpost",
     ];
 
+    private static readonly string[] WindowPortalExcludedTokens =
+    [
+        "window_sill",
+        "windowsill",
+        "sill",
+        "window_box",
+        "windowbox",
+        "shutter",
+        "curtain",
+        "drape",
+        "blind",
+        "beaker",
+        "flask",
+        "bottle",
+        "lantern",
+        "clock",
+        "cabinet",
+        "display",
+    ];
+
     private static readonly string[] OpaqueGlassTokens =
     [
         "glass",
@@ -382,6 +402,45 @@ public static class Engine_GlassQuality
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="modelPath"/> identifies an architectural
+    /// window portal bridging outdoors and a building interior (excluding standalone props such as
+    /// sills, window boxes, shutters, flasks, doors, and furniture). Pure-managed and safe under unit tests.
+    /// </summary>
+    public static bool IsWindowPortalPath(string? modelPath)
+    {
+        if (string.IsNullOrWhiteSpace(modelPath))
+        {
+            return false;
+        }
+
+        string lower = modelPath.Replace('\\', '/').ToLowerInvariant();
+        string fileName = Path.GetFileNameWithoutExtension(lower);
+
+        if (fileName.StartsWith("door_", StringComparison.Ordinal) ||
+            fileName.StartsWith("esa_door", StringComparison.Ordinal) ||
+            lower.Contains("/door_", StringComparison.Ordinal) ||
+            lower.Contains("/esa_door", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < WindowPortalExcludedTokens.Length; i++)
+        {
+            if (lower.Contains(WindowPortalExcludedTokens[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        if (HasWindowToken(fileName))
+        {
+            return true;
+        }
+
+        return lower.Contains("doors_windows/", StringComparison.Ordinal) && HasWindowToken(lower);
     }
 
     private static bool HasWindowToken(string lower)

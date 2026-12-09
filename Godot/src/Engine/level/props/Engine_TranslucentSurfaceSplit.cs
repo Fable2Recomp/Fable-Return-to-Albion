@@ -21,6 +21,9 @@ public static class Engine_TranslucentSurfaceSplit
     private const float WideSpanThresholdMetres = 3.0f;
     private const float ClusterMergeDistanceMetres = 1.5f;
 
+    /// <summary>Metadata flag identifying a translucent window child split by <see cref="TryApply"/>.</summary>
+    public static readonly StringName SplitChildMeta = "translucent_split_child";
+
     public sealed record ClusterPiece(ArrayMesh Mesh, Vector3 LocalCenter, string Name);
 
     public sealed class TranslucentSplitPlan
@@ -176,7 +179,7 @@ public static class Engine_TranslucentSurfaceSplit
                 Mesh = piece.Mesh,
                 Transform = new Transform3D(Basis.Identity, piece.LocalCenter),
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                Layers = parent.Layers,
+                Layers = Engine_LightZones.ZonedWindowPortal(parent.Layers),
                 Transparency = parent.Transparency,
                 VisibilityRangeBegin = parent.VisibilityRangeBegin,
                 VisibilityRangeBeginMargin = parent.VisibilityRangeBeginMargin,
@@ -184,6 +187,7 @@ public static class Engine_TranslucentSurfaceSplit
                 VisibilityRangeEndMargin = parent.VisibilityRangeEndMargin,
                 VisibilityRangeFadeMode = parent.VisibilityRangeFadeMode,
             };
+            child.SetMeta(SplitChildMeta, true);
 
             for (int m = 0; m < LightingMetaKeys.Length; m++)
             {

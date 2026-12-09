@@ -75,6 +75,9 @@ render_mode depth_prepass_alpha;
 #ifdef FABLE_GLASS_ENABLED
 #include "res://src/Engine/material/fable_glass.gdshaderinc"
 #endif
+#if defined(FABLE_GLASS_ENABLED) && !defined(FABLE_LITE)
+#include "res://src/Engine/level/environment/fable_roofs.gdshaderinc"
+#endif
 
 // NOT source_color. Fable decodes its colour textures by SQUARING them, not with the sRGB
 // transfer function — PSHADER_STANDARDMATERIAL_..._AMB1, recompiled out of Shaders.sbk, reads
@@ -349,8 +352,11 @@ varying FABLE_VARY_MP vec4 v_prop_ground_ao;
 #elif defined(FABLE_GROUND_HEIGHT_VARYING)
 varying FABLE_VARY_MP float v_prop_ground_height;
 #endif
-#ifdef FABLE_LITE_FLAT_LEAVES
+#if defined(FABLE_LITE_FLAT_LEAVES) || defined(FABLE_GLASS_ENABLED)
 global uniform vec3 fable_sun_colour;
+#endif
+#ifdef FABLE_GLASS_ENABLED
+global uniform vec3 fable_sun_toward;
 #endif
 
 void vertex() {
@@ -951,6 +957,15 @@ void fragment() {
         }
         float glass_smooth = 1.0 - glass_rough;
 
+        bool outdoor_sky_face = (FABLE_INTERIOR < 0.5) && atmos_fog_on;
+#if !defined(FABLE_LITE)
+        if (outdoor_sky_face) {
+            outdoor_sky_face = !fable_under_roof(fable_world + (world_normal * 1.15));
+        }
+#else
+        outdoor_sky_face = outdoor_sky_face && (FABLE_MODE < 3.5);
+#endif
+
         vec3 glass_view_n = mapped_view;
         if (fable_glass_quality >= 1) {
             vec3 g_tan = abs(mapped_view.y) < 0.99
@@ -967,11 +982,13 @@ void fragment() {
 #endif
             vec3 g_bin = cross(mapped_view, g_tan);
             glass_view_n = fable_glass_antique_wave_normal(
-                fable_world, mapped_view, g_tan, g_bin, dot(VERTEX, VERTEX), pane_mask, fable_glass_quality >= 2);
+                fable_world, mapped_view, g_tan, g_bin, dot(VERTEX, VERTEX), pane_mask, fable_glass_quality >= 2,
+                outdoor_sky_face ? 1.55 : 1.0);
         }
 
         float ndotv = clamp(dot(glass_view_n, VIEW), 0.0, 1.0);
-        float fresnel = fable_glass_fresnel(ndotv, (fable_glass_quality >= 1) ? 0.10 : 0.08);
+        float glass_f0 = (fable_glass_quality >= 1) ? (outdoor_sky_face ? 0.14 : 0.10) : 0.08;
+        float fresnel = fable_glass_fresnel(ndotv, glass_f0);
         float edge = 1.0 - ndotv;
 
         vec3 g_mapped_world = normalize((INV_VIEW_MATRIX * vec4(glass_view_n, 0.0)).xyz);
@@ -991,13 +1008,30 @@ void fragment() {
                 vec3 ghost_c = textureLod(envmap_tex, reflect(g_incident, ghost_n), glass_mip + 1.5).rgb;
                 glass_env += (ghost_c * ghost_c) * (0.24 * env_mood);
             }
+            if (outdoor_sky_face && fable_glass_quality >= 1) {
+                vec3 live_sky = fable_glass_live_sky_env(
+                    g_reflected, fable_sun_toward, fable_sun_colour, glass_ambient_ref, glass_smooth, atmos_inscatter);
+                vec3 lifted_cube = glass_env * (max(env_mood, 0.72) / max(env_mood, 0.01)) * 1.45;
+                float sky_mix = mix(0.55, 0.82, smoothstep(-0.15, 0.35, g_reflected.y));
+                glass_env = mix(lifted_cube, live_sky, sky_mix) + (lifted_cube * 0.25);
+            }
         } else
 #endif
         if (fable_glass_quality >= 1) {
-            glass_env = fable_glass_fallback_env(g_reflected, glass_ambient_ref, atmos_sun, glass_smooth);
-            if (fable_glass_quality >= 2) {
-                vec3 ghost_r = reflect(g_incident, world_normal);
-                glass_env += fable_glass_fallback_env(ghost_r, glass_ambient_ref, atmos_sun, glass_smooth * 0.5) * 0.24;
+            if (outdoor_sky_face) {
+                glass_env = fable_glass_live_sky_env(
+                    g_reflected, fable_sun_toward, fable_sun_colour, glass_ambient_ref, glass_smooth, atmos_inscatter);
+                if (fable_glass_quality >= 2) {
+                    vec3 ghost_r = reflect(g_incident, world_normal);
+                    glass_env += fable_glass_live_sky_env(
+                        ghost_r, fable_sun_toward, fable_sun_colour, glass_ambient_ref, glass_smooth * 0.5, atmos_inscatter) * 0.24;
+                }
+            } else {
+                glass_env = fable_glass_fallback_env(g_reflected, glass_ambient_ref, fable_sun_toward, glass_smooth);
+                if (fable_glass_quality >= 2) {
+                    vec3 ghost_r = reflect(g_incident, world_normal);
+                    glass_env += fable_glass_fallback_env(ghost_r, glass_ambient_ref, fable_sun_toward, glass_smooth * 0.5) * 0.24;
+                }
             }
         }
 
@@ -1235,12 +1269,24 @@ void light() {
         allow_glass_light = (fable_light_debug == 0);
 #endif
 #ifdef FABLE_TRANSLUCENT
-        if (allow_glass_light && v_glass_params.w > 0.01 && fable_glass_quality >= 1) {
-            float back_dot = max(dot(VIEW, -LIGHT), 0.0);
-            float back_scatter = (back_dot * back_dot) * (back_dot * back_dot) *
-                clamp(ATTENUATION, 0.0, 1.0) * (1.0 - clamp(ALPHA, 0.0, 1.0)) *
-                (0.25 + (0.75 * v_glass_params.x)) * (LIGHT_IS_DIRECTIONAL ? 0.34 : 0.22);
-            DIFFUSE_LIGHT += LIGHT_COLOR * back_scatter;
+        if (allow_glass_light && v_glass_params.w > 0.01 && fable_glass_quality >= 1 && FABLE_LIGHT_LIVE(ndotl < -1e-4)) {
+            float back_spec_amb;
+            float back_atten = fable_attenuation_weighted_spec(
+                ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, max(-ndotl, 0.25), back_spec_amb);
+            if (back_atten > 0.0) {
+                vec3 back_refr_raw = -LIGHT - (v_glass_normal * 0.48);
+                float back_refr_len2 = dot(back_refr_raw, back_refr_raw);
+                vec3 back_refr = back_refr_len2 > 1e-6 ? (back_refr_raw * inversesqrt(back_refr_len2)) : -LIGHT;
+                float back_align = clamp(dot(VIEW, back_refr), 0.0, 1.0);
+                float back_caustic = back_align * back_align;
+                float back_wrap = clamp(-dot(v_glass_normal, LIGHT), 0.0, 1.0);
+                float trans_mask = mix(0.28, 1.0, smoothstep(0.98, 0.25, clamp(ALPHA, 0.0, 1.0)));
+                vec3 glass_tint = mix(vec3(1.0), sqrt(max(ALBEDO, vec3(0.03))), 0.60);
+                float back_gain = ((back_caustic * 0.65) + (back_wrap * 0.28)) *
+                    back_atten * trans_mask * (0.35 + (0.65 * v_glass_params.x)) *
+                    v_glass_params.w * (LIGHT_IS_DIRECTIONAL ? 0.32 : 0.72);
+                SPECULAR_LIGHT += (LIGHT_COLOR / PI) * glass_tint * back_gain;
+            }
         }
 #endif
 #endif
@@ -1270,6 +1316,10 @@ void light() {
             if (allow_glass_light && v_glass_params.w > 0.01 && fable_glass_quality >= 1) {
                 float glass_rough = clamp(1.0 - v_glass_params.x, 0.04, 0.55);
                 float coat = fable_glass_ggx_coat(v_glass_normal, VIEW, LIGHT, glass_rough);
+                if (LIGHT_IS_DIRECTIONAL) {
+                    float sun_sheen_rough = clamp((glass_rough * 3.8) + 0.14, 0.22, 0.42);
+                    coat += fable_glass_ggx_coat(v_glass_normal, VIEW, LIGHT, sun_sheen_rough) * 0.55;
+                }
                 if (fable_glass_quality >= 3) {
                     coat = (0.65 * coat) + (0.55 * fable_glass_ggx_coat(v_glass_normal, VIEW, LIGHT, max(glass_rough * 0.35, 0.025)));
                 }

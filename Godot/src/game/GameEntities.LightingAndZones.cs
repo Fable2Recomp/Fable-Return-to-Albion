@@ -506,6 +506,11 @@ public partial class GameEntities
             return layers;
         }
 
+        if (Refii.Models.Engine_GlassQuality.IsWindowPortalPath(rec.ModelKey))
+        {
+            return Refii.Lighting.Engine_LightZones.ZonedWindowPortal(layers);
+        }
+
         uint zone = EntityLightZoneOf(rec);
         if (zone == (entity.RecordHash & 0x7FFFFFFFu))
         {
