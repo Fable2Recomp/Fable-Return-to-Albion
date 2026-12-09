@@ -171,7 +171,13 @@ def dynamic_symbols(readelf: Path, path: Path) -> tuple[set[str], list[tuple[str
 EXPORT_TEARDOWN_WHITELIST = 'ERROR: EditorSettings not instantiated yet when getting setting "export/android/shutdown_adb_on_exit".'
 
 
+# The headless editor tries to pop its build-progress dialog while the export's blocking
+# `dotnet publish` runs; a failed publish still reports through the build lines matched below.
+EXPORT_PUBLISH_DIALOG_LINE = "ERROR: Attempting to parent and popup a dialog that already has a parent."
+
+
 def export_errors(text: str) -> list[str]:
     """Godot can exit successfully after a failed managed publish/export."""
-    return [line for line in text.splitlines() if line.strip() != EXPORT_TEARDOWN_WHITELIST and
+    return [line for line in text.splitlines()
+            if line.strip() not in (EXPORT_TEARDOWN_WHITELIST, EXPORT_PUBLISH_DIALOG_LINE) and
             re.search(r"Build FAILED|\berror (?:CS|MSB|NETSDK)\d+|^ERROR:", line, re.I)]

@@ -130,6 +130,11 @@ class ElfAndExportTests(unittest.TestCase):
         self.assertEqual(len(export_errors(harmless + "\nERROR: Can't write APK")), 1)
         self.assertEqual(len(export_errors("ERROR: EditorSettings failed\nBuild FAILED\nfile.cs: error CS1234: bad")), 3)
 
+    def test_the_publish_dialog_line_is_tolerated_but_a_failed_publish_is_not(self):
+        dialog = "ERROR: Attempting to parent and popup a dialog that already has a parent."
+        self.assertEqual(export_errors(dialog + "\n" + dialog), [])
+        self.assertEqual(len(export_errors(dialog + "\nBuild FAILED")), 1)
+
     def test_staged_preset_only_android_options_change(self):
         source = '[preset.0]\nname="Windows"\n[preset.0.options]\npackage/unique_name="desktop"\n[preset.4]\nname="Android ARM64"\n[preset.4.options]\npackage/unique_name="org.refii.android"\ngradle_build/min_sdk="33"\ngradle_build/target_sdk="36"\n'
         result = exporter.set_preset(source, "org.example.test", 31, 36)
