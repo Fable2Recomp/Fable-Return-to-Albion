@@ -432,7 +432,6 @@ public static class GraphicsPresets
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "false",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "false",
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "false",
-            ["motion_arrival_fit"] = "false",
         };
 
     private static readonly IReadOnlyDictionary<string, string> MobileUltraLowBase =
@@ -446,7 +445,6 @@ public static class GraphicsPresets
             ["mesh_lod_pixels"] = "4",
             ["corpse_lifetime_seconds"] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey] = "true",
-            ["motion_arrival_fit"] = "true",
             ["tree_lod_bias"] = "0.5",
             ["terrain_lod_bias"] = "0.5",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "0.25",
@@ -477,7 +475,6 @@ public static class GraphicsPresets
             ["render_scale_percent"] = "45",
             ["sun_shadow_distance"] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey] = "true",
-            ["motion_arrival_fit"] = "true",
             ["placed_light_limit"] = "8",
             ["mesh_lod_pixels"] = "3",
             ["corpse_lifetime_seconds"] = "10",

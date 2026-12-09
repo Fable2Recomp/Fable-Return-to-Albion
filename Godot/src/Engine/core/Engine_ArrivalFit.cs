@@ -3,11 +3,10 @@ using Godot;
 namespace Refii.Core;
 
 /// <summary>
-/// One moving body's (or the camera's) drawn transform under `motion_arrival_fit`
-/// (<see cref="Engine_TickTimeline.ArrivalFit"/>): the guest's statements timed by when the host
-/// first drew them, not by the game tick they were stamped with, a straight line fitted through the
-/// last <see cref="RingSize"/> of them, and the drawn transform following that line
-/// <see cref="DelayUsec"/> behind the frame.
+/// One moving body's (or the camera's) drawn transform (<see cref="Engine_TickTimeline"/>): the
+/// guest's statements timed by when the host first drew them, not by the game tick they were
+/// stamped with, a straight line fitted through the last <see cref="RingSize"/> of them, and the
+/// drawn transform following that line <see cref="DelayUsec"/> behind the frame.
 /// </summary>
 /// <remarks>
 /// WHY NOT THE STAMP. A statement is stamped with `GuestGameTick` read at frame start, but the guest
@@ -60,51 +59,56 @@ public sealed class Engine_ArrivalFit
 	public const int RingSize = 5;
 
 	/// <summary>
-	/// How far behind the frame the line is drawn, in µs. Statements reached the phone 1-4 frames
-	/// apart, mostly 2 (100 ms). At 100 ms the draw point was past the newest arrival on 11% of the
-	/// walking frames and past the coast on 3%; 120 ms (5% and 0.6%) scored a step sd of 13.5%
-	/// against 14.0% for 20 ms more latency.
+	/// Minimum and baseline draw delay behind frame time, in µs: 85 ms matches legacy lag (~45 cm)
+	/// on crisp 60–240 FPS desktop runs while smoothing 15 Hz guest ticks cleanly.
 	/// </summary>
-	public const ulong DelayUsec = 100_000UL;
+	public const ulong MinDelayUsec = 85_000UL;
 
 	/// <summary>
-	/// How far past the newest statement's arrival the line is run on at full speed, in µs: through
-	/// a 3-frame gap at the delay above. A body that really stopped overruns by this and the fade
-	/// (<see cref="FadeUsec"/>) of its last speed and is walked back when the stop is stated.
+	/// Upper bound for adaptive draw delay, in µs, when guest arrivals slow down or host frame cadence
+	/// fluctuates (e.g. 11 Hz heavy scenes, 20–45 FPS Bowerstone dips), preventing coast-then-stall cycles.
 	/// </summary>
-	public const ulong CoastUsec = 50_000UL;
+	public const ulong MaxDelayUsec = 125_000UL;
+
+	/// <summary>Baseline draw delay alias, in µs.</summary>
+	public const ulong DelayUsec = MinDelayUsec;
 
 	/// <summary>
-	/// Past the coast the drawn motion slows to a stop over this long (µs) rather than at once.
-	/// Held hard at the coast, a late statement (a 4-frame gap) was a stop and a lurch: replayed,
-	/// stalls and lurches 3.8 a walk against 1.2 with the fade. Longer fades scored the same and
-	/// overran a real stop further: on the synthetic jog (3 m/s) 21 cm at 50 ms, 29 at 100, 15 with
-	/// none; the timeline overran the same stop by 27.
+	/// How far past the newest statement's arrival the fitted line runs at full speed before fading, in µs.
 	/// </summary>
-	public const ulong FadeUsec = 50_000UL;
+	public const ulong CoastUsec = 18_000UL;
 
 	/// <summary>
-	/// How fast the drawn transform is pulled onto the line: the fraction left after one second is
-	/// e^-FollowGain: a third of the gap closed per frame at 20 fps. Replayed: 6 was 0.7 points smoother but rounded a 90°
-	/// turn 2.4 cm wider and settled a stop 120 ms later; 10 let each statement through as a step
-	/// (sd 15%).
+	/// Past the coast the drawn motion slows linearly to a stop over this duration (µs).
+	/// </summary>
+	public const ulong FadeUsec = 28_000UL;
+
+	/// <summary>
+	/// How fast the drawn transform is pulled onto the fitted line: remaining fraction after 1 s is e^-FollowGain.
 	/// </summary>
 	public const double FollowGain = 8.0;
 
 	/// <summary>
-	/// A move stated after a stand: the stand is taken to have lasted until this long before the
-	/// move arrived (µs) — a phone's interval between statements — so the first line through the
-	/// two is the walk's speed, not the move spread over however long the thing stood.
+	/// Initial stand-to-move span seeded when departing rest (µs). Matches <see cref="MinDelayUsec"/>
+	/// so departing rest never extrapolates behind the starting stand pose.
 	/// </summary>
-	public const ulong StartUsec = 100_000UL;
+	public const ulong StartUsec = MinDelayUsec;
 
 	/// <summary>
-	/// An unchanged statement is a stop only this long (µs) after the newest move arrived. The
-	/// bodies state an unchanged placement only after four ticks (267 ms at full pace); the camera
-	/// every complete step, including the unchanged camera a read racing the guest's tick finds
-	/// mid-walk — taken as a stop, that cleared the line on every race.
+	/// Minimum wall-clock silence when the guest explicitly restates an unchanged pose (µs).
 	/// </summary>
-	public const ulong StillUsec = 200_000UL;
+	public const ulong StillUsec = 125_000UL;
+
+	/// <summary>
+	/// Minimum wall-clock silence before an active mover automatically collapses onto rest without an
+	/// explicit still restatement (µs); sized above 44 ms host frame deferrals and 180 ms stalls.
+	/// </summary>
+	public const ulong AutoStillUsec = 210_000UL;
+
+	/// <summary>
+	/// Silence threshold for sparse-update emitters (`stillWhenUnchanged: false`, e.g. detached FX) (µs).
+	/// </summary>
+	public const ulong SparseStillUsec = 250_000UL;
 
 	/// <summary>A stand drawn this close to its statement (m, rad, scalar units) is put exactly on it.</summary>
 	public const float RestMetres = 1e-3f;
@@ -157,6 +161,14 @@ public sealed class Engine_ArrivalFit
 	private Quaternion _rotation = Quaternion.Identity;
 	private float _scalar;
 	private ulong _lastUsec;
+	private bool _stillWhenUnchanged = true;
+	private double _periodSec = 1.0 / 15.0;
+	private double _jitterSec;
+	private double _delayUsec = MinDelayUsec;
+	private bool _hasObservedMove;
+
+	/// <summary>Current self-adapted draw delay behind frame time, in microseconds.</summary>
+	public double CurrentDelayUsec => _delayUsec;
 
 	/// <summary>
 	/// Whether the drawn transform has come to rest exactly on a stand: one statement left in the
@@ -169,7 +181,8 @@ public sealed class Engine_ArrivalFit
 	/// newest statement) and drawn on from where the timeline last drew it.
 	/// </summary>
 	public static Engine_ArrivalFit Rent(Vector3 origin, Quaternion rotation, float scalar,
-		Vector3 drawnOrigin, Quaternion drawnRotation, float drawnScalar)
+		Vector3 drawnOrigin, Quaternion drawnRotation, float drawnScalar, bool stillWhenUnchanged = true,
+		ulong lastUsec = 0UL)
 	{
 		Engine_ArrivalFit fit = Pool.Count > 0 ? Pool.Pop() : new Engine_ArrivalFit();
 		++Live;
@@ -178,11 +191,16 @@ public sealed class Engine_ArrivalFit
 		fit.Push(0UL, origin, rotation, scalar);
 		fit._fromRest = true;
 		fit._stillPending = false;
+		fit._stillWhenUnchanged = stillWhenUnchanged;
+		fit._periodSec = 1.0 / 15.0;
+		fit._jitterSec = 0.0;
+		fit._delayUsec = MinDelayUsec;
+		fit._hasObservedMove = false;
 		fit.Resting = false;
 		fit._position = drawnOrigin;
 		fit._rotation = drawnRotation.Normalized();
 		fit._scalar = drawnScalar;
-		fit._lastUsec = 0UL;
+		fit._lastUsec = lastUsec;
 		return fit;
 	}
 
@@ -212,6 +230,11 @@ public sealed class Engine_ArrivalFit
 	/// </summary>
 	public void Observe(Vector3 origin, Quaternion rotation, float scalar, bool still)
 	{
+		if (!_stillWhenUnchanged && still)
+		{
+			return;
+		}
+
 		Resting = false;
 		if (still)
 		{
@@ -249,6 +272,8 @@ public sealed class Engine_ArrivalFit
 	/// <summary>The drawn transform for the frame at <paramref name="nowUsec"/>.</summary>
 	public void Advance(ulong nowUsec, out Vector3 position, out Quaternion rotation, out float scalar)
 	{
+		bool newestWasUnstamped = _count > 0 && Back(0).Usec == 0UL;
+
 		// Statements are timed by the first frame that draws them.
 		for (int back = 0; back < _count; back++)
 		{
@@ -258,12 +283,14 @@ public sealed class Engine_ArrivalFit
 			}
 		}
 
-		if (_fromRest && _count >= 2)
+		bool departedRest = _fromRest && _count >= 2;
+		if (departedRest)
 		{
 			// The stand lasted until just before the move: the line through the two is the walk.
 			ref Arrival rest = ref Back(_count - 1);
 			ulong moved = Back(_count - 2).Usec;
-			ulong from = moved > StartUsec ? moved - StartUsec : 0UL;
+			ulong seedSpan = System.Math.Max(StartUsec, (ulong)System.Math.Round(_delayUsec));
+			ulong from = moved > seedSpan ? moved - seedSpan : 0UL;
 			if (rest.Usec < from || rest.Usec >= moved)
 			{
 				rest.Usec = from;
@@ -272,34 +299,96 @@ public sealed class Engine_ArrivalFit
 			_fromRest = false;
 		}
 
-		if (_stillPending)
+		if (newestWasUnstamped && _count >= 2)
 		{
-			_stillPending = false;
-			if (_count > 1 && nowUsec >= Back(0).Usec + StillUsec)
+			if (_hasObservedMove)
 			{
-				// A stop: the line is the stand alone, and the drawn transform settles onto it.
-				Arrival stand = Back(0);
-				stand.Usec = nowUsec;
-				_count = 0;
-				Push(stand.Usec, stand.Origin, stand.Rotation, stand.Scalar);
-				_fromRest = true;
-				++Stops;
+				double gapSec = (Back(0).Usec - Back(1).Usec) * 1e-6;
+				if (gapSec is >= 0.035 and <= 0.140)
+				{
+					_periodSec += (gapSec - _periodSec) * 0.12;
+				}
+
+				if (gapSec is >= 0.035 and <= 0.160)
+				{
+					double lateSec = System.Math.Max(0.0, gapSec - _periodSec);
+					_jitterSec += (lateSec - _jitterSec) * (lateSec > _jitterSec ? 0.35 : 0.05);
+				}
 			}
+
+			_hasObservedMove = true;
 		}
 
-		double seconds = _lastUsec == 0UL || nowUsec <= _lastUsec
+		double seconds = _lastUsec == 0UL || nowUsec <= _lastUsec || (departedRest && (nowUsec - _lastUsec) > 50_000UL)
 			? 0.0
 			: System.Math.Min((nowUsec - _lastUsec) * 1e-6, 0.25);
 		_lastUsec = nowUsec;
+
+		double wantDelayUsec = System.Math.Clamp(((_periodSec * 1.20) + (_jitterSec * 1.75)) * 1e6, MinDelayUsec, MaxDelayUsec);
+		double maxRise = 0.040 * seconds * 1e6;
+		double maxFall = 0.015 * seconds * 1e6;
+		_delayUsec += System.Math.Clamp(wantDelayUsec - _delayUsec, -maxFall, maxRise);
+
+		// Wall-time stop detection: explicit still restatements collapse after StillUsec, whereas
+		// implicit silence (omitted observations during deferrals/hitches) waits >= 3.2 periods.
+		ulong effectiveStill = !_stillWhenUnchanged
+			? System.Math.Max(SparseStillUsec, (ulong)(_periodSec * 2.5 * 1e6))
+			: _stillPending
+				? System.Math.Max(StillUsec, (ulong)(_periodSec * 1.75 * 1e6))
+				: System.Math.Max(AutoStillUsec, (ulong)(_periodSec * 3.2 * 1e6));
+		if ((_stillPending || _count > 1) && _count > 1 && nowUsec >= Back(0).Usec + effectiveStill)
+		{
+			Arrival stand = Back(0);
+			stand.Usec = nowUsec;
+			_count = 0;
+			Push(stand.Usec, stand.Origin, stand.Rotation, stand.Scalar);
+			_fromRest = true;
+			_hasObservedMove = false;
+			++Stops;
+		}
+
+		_stillPending = false;
 
 		Line(nowUsec, out Vector3 target, out Quaternion turn, out float scalarTarget,
 			out Vector3 velocity, out Vector3 spin, out float scalarRate);
 
 		// Moved by the line's own motion, then pulled onto it: a new statement bends the drawn
-		// path over a few frames instead of moving it in one.
-		double pull = 1.0 - System.Math.Exp(-FollowGain * seconds);
-		_position += velocity * (float)seconds;
-		_position += (target - _position) * (float)pull;
+		// path over a few frames instead of moving it in one. Pull briskly onto rests (_count == 1).
+		double effGain = _count == 1 ? FollowGain * 1.5 : FollowGain;
+		double pull = 1.0 - System.Math.Exp(-effGain * seconds);
+		Vector3 nextPosition = _position + (velocity * (float)seconds);
+		nextPosition += (target - nextPosition) * (float)pull;
+		if (_count >= 3 && _stillWhenUnchanged)
+		{
+			Vector3 step = Back(0).Origin - Back(1).Origin;
+			Vector3 prevStep = Back(1).Origin - Back(2).Origin;
+			float stepLenSq = step.LengthSquared();
+			if (stepLenSq > 1e-6f && step.Dot(prevStep) > 0f)
+			{
+				Vector3 delta = nextPosition - _position;
+				float along = delta.Dot(step);
+				if (along < 0f)
+				{
+					nextPosition -= step * (along / stepLenSq);
+				}
+			}
+		}
+
+		_position = nextPosition;
+		if ((!_stillWhenUnchanged || _count == 2) && _count >= 2)
+		{
+			Vector3 seg = Back(0).Origin - Back(_count - 1).Origin;
+			float segLenSq = seg.LengthSquared();
+			if (segLenSq > 1e-8f)
+			{
+				float over = (_position - Back(0).Origin).Dot(seg);
+				if (over > 0f)
+				{
+					_position -= seg * (over / segLenSq);
+				}
+			}
+		}
+
 		if (_position.DistanceTo(target) > Engine_TickTimeline.SnapMetres)
 		{
 			++Engine_TickTimeline.Snaps;
@@ -396,7 +485,25 @@ public sealed class Engine_ArrivalFit
 			slopeS = 0.0;
 		}
 
-		(double run, double motion) = Coast(((double)nowUsec - DelayUsec - newest.Usec) * 1e-6);
+		double past = ((double)nowUsec - _delayUsec - newest.Usec) * 1e-6;
+		if ((!_stillWhenUnchanged || _count == 2) && past >= 0.0)
+		{
+			target = newest.Origin;
+			turn = newest.Rotation;
+			scalarTarget = newest.Scalar;
+			velocity = Vector3.Zero;
+			spin = Vector3.Zero;
+			scalarRate = 0f;
+			return;
+		}
+
+		(double run, double motion) = Coast(past);
+		double minRun = ((double)Back(_count - 1).Usec - newest.Usec) * 1e-6;
+		if (run < minRun)
+		{
+			run = minRun;
+			motion = 0.0;
+		}
 		double at = run - meanT;
 		target = newest.Origin + meanP + (slopeP * (float)at);
 		turn = (newest.Rotation * Exp(meanR + (slopeR * (float)at))).Normalized();

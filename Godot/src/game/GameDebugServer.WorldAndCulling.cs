@@ -1010,15 +1010,6 @@ public partial class GameDebugServer
 					Refii.Core.Engine_TickClock.Disciplined = cf.GetBoolean();
 				}
 
-				// Bodies and the camera drawn by a line fitted through their statements' arrival times
-				// (`motion_arrival_fit`), switchable live: a moving thing hands over at the drawn
-				// transform it is at. The `camera` op reports `arrivalFits` and `arrivalStops`.
-				if (root.TryGetProperty("motionArrivalFit", out JsonElement maf) &&
-					maf.ValueKind is JsonValueKind.True or JsonValueKind.False)
-				{
-					Refii.Core.Engine_TickTimeline.ArrivalFit = maf.GetBoolean();
-				}
-
 				// The guest's own clock, switchable live. Off falls back to the estimators, kept only for
 				// comparison.
 				if (root.TryGetProperty("clockHost", out JsonElement ch) && ch.ValueKind != JsonValueKind.Null)
@@ -1199,7 +1190,6 @@ public partial class GameDebugServer
 					["vsync"] = DisplayServer.WindowGetVsyncMode((int)DisplayServer.MainWindowId).ToString(),
 					["maxFps"] = Engine.MaxFps,
 					["clockFit"] = Refii.Core.Engine_TickClock.Disciplined,
-					["motionArrivalFit"] = Refii.Core.Engine_TickTimeline.ArrivalFit,
 					["playheadVsNewest"] = Refii.Core.Engine_TickClock.PlayheadVsNewest,
 					["refreshHz"] = DisplayServer.ScreenGetRefreshRate(
 						DisplayServer.WindowGetCurrentScreen((int)DisplayServer.MainWindowId)),
@@ -1540,9 +1530,7 @@ public partial class GameDebugServer
 					["timelineSnaps"] = Refii.Core.Engine_TickTimeline.Snaps,
 					["timelineSaturated"] = Refii.Core.Engine_TickTimeline.Saturated,
 					["pace"] = Refii.Core.Engine_DrawAdvance.Pace,
-					// `motion_arrival_fit`: whether it is on, the moving bodies (and camera) it draws
-					// now, and the stops it has settled.
-					["motionArrivalFit"] = Refii.Core.Engine_TickTimeline.ArrivalFit,
+					// Moving bodies (and camera) smoothed now and stops settled.
 					["arrivalFits"] = Refii.Core.Engine_ArrivalFit.Live,
 					["arrivalStops"] = Refii.Core.Engine_ArrivalFit.Stops,
 					// The guest's stated pause: whether the drawn world is held this frame, how

@@ -398,8 +398,6 @@ public partial class GameEntities : Node3D
     /// <summary>The walk's refii.toml levers follow a live `cvar-set` from the first feed on.</summary>
     public override void _EnterTree()
     {
-        // The bodies' and the camera's timeline rule is read with the walk's levers.
-        Refii.Core.Engine_TickTimeline.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
         if (!_walkConfigHooked)
         {
             _walkConfigHooked = true;
@@ -414,9 +412,6 @@ public partial class GameEntities : Node3D
     {
         switch (name)
         {
-            case Refii.Core.Engine_TickTimeline.ArrivalFitKey:
-                Refii.Core.Engine_TickTimeline.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
-                break;
             case "far_rig_pose_hz":
                 FarRigPoseHz = Refii.Entities.Engine_FarRigPoseRate.Clamp(Refii.Core.Engine_RefiiConfig.Float(
                     Refii.Core.Engine_RefiiConfig.Read(out _), name, 0f));
@@ -3704,16 +3699,6 @@ public partial class GameEntities : Node3D
         beforeTick != 0u && afterTick > beforeTick;
 
     private bool _walkTornThisFrame;
-
-    public static double ResolvePlacementStamp(uint frameTick, double newestTick, bool bodyEmpty, bool moved)
-    {
-        if (!bodyEmpty && moved && frameTick <= newestTick)
-        {
-            return System.Math.Clamp(newestTick + 1.0, frameTick, frameTick + 1.0);
-        }
-
-        return frameTick;
-    }
 
     private uint _traceAddress;
 

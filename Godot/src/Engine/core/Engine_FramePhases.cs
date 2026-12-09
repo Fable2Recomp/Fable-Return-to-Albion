@@ -821,7 +821,7 @@ public sealed partial class Engine_FrameStartNode : Godot.Node
 		Refii.Entities.Engine_DrawnFrame.BeginFrame((ulong)now, guestSeconds);
 		if (Engine_GuestFrame.Changed || Engine_GuestFrame.Frame == 0u ||
 			(Refii.Entities.Engine_DrawnFrame.StatedTick == 0u &&
-			 Engine_TickClock.CompletedGameTick != 0u &&
+			 Engine_TickClock.GuestGameTick != 0u &&
 			 !Engine_StatedPause.Latched &&
 			 !Engine_ServerSyncs.LoadCoverActive))
 		{

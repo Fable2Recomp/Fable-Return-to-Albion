@@ -338,11 +338,6 @@ public static partial class RuntimeCVarsGodot
             + "Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("motion_arrival_fit", DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Motion: walking characters and the camera are drawn along a line fitted through "
-            + "the last few positions the game stated, timed by when each arrived instead of tick stamps. "
-            + "Helpful at low or uneven frame rates; costs about 40 ms latency. Live."),
-
         new("gc_heaps", DisplayCategory, RuntimeCVarType.Int, "4",
             "How many threads the .NET garbage collector works with. 0 uses the single-threaded collector. "
             + "Takes effect at the next launch.",

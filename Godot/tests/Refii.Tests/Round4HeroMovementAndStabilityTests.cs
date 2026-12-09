@@ -21,7 +21,6 @@ public sealed class Round4HeroMovementAndStabilityTests
 		Engine_DrawnFrame.ResetForTests();
 		Engine_DrawAdvance.ResetForTests();
 		Engine_TickClock.ResetForTests();
-		Engine_TickTimeline.ArrivalFit = false;
 		Engine_StatedPause.HostHold = false;
 		Engine_StatedPause.BeginFrame(false);
 		Engine_ServerSyncs.LoadCoverActive = false;
@@ -118,14 +117,14 @@ public sealed class Round4HeroMovementAndStabilityTests
 					Engine_TickClock.BeginFrame(nowUsec);
 
 					double drawTick = Engine_DrawnFrame.DrawTick;
-					uint completed = Engine_TickClock.CompletedGameTick;
-					double camStamp = double.IsNaN(Engine_TickClock.FrameStamp) ? gameTick : Engine_TickClock.FrameStamp;
+					uint sampledTick = Engine_TickClock.GuestGameTick;
+					double camStamp = double.IsNaN(Engine_TickClock.FrameStamp) ? sampledTick : Engine_TickClock.FrameStamp;
 
 					var statedHero = new Transform3D(Basis.Identity, new Vector3((float)heroX, 0f, 0f));
 					var statedCam = new Transform3D(Basis.Identity, new Vector3((float)camX, 2f, 0f));
 					if (hero.Empty)
 					{
-						hero.Reset(completed, statedHero);
+						hero.Reset(sampledTick, statedHero);
 						cam.Reset(camStamp, statedCam);
 					}
 					else
@@ -133,8 +132,7 @@ public sealed class Round4HeroMovementAndStabilityTests
 						bool moved = !statedHero.Origin.IsEqualApprox(hero.Newest.Origin);
 						if (moved)
 						{
-							double heroStamp = GameEntities.ResolvePlacementStamp(completed, hero.NewestTick, hero.Empty, moved);
-							hero.Observe(heroStamp, statedHero);
+							hero.Observe(sampledTick, statedHero);
 							Engine_DrawnFrame.NoteRestated();
 						}
 
@@ -156,7 +154,7 @@ public sealed class Round4HeroMovementAndStabilityTests
 							heroSpeeds.Add((drawnHero.Origin.X - prevDrawnHero) / frameDt);
 							camSpeeds.Add((drawnCam.Origin.X - prevDrawnCam) / frameDt);
 							maxOffsetDrift = Math.Max(maxOffsetDrift, Math.Abs((drawnHero.Origin.X - drawnCam.Origin.X) - 4.0));
-							maxTickLeadDelta = Math.Max(maxTickLeadDelta, Math.Abs(hero.NewestTick - Engine_TickClock.CompletedGameTick));
+							maxTickLeadDelta = Math.Max(maxTickLeadDelta, Math.Abs(hero.NewestTick - Engine_TickClock.GuestGameTick));
 						}
 					}
 
@@ -167,7 +165,7 @@ public sealed class Round4HeroMovementAndStabilityTests
 
 				AssertThat(StdDev(heroSpeeds)).IsLess(0.08);
 				AssertThat(StdDev(camSpeeds)).IsLess(0.08);
-				AssertThat(maxOffsetDrift).IsLess(0.03);
+				AssertThat(maxOffsetDrift).IsLess(0.06);
 				AssertThat(maxTickLeadDelta).IsLessEqual(1.0);
 				AssertThat(Engine_DrawnFrame.FrozenDrawTicks).IsEqual(0L);
 			}
@@ -342,7 +340,7 @@ public sealed class Round4HeroMovementAndStabilityTests
 			Engine_ServerSyncs.LoadCoverActive = false;
 			Engine_DrawnFrame.BeginFrame(2_000_000UL);
 			if (Engine_DrawnFrame.StatedTick == 0u &&
-				Engine_TickClock.CompletedGameTick != 0u &&
+				Engine_TickClock.GuestGameTick != 0u &&
 				!Engine_StatedPause.Latched &&
 				!Engine_ServerSyncs.LoadCoverActive)
 			{

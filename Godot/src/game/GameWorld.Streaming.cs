@@ -32,7 +32,6 @@ public partial class GameWorld
 		}
 		else
 		{
-			Refii.Camera.Engine_CameraFeed.Pump();
 			_cameraLookAfter = _cameraLookBefore;
 		}
 
@@ -151,9 +150,6 @@ public partial class GameWorld
 		}
 
 		uint cameraTick = Refii.Core.Engine_TickClock.GuestGameTick;
-		double frameStamp = double.IsNaN(Refii.Core.Engine_TickClock.FrameStamp)
-			? cameraTick
-			: Refii.Core.Engine_TickClock.FrameStamp;
 		bool torn = false;
 		if (torn)
 		{
@@ -174,9 +170,9 @@ public partial class GameWorld
 
 			if (!_cameraLine.Empty)
 			{
-				_lineDrawn = AdvanceCameraLine(out float tornFov);
+				_lineDrawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
 				Transform3D drawnTorn = DrawMouseLook(_lineDrawn);
-				ApplyCameraToGodot(drawnTorn, tornFov);
+				ApplyCameraToGodot(drawnTorn, _cameraLine.DrawnScalar);
 				SampleCameraTrace(drawnTorn.Origin, CameraCarried, cameraTick);
 				_split.Follow(_camera);
 			}
@@ -262,15 +258,6 @@ public partial class GameWorld
 
 		bool cameraManagerChanged = drawnManager!.Address != _lastObservedCameraManager;
 		bool cameraPushed = _cameraLine.Empty || cameraManagerChanged || drawnManager.Pushes != _lastObservedCameraPush;
-		double cameraStamp = ResolveCameraObserveStamp(
-			_cameraLine.Empty,
-			snap,
-			cameraManagerChanged,
-			cameraPushed,
-			cameraTick,
-			_lastObservedCameraGameTick,
-			frameStamp,
-			_cameraLine.NewestTick);
 
 		bool changed = _cameraLine.Empty ||
 			!stated.Origin.IsEqualApprox(_cameraLine.Newest.Origin) ||
@@ -286,7 +273,8 @@ public partial class GameWorld
 		int how;
 		if ((!stepComplete || !cameraPushed) && !snap && !_cameraLine.Empty)
 		{
-			drawn = AdvanceCameraLine(out drawnFov);
+			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+			drawnFov = _cameraLine.DrawnScalar;
 			++CarriedCameras;
 			how = CameraCarried;
 		}
@@ -294,23 +282,20 @@ public partial class GameWorld
 			_cameraLine.Newest.Origin.DistanceSquaredTo(stated.Origin) >
 				Refii.Core.Engine_TickTimeline.TeleportMetres * Refii.Core.Engine_TickTimeline.TeleportMetres)
 		{
-			// A stated snap (`live+0x34`) restarts the history rather than gliding across it, and
+			// A stated snap (`live+0x34`) restarts the smoother rather than gliding across it, and
 			// so does a jump the bodies treat as a teleport — the two restart together.
-			_cameraLine.Reset(cameraStamp, stated, fov);
-			RecordObservedCameraPush(drawnManager!, cameraTick);
-			TakeDisplayStep(drawnManager!, restart: true);
+			_cameraLine.Reset(cameraTick, stated, fov);
+			RecordObservedCameraPush(drawnManager!);
 			++LiveOnlyCameras;
 			drawn = stated;
 			how = CameraReset;
 		}
 		else
 		{
-			// On the bodies' clock and rule (Engine_TickTimeline): moved by the stated motion
-			// every frame, steered toward the guest's blend at the world's draw point.
-			_cameraLine.Observe(cameraStamp, stated, fov);
-			RecordObservedCameraPush(drawnManager!, cameraTick);
-			TakeDisplayStep(drawnManager!, restart: false);
-			drawn = AdvanceCameraLine(out drawnFov);
+			_cameraLine.Observe(cameraTick, stated, fov);
+			RecordObservedCameraPush(drawnManager!);
+			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+			drawnFov = _cameraLine.DrawnScalar;
 			++BlendedCameras;
 			how = CameraObserved;
 		}

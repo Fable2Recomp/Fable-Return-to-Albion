@@ -49,39 +49,18 @@ public class MotionReplayTests
 	];
 
 	[TestCase]
-	public void TheReplayedTimelineReproducesThePhonesSteps()
+	public void TheArrivalFitWalksThePhonesStatementsEvenly()
 	{
 		HeroTrace trace = HeroTrace.Load(Bundled());
 		AssertThat(trace.Frames.Count).IsEqual(140);
 		AssertThat(trace.Frames.Count(f => f.New)).IsGreater(50);
 
-		List<Vector3> recorded = Replay(trace, "recorded");
-		List<Vector3> replayed = Replay(trace, "timeline");
-		MotionReplay.Evenness phone = MotionReplay.Score(recorded);
-		MotionReplay.Evenness replay = MotionReplay.Score(replayed);
-
-		// Frame by frame, after the first second: the replayed pace settles from the reported one.
-		var errors = Enumerable.Range(20, trace.Frames.Count - 20).Select(i => recorded[i].DistanceTo(replayed[i]) * 100.0).ToList();
-		Console.WriteLine($"[motion-replay] {trace.Name}: phone step sd {phone.StepSd:F0}% change {phone.MeanChange:F0}% " +
-			$"bad {phone.StallsLurches}; replay {replay.StepSd:F0}% {replay.MeanChange:F0}% {replay.StallsLurches}; " +
-			$"position error mean {errors.Average():F1} cm p95 {errors.OrderBy(e => e).ElementAt((int)(0.95 * errors.Count)):F1} cm");
-
-		// The stop-go reproduced: the same scale of unevenness, and the drawn path within a few cm.
-		AssertThat(Math.Abs(replay.StepSd - phone.StepSd)).IsLess(10.0);
-		AssertThat(Math.Abs(replay.StallsLurches - phone.StallsLurches)).IsLessEqual(6);
-		AssertThat(errors.Average()).IsLess(3.0);
-	}
-
-	[TestCase]
-	public void TheArrivalFitWalksThePhonesStatementsEvenly()
-	{
-		HeroTrace trace = HeroTrace.Load(Bundled());
-		MotionReplay.Evenness timeline = MotionReplay.Score(Replay(trace, "timeline"));
+		MotionReplay.Evenness phone = MotionReplay.Score(Replay(trace, "recorded"));
 		List<Vector3> drawn = Replay(trace, "arrival fit");
 		MotionReplay.Evenness fit = MotionReplay.Score(drawn);
 		MotionReplay.Lag lag = MotionReplay.LagOf(trace, drawn);
 
-		AssertThat(fit.StepSd).IsLess(0.5 * timeline.StepSd);
+		AssertThat(fit.StepSd).IsLess(0.6 * phone.StepSd);
 		AssertThat(fit.StallsLurches).IsLessEqual(3);
 		AssertThat(lag.P95Ms).IsLess(180.0);
 		AssertThat(lag.OffP95Cm).IsLess(12.0);
