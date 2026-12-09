@@ -713,6 +713,20 @@ public partial class Engine_PropStreamer
                 }
             }
 
+            if (Refii.Lighting.Engine_LightZones.Active &&
+                Refii.Models.Engine_GlassQuality.IsWindowPortalPath(path))
+            {
+                uint portalLayers = Refii.Lighting.Engine_LightZones.ZonedWindowPortal(instance.Layers);
+                if (instance.Layers != portalLayers)
+                {
+                    instance.Layers = portalLayers;
+                    if (instance is MeshInstance3D portalMesh)
+                    {
+                        Refii.Entities.Engine_ShadowProxy.Sync(portalMesh);
+                    }
+                }
+            }
+
             // Modern: the prop's light zone, once the walk has joined its record to an entity.
             if (Refii.Lighting.Engine_LightZones.Active && instance.HasMeta(RecordMeta))
             {

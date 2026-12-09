@@ -309,6 +309,9 @@ varying float v_specular_power;
 // v_glass_params: x=smoothness, y=fresnel, z=alpha_comp, w=glass_pane_mask.
 varying vec4 v_glass_params;
 varying vec3 v_glass_normal;
+#ifdef FABLE_TRANSLUCENT
+varying vec3 v_glass_geo_normal;
+#endif
 #endif
 
 /// The PRT ambient, computed per vertex as the guest's AMB2 vertex shader does; a = present.
@@ -523,6 +526,9 @@ void fragment() {
 #ifdef FABLE_GLASS_ENABLED
     v_glass_params = vec4(0.0);
     v_glass_normal = vec3(0.0, 0.0, 1.0);
+#ifdef FABLE_TRANSLUCENT
+    v_glass_geo_normal = vec3(0.0, 0.0, 1.0);
+#endif
 #endif
 
     bool should_discard = false;
@@ -1054,6 +1060,9 @@ void fragment() {
             EMISSION += (glass_env * refl_gain) + (film * alpha_comp);
             v_glass_params = vec4(glass_smooth, fresnel, alpha_comp, pane_mask);
             v_glass_normal = glass_view_n;
+#ifdef FABLE_TRANSLUCENT
+            v_glass_geo_normal = NORMAL;
+#endif
         } else {
             EMISSION += glass_env * ((fresnel * spec_hint) + (0.03 * edge * edge)) * pane_mask;
         }
@@ -1268,24 +1277,29 @@ void light() {
 #if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
         allow_glass_light = (fable_light_debug == 0);
 #endif
+        float glass_geo_ndotl = ndotl;
 #ifdef FABLE_TRANSLUCENT
-        if (allow_glass_light && v_glass_params.w > 0.01 && fable_glass_quality >= 1 && FABLE_LIGHT_LIVE(ndotl < -1e-4)) {
-            float back_spec_amb;
-            float back_atten = fable_attenuation_weighted_spec(
-                ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, max(-ndotl, 0.25), back_spec_amb);
-            if (back_atten > 0.0) {
-                vec3 back_refr_raw = -LIGHT - (v_glass_normal * 0.48);
-                float back_refr_len2 = dot(back_refr_raw, back_refr_raw);
-                vec3 back_refr = back_refr_len2 > 1e-6 ? (back_refr_raw * inversesqrt(back_refr_len2)) : -LIGHT;
-                float back_align = clamp(dot(VIEW, back_refr), 0.0, 1.0);
-                float back_caustic = back_align * back_align;
-                float back_wrap = clamp(-dot(v_glass_normal, LIGHT), 0.0, 1.0);
-                float trans_mask = mix(0.28, 1.0, smoothstep(0.98, 0.25, clamp(ALPHA, 0.0, 1.0)));
-                vec3 glass_tint = mix(vec3(1.0), sqrt(max(ALBEDO, vec3(0.03))), 0.60);
-                float back_gain = ((back_caustic * 0.65) + (back_wrap * 0.28)) *
-                    back_atten * trans_mask * (0.35 + (0.65 * v_glass_params.x)) *
-                    v_glass_params.w * (LIGHT_IS_DIRECTIONAL ? 0.32 : 0.72);
-                SPECULAR_LIGHT += (LIGHT_COLOR / PI) * glass_tint * back_gain;
+        if (allow_glass_light && v_glass_params.w > 0.01) {
+            float gn_len2 = dot(v_glass_geo_normal, v_glass_geo_normal);
+            vec3 geo_n = gn_len2 > 1e-6 ? (v_glass_geo_normal * inversesqrt(gn_len2)) : NORMAL;
+            glass_geo_ndotl = dot(geo_n, LIGHT);
+            if (fable_glass_quality >= 1 && FABLE_LIGHT_LIVE(glass_geo_ndotl < -1e-4)) {
+                float back_spec_amb;
+                float back_atten = fable_attenuation_weighted_spec(
+                    ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, max(-glass_geo_ndotl, 0.25), back_spec_amb);
+                if (back_atten > 0.0) {
+                    float glass_rough = clamp(1.0 - v_glass_params.x, 0.04, 0.55);
+                    float back_glint = fable_glass_backlit_ggx(
+                        v_glass_normal, geo_n, VIEW, LIGHT, glass_rough, fable_glass_quality >= 3);
+                    float back_wrap = clamp(-glass_geo_ndotl, 0.0, 1.0);
+                    float trans_mask = mix(0.28, 1.0, smoothstep(0.98, 0.25, clamp(ALPHA, 0.0, 1.0)));
+                    vec3 glass_tint = mix(vec3(1.0), sqrt(max(ALBEDO, vec3(0.03))), 0.60);
+                    float light_scale = LIGHT_IS_DIRECTIONAL ? 0.30 : 0.65;
+                    float common_gain = back_atten * trans_mask * (0.35 + (0.65 * v_glass_params.x)) * v_glass_params.w;
+                    vec3 glint_term = LIGHT_COLOR * glass_tint * (back_glint * common_gain * light_scale);
+                    vec3 body_glow = (LIGHT_COLOR / PI) * glass_tint * (back_wrap * common_gain * (LIGHT_IS_DIRECTIONAL ? 0.08 : 0.14));
+                    SPECULAR_LIGHT += glint_term + body_glow;
+                }
             }
         }
 #endif
@@ -1313,7 +1327,7 @@ void light() {
             }
 #endif
 #ifdef FABLE_GLASS_ENABLED
-            if (allow_glass_light && v_glass_params.w > 0.01 && fable_glass_quality >= 1) {
+            if (allow_glass_light && v_glass_params.w > 0.01 && fable_glass_quality >= 1 && glass_geo_ndotl >= -1e-4) {
                 float glass_rough = clamp(1.0 - v_glass_params.x, 0.04, 0.55);
                 float coat = fable_glass_ggx_coat(v_glass_normal, VIEW, LIGHT, glass_rough);
                 if (LIGHT_IS_DIRECTIONAL) {

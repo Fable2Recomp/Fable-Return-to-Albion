@@ -260,23 +260,39 @@ public sealed class GlassQualityAndShaderTests
         AssertThat(bodyClean.Contains("spec_power_max > (spec_power_min + 0.5)", StringComparison.Ordinal)).IsTrue();
         AssertThat(bodyClean.Contains("smoothstep(0.015, 0.14, spec_luma)", StringComparison.Ordinal)).IsTrue();
 
-        // 8. Pass 3: roof-gated exterior sky reflection, sun globals, backlit static shadow/atten, dual sun lobe, zero return in light()
+        // 8. Pass 3 & 4: roof-gated exterior sky reflection, sun globals, backlit static shadow/atten,
+        //    thin-slab refracted GGX mirrored across unperturbed geometric normal, dual sun lobe, zero return in light()
+        AssertThat(glassClean.Contains("float fable_glass_backlit_ggx(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(glassClean.Contains("safe_geo", StringComparison.Ordinal)).IsTrue();
         AssertThat(bodyClean.Contains("#if defined(FABLE_GLASS_ENABLED) && !defined(FABLE_LITE)", StringComparison.Ordinal)).IsTrue();
         AssertThat(bodyRaw.Contains("#include \"res://src/Engine/level/environment/fable_roofs.gdshaderinc\"", StringComparison.Ordinal)).IsTrue();
         AssertThat(bodyClean.Contains("global uniform vec3 fable_sun_toward;", StringComparison.Ordinal)).IsTrue();
         AssertThat(bodyClean.Contains("global uniform vec3 fable_sun_colour;", StringComparison.Ordinal)).IsTrue();
         AssertThat(bodyClean.Contains("fable_under_roof(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("#ifdef FABLE_TRANSLUCENT\nvarying vec3 v_glass_geo_normal;", StringComparison.Ordinal) ||
+                   bodyClean.Contains("#ifdef FABLE_TRANSLUCENT\r\nvarying vec3 v_glass_geo_normal;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("v_glass_geo_normal = NORMAL;", StringComparison.Ordinal)).IsTrue();
         int lightStart = bodyClean.IndexOf("void light()", StringComparison.Ordinal);
         AssertThat(lightStart).IsGreater(0);
         string lightBlock = bodyClean.Substring(lightStart);
         AssertThat(lightBlock.Contains("return;", StringComparison.Ordinal)).IsFalse();
-        AssertThat(lightBlock.Contains("ndotl < -1e-4", StringComparison.Ordinal)).IsTrue();
+        AssertThat(lightBlock.Contains("glass_geo_ndotl < -1e-4", StringComparison.Ordinal)).IsTrue();
+        AssertThat(lightBlock.Contains("glass_geo_ndotl >= -1e-4", StringComparison.Ordinal)).IsTrue();
+        AssertThat(lightBlock.Contains("fable_glass_backlit_ggx(", StringComparison.Ordinal)).IsTrue();
         AssertThat(lightBlock.Contains("sun_sheen_rough", StringComparison.Ordinal)).IsTrue();
-        int backStart = lightBlock.IndexOf("ndotl < -1e-4", StringComparison.Ordinal);
+        int backStart = lightBlock.IndexOf("glass_geo_ndotl < -1e-4", StringComparison.Ordinal);
         int frontStart = lightBlock.IndexOf("ndotl > 1e-4", StringComparison.Ordinal);
         AssertThat(frontStart).IsGreater(backStart);
         string backBlock = lightBlock.Substring(backStart, frontStart - backStart);
         AssertThat(backBlock.Contains("fable_attenuation_weighted_spec(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(backBlock.Contains("fable_glass_backlit_ggx(", StringComparison.Ordinal)).IsTrue();
+
+        // 9. Dynamic entities resolve portal paths via ModelHash (never null rec.ModelKey) & static windows zone immediately
+        string gameZonesSource = File.ReadAllText(Path.Combine(root, "src", "game", "GameEntities.LightingAndZones.cs"));
+        string propStreamerSource = File.ReadAllText(Path.Combine(root, "src", "Engine", "level", "props", "Engine_PropStreamer.VertexBake.cs"));
+        AssertThat(gameZonesSource.Contains("IsWindowPortalModel(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(gameZonesSource.Contains("IsWindowPortalPath(rec.ModelKey)", StringComparison.Ordinal)).IsFalse();
+        AssertThat(propStreamerSource.Contains("ZonedWindowPortal(", StringComparison.Ordinal)).IsTrue();
     }
 
     [TestCase]

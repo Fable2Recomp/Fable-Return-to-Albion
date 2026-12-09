@@ -52,16 +52,20 @@ public static class Engine_LevelFx
 
     public const string EffectHashMeta = "refii_fx_effect_hash";
     public const string InitialActiveMeta = "refii_fx_initial_active";
+    public const string SuppressGuestWhenInactiveMeta = "refii_fx_suppress_guest_inactive";
     private static StringName? _effectHashMetaName;
     private static StringName? _initialActiveMetaName;
+    private static StringName? _suppressGuestWhenInactiveMetaName;
     private static StringName EffectHashMetaName => _effectHashMetaName ??= EffectHashMeta;
     private static StringName InitialActiveMetaName => _initialActiveMetaName ??= InitialActiveMeta;
+    private static StringName SuppressGuestWhenInactiveMetaName => _suppressGuestWhenInactiveMetaName ??= SuppressGuestWhenInactiveMeta;
 
     private sealed class LevelFxEntry
     {
         public FableFx? Node;
         public uint EffectHash;
         public bool InitialActive;
+        public bool SuppressGuestWhenInactive;
         public bool? ScriptActiveOverride;
     }
 
@@ -123,12 +127,15 @@ public static class Engine_LevelFx
                     ? (uint)fx.GetMeta(EffectHashMetaName).AsInt64()
                     : 0u;
                 bool initialActive = !fx.HasMeta(InitialActiveMetaName) || fx.GetMeta(InitialActiveMetaName).AsBool();
+                bool suppressGuestWhenInactive = fx.HasMeta(SuppressGuestWhenInactiveMetaName) &&
+                    fx.GetMeta(SuppressGuestWhenInactiveMetaName).AsBool();
 
                 var entry = new LevelFxEntry
                 {
                     Node = fx,
                     EffectHash = effectHash,
                     InitialActive = initialActive,
+                    SuppressGuestWhenInactive = suppressGuestWhenInactive,
                 };
                 if (!FxByRecord.TryGetValue(recordHash, out List<LevelFxEntry>? list))
                 {
@@ -216,11 +223,12 @@ public static class Engine_LevelFx
             {
                 LevelFxEntry entry = entries[e];
                 if (entry.EffectHash == effectHash &&
-                    ComputeLevelFxVisible(
+                    (ComputeLevelFxVisible(
                         entry.InitialActive,
                         entry.ScriptActiveOverride,
                         hiddenByStaticWorld: false,
-                        frozenHidden: false))
+                        frozenHidden: false) ||
+                     (entry.SuppressGuestWhenInactive && entry.ScriptActiveOverride != true)))
                 {
                     anyActive = true;
                     break;
@@ -252,7 +260,8 @@ public static class Engine_LevelFx
         uint recordHash,
         uint effectHash,
         Vector3 worldPosition,
-        bool initialActive = true)
+        bool initialActive = true,
+        bool suppressGuestWhenInactive = false)
     {
         if (recordHash == 0u || effectHash == 0u)
         {
@@ -263,6 +272,7 @@ public static class Engine_LevelFx
             Node = null,
             EffectHash = effectHash,
             InitialActive = initialActive,
+            SuppressGuestWhenInactive = suppressGuestWhenInactive,
         };
         if (!FxByRecord.TryGetValue(recordHash, out List<LevelFxEntry>? list))
         {
@@ -454,7 +464,8 @@ public static class Engine_LevelFx
         Dictionary<uint, string>? modelPaths = null,
         Dictionary<uint, Node3D>? attachTo = null,
         Refii.Lighting.LightProbeField? probes = null,
-        bool syntheticOnly = false)
+        bool syntheticOnly = false,
+        IReadOnlySet<uint>? zeroDrawDistanceRecords = null)
     {
         // UNDER CLASSIC THE GUEST DRAWS THEM. A placed effect is simulated by the guest like any
         // other, and Engine_ClassicParticles draws every live group with the title's own shaders;
@@ -703,6 +714,10 @@ public static class Engine_LevelFx
             fx.SetMeta(Refii.Level.Engine_PropStreamer.RecordMeta, (long)placement.Hash);
             fx.SetMeta(EffectHashMetaName, (long)hash);
             fx.SetMeta(InitialActiveMetaName, initialActive);
+            if (!initialActive && zeroDrawDistanceRecords is not null && zeroDrawDistanceRecords.Contains(placement.Hash))
+            {
+                fx.SetMeta(SuppressGuestWhenInactiveMetaName, true);
+            }
             if (probes is not null)
             {
                 Transform3D levelXform = xform;

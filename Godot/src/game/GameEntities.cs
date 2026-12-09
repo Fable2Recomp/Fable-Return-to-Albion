@@ -999,6 +999,14 @@ public partial class GameEntities : Node3D
                 continue;
             }
 
+            if (IsZeroDrawDistanceHidden(isPrincipal, rec.HasFlag(EntityStateFlags.HasDrawRange), rec.DrawDistance))
+            {
+                RetireStaticOwnedDuplicateNode(rec);
+                ++_prologueSkipped;
+                skipTicks += SectionClock() - prologueFrom;
+                continue;
+            }
+
             if (entity.ModelHash == 0 &&
                 rec.HasFlag(EntityStateFlags.NothingToDraw) &&
                 rec.DirtyMask == HostBridge.AppearanceDirtyMask.None &&
@@ -3950,6 +3958,14 @@ public partial class GameEntities : Node3D
 
     /// <summary>Squares to 1e18, three orders inside float's range, so a depth cannot overflow.</summary>
     private const float MaxPlacementCoordinate = 1e9f;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when a non-principal guest entity states a finite
+    /// <c>MaxDrawDistance &lt;= 0</c>, matching the Xbox 360 gather rule (<c>sub_8221E5F0</c> /
+    /// <c>sub_82219AB8</c>) where non-positive draw distance suppresses both mesh and shadow.
+    /// </summary>
+    public static bool IsZeroDrawDistanceHidden(bool isPrincipal, bool hasDrawRange, float drawDistance) =>
+        !isPrincipal && hasDrawRange && float.IsFinite(drawDistance) && drawDistance <= 0f;
 
     private static bool IsUsablePlacement(Vector3 position) =>
         position.IsFinite() &&

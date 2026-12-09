@@ -141,3 +141,29 @@ float fable_glass_ggx_coat(vec3 n, vec3 v, vec3 l, float rough) {
     float vis = 0.25 / max(((ndotv * (1.0 - k)) + k) * ((ndotl * (1.0 - k)) + k), 1e-4);
     return min(d * vis, 16.0) * ndotl;
 }
+
+// Thin-slab backlit microfacet transmission: mirrors LIGHT across the unperturbed geometric
+// pane normal `geo_n` (never across the bumped normal, which would cancel the normal map) so
+// baked hand-blown ripples and pane-edge bevels catch crisp glints from opposite-side lights.
+float fable_glass_backlit_ggx(
+    vec3 glass_n,
+    vec3 geo_n,
+    vec3 view_dir,
+    vec3 light_dir,
+    float rough,
+    bool ultra_sparkle)
+{
+    float geo_len2 = dot(geo_n, geo_n);
+    vec3 safe_geo = geo_len2 > 1e-6 ? (geo_n * inversesqrt(geo_len2)) : glass_n;
+    vec3 l_mirror_raw = light_dir - ((2.0 * dot(safe_geo, light_dir)) * safe_geo);
+    float lm_len2 = dot(l_mirror_raw, l_mirror_raw);
+    vec3 l_mirror = lm_len2 > 1e-6 ? (l_mirror_raw * inversesqrt(lm_len2)) : -light_dir;
+
+    float primary = fable_glass_ggx_coat(glass_n, view_dir, l_mirror, clamp(rough * 1.35, 0.07, 0.22));
+    float broad = fable_glass_ggx_coat(glass_n, view_dir, l_mirror, clamp((rough * 3.0) + 0.14, 0.20, 0.36));
+    float glint = primary + (broad * 0.42);
+    if (ultra_sparkle) {
+        glint = (0.65 * glint) + (0.55 * fable_glass_ggx_coat(glass_n, view_dir, l_mirror, max(rough * 0.50, 0.035)));
+    }
+    return glint;
+}

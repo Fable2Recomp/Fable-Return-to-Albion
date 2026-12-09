@@ -496,6 +496,26 @@ public partial class GameEntities
         return zone != 0u && zone != Refii.Models.Engine_ClassicZones.Outdoors;
     }
 
+    private readonly Dictionary<uint, bool> _windowPortalByModel = new();
+
+    private bool IsWindowPortalModel(uint modelHash)
+    {
+        if (modelHash == 0u)
+        {
+            return false;
+        }
+
+        if (_windowPortalByModel.TryGetValue(modelHash, out bool cached))
+        {
+            return cached;
+        }
+
+        string? path = Refii.Level.Engine_PropModelIndex.Resolve(modelHash, System.Array.Empty<string>());
+        bool isPortal = Refii.Models.Engine_GlassQuality.IsWindowPortalPath(path);
+        _windowPortalByModel[modelHash] = isPortal;
+        return isPortal;
+    }
+
     private uint ZonedEntityLayers(DynamicEntityRecord rec, in HostBridge.GuestEntity entity, bool isDynamic)
     {
         uint layers = Refii.Lighting.Engine_LevelLights.EntityLayersOf(
@@ -506,7 +526,8 @@ public partial class GameEntities
             return layers;
         }
 
-        if (Refii.Models.Engine_GlassQuality.IsWindowPortalPath(rec.ModelKey))
+        uint portalModelHash = entity.ModelHash != 0u ? entity.ModelHash : rec.ModelHash;
+        if (IsWindowPortalModel(portalModelHash))
         {
             return Refii.Lighting.Engine_LightZones.ZonedWindowPortal(layers);
         }

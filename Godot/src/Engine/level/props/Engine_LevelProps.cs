@@ -49,6 +49,8 @@ public sealed class PropBuildStats
 
     public int ShellBadPosition { get; set; }
 
+    public int ZeroDrawDistance { get; set; }
+
     public int Instances { get; set; }
 
     public int Blocks { get; set; }
@@ -111,7 +113,7 @@ public sealed class PropBuildStats
         $"skipped(skeletal={Skeletal} unnamed={Unnamed} " +
         $"nomodel={NoModelHash}(of which {NoModelHashWithAppearance} DECLARE A MESH) " +
         $"unresolved={UnresolvedModel} character={RejectedCharacter} " +
-        $"shellpos={ShellBadPosition}) " +
+        $"shellpos={ShellBadPosition} zerodraw={ZeroDrawDistance}) " +
         $"companions={Companions} (" +
         $"duprecord={DuplicateRecord} duptransform={DuplicateTransform}) " +
         $"engine_level(blocks={EngineLevelBlocks} inst={EngineLevelInstances} " +
@@ -416,6 +418,9 @@ public static partial class Engine_LevelProps
     /// `AlwaysOn` branch at 0x823664D0 spawns without consulting either runtime list.
     /// </summary>
     public const string AlwaysOnLayersMeta = "layer_alwayson";
+
+    /// <summary>Record hashes skipped from static mesh emission because <c>MaxDrawDistance &lt;= 0</c>.</summary>
+    public const string ZeroDrawDistanceRecordsMeta = "zero_draw_distance_records";
 
     public static string NormalisePath(string path) =>
         path.Replace('\\', '/').ToLowerInvariant();
