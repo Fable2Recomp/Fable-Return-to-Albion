@@ -149,9 +149,10 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(refii_p0_runtime_test PRIVATE refii_runtime)
     set_target_properties(refii_p0_runtime_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     if(APPLE)
-        # Mach-O builds take the install rpath (@loader_path), and the test is not beside the
-        # runtime: it runs only in the build tree, so name the runtime's folder there.
-        set_property(TARGET refii_p0_runtime_test APPEND PROPERTY INSTALL_RPATH "${REFII_LIBRARY_OUTPUT_DIR}")
+        # Mach-O targets take the install rpath (@loader_path), and this test sits beside none of
+        # its libraries. It runs only in the build tree, so it takes CMake's build rpath, which
+        # names the folder of every library it links.
+        set_target_properties(refii_p0_runtime_test PROPERTIES BUILD_WITH_INSTALL_RPATH OFF)
     endif()
     if(WIN32)
         add_custom_command(TARGET refii_p0_runtime_test POST_BUILD

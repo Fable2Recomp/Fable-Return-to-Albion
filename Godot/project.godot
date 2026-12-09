@@ -70,6 +70,7 @@ banks/game_data_root="res://../out/build/linux-amd64-debug/bin/assets/game/data"
 
 [rendering]
 
+textures/vram_compression/import_etc2_astc=true
 renderer/rendering_method.android="forward_plus"
 rendering_device/driver.android="vulkan"
 rendering_device/staging_buffer/block_size_kb=1024
