@@ -39,7 +39,8 @@ public partial class GameEntities
     {
         if (rec.Animator is not { } animator || !animator.Drives(rig.Node))
         {
-            animator = new Refii.Animations.Engine_ClipAnimator(rig.Node, rig.Node.Name, rig.ModelToGuest);
+            animator = new Refii.Animations.Engine_ClipAnimator(
+                rig.Node, rig.Node.Name, rig.ModelToGuest, rig.ClipRestRotation, rig.ClipRestPosition);
             rec.Animator = animator;
         }
 

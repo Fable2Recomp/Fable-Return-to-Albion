@@ -414,6 +414,159 @@ public static partial class HostBridge
 		}
 	}
 
+	public delegate bool HostTextKeyQuery(uint key, out string value);
+	public delegate bool HostTextTagQuery(string tag, out string value);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate int HostTextLookupDelegate(uint key, IntPtr buffer, uint capacity);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	private delegate int HostTextTagLookupDelegate(IntPtr tag, uint length, IntPtr buffer, uint capacity);
+
+	/// <summary>Held for the process's lifetime, for the reason on <see cref="_assetReader"/>.</summary>
+	private static HostTextLookupDelegate? _hostTextLookup;
+	private static HostTextTagLookupDelegate? _hostTextTagLookup;
+
+	private static HostTextKeyQuery? _hostTextSource;
+	private static Func<bool>? _hostTextReady;
+	private static HostTextTagQuery? _hostTextTagSource;
+	private static Func<bool>? _hostTextTagReady;
+
+	/// <summary>
+	/// Installs the host's Babel lookup by uint32 key (<c>Engine_HostText.TryLookupKey</c>) for guest
+	/// <c>TextManager_GetString</c> calls. Called on the guest's thread; null unregisters.
+	/// </summary>
+	public static void SetTextLookup(HostTextKeyQuery? source, Func<bool>? ready = null)
+	{
+		_hostTextSource = source;
+		_hostTextReady = ready;
+		if (TryGetAbiVersion() is null)
+		{
+			return;
+		}
+
+		try
+		{
+			if (source is null)
+			{
+				RefiiHostSetTextLookup(IntPtr.Zero);
+				_hostTextLookup = null;
+				return;
+			}
+
+			_hostTextLookup ??= HostTextForGuest;
+			RefiiHostSetTextLookup(Marshal.GetFunctionPointerForDelegate(_hostTextLookup));
+		}
+		catch (EntryPointNotFoundException)
+		{
+		}
+	}
+
+	/// <summary>
+	/// Installs the host's Babel lookup by tag string (<c>Engine_HostText.TryLookupTag</c>) for
+	/// <c>SetTextFromTag</c> and <c>ExpressionWheel</c>. Called on the guest's thread; null unregisters.
+	/// </summary>
+	public static void SetTextTagLookup(HostTextTagQuery? source, Func<bool>? ready = null)
+	{
+		_hostTextTagSource = source;
+		_hostTextTagReady = ready;
+		if (TryGetAbiVersion() is null)
+		{
+			return;
+		}
+
+		try
+		{
+			if (source is null)
+			{
+				RefiiHostSetTextTagLookup(IntPtr.Zero);
+				_hostTextTagLookup = null;
+				return;
+			}
+
+			_hostTextTagLookup ??= HostTextTagForGuest;
+			RefiiHostSetTextTagLookup(Marshal.GetFunctionPointerForDelegate(_hostTextTagLookup));
+		}
+		catch (EntryPointNotFoundException)
+		{
+		}
+	}
+
+	private static int WriteUtf16(string text, IntPtr buffer, uint capacity)
+	{
+		if (buffer == IntPtr.Zero || capacity == 0u)
+		{
+			return text.Length;
+		}
+
+		int written = (int)Math.Min((uint)text.Length, capacity - 1u);
+		// Never split a UTF-16 surrogate pair: back off before an unpaired high surrogate.
+		if (written > 0 && written < text.Length && char.IsHighSurrogate(text[written - 1]))
+		{
+			written--;
+		}
+
+		for (int i = 0; i < written; i++)
+		{
+			Marshal.WriteInt16(buffer, i * 2, (short)text[i]);
+		}
+
+		Marshal.WriteInt16(buffer, written * 2, 0);
+		return written;
+	}
+
+	/// <summary>Host Babel lookup by uint32 key: UTF-16 unit count (&gt;= 0), -1 on miss, -2 when unready.</summary>
+	private static int HostTextForGuest(uint key, IntPtr buffer, uint capacity)
+	{
+		try
+		{
+			if (_hostTextSource is not { } source || (_hostTextReady is { } ready && !ready()))
+			{
+				return -2;
+			}
+
+			if (!source(key, out string value))
+			{
+				return -1;
+			}
+
+			return WriteUtf16(value, buffer, capacity);
+		}
+		catch (Exception)
+		{
+			return -2;
+		}
+	}
+
+	/// <summary>Host Babel lookup by tag string: UTF-16 unit count (&gt;= 0), -1 on miss, -2 when unready.</summary>
+	private static int HostTextTagForGuest(IntPtr tagPtr, uint length, IntPtr buffer, uint capacity)
+	{
+		try
+		{
+			if (_hostTextTagSource is not { } source || (_hostTextTagReady is { } ready && !ready()))
+			{
+				return -2;
+			}
+
+			if (tagPtr == IntPtr.Zero || length == 0u)
+			{
+				return -1;
+			}
+
+			string tag = Marshal.PtrToStringUTF8(tagPtr, (int)Math.Min(length, 4096u)) ?? string.Empty;
+			if (!source(tag, out string value))
+			{
+				return -1;
+			}
+
+			return WriteUtf16(value, buffer, capacity);
+		}
+		catch (Exception)
+		{
+			return -2;
+		}
+	}
+
 	/// <summary>
 	/// Points the guest VFS at Godot's asset override predicate.
 	/// When Godot serves a virtual mod overlay (e.g. globals.gdb or book.babel), this answers 1
@@ -970,6 +1123,12 @@ public static partial class HostBridge
 
 	[DllImport(Library)]
 	private static extern void RefiiHostSetModTextLookup(IntPtr lookup);
+
+	[DllImport(Library)]
+	private static extern void RefiiHostSetTextLookup(IntPtr lookup);
+
+	[DllImport(Library)]
+	private static extern void RefiiHostSetTextTagLookup(IntPtr lookup);
 
 	[DllImport(Library)]
 	private static extern void RefiiHostSetAssetOverrideQuery(IntPtr query);

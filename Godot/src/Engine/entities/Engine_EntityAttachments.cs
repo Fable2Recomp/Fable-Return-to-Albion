@@ -328,7 +328,11 @@ public sealed class Engine_EntityAttachments
 	/// <summary>Every child with a record now.</summary>
 	public Dictionary<uint, Record>.KeyCollection Children => _byChild.Keys;
 
-	private readonly HostBridge.AttachmentRecord[] _statedRecords = new HostBridge.AttachmentRecord[256];
+	/// <summary>Matches C++ <c>kMaxAttachments = 4096u</c> in fable2_entity_walk.h / fable3_entity_walk.h.</summary>
+	public const int MaxStatedRecords = 4096;
+
+	private readonly HostBridge.AttachmentRecord[] _statedRecords = new HostBridge.AttachmentRecord[MaxStatedRecords];
+	private bool _warnedAttachmentCap;
 	private readonly float[] _gripScratch = new float[16];
 	private uint _attachmentGen = HostBridge.StatedUnchangedSentinel;
 	private readonly HashSet<uint> _liveChildren = new();
@@ -403,6 +407,16 @@ public sealed class Engine_EntityAttachments
 			return;
 		}
 		_attachmentGen = nextGen;
+
+		if (count == 0u)
+		{
+			_warnedAttachmentCap = false;
+		}
+		else if (count >= (uint)_statedRecords.Length && !_warnedAttachmentCap)
+		{
+			_warnedAttachmentCap = true;
+			GD.PushWarning($"[attach] stated attachment buffer saturated at {count} records (MaxStatedRecords={MaxStatedRecords}); attachments beyond capacity may be truncated");
+		}
 
 		if (count == 0u && _byChild.Count == 0)
 		{

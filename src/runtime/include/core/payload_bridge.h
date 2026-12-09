@@ -180,6 +180,17 @@ float refii_bridge_mod_setting_f32(const char* key, size_t key_length, float fal
 // answers on the caller's. State in src/core/mod_values.cpp, installed by RefiiHostSetModTextLookup.
 int32_t refii_bridge_mod_text(const char* text, size_t length, char* out, uint32_t capacity);
 
+// Host-owned Babel text lookup (Godot's Engine_HostText / Engine_BabelDatabase):
+// - refii_bridge_host_text_lookup: by uint32 Babel key (TextManager_GetString).
+// - refii_bridge_host_text_tag: by ASCII tag string (SetTextFromTag / ExpressionWheel).
+// Writes host-endian UTF-16 code units NUL-terminated into `out_utf16` (up to `capacity - 1`
+// units, never splitting a surrogate pair) and returns the count written (>= 0);
+// -1 when the host book is loaded and does not hold the key/tag;
+// -2 when no host text lookup is installed.
+int32_t refii_bridge_host_text_lookup(uint32_t key, uint16_t* out_utf16, uint32_t capacity);
+int32_t refii_bridge_host_text_tag(const char* tag, size_t length, uint16_t* out_utf16,
+                                   uint32_t capacity);
+
 // The mod event bus, both ways across the bridge (state in src/core/mod_values.cpp):
 // - the payload POSTS an event the host asked for (`fields` is the Lua-table-literal body the
 //   bus builds for Lua handlers) and the host drains them in order (Godot scripts' RefiiHost);

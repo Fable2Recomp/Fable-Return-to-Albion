@@ -148,6 +148,18 @@ uint32_t InitEntity(SyntheticMemory& mem, uint32_t entity, uint32_t pairs_addr, 
   return pairs_addr;
 }
 
+void InitConstructedLook(SyntheticMemory& mem, uint32_t look) {
+  mem.EnsureRange(look, 0xE0u);
+  mem.PutF(look + 0x50u, 1.0f);
+  mem.PutF(look + 0x54u, 1.0f);
+  mem.PutF(look + 0x58u, 1.0f);
+  mem.PutF(look + 0x5Cu, 1.0f);
+  mem.PutF(look + 0x6Cu, 1.0f);
+  mem.PutF(look + 0x70u, 1.0f);
+  mem.PutF(look + 0x74u, 1.0f);
+  mem.Put8(look + 0xC5u, 1u);
+}
+
 void TestLiveAndEntityComponentCrossPage() {
   SyntheticMemory mem;
   // Place entity straddling page 0x10000 and page 0x10001 boundary (0x10000FD0).
@@ -311,6 +323,7 @@ void TestModelAttachmentsLayersDeadAndPublishStep() {
   mem.PutF(p_stat + 0x20u, 1.0f);
   mem.PutF(p_stat + 0x3Cu, 1.0f);
   mem.Put32(e_static + 0x7Cu, p_stat);
+  InitConstructedLook(mem, r_stat);
   mem.Put32(r_stat + 0xD0u, 42u);
   mem.Put32(r_stat + 0x60u, 0x000000FFu);
   AddComponent(mem, e_static, c_stat, 3u, r_stat);
@@ -347,6 +360,7 @@ void TestModelAttachmentsLayersDeadAndPublishStep() {
   mem.PutF(p_dyn + 0x28u, 7.0f);
   mem.PutF(p_dyn + 0x3Cu, 1.0f);
   mem.Put32(e_dyn + 0x7Cu, p_dyn);
+  InitConstructedLook(mem, r_dyn);
   mem.Put32(r_dyn + 0xD0u, 15u);
   mem.Put32(r_dyn + 0x60u, 0x00FF00FFu);
   mem.Put32(r_dyn + 0x8Cu, 0x08u);
@@ -486,6 +500,7 @@ void TestPartitionDeadEvictionAndCountedReconcile() {
   mem.Put32(e_dyn + 0x48u, pairs);
   mem.Put32(e_dyn + 0x4Cu, pairs + 8u);
   mem.Put32(e_dyn + 0x7Cu, place);
+  InitConstructedLook(mem, look);
   mem.Put32(pairs + 0u, 3u);
   mem.Put32(pairs + 4u, look);
 
@@ -533,6 +548,97 @@ void TestPartitionDeadEvictionAndCountedReconcile() {
   refii_bridge_entities_clear();
 }
 
+bool g_override_stated_appearance = false;
+
+bool MockStatedAppearance(uint32_t /*renderable*/, uint32_t* out_words) {
+  if (!g_override_stated_appearance) {
+    return false;
+  }
+  constexpr uint32_t kOneBits = 0x3F800000u;
+  for (int i = 0; i < 7; ++i) {
+    out_words[i] = kOneBits;
+  }
+  out_words[7] = 1u;  // drawable
+  return true;
+}
+
+void TestAppearanceFallbackFromLookOnCacheMiss() {
+  refii_bridge_static_world_clear();
+  refii_bridge_entities_clear();
+  walk::StepPartitionState().ClearPartition();
+
+  SyntheticMemory mem;
+  auto identity = [](uint32_t a) { return a; };
+
+  const uint32_t wm = 0x10080000u;
+  const uint32_t em = 0x10081000u;
+  const uint32_t list_head = 0x10082000u;
+  const uint32_t e_pistol = 0x10083000u;
+  const uint32_t place = 0x10084000u;
+  const uint32_t look = 0x10085000u;
+  for (uint32_t a : {wm, em, list_head, e_pistol, place, look}) {
+    mem.EnsureRange(a, 0x100u);
+  }
+
+  mem.Put32(em + 8u, list_head);
+  mem.Put32(em + 0x10u, 1u);
+  mem.Put32(list_head + 0u, 0u);
+  mem.Put32(list_head + 8u, e_pistol);
+
+  uint32_t cursor = InitEntity(mem, e_pistol, 0x10086000u, 0x10087000u, 0x777788889999AAAAull, 0u, true);
+  mem.Put32(place + 0u, 0x82007258u);
+  mem.PutF(place + 0x20u, 1.0f);
+  mem.PutF(place + 0x24u, 2.0f);
+  mem.PutF(place + 0x28u, 3.0f);
+  mem.PutF(place + 0x3Cu, 1.0f);
+  mem.Put32(e_pistol + 0x7Cu, place);
+
+  // Persisted holstered weapon: +0xC5 == 0 (not drawable), custom alpha/scale/tint, +0xC4 and +0xC0 set.
+  InitConstructedLook(mem, look);
+  mem.PutF(look + 0x50u, 0.50f);
+  mem.PutF(look + 0x54u, 0.25f);
+  mem.PutF(look + 0x58u, 0.75f);
+  mem.PutF(look + 0x5Cu, 1.00f);
+  mem.PutF(look + 0x6Cu, 1.25f);
+  mem.PutF(look + 0x70u, 0.75f);
+  mem.PutF(look + 0x74u, 0.50f);
+  mem.Put8(look + 0xC5u, 0u);
+  mem.Put8(look + 0xC4u, 1u);
+  mem.Put8(look + 0xC0u, 1u);
+  AddComponent(mem, e_pistol, cursor, 3u, look);
+
+  walk::HooksCallbacks cb{};
+  cb.stated_appearance = &MockStatedAppearance;
+
+  // Cache miss (e.g. after ClearStatedAppearances on region unload) must fall back to RenderableFields look.
+  g_override_stated_appearance = false;
+  walk::PublishGuestStep(mem, em, wm, 1ull, 1u, e_pistol, 0u, false, identity, cb);
+  RefiiEntityFrameHeader hdr{};
+  RefiiEntityDelta deltas[4]{};
+  uint32_t count = refii_bridge_entities_drain(&hdr, deltas, 4u);
+  Require(count == 1u, "pistol entity emitted on first step");
+  Require((deltas[0].appearance_flags & 1u) == 0u,
+          "cache miss reads comp3+0xC5==0 from look so holstered pistol stays hidden");
+  Require((deltas[0].appearance_flags & 2u) != 0u && (deltas[0].appearance_flags & 4u) != 0u,
+          "cache miss preserves saturation (+0xC4) and no-alpha-depth (+0xC0) from look");
+  Require(Near(deltas[0].alpha, 0.75f) && Near(deltas[0].camera_alpha, 0.50f) &&
+              Near(deltas[0].scale, 1.25f) && Near(deltas[0].tint[0], 0.50f) &&
+              Near(deltas[0].tint[1], 0.25f) && Near(deltas[0].tint[2], 0.75f),
+          "cache miss preserves alpha, camera_alpha, scale, and tint from look");
+
+  // Cache hit (stated_appearance returns true) takes precedence over look.
+  g_override_stated_appearance = true;
+  walk::PublishGuestStep(mem, em, wm, 2ull, 2u, e_pistol, 0u, false, identity, cb);
+  count = refii_bridge_entities_drain(&hdr, deltas, 4u);
+  Require(count == 1u && (deltas[0].appearance_flags & 1u) == 1u && Near(deltas[0].alpha, 1.0f),
+          "stated_appearance hit overrides look when present");
+
+  g_override_stated_appearance = false;
+  walk::StepPartitionState().ClearPartition();
+  refii_bridge_static_world_clear();
+  refii_bridge_entities_clear();
+}
+
 }  // namespace
 
 int main() {
@@ -541,6 +647,7 @@ int main() {
   TestModelAttachmentsLayersDeadAndPublishStep();
   TestPlausibleGapAndAlignment();
   TestPartitionDeadEvictionAndCountedReconcile();
+  TestAppearanceFallbackFromLookOnCacheMiss();
   if (g_failures != 0) {
     std::fprintf(stderr, "refii_entity_walk_test: %d failure(s)\n", g_failures);
     return 1;

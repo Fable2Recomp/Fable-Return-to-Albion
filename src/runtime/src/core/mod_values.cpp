@@ -149,6 +149,10 @@ namespace {
 /// The host's text lookup (refii::mods::SetHostModTextLookup); null until Godot installs one.
 std::atomic<refii::mods::HostModTextFn> g_mod_text_lookup{nullptr};
 
+/// The host's Babel lookups (refii::mods::SetHostTextLookup / SetHostTextTagLookup).
+std::atomic<refii::mods::HostTextLookupFn> g_host_text_lookup{nullptr};
+std::atomic<refii::mods::HostTextTagLookupFn> g_host_text_tag_lookup{nullptr};
+
 /// A text to look up is a label or a line: bounded so a garbage length cannot cross megabytes.
 constexpr size_t kMaxModTextLength = 4096;
 
@@ -156,6 +160,14 @@ constexpr size_t kMaxModTextLength = 4096;
 
 void refii::mods::SetHostModTextLookup(HostModTextFn lookup) {
   g_mod_text_lookup.store(lookup, std::memory_order_release);
+}
+
+void refii::mods::SetHostTextLookup(HostTextLookupFn lookup) {
+  g_host_text_lookup.store(lookup, std::memory_order_release);
+}
+
+void refii::mods::SetHostTextTagLookup(HostTextTagLookupFn lookup) {
+  g_host_text_tag_lookup.store(lookup, std::memory_order_release);
 }
 
 extern "C" int32_t refii_bridge_mod_text(const char* text, size_t length, char* out, uint32_t capacity) {
@@ -172,6 +184,50 @@ extern "C" int32_t refii_bridge_mod_text(const char* text, size_t length, char* 
   }
   out[capacity - 1u] = 0;
   return written < static_cast<int32_t>(capacity) ? written : static_cast<int32_t>(capacity - 1u);
+}
+
+extern "C" int32_t refii_bridge_host_text_lookup(uint32_t key, uint16_t* out_utf16, uint32_t capacity) {
+  const refii::mods::HostTextLookupFn lookup = g_host_text_lookup.load(std::memory_order_acquire);
+  if (lookup == nullptr) {
+    return -2;
+  }
+  if (out_utf16 == nullptr || capacity == 0u) {
+    return lookup(key, nullptr, 0u);
+  }
+  out_utf16[0] = 0u;
+  const int32_t written = lookup(key, out_utf16, capacity);
+  if (written < 0) {
+    out_utf16[0] = 0u;
+    return written;
+  }
+  const uint32_t safe = static_cast<uint32_t>(written) < capacity ? static_cast<uint32_t>(written) : (capacity - 1u);
+  out_utf16[safe] = 0u;
+  return static_cast<int32_t>(safe);
+}
+
+extern "C" int32_t refii_bridge_host_text_tag(const char* tag, size_t length, uint16_t* out_utf16,
+                                              uint32_t capacity) {
+  const refii::mods::HostTextTagLookupFn lookup = g_host_text_tag_lookup.load(std::memory_order_acquire);
+  if (lookup == nullptr) {
+    return -2;
+  }
+  if (tag == nullptr || length > kMaxModTextLength) {
+    return -1;
+  }
+  const std::string terminated(tag, length);
+  if (out_utf16 == nullptr || capacity == 0u) {
+    return lookup(terminated.c_str(), static_cast<uint32_t>(terminated.size()), nullptr, 0u);
+  }
+  out_utf16[0] = 0u;
+  const int32_t written =
+      lookup(terminated.c_str(), static_cast<uint32_t>(terminated.size()), out_utf16, capacity);
+  if (written < 0) {
+    out_utf16[0] = 0u;
+    return written;
+  }
+  const uint32_t safe = static_cast<uint32_t>(written) < capacity ? static_cast<uint32_t>(written) : (capacity - 1u);
+  out_utf16[safe] = 0u;
+  return static_cast<int32_t>(safe);
 }
 
 extern "C" void refii_bridge_mod_set_setting_f32(const char* key, size_t key_length, float value) {

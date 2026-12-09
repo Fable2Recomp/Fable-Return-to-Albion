@@ -1,7 +1,14 @@
 namespace Refii.Tests.Ui;
 
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using GdUnit4;
 using static GdUnit4.Assertions;
+using Refii.Core;
+using Refii.Text;
 using Refii.Titles.Fable2;
 using Refii.Ui;
 
@@ -201,5 +208,88 @@ public class DisplayBoxStatementsTests
 		Engine_UiModalText.Stated(2u, 21u, "Ragdoll purchased.");
 		AssertThat(Engine_UiModalText.For(2u, 21u)).IsEqual("Ragdoll purchased.");
 		Engine_UiModalText.Clear();
+	}
+
+	[TestCase]
+	public void QuestBoxResolvesAssassinationTargetHashTag()
+	{
+		Engine_BabelDatabase db = BuildTestBabel(new Dictionary<uint, string>
+		{
+			[138977146u] = "Sonya",
+			[Engine_GameHash.Fnv1("OCC_FURNITURE")] = "Furniture Seller",
+		});
+
+		Engine_UiStatedBoxes.Box box = Engine_UiDisplayBoxes.Opened(0x4C007100u, Engine_UiDisplayBoxes.Quest,
+			"Assassination Contract", "Contract description.", new[]
+			{
+				"2", "1", "0", string.Empty, string.Empty, "OCC_FURNITURE", string.Empty, string.Empty,
+				"TEXT_138977146", "Bowerstone Market", "Encourage bard.",
+			});
+
+		Engine_UiQuestBoxPage.Statement? page = Engine_UiQuestBoxPage.Of(box, db);
+		AssertThat(page).IsNotNull();
+		IReadOnlyDictionary<string, string> values = Engine_UiQuestBoxPage.Values(page!);
+		AssertThat(values["elements.DetailsGroup.NameAmount"]).IsEqual("Sonya");
+		AssertThat(values["elements.DetailsGroup.OccupationAmount"]).IsEqual("Furniture Seller");
+	}
+
+	private static Engine_BabelDatabase BuildTestBabel(IDictionary<uint, string> entries)
+	{
+		var sorted = new SortedDictionary<uint, string>(entries);
+		var records = new List<(uint Key, uint Block, uint Offset)>(sorted.Count);
+		using var blockStream = new MemoryStream();
+		foreach ((uint key, string value) in sorted)
+		{
+			byte[] bytes = new byte[4 + ((value.Length + 1) * 2)];
+			BinaryPrimitives.WriteUInt32BigEndian(bytes, (uint)(value.Length + 1));
+			for (int i = 0; i < value.Length; i++)
+			{
+				BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(4 + (i * 2)), value[i]);
+			}
+
+			records.Add((key, 0u, (uint)blockStream.Length));
+			blockStream.Write(bytes);
+		}
+
+		byte[] rawBlock = blockStream.ToArray();
+		byte[] compressed;
+		using (var comp = new MemoryStream())
+		{
+			using (var zlib = new ZLibStream(comp, CompressionLevel.Optimal, leaveOpen: true))
+			{
+				zlib.Write(rawBlock);
+			}
+			compressed = comp.ToArray();
+		}
+
+		using var file = new MemoryStream();
+		void WriteU32(uint val)
+		{
+			Span<byte> buf = stackalloc byte[4];
+			BinaryPrimitives.WriteUInt32BigEndian(buf, val);
+			file.Write(buf);
+		}
+
+		WriteU32(0x5B010000u);
+		WriteU32((uint)records.Count);
+		foreach ((uint key, uint block, uint offset) in records)
+		{
+			WriteU32(key);
+			WriteU32(block);
+			WriteU32(offset);
+		}
+
+		WriteU32(1u);
+		WriteU32(0u);
+		WriteU32((uint)compressed.Length);
+		WriteU32((uint)rawBlock.Length);
+		file.Write(compressed);
+
+		WriteU32(1024u);
+		WriteU32(0u);
+		WriteU32(0u);
+		WriteU32(0u);
+
+		return Engine_BabelDatabase.Parse(file.ToArray());
 	}
 }

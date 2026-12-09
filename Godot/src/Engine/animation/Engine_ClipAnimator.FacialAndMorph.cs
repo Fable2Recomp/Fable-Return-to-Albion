@@ -172,7 +172,12 @@ public sealed partial class Engine_ClipAnimator
 		return mask;
 	}
 
-	public Engine_ClipAnimator(Skeleton3D skeleton, string skeletonName, int[] modelToGuest)
+	public Engine_ClipAnimator(
+		Skeleton3D skeleton,
+		string skeletonName,
+		int[] modelToGuest,
+		Quaternion[]? clipRestRotation = null,
+		Vector3[]? clipRestPosition = null)
 	{
 		_skeleton = skeleton;
 		_skeletonName = skeletonName;
@@ -217,11 +222,21 @@ public sealed partial class Engine_ClipAnimator
 		_restPosition = new Vector3[bones];
 		_parents = new int[bones];
 		var boneNames = new string[bones];
+		bool useClipRest = clipRestRotation is not null && clipRestPosition is not null &&
+			clipRestRotation.Length == bones && clipRestPosition.Length == bones;
 		for (int b = 0; b < bones; ++b)
 		{
-			Transform3D rest = skeleton.GetBoneRest(b);
-			_restRotation[b] = rest.Basis.GetRotationQuaternion();
-			_restPosition[b] = rest.Origin;
+			if (useClipRest)
+			{
+				_restRotation[b] = clipRestRotation![b];
+				_restPosition[b] = clipRestPosition![b];
+			}
+			else
+			{
+				Transform3D rest = skeleton.GetBoneRest(b);
+				_restRotation[b] = rest.Basis.GetRotationQuaternion();
+				_restPosition[b] = rest.Origin;
+			}
 			_parents[b] = skeleton.GetBoneParent(b);
 			string boneName = skeleton.GetBoneName(b);
 			boneNames[b] = boneName;
@@ -652,6 +667,15 @@ public sealed partial class Engine_ClipAnimator
 		get => _rig;
 		set
 		{
+			if (!ReferenceEquals(_rig, value) &&
+				value?.ClipRestRotation is { } clipRestRotation &&
+				value.ClipRestPosition is { } clipRestPosition &&
+				clipRestRotation.Length == _restRotation.Length &&
+				clipRestPosition.Length == _restPosition.Length)
+			{
+				System.Array.Copy(clipRestRotation, _restRotation, _restRotation.Length);
+				System.Array.Copy(clipRestPosition, _restPosition, _restPosition.Length);
+			}
 			_rig = value;
 			RegisterFacialBonesIfNeeded(value);
 		}

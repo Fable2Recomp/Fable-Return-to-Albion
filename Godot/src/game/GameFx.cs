@@ -100,6 +100,9 @@ public partial class GameFx : Node3D
         public bool HasAttachedLocalOffset;
         public uint AttachedLocalOffsetTarget;
         public Transform3D AttachedLocalOffset = Transform3D.Identity;
+        public bool HasOwnerBoneLocalOffset;
+        public uint OwnerBoneLocalOffsetTarget;
+        public Transform3D OwnerBoneLocalOffset = Transform3D.Identity;
         public bool WasEmitting = true;
         public bool SawGuestEmitting = true;
         public float Scale = 1f;
@@ -300,6 +303,15 @@ public partial class GameFx : Node3D
     /// <summary>Computes the live display-rate placement from a target's drawn transform and a latched host-local offset.</summary>
     public static Transform3D ComputeLatchedAttachedTransform(in Transform3D targetDrawn, in Transform3D localOffset) =>
         targetDrawn * localOffset;
+
+    /// <summary>
+    /// Captures <c>targetDrawn^-1 * attachedBoneRoot</c> when owner-bone attachment succeeds so a
+    /// transient owner-attachment miss falls back to the last valid bone offset relative to the
+    /// target's live drawn transform rather than latching against stale spawn-time <c>LastRootTransform</c>.
+    /// </summary>
+    public static bool TryCaptureOwnerBoneFallbackOffset(
+        in Transform3D targetDrawn, in Transform3D attachedBoneRoot, out Transform3D localOffset) =>
+        TryLatchAttachedLocalOffset(in targetDrawn, in attachedBoneRoot, out localOffset);
 
     /// <summary>Immutable snapshot for pure split transform merges (<see cref="MergeEventTransform"/>).</summary>
     public readonly record struct EventTransformState(
@@ -1490,16 +1502,35 @@ public partial class GameFx : Node3D
         {
             tracked.HasAttachedLocalOffset = false;
             tracked.AttachedLocalOffsetTarget = 0u;
+            if (tracked.Attached != 0u &&
+                entities.TryGetStatedAndDrawnTransform(tracked.Attached, out _, out Transform3D ownerTargetDrawn) &&
+                TryCaptureOwnerBoneFallbackOffset(in ownerTargetDrawn, in attachedBoneRoot, out Transform3D ownerLocalOffset))
+            {
+                tracked.OwnerBoneLocalOffset = ownerLocalOffset;
+                tracked.OwnerBoneLocalOffsetTarget = tracked.Attached;
+                tracked.HasOwnerBoneLocalOffset = true;
+            }
             bonePlacement = (statedEntityRoot, attachedBoneRoot, tracked.LastRootIdentity);
             _boneRoots[tracked.Handle] = bonePlacement;
             return true;
         }
 
-        // 2. Non-bone attached effects: latch initialTargetStated^-1 * initialEffectStated ONCE on
-        // the host, then compose targetDrawn * latchedLocal each display frame with zero guest polling.
+        // 2. Owner-attached FX transient fallback or non-bone attached effects: never latch an
+        // owner-attached effect against stale spawn-time statedEntityRoot when we already have
+        // its last valid targetDrawn-relative bone offset.
         if (tracked.Attached != 0u &&
             entities.TryGetStatedAndDrawnTransform(tracked.Attached, out Transform3D targetStated, out Transform3D targetDrawn))
         {
+            if (tracked.Owner != 0u &&
+                tracked.HasOwnerBoneLocalOffset &&
+                tracked.OwnerBoneLocalOffsetTarget == tracked.Attached)
+            {
+                Transform3D ownerFallbackPlaced = ComputeLatchedAttachedTransform(in targetDrawn, in tracked.OwnerBoneLocalOffset);
+                bonePlacement = (statedEntityRoot, ownerFallbackPlaced, tracked.LastRootIdentity);
+                _boneRoots[tracked.Handle] = bonePlacement;
+                return true;
+            }
+
             if (!tracked.HasAttachedLocalOffset || tracked.AttachedLocalOffsetTarget != tracked.Attached)
             {
                 if (tracked.HasRoot &&

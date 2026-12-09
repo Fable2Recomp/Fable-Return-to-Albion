@@ -882,6 +882,7 @@ public partial class GameEntities : Node3D
         _builtParts = 0;
         _compositePartsUnresolved = 0;
         Refii.Entities.Engine_EntitySkeleton.BeginFrame();
+        _attachments.Refresh();
 
         Transform3D toWorld = GlobalTransform;
         if (guestFrameChanged)
@@ -2219,7 +2220,6 @@ public partial class GameEntities : Node3D
 
         ++_ticks;
         _tickNow = Refii.Core.Engine_TickClock.GuestGameTick;
-        _attachments.Refresh();
 
         if (_entities.Count != _lastCount)
         {

@@ -642,6 +642,15 @@ public partial class Engine_GameAssets : Node
 		// A mod's text for Lua's Refii.text and native refii_mod_text: the one lookup Godot's own surfaces use.
 		Refii.Host.HostBridge.SetModTextLookup(text => Refii.Mods.ModText.Text(text));
 
+		// The host's authoritative Babel book for both Godot UI and the guest's TextManager lookups.
+		Refii.Text.Engine_HostText.LoadFromMount(ReadAllBytes);
+		Refii.Host.HostBridge.SetTextLookup(
+			Refii.Text.Engine_HostText.TryLookupKey,
+			() => Refii.Text.Engine_HostText.HasDatabase);
+		Refii.Host.HostBridge.SetTextTagLookup(
+			Refii.Text.Engine_HostText.TryLookupTag,
+			() => Refii.Text.Engine_HostText.HasDatabase);
+
 		// Guest texture requests carry a 32-bit hash and no path; the index is a view of this mount.
 		Refii.Bnk.AssetHashIndex.Build(EnumerateAllFiles());
 		Refii.Host.HostBridge.SetAssetNameResolver(Refii.Bnk.AssetHashIndex.PathForHash);

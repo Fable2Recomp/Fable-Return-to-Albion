@@ -1111,6 +1111,16 @@ REFII_HOST_ABI_EXPORT void RefiiHostSetModTextLookup(refii::mods::HostModTextFn 
     refii::mods::SetHostModTextLookup(lookup);
 }
 
+/// Installs Godot's Babel text lookups by uint32 key and by tag string, called ON THE GUEST'S
+/// THREAD through refii_bridge_host_text_lookup / refii_bridge_host_text_tag. Additive and optional.
+REFII_HOST_ABI_EXPORT void RefiiHostSetTextLookup(refii::mods::HostTextLookupFn lookup) {
+    refii::mods::SetHostTextLookup(lookup);
+}
+
+REFII_HOST_ABI_EXPORT void RefiiHostSetTextTagLookup(refii::mods::HostTextTagLookupFn lookup) {
+    refii::mods::SetHostTextTagLookup(lookup);
+}
+
 /// Installs Godot's asset override query — answers whether an asset is a virtual mod override.
 /// When true, native VFS prioritizes Godot's virtual asset over loose files on disk.
 REFII_HOST_ABI_EXPORT void RefiiHostSetAssetOverrideQuery(
