@@ -1,0 +1,4 @@
+name = "Camera Sway Reduction"
+version = "0.2.0"
+author = "Refii"
+description = "Keeps mouse camera yaw steady while strafing, with bounded follow when the hero drifts off-center."

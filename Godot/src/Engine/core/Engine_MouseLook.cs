@@ -13,6 +13,9 @@ namespace Refii.Core;
 /// camera's next update, and the camera turns it whole in that update — outside the stick's
 /// easing (Fable2/src/vfs/src/hooks/mouse_look.cpp). Position, framing, collision, lock-on and cuts stay
 /// the camera's.</para>
+/// <para>When Fable II's Camera Sway Reduction mod is enabled, the host keeps the mouse-adjusted
+/// yaw while taking camera position and pitch from the guest. Guest yaw follows only as the hero
+/// moves outside the mod's horizontal dead zone.</para>
 /// <para>SO THERE IS NOTHING TO PREDICT. At any frame the turn is in exactly one of two places:
 /// taken by an update, and then carried by the camera the guest states after it; or posted and
 /// not yet taken, <c>(posted - taken) * factor</c> of the camera's degrees, which the host turns
@@ -57,6 +60,124 @@ public sealed class Engine_MouseLook
 	{
 		float scale = DegreesPerCount * sensitivity;
 		return new Vector2(counts.X * scale * (invertX ? -1f : 1f), -counts.Y * scale);
+	}
+
+	/// <summary>Uses the reference camera's yaw with the current camera's pitch and position.</summary>
+	public static Transform3D KeepYawFrom(Transform3D camera, Transform3D yawReference)
+	{
+		Vector3 referenceForward = -yawReference.Basis.Z;
+		if (!referenceForward.IsFinite())
+		{
+			return camera;
+		}
+
+		referenceForward.Y = 0f;
+		if (referenceForward.LengthSquared() < 1e-8f)
+		{
+			return camera;
+		}
+
+		referenceForward = referenceForward.Normalized();
+		double yaw = Math.Atan2(referenceForward.X, -referenceForward.Z);
+		return WithYaw(camera, yaw);
+	}
+
+	/// <summary>
+	/// Follows guest yaw only as needed to keep the hero within a horizontal angular dead zone.
+	/// Guest yaw must move toward the hero; mouse yaw already present in the reference stays.
+	/// The 20-degree smoothstep ramp eases the start of follow at either edge.
+	/// </summary>
+	public static Transform3D FollowHeroOutsideYawDeadZone(
+		Transform3D camera, Transform3D yawReference, Vector3 heroPosition, float deadZoneDegrees)
+	{
+		Transform3D held = KeepYawFrom(camera, yawReference);
+		if (!heroPosition.IsFinite() || !float.IsFinite(deadZoneDegrees))
+		{
+			return held;
+		}
+
+		Vector3 referenceForward = -yawReference.Basis.Z;
+		if (!referenceForward.IsFinite())
+		{
+			return held;
+		}
+
+		referenceForward.Y = 0f;
+		if (referenceForward.LengthSquared() < 1e-8f)
+		{
+			return held;
+		}
+
+		referenceForward = referenceForward.Normalized();
+		Vector3 right = new(-referenceForward.Z, 0f, referenceForward.X);
+		Vector3 toHero = heroPosition - held.Origin;
+		if (!toHero.IsFinite())
+		{
+			return held;
+		}
+
+		toHero.Y = 0f;
+		double forwardDistance = toHero.Dot(referenceForward);
+		if (forwardDistance <= 1e-4)
+		{
+			return held;
+		}
+
+		double heroOffsetDegrees = Math.Atan2(toHero.Dot(right), forwardDistance) * 180.0 / Math.PI;
+		double excess = Math.Abs(heroOffsetDegrees) - Math.Clamp(deadZoneDegrees, 0f, 45f);
+		if (excess <= 0.0)
+		{
+			return held;
+		}
+
+		double referenceYaw = Math.Atan2(referenceForward.X, -referenceForward.Z) * 180.0 / Math.PI;
+		double guestYaw = HeadingDegrees(camera);
+		double guestYawDelta = SignedDegrees(guestYaw - referenceYaw);
+		if (!double.IsFinite(guestYawDelta) || guestYawDelta * heroOffsetDegrees <= 0.0)
+		{
+			return held;
+		}
+
+		const double smoothingWidth = 20.0;
+		double progress = Math.Clamp(excess / smoothingWidth, 0.0, 1.0);
+		double easedProgress = progress * progress * (3.0 - 2.0 * progress);
+		double easedExcess = excess * easedProgress;
+		double correction = Math.Sign(heroOffsetDegrees) *
+			Math.Min(easedExcess, Math.Abs(guestYawDelta));
+		return WithYaw(camera, (referenceYaw + correction) * Math.PI / 180.0);
+	}
+
+	/// <summary>Returns the shortest signed yaw difference between two camera transforms.</summary>
+	public static double YawDifferenceDegrees(Transform3D camera, Transform3D yawReference) =>
+		SignedDegrees(HeadingDegrees(camera) - HeadingDegrees(yawReference));
+
+	private static double HeadingDegrees(Transform3D camera)
+	{
+		Vector3 forward = -camera.Basis.Z;
+		return Math.Atan2(forward.X, -forward.Z) * 180.0 / Math.PI;
+	}
+
+	private static double SignedDegrees(double degrees) =>
+		((degrees + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+
+	private static Transform3D WithYaw(Transform3D camera, double yaw)
+	{
+		Vector3 forward = -camera.Basis.Z;
+		if (!forward.IsFinite() || forward.LengthSquared() < 1e-8f)
+		{
+			return camera;
+		}
+
+		forward = forward.Normalized();
+		double pitch = Math.Asin(Math.Clamp(forward.Y, -1.0, 1.0));
+		double cosPitch = Math.Cos(pitch);
+		Vector3 stabilizedForward = new(
+			(float)(Math.Sin(yaw) * cosPitch),
+			(float)Math.Sin(pitch),
+			(float)(-Math.Cos(yaw) * cosPitch));
+		Vector3 right = new((float)Math.Cos(yaw), 0f, (float)Math.Sin(yaw));
+		Vector3 back = -stabilizedForward;
+		return new Transform3D(new Basis(right, back.Cross(right), back), camera.Origin);
 	}
 
 	/// <summary><paramref name="camera"/>'s forward with the vertical removed, normalised; zero looking straight up or down.</summary>
