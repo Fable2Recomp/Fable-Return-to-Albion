@@ -100,6 +100,7 @@ varying vec3 v_eye_local;
 varying vec3 v_sun_local;
 varying flat vec4 v_inv_model_xz;
 varying vec4 v_shore; // xy = shore_dir, z = water depth above terrain, w = terrain slope
+varying float v_base_y;
 varying float v_cloud_t;
 #ifdef FABLE_WATER_ZENITH_VERTEX
 varying flat vec3 v_zenith;
@@ -187,25 +188,38 @@ void vertex() {
 	v_sun_local = (inv_model * vec4(fable_sun_toward, 0.0)).xyz;
 	v_inv_model_xz = vec4(inv_model[0].x, inv_model[2].x, inv_model[0].z, inv_model[2].z);
 	v_shore = vec4(0.0, 0.0, 4.0, 0.0);
+	v_base_y = pos.y;
 #ifdef FABLE_WATER_ZENITH_VERTEX
 	v_zenith = has_dome ? fable_sky_overlaid(vec3(0.0, 1.0, 0.0), fable_sky_inscatter(
 		vec3(0.0, 0.0, 1.0), atmos_sun, atmos_inscatter, beta_rayleigh, beta_mie, horizon_distance)) : sky_constant;
 #endif
 
 	if (!guest_water) {
-		vec2 sdir;
-		float slope;
-		float dt = terrain_probe_vertex(pos.xz, pos.y, coastal_surf, sdir, slope);
+		vec2 sdir = vec2(0.0);
+		float slope = 0.0;
+		float dt = 4.0;
+		bool probe_ok = !ocean_mode;
+		if (ocean_mode && has_terrain_height && coastal_surf) {
+			vec2 tuv_v = (pos.xz - terrain_bounds.xy) * terrain_bounds.zw;
+			probe_ok = (tuv_v.x >= 0.0 && tuv_v.x <= 1.0 && tuv_v.y >= 0.0 && tuv_v.y <= 1.0);
+		}
+		if (probe_ok) {
+			dt = terrain_probe_vertex(pos.xz, pos.y, coastal_surf, sdir, slope);
+		}
 		v_shore = vec4(sdir, dt, slope);
 
-		if (coastal_surf) {
+		float ocean_w = ocean_mode ? clamp(UV.x, 0.0, 1.0) : body_edge(pos.xz);
+		if (coastal_surf && probe_ok && ocean_w > 0.001) {
 			float env = wave_zone(dt, slope);
 			if (env > 0.002) {
 				float phase = (dt + (TIME * wave_speed)) / max(wave_len, 0.05);
 				float shoal = 1.0 - clamp(dt / max(wave_fade_depth, 0.05), 0.0, 1.0);
 				float lift = roller_shape(fract(phase), shoal) * wave_amp * (0.7 + (0.9 * shoal))
 					* env * roller_vary(pos.xz, phase);
-				pos.y += lift * body_edge(pos.xz);
+				pos.y += lift * ocean_w;
+				if (ocean_mode) {
+					pos.xz += sdir * (lift * 0.45 * ocean_w);
+				}
 			}
 		}
 		if (!ocean_mode && water_quality_tier >= 1) {
@@ -216,6 +230,19 @@ void vertex() {
 			add_swell_wave(pos.xz, TIME * 0.85, vec2(-0.515, 0.857), 8.6, 0.024 * tier_amp, swell_slope, swell_h);
 			float shore_att = clamp(0.25 + (dt * 0.55), 0.25, 1.0) * body_edge(pos.xz);
 			pos.y += swell_h * shore_att;
+		} else if (ocean_mode && coastal_surf && water_quality_tier >= 1 && ocean_w > 0.001) {
+			float cam_dist = length(v_eye_local.xz - pos.xz);
+			float ocean_dist_fade = smoothstep(320.0, 90.0, cam_dist);
+			if (ocean_dist_fade > 0.002) {
+				vec2 swell_slope = vec2(0.0);
+				float swell_h = 0.0;
+				float ocean_amp = water_quality_tier >= 3 ? 1.0 : (water_quality_tier == 2 ? 0.85 : 0.72);
+				add_swell_wave(pos.xz, TIME * 0.85, vec2(0.940, 0.342), 14.2, 0.14 * ocean_amp, swell_slope, swell_h);
+				add_swell_wave(pos.xz, TIME * 0.85, vec2(-0.515, 0.857), 8.6, 0.09 * ocean_amp, swell_slope, swell_h);
+				add_swell_wave(pos.xz, TIME * 0.72, vec2(0.819, -0.574), 37.0, 0.16 * ocean_amp, swell_slope, swell_h);
+				float deep_att = clamp(dt * 0.45, 0.12, 1.0);
+				pos.y += swell_h * deep_att * ocean_dist_fade * ocean_w;
+			}
 		}
 	}
 
@@ -683,7 +710,7 @@ void fragment() {
 		if (ocean_mode && dist < 140.0) {
 			vec2 tuv_shore = (v_local.xz - terrain_bounds.xy) * terrain_bounds.zw;
 			if (tuv_shore.x >= 0.0 && tuv_shore.x <= 1.0 && tuv_shore.y >= 0.0 && tuv_shore.y <= 1.0) {
-				dt = terrain_probe_vertex(v_local.xz, v_local.y, true, sdir, slope);
+				dt = terrain_probe_vertex(v_local.xz, v_base_y, true, sdir, slope);
 				shore_in_range = true;
 			}
 		}

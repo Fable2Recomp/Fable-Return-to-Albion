@@ -1171,8 +1171,10 @@ public static partial class Engine_LevelScene
         Engine_LandscapeGround ground = GroundOf(grids);
         WaterBody? oceanBody = null;
         string oceanFile = string.Empty;
+        GhfHeights? oceanGrid = null;
         ImageTexture? oceanTerrainTexture = null;
         Vector4 oceanTerrainBounds = Vector4.Zero;
+        var authoredBodies = new List<WaterBody>();
         Aabb? waterBounds = null;
 
         foreach (string waterPath in stated.Water)
@@ -1211,6 +1213,11 @@ public static partial class Engine_LevelScene
                     1f / ((heights.Width - 1) * heights.Spacing),
                     1f / ((heights.Height - 1) * heights.Spacing));
             }
+            if (owned is { Width: > 1, Height: > 1 } oceanGridCandidate &&
+                (oceanGrid is null || waterPath == oceanFile))
+            {
+                oceanGrid = oceanGridCandidate;
+            }
             if (terrainTexture is not null && (oceanTerrainTexture is null || waterPath == oceanFile))
             {
                 oceanTerrainTexture = terrainTexture;
@@ -1230,6 +1237,10 @@ public static partial class Engine_LevelScene
                 {
                     oceanBody = body;
                     oceanFile = waterPath;
+                    if (owned is { Width: > 1, Height: > 1 } ownedOceanGrid)
+                    {
+                        oceanGrid = ownedOceanGrid;
+                    }
                     if (terrainTexture is not null)
                     {
                         oceanTerrainTexture = terrainTexture;
@@ -1315,7 +1326,11 @@ public static partial class Engine_LevelScene
                     }
                     else if (material is not null)
                     {
-                        if (terrainTexture is not null)
+                        if (owned is { Width: > 1, Height: > 1 } ownedOceanGrid)
+                    {
+                        oceanGrid = ownedOceanGrid;
+                    }
+                    if (terrainTexture is not null)
                         {
                             material.SetShaderParameter("terrain_height_tex", terrainTexture);
                             material.SetShaderParameter("terrain_bounds", terrainBounds);
@@ -1352,7 +1367,11 @@ public static partial class Engine_LevelScene
 
                     if (material is not null)
                     {
-                        if (terrainTexture is not null)
+                        if (owned is { Width: > 1, Height: > 1 } ownedOceanGrid)
+                    {
+                        oceanGrid = ownedOceanGrid;
+                    }
+                    if (terrainTexture is not null)
                         {
                             material.SetShaderParameter("terrain_height_tex", terrainTexture);
                             material.SetShaderParameter("terrain_bounds", terrainBounds);
@@ -1389,6 +1408,7 @@ public static partial class Engine_LevelScene
                     waterBounds = waterBounds is { } so_far ? so_far.Merge(bodyAabb) : bodyAabb;
                 }
 
+                authoredBodies.Add(body);
                 emitted++;
                 fromFile++;
                 lowest = MathF.Min(lowest, body.BaseHeight);
@@ -1408,7 +1428,9 @@ public static partial class Engine_LevelScene
 
         if (oceanBody is not null && waterBounds is { } bounds && AllowsVistaOcean(level))
         {
-            AddVistaOcean(level, container, oceanBody, oceanFile, bounds, source, findByName, oceanTerrainTexture, oceanTerrainBounds);
+            AddVistaOcean(
+                level, container, oceanBody, oceanFile, bounds, source, findByName,
+                oceanTerrainTexture, oceanTerrainBounds, oceanGrid, authoredBodies);
         }
         else if (oceanBody is not null && !AllowsVistaOcean(level))
         {
@@ -1468,7 +1490,9 @@ public static partial class Engine_LevelScene
         Func<string, byte[]?> source,
         Func<string, string?>? findByName,
         ImageTexture? terrainTexture = null,
-        Vector4 terrainBounds = default)
+        Vector4 terrainBounds = default,
+        GhfHeights? oceanGrid = null,
+        IReadOnlyList<WaterBody>? authoredBodies = null)
     {
         if (Engine_ClassicWater.VistaAvailable)
         {
@@ -1515,23 +1539,25 @@ public static partial class Engine_LevelScene
 
         float height = body.BaseHeight - 0.1f;
         Vector3 centre = bounds.GetCenter();
-        float side = VistaOceanHalfExtent * 2f;
-        var sheet = new GhfHeights
-        {
-            Width = 2,
-            Height = 2,
-            Values = new[] { height, height, height, height },
-            MinHeight = height,
-            MaxHeight = height,
-            OriginX = centre.X - VistaOceanHalfExtent,
-            OriginZ = centre.Z - VistaOceanHalfExtent,
-            Spacing = side,
-        };
+        TerrainMesh oceanMesh = coastalSurf
+            ? Engine_WaterMesh.BuildVistaOcean(
+                height, centre.X, centre.Z, VistaOceanHalfExtent, oceanGrid, authoredBodies)
+            : Engine_GhfTerrain.BuildMesh(new GhfHeights
+            {
+                Width = 2,
+                Height = 2,
+                Values = new[] { height, height, height, height },
+                MinHeight = height,
+                MaxHeight = height,
+                OriginX = centre.X - VistaOceanHalfExtent,
+                OriginZ = centre.Z - VistaOceanHalfExtent,
+                Spacing = VistaOceanHalfExtent * 2f,
+            });
 
         var node = new MeshInstance3D
         {
             Name = VistaOceanNodeName,
-            Mesh = Engine_LevelMesh.ToArrayMesh(Engine_GhfTerrain.BuildMesh(sheet), VistaOceanNodeName, recordOccluder: false),
+            Mesh = Engine_LevelMesh.ToArrayMesh(oceanMesh, VistaOceanNodeName, recordOccluder: false),
             MaterialOverride = material,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
