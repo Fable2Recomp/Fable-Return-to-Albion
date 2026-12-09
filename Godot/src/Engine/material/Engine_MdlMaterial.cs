@@ -863,6 +863,10 @@ public static partial class Engine_MdlMaterial
                     second.SetShaderParameter("is_glass", isGlass);
                     mat.NextPass = second;
                 }
+                else if (!translucent && isGlass && !Engine_ShaderVariant.Lite && twoSided is null)
+                {
+                    mat.SetShaderParameter("is_glass", true);
+                }
 
                 if (applySharedPostSteps && info is not null)
                 {

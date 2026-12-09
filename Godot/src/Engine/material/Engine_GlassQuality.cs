@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using Godot;
 using Refii.Core;
@@ -53,6 +54,82 @@ public static class Engine_GlassQuality
         "weapon",
         "armour",
         "armor",
+    ];
+
+    private static readonly string[] OpaqueExcludedTokens =
+    [
+        "hair",
+        "eyelash",
+        "beard",
+        "tache",
+        "cobweb",
+        "plant",
+        "bracken",
+        "fern",
+        "leaf",
+        "banner",
+        "clutter",
+        "cloth",
+        "hat",
+        "torso",
+        "legs",
+        "head",
+        "skirt",
+        "dress",
+        "wing",
+        "gun",
+        "sword",
+        "weapon",
+        "armour",
+        "armor",
+        "window_box",
+        "windowbox",
+        "window_sill",
+        "windowsill",
+        "sill",
+        "lead",
+        "wood",
+        "stone",
+        "brick",
+        "slate",
+        "plaster",
+        "steel",
+        "iron",
+        "metal",
+        "trunk",
+        "frame",
+        "beam",
+        "rafter",
+        "soil",
+        "dirt",
+        "wall",
+        "floor",
+        "roof",
+        "door_",
+        "crate",
+        "barrel",
+        "rope",
+        "chain",
+        "shutter",
+        "curtain",
+        "drape",
+        "liquid",
+        "sign",
+        "lanternrustic.",
+        "lanternrusticpost",
+    ];
+
+    private static readonly string[] OpaqueGlassTokens =
+    [
+        "glass",
+        "bottle",
+        "flask",
+        "potion",
+        "vial",
+        "crystal",
+        "lens",
+        "prism",
+        "mirror",
     ];
 
     private static readonly string[] GlassTokens =
@@ -207,7 +284,20 @@ public static class Engine_GlassQuality
     /// laboratory glassware, potions, lamps, lenses, or ice rather than hair, clothing, plants,
     /// cobwebs, or fabric banners.
     /// </summary>
-    public static bool IsGlassSurface(MdlMaterial? material, string? surfaceName, MdlInfo? info)
+    public static bool IsGlassSurface(MdlMaterial? material, string? surfaceName, MdlInfo? info) =>
+        IsGlassSurface(material, surfaceName, info, isTranslucent: true);
+
+    /// <summary>
+    /// Classifies whether either a translucent (<c>0x80</c>) or opaque/cutout (<c>0x00</c>/<c>0x10</c>/<c>0x30</c>)
+    /// surface represents architectural windows, bottles, lanterns, mirrors, lenses, or ice.
+    /// Non-translucent surfaces require a glass/window environment map or specular map so matte
+    /// frames, sills, stone, wood, and painted signs never trigger false positives.
+    /// </summary>
+    public static bool IsGlassSurface(
+        MdlMaterial? material,
+        string? surfaceName,
+        MdlInfo? info,
+        bool isTranslucent)
     {
         if (material is null || string.IsNullOrEmpty(material.Diffuse))
         {
@@ -216,6 +306,51 @@ public static class Engine_GlassQuality
 
         if (info is not null && (info.MeshKind is 1 or 4 || info.MovementMode != 0))
         {
+            return false;
+        }
+
+        if (!isTranslucent)
+        {
+            string diffFile = Path.GetFileName(material.Diffuse).ToLowerInvariant();
+            for (int i = 0; i < OpaqueExcludedTokens.Length; i++)
+            {
+                if (diffFile.Contains(OpaqueExcludedTokens[i], StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            if (string.Equals(diffFile, "lanternrustic", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            string envFile = string.IsNullOrEmpty(material.EnvironmentMap)
+                ? string.Empty
+                : Path.GetFileName(material.EnvironmentMap).ToLowerInvariant();
+            bool hasGlassEnv = envFile.Contains("glass", StringComparison.Ordinal) ||
+                HasWindowToken(envFile) ||
+                envFile.Contains("potion", StringComparison.Ordinal) ||
+                envFile.Contains("ice", StringComparison.Ordinal);
+            bool hasSpecular = !string.IsNullOrEmpty(material.Specular);
+            if (!hasSpecular && !hasGlassEnv)
+            {
+                return false;
+            }
+
+            if (hasGlassEnv || HasWindowToken(diffFile))
+            {
+                return true;
+            }
+
+            for (int i = 0; i < OpaqueGlassTokens.Length; i++)
+            {
+                if (diffFile.Contains(OpaqueGlassTokens[i], StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
             return false;
         }
 
@@ -244,6 +379,36 @@ public static class Engine_GlassQuality
             {
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    private static bool HasWindowToken(string lower)
+    {
+        if (string.IsNullOrEmpty(lower))
+        {
+            return false;
+        }
+
+        int i = lower.IndexOf("win", StringComparison.Ordinal);
+        while (i >= 0)
+        {
+            char next3 = (i + 3) < lower.Length ? lower[i + 3] : '\0';
+            char prev = i > 0 ? lower[i - 1] : '\0';
+            bool isWindNonWindow = next3 == 'd' &&
+                !((i + 5) < lower.Length && lower[i + 4] == 'o' && lower[i + 5] == 'w');
+            bool isWinter = next3 == 't';
+            bool isWing = next3 == 'g';
+            bool isWine = next3 == 'e';
+            bool isTwinSwingDrawing = prev is 't' or 's' or 'a';
+
+            if (!isWindNonWindow && !isWinter && !isWing && !isWine && !isTwinSwingDrawing)
+            {
+                return true;
+            }
+
+            i = lower.IndexOf("win", i + 1, StringComparison.Ordinal);
         }
 
         return false;

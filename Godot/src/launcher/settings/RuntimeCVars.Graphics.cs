@@ -221,10 +221,11 @@ public static partial class RuntimeCVarsGodot
             "low|Low,balanced|Balanced,high|High,ultra|Ultra"),
 
         new("glass_quality", LightingCategory, RuntimeCVarType.String, "balanced",
-            "Glass and translucent window rendering fidelity in Modern mode: Low uses lean back-face culled glass with subtle Fresnel rim; "
-            + "Balanced adds dielectric Schlick Fresnel reflections, sky/interior reflection fallback, and Beer-Lambert tinted rim thickness; "
-            + "High adds roughness-blurred environment mips, GGX clearcoat highlights, and backlit jewel transmission glow; "
-            + "Ultra adds dual-lobe GGX microfacets and subtle blown-glass thin-film iridescence. Applies immediately.",
+            "Glass and architectural window rendering fidelity in Modern mode across both translucent and facade panes: "
+            + "Low uses lean Fresnel reflections; "
+            + "Balanced enables antique hand-blown wave normals, roughness-blurred cubemaps, sky/lantern analytical reflections, Beer-Lambert rim tint, single-lobe GGX clearcoat, backlit jewel scatter, and delicate thin-film sheen; "
+            + "High adds dual-layer thick-glass ghost reflection echoes and fine secondary wave ripples; "
+            + "Ultra adds dual-lobe GGX microfacet sparkle and richer spectral dispersion. Applies immediately.",
             "low|Low,balanced|Balanced,high|High,ultra|Ultra"),
 
         new("gi_half_resolution", LightingCategory, RuntimeCVarType.Bool, "true",

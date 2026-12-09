@@ -513,8 +513,9 @@ public static int SurfacesWithLods;
                 info.MeshKind is not (1 or 4) &&
                 (texFlags & 0xA0) != 0;
             bool cullBackFaces = checkCullTopology && geo.CanCullBackFaces;
-            bool isGlass = (texFlags & 0x80) != 0 &&
-                Engine_GlassQuality.IsGlassSurface(geo.Material, geo.Name, info);
+            bool isTranslucent = (texFlags & 0x80) != 0;
+            bool isGlass = geo.Material is not null &&
+                Engine_GlassQuality.IsGlassSurface(geo.Material, geo.Name, info, isTranslucent);
 
             Material? material =
                 Engine_MdlMaterial.TryCreateShared(geo.Material, info, geo.AuthoredNormals, tangentBasis, cullBackFaces, isGlass);

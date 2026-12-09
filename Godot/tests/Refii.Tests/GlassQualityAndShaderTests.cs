@@ -124,6 +124,79 @@ public sealed class GlassQualityAndShaderTests
     }
 
     [TestCase]
+    public void GlassQuality_IsGlassSurfaceDetectsOpaqueAndCutoutWindowsWhileExcludingTraps()
+    {
+        var rigidInfo = new MdlInfo();
+        var foliageInfo = new MdlInfo { MeshKind = 1, MovementMode = 1 };
+
+        // Positive opaque / cutout architectural windows & glass props
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "smallshop_facade_window.tex", Specular = "esa_facade_window_spec.tex", EnvironmentMap = "esa_wdarchedwin_glass_environ.tex" },
+            "window_facade", rigidInfo, isTranslucent: false)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_facade_window_blue.tex", Specular = "esa_facade_window_spec.tex", EnvironmentMap = "esa_wdarchedwin_glass_environ.tex" },
+            "window_facade3", rigidInfo, isTranslucent: false)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_mdarchedwin_diff.tex", Specular = "esa_mdarchedwin_spec.tex", EnvironmentMap = "esa_wdarchedwin_glass_environ.tex" },
+            "Scene_Material3", rigidInfo, isTranslucent: false)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_glass_2.tex", Specular = "esa_glass_2_spec.tex", EnvironmentMap = "esa_wdarchedwin_glass_environ.tex" },
+            "Scene_Material2", rigidInfo, isTranslucent: false)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "bs_market_tarotstall_window.tex", Specular = "bs_market_tarotstall_window_spec.tex", EnvironmentMap = "esa_wdarchedwin_glass_environ.tex" },
+            "bigwindows", rigidInfo, isTranslucent: false)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "fc_window_arched.tex", Specular = "fc_window_arched_spec.tex", EnvironmentMap = "esa_wdarchedwin_glass_environ.tex" },
+            "window_arched6", rigidInfo, isTranslucent: false)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_mdboxwin_diff.tex", Specular = "esa_mdboxwin_spec.tex", EnvironmentMap = "esa_wdarchedwin_glass_environ.tex" },
+            "window7", rigidInfo, isTranslucent: false)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_wdarchedwin_glass_slum.tex", Specular = "esa_wdarchedwin_glass_spec.tex" },
+            "glass", rigidInfo, isTranslucent: false)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "obj_winebottle.tex", Specular = "obj_winebottle_spec.tex", EnvironmentMap = "ob_silverkey_env.tex" },
+            "Material7", rigidInfo, isTranslucent: false)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "lanternrusticglass.tex", Specular = "lantern_spec.tex", EnvironmentMap = "esa_wdarchedwin_glass_environ.tex" },
+            "LanternGlass4", rigidInfo, isTranslucent: false)).IsTrue();
+
+        // Negative opaque false-positive traps sharing "win"/"glass" names
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "bw_window_boxes_01.tex" }, "Window_Box", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "bw_window_boxes_02.tex", Specular = "bw_window_boxes_spec_02.tex" },
+            "Window_Box2", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "bs_stone_01.tex", Specular = "bs_stone_01_spec.tex" },
+            "window_sill7", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "bs_wood_rough.tex", Specular = "bs_wood_rough_spec.tex" },
+            "Window16", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_wdarchedwin_lead.tex", Specular = "esa_wdarchedwin_lead_spec.tex" },
+            "wooden_beams10", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "bw_treewinteroak_trunk.tex" },
+            "trunk5", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "windseal diffuse.tex", Specular = "windseal_spec.tex" },
+            "Guild_Seal_Material1", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "lanternrustic.tex" },
+            "LanternRustic4", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "mi_potion_bottles.tex" },
+            "potion_bottles", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "ob_potionbottle_experience_strength_liquid.tex" },
+            "Scene_Material19", rigidInfo, isTranslucent: false)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "smallshop_facade_window.tex", Specular = "spec.tex" },
+            "win", foliageInfo, isTranslucent: false)).IsFalse();
+    }
+
+    [TestCase]
     public void GlassAndTranslucentShaders_MeetDxilHdrAndDeadCodeContracts()
     {
         string root = FindGodotRoot();
@@ -167,7 +240,20 @@ public sealed class GlassQualityAndShaderTests
         AssertThat(bodyClean.Contains("&& !defined(FABLE_TRANSLUCENT)", StringComparison.Ordinal)).IsTrue();
         AssertThat(bodyRaw.Contains("#ifndef FABLE_TRANSLUCENT", StringComparison.Ordinal)).IsTrue();
 
-        // 6. No return statements in fragment or light
+        // 6. No texture() in wave helpers, zero cos() in polynomial thin-film, antique wave normal present
         AssertThat(glassClean.Contains("texture(", StringComparison.Ordinal)).IsFalse();
+        int thinFilmStart = glassClean.IndexOf("vec3 fable_glass_thin_film(", StringComparison.Ordinal);
+        int ggxStart = glassClean.IndexOf("float fable_glass_ggx_coat(", StringComparison.Ordinal);
+        AssertThat(thinFilmStart).IsGreater(0);
+        AssertThat(ggxStart).IsGreater(thinFilmStart);
+        string thinFilmBlock = glassClean.Substring(thinFilmStart, ggxStart - thinFilmStart);
+        AssertThat(thinFilmBlock.Contains("cos(", StringComparison.Ordinal)).IsFalse();
+        AssertThat(glassClean.Contains("fable_glass_antique_wave_normal", StringComparison.Ordinal)).IsTrue();
+
+        // 7. Unified desktop opaque/cutout + translucent glass (FABLE_GLASS_ENABLED) & Bc1 roughness fix
+        AssertThat(bodyClean.Contains("#define FABLE_GLASS_ENABLED", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("!defined(FABLE_LITE) && !defined(FABLE_TREE_WIND) && !defined(FABLE_WIND)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("spec_power_max > (spec_power_min + 0.5)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("smoothstep(0.015, 0.14, spec_luma)", StringComparison.Ordinal)).IsTrue();
     }
 }

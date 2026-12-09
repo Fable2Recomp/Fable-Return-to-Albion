@@ -912,7 +912,7 @@ public static class SettingMetadata
         ["lite_extra_defines"] = ("Extra lite shader defines", "Comma-separated preprocessor defines added to lite shader builds. Applies at the next start."),
         ["water_quality"] = ("Water quality", "Controls lake and ocean reflections, wave detail, and shoreline clarity. Applies immediately."),
         ["fur_quality"] = ("Fur quality", "Controls dog and creature fur fluffiness, tuft clumping, lighting, and movement. Applies immediately."),
-        ["glass_quality"] = ("Glass quality", "Controls translucent glass and window Fresnel reflections, rim tint, clearcoat glints, and backlit sheen. Applies immediately."),
+        ["glass_quality"] = ("Glass quality", "Controls architectural window & glass Fresnel reflections, antique wave normals, clearcoat glints, dual-layer echoes, and rim sheen. Applies immediately."),
         ["anisotropic_filtering"] = ("Texture sharpness at angles", "Keeps roads, cobbles, and floors sharp when viewed at shallow angles."),
         ["fx_freeze_distance"] = ("Particle simulation distance", "How far away particle effects keep simulating before freezing."),
         ["decal_fade_distance"] = ("Decal fade distance", "How far away world decals fade out completely."),
@@ -1116,7 +1116,7 @@ public static class SettingMetadata
                 Order: 236),
             ["glass_quality"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Glass Quality",
-                "Controls glass beaker, bottle, and frosted window reflections, Beer-Lambert rim tint, clearcoat glints, and backlit jewel glow (applies immediately).",
+                "Controls facade & translucent window reflections, antique wave ripples, GGX clearcoat glints, ghost echoes, and backlit jewel glow (applies immediately).",
                 Order: 237),
             ["dynamic_sky_and_weather"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Dynamic Procedural Sky & Weather",
