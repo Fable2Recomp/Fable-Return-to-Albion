@@ -89,6 +89,20 @@ public sealed class MdlGeometry
     public bool HasBones => BoneIds.Length > 0;
 
     private bool? _hasExplicitBothSides;
+    private bool? _isClosedShell;
+
+    private void EnsureCullTopologyAnalyzed()
+    {
+        if (_hasExplicitBothSides.HasValue && _isClosedShell.HasValue)
+        {
+            return;
+        }
+
+        Engine_MdlGeometry.AnalyzeBackFaceCullTopology(
+            Positions, Indices, out bool explicitBothSides, out bool closedShell);
+        _hasExplicitBothSides ??= explicitBothSides;
+        _isClosedShell ??= closedShell;
+    }
 
     /// <summary>
     /// Whether this surface explicitly models both sides as coplanar opposite-wound triangle pairs
@@ -97,9 +111,34 @@ public sealed class MdlGeometry
     /// </summary>
     public bool HasExplicitBothSides
     {
-        get => _hasExplicitBothSides ??= Engine_MdlGeometry.DetectExplicitBothSides(Positions, Indices);
+        get
+        {
+            EnsureCullTopologyAnalyzed();
+            return _hasExplicitBothSides!.Value;
+        }
         set => _hasExplicitBothSides = value;
     }
+
+    /// <summary>
+    /// Whether this surface forms a predominantly closed 3D solid volume (such as glass bottles,
+    /// beakers, and enclosed lamps) rather than an open flat sheet, allowing safe single-pass
+    /// back-face culling without interior back-face bleeding.
+    /// </summary>
+    public bool IsClosedShell
+    {
+        get
+        {
+            EnsureCullTopologyAnalyzed();
+            return _isClosedShell!.Value;
+        }
+        set => _isClosedShell = value;
+    }
+
+    /// <summary>
+    /// Whether this surface can safely enable <c>cull_back</c> for translucent draws — either
+    /// because it explicitly authored opposite-wound twin faces or because it is a closed 3D shell.
+    /// </summary>
+    public bool CanCullBackFaces => HasExplicitBothSides || IsClosedShell;
 }
 
 public static class Engine_MdlGeometry
@@ -111,11 +150,40 @@ public static class Engine_MdlGeometry
     /// </summary>
     public static bool DetectExplicitBothSides(ReadOnlySpan<float> positions, ReadOnlySpan<uint> indices)
     {
+        AnalyzeBackFaceCullTopology(positions, indices, out bool explicitBothSides, out _);
+        return explicitBothSides;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="positions"/> and <paramref name="indices"/>
+    /// form a predominantly closed 3D solid volume (low boundary-edge ratio and Divergence Theorem
+    /// signed area cancellation) rather than an open/flat single-sided sheet.
+    /// </summary>
+    public static bool DetectClosedShell(ReadOnlySpan<float> positions, ReadOnlySpan<uint> indices)
+    {
+        AnalyzeBackFaceCullTopology(positions, indices, out _, out bool closedShell);
+        return closedShell;
+    }
+
+    /// <summary>
+    /// Single-pass topology analysis over <paramref name="positions"/> and <paramref name="indices"/>
+    /// detecting both explicit opposite-wound coplanar twins (<paramref name="explicitBothSides"/>)
+    /// and closed 3D solid shells (<paramref name="closedShell"/>) using one quantized vertex map.
+    /// </summary>
+    public static void AnalyzeBackFaceCullTopology(
+        ReadOnlySpan<float> positions,
+        ReadOnlySpan<uint> indices,
+        out bool explicitBothSides,
+        out bool closedShell)
+    {
+        explicitBothSides = false;
+        closedShell = false;
+
         int triCount = indices.Length / 3;
         int vertCount = positions.Length / 3;
         if (triCount < 2 || vertCount < 3)
         {
-            return false;
+            return;
         }
 
         const float quantizeScale = 2048.0f; // ~0.49 mm grid, inside IEEE half-float precision
@@ -150,12 +218,22 @@ public static class Engine_MdlGeometry
 
             if (uniqueCount < 3)
             {
-                return false;
+                return;
             }
 
             var seenDirected = new Dictionary<(int A, int B, int C), int>(triCount);
+            var edgeCounts = new Dictionary<ulong, int>(triCount * 2);
             int validTriangles = 0;
             int pairedTriangles = 0;
+            double sx = 0.0;
+            double sy = 0.0;
+            double sz = 0.0;
+            double totalArea = 0.0;
+
+            static ulong PackEdge(int u, int v) =>
+                u < v
+                    ? ((ulong)(uint)u << 32) | (uint)v
+                    : ((ulong)(uint)v << 32) | (uint)u;
 
             for (int t = 0; t < triCount; t++)
             {
@@ -206,9 +284,61 @@ public static class Engine_MdlGeometry
                     seenDirected.TryGetValue(dirKey, out int cur);
                     seenDirected[dirKey] = cur + 1;
                 }
+
+                ulong e0 = PackEdge(a, b);
+                edgeCounts.TryGetValue(e0, out int c0);
+                edgeCounts[e0] = c0 + 1;
+
+                ulong e1 = PackEdge(b, c);
+                edgeCounts.TryGetValue(e1, out int c1);
+                edgeCounts[e1] = c1 + 1;
+
+                ulong e2 = PackEdge(c, a);
+                edgeCounts.TryGetValue(e2, out int c2);
+                edgeCounts[e2] = c2 + 1;
+
+                int p0 = (int)i0 * 3;
+                int p1 = (int)i1 * 3;
+                int p2 = (int)i2 * 3;
+                double x0 = positions[p0];
+                double y0 = positions[p0 + 1];
+                double z0 = positions[p0 + 2];
+                double ex1 = positions[p1] - x0;
+                double ey1 = positions[p1 + 1] - y0;
+                double ez1 = positions[p1 + 2] - z0;
+                double ex2 = positions[p2] - x0;
+                double ey2 = positions[p2 + 1] - y0;
+                double ez2 = positions[p2 + 2] - z0;
+
+                double cx = (ey1 * ez2) - (ez1 * ey2);
+                double cy = (ez1 * ex2) - (ex1 * ez2);
+                double cz = (ex1 * ey2) - (ey1 * ex2);
+                double areaMag = Math.Sqrt((cx * cx) + (cy * cy) + (cz * cz));
+                if (areaMag > 1e-12)
+                {
+                    sx += cx;
+                    sy += cy;
+                    sz += cz;
+                    totalArea += areaMag;
+                }
             }
 
-            return validTriangles >= 2 && pairedTriangles * 2 >= validTriangles;
+            explicitBothSides = validTriangles >= 2 && pairedTriangles * 2 >= validTriangles;
+
+            if (validTriangles >= 4 && edgeCounts.Count > 0 && totalArea > 1e-12)
+            {
+                int boundaryEdges = 0;
+                foreach (int count in edgeCounts.Values)
+                {
+                    if (count == 1)
+                    {
+                        boundaryEdges++;
+                    }
+                }
+
+                double netAreaMag = Math.Sqrt((sx * sx) + (sy * sy) + (sz * sz));
+                closedShell = (boundaryEdges * 4) < edgeCounts.Count && (netAreaMag / totalArea) < 0.55;
+            }
         }
         finally
         {

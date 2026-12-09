@@ -731,6 +731,20 @@ public partial class Engine_PropStreamer
             long t4 = System.Diagnostics.Stopwatch.GetTimestamp();
             Refii.Lighting.Engine_LevelBakedLighting.ApplyInstanceLighting(
                 instance, RegionLighting(), staticProp: true);
+            if (instance is MeshInstance3D splitCandidate &&
+                !attachedCloth &&
+                !Engine.IsEditorHint() &&
+                !Engine_LevelScene.ForceEditorMode &&
+                !Refii.Models.Engine_ClassicMaterial.Active &&
+                splitCandidate.Mesh is ArrayMesh splitSource)
+            {
+                Engine_TranslucentSurfaceSplit.TryApply(
+                    path,
+                    splitCandidate,
+                    splitSource,
+                    child => Refii.Lighting.Engine_LevelBakedLighting.ApplyInstanceLighting(
+                        child, RegionLighting(), staticProp: true));
+            }
             _stepLightMs = Ms(t4);
             Refii.Lighting.Engine_GiRefresh.StaticGeometryArrived(instance);
 

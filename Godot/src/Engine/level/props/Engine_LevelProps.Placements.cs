@@ -888,6 +888,12 @@ public static partial class Engine_LevelProps
             stats.RangeSplitBatches += cells.Count - distinctCells.Count;
             MergeSparseCells(block, cells, stats);
 
+            bool blockHasTranslucent = editorHierarchy is null &&
+                !block.Foliage &&
+                block.ModelClass != PropModelClass.Tree &&
+                batched.Count >= 2 &&
+                HasTranslucentSurface(block.ModelPath, read);
+
             foreach (KeyValuePair<(Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket), List<int>> celled in cells)
             {
                 List<int> cellIndices = celled.Value;
@@ -899,12 +905,17 @@ public static partial class Engine_LevelProps
                         cellIndices.Count,
                         forwardPlus,
                         occlusionEnabled,
-                        unbatchedForwardProps) == PropBatchDecision.Individual)
+                        unbatchedForwardProps,
+                        indirectFoliageEligible: false,
+                        hasTranslucent: blockHasTranslucent) == PropBatchDecision.Individual)
                 {
                     for (int i = 0; i < cellIndices.Count; i++)
                     {
                         AddSingle(block, cellIndices[i]);
-                        unbatchedForwardProps++;
+                        if (!blockHasTranslucent)
+                        {
+                            unbatchedForwardProps++;
+                        }
                     }
 
                     continue;

@@ -505,15 +505,19 @@ public static int SurfacesWithLods;
             // per mesh (1 low plant, 2 tree), and every mesh carrying it is vegetation
             // (src/tools/WindGate.cs). So the mesh's statement is part of the shared material's
             // identity, never a mutation of a material another surface also holds.
-            bool checkExplicitTwins = info.MovementMode == 0 &&
+            int texFlags = !string.IsNullOrEmpty(geo.Material?.Diffuse)
+                ? Refii.Textures.Engine_TexLibrary.HeaderFlags(geo.Material.Diffuse, Engine_BnkMeshLoader.ReadTextureHeader)
+                : 0;
+            bool checkCullTopology = info.MovementMode == 0 &&
                 !info.SwaysInWind &&
                 info.MeshKind is not (1 or 4) &&
-                !string.IsNullOrEmpty(geo.Material?.Diffuse) &&
-                (Refii.Textures.Engine_TexLibrary.HeaderFlags(geo.Material.Diffuse, Engine_BnkMeshLoader.ReadTextureHeader) & 0xA0) != 0;
-            bool explicitBothSides = checkExplicitTwins && geo.HasExplicitBothSides;
+                (texFlags & 0xA0) != 0;
+            bool cullBackFaces = checkCullTopology && geo.CanCullBackFaces;
+            bool isGlass = (texFlags & 0x80) != 0 &&
+                Engine_GlassQuality.IsGlassSurface(geo.Material, geo.Name, info);
 
             Material? material =
-                Engine_MdlMaterial.TryCreateShared(geo.Material, info, geo.AuthoredNormals, tangentBasis, explicitBothSides);
+                Engine_MdlMaterial.TryCreateShared(geo.Material, info, geo.AuthoredNormals, tangentBasis, cullBackFaces, isGlass);
             if (material is null)
             {
                 ReportFallback(virtualPath, geo.Name, geo.Material);

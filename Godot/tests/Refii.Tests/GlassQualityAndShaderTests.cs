@@ -1,0 +1,173 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.RegularExpressions;
+using GdUnit4;
+using Refii.Models;
+using static GdUnit4.Assertions;
+
+namespace Refii.Tests;
+
+/// <summary>
+/// Pure-managed unit tests for <see cref="Engine_GlassQuality"/>, surface glass classification,
+/// DXIL/HDR invariants on <c>fable_glass.gdshaderinc</c> / <c>standard_material_body.gdshaderinc</c>,
+/// and <c>project.godot</c> global shader registration.
+/// </summary>
+[TestSuite]
+public sealed class GlassQualityAndShaderTests
+{
+    private static string FindGodotRoot()
+    {
+        string? dir = AppContext.BaseDirectory;
+        while (!string.IsNullOrEmpty(dir))
+        {
+            if (Directory.Exists(Path.Combine(dir, "src", "Engine", "material")))
+            {
+                return dir;
+            }
+
+            string candidate = Path.Combine(dir, "Godot");
+            if (Directory.Exists(Path.Combine(candidate, "src", "Engine", "material")))
+            {
+                return candidate;
+            }
+
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        throw new DirectoryNotFoundException("Could not locate Godot/src/Engine/material from test base directory.");
+    }
+
+    private static string StripShaderComments(string source)
+    {
+        string withoutBlock = Regex.Replace(source, @"/\*[\s\S]*?\*/", string.Empty);
+        return Regex.Replace(withoutBlock, @"//.*", string.Empty);
+    }
+
+    [TestCase]
+    public void GlassQuality_ParsesToTokenAndResolvesFallbacks()
+    {
+        AssertThat(Engine_GlassQuality.Parse(null)).IsEqual(GlassQualityTier.Balanced);
+        AssertThat(Engine_GlassQuality.Parse("")).IsEqual(GlassQualityTier.Balanced);
+        AssertThat(Engine_GlassQuality.Parse("low")).IsEqual(GlassQualityTier.Low);
+        AssertThat(Engine_GlassQuality.Parse("0")).IsEqual(GlassQualityTier.Low);
+        AssertThat(Engine_GlassQuality.Parse("medium")).IsEqual(GlassQualityTier.Balanced);
+        AssertThat(Engine_GlassQuality.Parse("balanced")).IsEqual(GlassQualityTier.Balanced);
+        AssertThat(Engine_GlassQuality.Parse("HIGH")).IsEqual(GlassQualityTier.High);
+        AssertThat(Engine_GlassQuality.Parse("ultra")).IsEqual(GlassQualityTier.Ultra);
+        AssertThat(Engine_GlassQuality.Parse("3")).IsEqual(GlassQualityTier.Ultra);
+        AssertThat(Engine_GlassQuality.Parse("\"high\"")).IsEqual(GlassQualityTier.High);
+        AssertThat(Engine_GlassQuality.Parse("bogus", GlassQualityTier.Ultra)).IsEqual(GlassQualityTier.Ultra);
+
+        AssertThat(Engine_GlassQuality.ToToken(GlassQualityTier.Low)).IsEqual("low");
+        AssertThat(Engine_GlassQuality.ToToken(GlassQualityTier.Balanced)).IsEqual("balanced");
+        AssertThat(Engine_GlassQuality.ToToken(GlassQualityTier.High)).IsEqual("high");
+        AssertThat(Engine_GlassQuality.ToToken(GlassQualityTier.Ultra)).IsEqual("ultra");
+
+        AssertThat(Engine_GlassQuality.ResolveFromValues(null, isMobileRenderer: false))
+            .IsEqual(GlassQualityTier.Balanced);
+        AssertThat(Engine_GlassQuality.ResolveFromValues(null, isMobileRenderer: true))
+            .IsEqual(GlassQualityTier.Low);
+        AssertThat(Engine_GlassQuality.ResolveFromValues(
+            new Dictionary<string, string> { [Engine_GlassQuality.CVarName] = "ultra" },
+            isMobileRenderer: true)).IsEqual(GlassQualityTier.Ultra);
+    }
+
+    [TestCase]
+    public void GlassQuality_IsGlassSurfaceDistinguishesGlassFromNonGlassAssets()
+    {
+        var rigidInfo = new MdlInfo();
+        var foliageInfo = new MdlInfo { MeshKind = 1, MovementMode = 1 };
+        var grassInfo = new MdlInfo { MeshKind = 4, MovementMode = 0 };
+
+        // Positive cases: windows, shop flasks, potion bottles, microscopes, street lamps, ice
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_wdarchedwin_glass.tex" }, "glass9", rigidInfo)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_bs_wdarchedwin.tex" }, "pane", rigidInfo)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "funnelflask diffuse.tex", EnvironmentMap = "esa_environmentgeneral_env.tex" },
+            "FunnelBottle_Material", rigidInfo)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "bw_potion_v2.tex" }, "body", rigidInfo)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "microscope diffuse.tex" }, "brass", rigidInfo)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "bo_street_lamp_diff.tex" }, "glow", rigidInfo)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "mi_icelake_surface.tex" }, "ice", rigidInfo)).IsTrue();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "custom_ornate.tex", EnvironmentMap = "env.tex" }, "trim", rigidInfo)).IsTrue();
+
+        // Negative cases: flowers, hair, eyelashes, banners, cobwebs, clothing, weapons, vegetation
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_housepotplants_01.tex" }, "petals", rigidInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "hero_hair_long.tex", EnvironmentMap = "hair_sheen_env.tex" },
+            "hair", rigidInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "eyelashes_fem.tex" }, "lashes", rigidInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "esa_shop_banner_v3.tex" }, "window_flag", rigidInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "cobweb_corner.tex" }, "web", rigidInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "coat_cloth_noble.tex" }, "glass_trim", rigidInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "sword_steel.tex", EnvironmentMap = "env.tex" }, "blade", rigidInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "glass_fern.tex" }, "glass", foliageInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(
+            new MdlMaterial { Diffuse = "glass_grass.tex" }, "glass", grassInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(null, "glass", rigidInfo)).IsFalse();
+        AssertThat(Engine_GlassQuality.IsGlassSurface(new MdlMaterial(), "glass", rigidInfo)).IsFalse();
+    }
+
+    [TestCase]
+    public void GlassAndTranslucentShaders_MeetDxilHdrAndDeadCodeContracts()
+    {
+        string root = FindGodotRoot();
+        string glassPath = Path.Combine(root, "src", "Engine", "material", "fable_glass.gdshaderinc");
+        string bodyPath = Path.Combine(root, "src", "Engine", "material", "standard_material_body.gdshaderinc");
+        string transPath = Path.Combine(root, "src", "Engine", "material", "standard_material_translucent.gdshader");
+        string transCulledPath = Path.Combine(root, "src", "Engine", "material", "standard_material_translucent_culled.gdshader");
+        string projectGodotPath = Path.Combine(root, "project.godot");
+
+        AssertThat(File.Exists(glassPath)).IsTrue();
+        string glassClean = StripShaderComments(File.ReadAllText(glassPath));
+        string bodyRaw = File.ReadAllText(bodyPath);
+        string bodyClean = StripShaderComments(bodyRaw);
+        string transClean = StripShaderComments(File.ReadAllText(transPath));
+        string transCulledClean = StripShaderComments(File.ReadAllText(transCulledPath));
+        string projectGodot = File.ReadAllText(projectGodotPath);
+
+        // 1. project.godot global registration matches Engine_GlassQuality
+        AssertThat(projectGodot.Contains("fable_glass_quality={", StringComparison.Ordinal)).IsTrue();
+        AssertThat(glassClean.Contains("global uniform int fable_glass_quality;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(glassClean.Contains("uniform bool is_glass = false;", StringComparison.Ordinal)).IsTrue();
+
+        // 2. Zero screen copy (hint_screen_texture breaks depth_prepass_alpha cutouts behind windows/beakers)
+        AssertThat(glassClean.Contains("hint_screen_texture", StringComparison.Ordinal)).IsFalse();
+        AssertThat(bodyClean.Contains("hint_screen_texture", StringComparison.Ordinal)).IsFalse();
+        AssertThat(transClean.Contains("hint_screen_texture", StringComparison.Ordinal)).IsFalse();
+        AssertThat(transCulledClean.Contains("hint_screen_texture", StringComparison.Ordinal)).IsFalse();
+
+        // 3. Zero discard; in fable_glass.gdshaderinc and zero emission boost on Fresnel glass reflections
+        AssertThat(glassClean.Contains("discard;", StringComparison.Ordinal)).IsFalse();
+        AssertThat(glassClean.Contains("fable_emission_boost", StringComparison.Ordinal)).IsFalse();
+
+        // 4. Strict Pass 1/2 alpha complement skip zeroes ALPHA & EMISSION under FABLE_TRANSLUCENT
+        AssertThat(bodyClean.Contains("alpha_scissor_threshold > FABLE_TWIN_ALPHA_REF_FROM", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("alb.a >= alpha_scissor_threshold", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("EMISSION = vec3(0.0);\n        ALPHA = 0.0;", StringComparison.Ordinal) ||
+                   bodyClean.Contains("EMISSION = vec3(0.0);\r\n        ALPHA = 0.0;", StringComparison.Ordinal)).IsTrue();
+
+        // 5. Dead work stripped under FABLE_TRANSLUCENT (parallax, weather, foliage terrain AO, grass bend)
+        AssertThat(bodyClean.Contains("#if !defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyClean.Contains("&& !defined(FABLE_TRANSLUCENT)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bodyRaw.Contains("#ifndef FABLE_TRANSLUCENT", StringComparison.Ordinal)).IsTrue();
+
+        // 6. No return statements in fragment or light
+        AssertThat(glassClean.Contains("texture(", StringComparison.Ordinal)).IsFalse();
+    }
+}

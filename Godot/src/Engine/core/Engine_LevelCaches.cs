@@ -33,6 +33,8 @@ public static class Engine_LevelCaches
 		// so clear them unconditionally while retaining only hot raw textures within budget.
 		Refii.Models.Engine_MdlMaterial.ClearSharedCache();
 		Refii.Level.Engine_PropStreamer.ClearCache();
+		Refii.Level.Engine_LevelProps.ClearTranslucentModelCache();
+		Refii.Level.Engine_TranslucentSurfaceSplit.ClearCache();
 
 		if (lowRamClear || Refii.Models.Engine_ClassicMaterial.Active)
 		{

@@ -98,7 +98,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void ConfigRevision24MigratesStalePromotedLosslessCVarsAndPreservesOptOuts()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(32);
+        AssertThat(GraphicsPresets.Revision).IsEqual(33);
 
         (string Key, string LegacyDefault)[] crossPlatformKeys =
         {

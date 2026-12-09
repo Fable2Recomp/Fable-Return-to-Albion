@@ -879,12 +879,80 @@ public sealed class DynamicShadowsAndGpuBakeTests
 		};
 		AssertThat(Engine_MdlGeometry.DetectExplicitBothSides(slabPositions, posterIndices)).IsFalse();
 
-		// 5. Shared material key & shader variant registration
+		// 5. Closed 3D volume (box) and open-spout laboratory flask -> IsClosedShell = true
+		float[] cubePositions =
+		{
+			-0.2f, 0.0f, -0.2f, // 0
+			 0.2f, 0.0f, -0.2f, // 1
+			 0.2f, 0.4f, -0.2f, // 2
+			-0.2f, 0.4f, -0.2f, // 3
+			-0.2f, 0.0f,  0.2f, // 4
+			 0.2f, 0.0f,  0.2f, // 5
+			 0.2f, 0.4f,  0.2f, // 6
+			-0.2f, 0.4f,  0.2f, // 7
+		};
+		uint[] cubeIndices =
+		{
+			0, 3, 2, 0, 2, 1, // -Z
+			4, 5, 6, 4, 6, 7, // +Z
+			0, 1, 5, 0, 5, 4, // -Y
+			3, 7, 6, 3, 6, 2, // +Y
+			0, 4, 7, 0, 7, 3, // -X
+			1, 2, 6, 1, 6, 5, // +X
+		};
+		Engine_MdlGeometry.AnalyzeBackFaceCullTopology(cubePositions, cubeIndices, out bool cubeBoth, out bool cubeClosed);
+		AssertThat(cubeBoth).IsFalse();
+		AssertThat(cubeClosed).IsTrue();
+		AssertThat(Engine_MdlGeometry.DetectClosedShell(cubePositions, cubeIndices)).IsTrue();
+
+		// Open-spout box (missing +Y cap: 10/12 faces, 4 boundary edges vs 16 edges < 25%) -> closedShell = true
+		uint[] openFlaskIndices = cubeIndices[..30];
+		AssertThat(Engine_MdlGeometry.DetectClosedShell(cubePositions, openFlaskIndices)).IsTrue();
+
+		// 10x10 subdivided flat plane (simulating MI_IceLake / eyelashes: low boundary ratio 12.5%, netArea/totalArea = 1.0) -> closedShell = false
+		const int grid = 10;
+		var planePositions = new float[(grid + 1) * (grid + 1) * 3];
+		for (int z = 0; z <= grid; z++)
+		{
+			for (int x = 0; x <= grid; x++)
+			{
+				int idx = ((z * (grid + 1)) + x) * 3;
+				planePositions[idx] = x * 0.5f;
+				planePositions[idx + 1] = 0.0f;
+				planePositions[idx + 2] = z * 0.5f;
+			}
+		}
+
+		var planeIndices = new uint[grid * grid * 6];
+		int pWrite = 0;
+		for (int z = 0; z < grid; z++)
+		{
+			for (int x = 0; x < grid; x++)
+			{
+				uint v00 = (uint)((z * (grid + 1)) + x);
+				uint v10 = v00 + 1;
+				uint v01 = v00 + (grid + 1);
+				uint v11 = v01 + 1;
+				planeIndices[pWrite++] = v00;
+				planeIndices[pWrite++] = v01;
+				planeIndices[pWrite++] = v11;
+				planeIndices[pWrite++] = v00;
+				planeIndices[pWrite++] = v11;
+				planeIndices[pWrite++] = v10;
+			}
+		}
+
+		AssertThat(Engine_MdlGeometry.DetectClosedShell(planePositions, planeIndices)).IsFalse();
+		AssertThat(Engine_MdlGeometry.DetectClosedShell(crossCardPositions, crossCardIndices)).IsFalse();
+
+		// 6. Shared material key & shader variant registration
 		var matRec = new MdlMaterial { Diffuse = "esa_shop_clutter.tex", Normal = "esa_shop_clutter_norm.tex" };
 		var info = new MdlInfo();
 		string singleKey = Engine_MdlMaterial.BuildSharedKey(matRec, info, authoredNormals: true, tangentBasis: true, explicitBothSides: false);
 		string twinKey = Engine_MdlMaterial.BuildSharedKey(matRec, info, authoredNormals: true, tangentBasis: true, explicitBothSides: true);
+		string glassKey = Engine_MdlMaterial.BuildSharedKey(matRec, info, authoredNormals: true, tangentBasis: true, explicitBothSides: true, isGlass: true);
 		AssertThat(singleKey).IsNotEqual(twinKey);
+		AssertThat(twinKey).IsNotEqual(glassKey);
 
 		string root = GodotRoot();
 		AssertThat(File.Exists(Path.Combine(root, "src/Engine/material/standard_material_cutout_culled.gdshader"))).IsTrue();

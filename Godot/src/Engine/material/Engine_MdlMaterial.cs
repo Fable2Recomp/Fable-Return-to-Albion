@@ -247,6 +247,7 @@ public static partial class Engine_MdlMaterial
     /// </summary>
     public static void WarmShaders()
     {
+        Engine_GlassQuality.EnsureSynced();
         LoadShared(Engine_ShaderFamily.StandardPath);
         LoadShared(Engine_ShaderFamily.StandardCulledPath);
         LoadShared(Engine_ShaderFamily.StandardCutoutCulledPath);
@@ -472,7 +473,7 @@ public static partial class Engine_MdlMaterial
     /// </summary>
     internal static string BuildSharedKey(
         MdlMaterial material, Refii.Models.MdlInfo info, bool authoredNormals, bool tangentBasis = true,
-        bool explicitBothSides = false)
+        bool explicitBothSides = false, bool isGlass = false)
     {
         bool usesWind = info.SwaysInWind || info.MovementMode != 0;
         string windPart = usesWind
@@ -495,6 +496,7 @@ public static partial class Engine_MdlMaterial
             authoredNormals ? "n" : "-",
             tangentBasis ? "t" : "-",
             explicitBothSides ? "2" : "-",
+            isGlass ? "g" : "-",
             Engine_TranslucentPass.KeyPart(info),
             windPart);
     }
@@ -519,7 +521,7 @@ public static partial class Engine_MdlMaterial
     /// </remarks>
     public static Material? TryCreateShared(
         MdlMaterial? material, Refii.Models.MdlInfo info, bool authoredNormals,
-        bool tangentBasis = true, bool explicitBothSides = false)
+        bool tangentBasis = true, bool explicitBothSides = false, bool isGlass = false)
     {
         if (material is null)
         {
@@ -528,7 +530,7 @@ public static partial class Engine_MdlMaterial
 
         // Built once per surface at BUILD time, not per frame; the string is the cheap part of a
         // call that otherwise decodes textures.
-        string key = BuildSharedKey(material, info, authoredNormals, tangentBasis, explicitBothSides);
+        string key = BuildSharedKey(material, info, authoredNormals, tangentBasis, explicitBothSides, isGlass);
 
         if (_shared.TryGetValue(key, out Material? hit))
         {
@@ -538,7 +540,7 @@ public static partial class Engine_MdlMaterial
 
         Material? built = TryCreateCore(material, out bool overridden, info,
             applySharedPostSteps: true, authoredNormals: authoredNormals, tangentBasis: tangentBasis,
-            explicitBothSides: explicitBothSides);
+            explicitBothSides: explicitBothSides, isGlass: isGlass);
         if (built is null)
         {
             return null;
@@ -568,7 +570,7 @@ public static partial class Engine_MdlMaterial
     /// <param name="info">The model the record belongs to, when known: the classic material
     /// chooses its ambient permutation from the model's lightmap and transfer data.</param>
     public static Material? TryCreate(MdlMaterial? material, out bool overridden, MdlInfo? info = null) =>
-        TryCreateCore(material, out overridden, info, applySharedPostSteps: false, authoredNormals: false, tangentBasis: true, explicitBothSides: false);
+        TryCreateCore(material, out overridden, info, applySharedPostSteps: false, authoredNormals: false, tangentBasis: true, explicitBothSides: false, isGlass: false);
 
     private static Material? TryCreateCore(
         MdlMaterial? material,
@@ -577,13 +579,16 @@ public static partial class Engine_MdlMaterial
         bool applySharedPostSteps,
         bool authoredNormals,
         bool tangentBasis,
-        bool explicitBothSides)
+        bool explicitBothSides,
+        bool isGlass)
     {
         overridden = false;
         if (material is null || Refii.Core.Engine_RdHealth.IsDeviceLost)
         {
             return null;
         }
+
+        Engine_GlassQuality.EnsureSynced();
 
         PrepareSlot(material.Diffuse, TexSemantic.Albedo, out Texture2D? albedoOverride,
             out Engine_TexLibrary.PreparedTexture? albedoPrep, out bool albedoHasAlpha, out bool albedoOverridden);
@@ -855,6 +860,7 @@ public static partial class Engine_MdlMaterial
                     second.Shader = blended;
                     second.RenderPriority = 0;
                     second.SetShaderParameter("alpha_scissor_on", false);
+                    second.SetShaderParameter("is_glass", isGlass);
                     mat.NextPass = second;
                 }
 
