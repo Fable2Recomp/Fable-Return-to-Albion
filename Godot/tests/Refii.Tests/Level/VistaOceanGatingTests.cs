@@ -60,13 +60,13 @@ public class VistaOceanGatingTests
         AssertThat(allowed).IsEqual(expected);
     }
 
-    [TestCase("albion/wraithmarsh", "wraithmarsh", true, false)]
+    [TestCase("albion/wraithmarsh", "wraithmarsh", true, true)]
     [TestCase("albion/bloodstone", "bloodstone", true, true)]
     [TestCase("albion/westcliff", "westcliff", true, true)]
     [TestCase("albion/mysteryisland", "mysteryisland", true, true)]
     [TestCase("albion/bowerlake", "bowerlake", false, false)]
     [TestCase("albion/bwsmarket", "bwsmarket", false, false)]
-    public void TestMarshLevelsExcludeCoastalSurfWhileKeepingVistaOcean(
+    public void TestCoastalSurfMatchesVistaOceanForOceanSheet(
         string levelPath, string name, bool expectedVistaOcean, bool expectedCoastalSurf)
     {
         var entry = new LevelEntry

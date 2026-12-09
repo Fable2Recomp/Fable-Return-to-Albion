@@ -1127,27 +1127,22 @@ public sealed class WaterMeshAndQualityTests
 	}
 
 	[TestCase]
-	public void WaterBorderFoam_AlwaysPresentAndBreathesWithWaterRiseOnAllGeometry()
+	public void WaterFoam_CoastalSurfSyncedOnVistaOceanAndSubtleEdgeRipplesOnCalmWater()
 	{
 		string shaderPath = Path.Combine(FindGodotRoot(), "src", "Engine", "level", "water", "water.gdshader");
 		string clean = StripShaderComments(File.ReadAllText(shaderPath));
 
-		// Smooth slow vertical swell signal + wave-modulated submerged obstacle probes (cliffs, piers, plants, rocks)
-		// + VistaOcean per-pixel coastal surf & shallow depth evaluation.
-		AssertThat(clean.Contains("varying float v_wave_rise;", StringComparison.Ordinal)).IsTrue();
+		// Coastal VistaOcean beach foam synced to incoming roller wave + subtle concentric edge ripples on calm water.
+		AssertThat(clean.Contains("w_roller_sh", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("edge_ripple_xy", StringComparison.Ordinal)).IsTrue();
 		AssertThat(clean.Contains("bool eval_depth_body = !ocean_mode || (coastal_surf && dist < 88.0);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("lin_a > (water_lin + 0.003)", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("lin_b > (water_lin + 0.003)", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float band_min = mix(0.11, 0.13, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float band_hi = mix(0.32, 0.34, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float energy_min = mix(0.46, 0.54, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float energy_hi = mix(0.84, 0.94, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("eval_packed_foam(v_world.xz, foam_warp, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("if (coastal_surf && (bed_raw_d > 1e-5 || scene_raw_d > 1e-5) && dist < 58.0)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("eval_packed_foam(v_world.xz, foam_warp, swash_world, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap)", StringComparison.Ordinal)).IsTrue();
 
-		// Guard against static screen silhouette lock, beach-swash UV shifts, spiky roller hijack, and synthetic wash cycles.
+		// Guard against circular orbiting depth probes, static silhouette locks, and synthetic periodic wash cycles.
+		AssertThat(clean.Contains("off_a", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("off_b", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("min(vert_depth, raw_depth_here)", StringComparison.Ordinal)).IsFalse();
-		AssertThat(clean.Contains("swash_world", StringComparison.Ordinal)).IsFalse();
-		AssertThat(clean.Contains("roller_norm", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("wash_cycle", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("bank_wash", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("wall_wash", StringComparison.Ordinal)).IsFalse();
