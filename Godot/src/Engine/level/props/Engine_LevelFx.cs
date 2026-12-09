@@ -52,16 +52,20 @@ public static class Engine_LevelFx
 
     public const string EffectHashMeta = "refii_fx_effect_hash";
     public const string InitialActiveMeta = "refii_fx_initial_active";
+    public const string SuppressGuestWhenInactiveMeta = "refii_fx_suppress_guest_inactive";
     private static StringName? _effectHashMetaName;
     private static StringName? _initialActiveMetaName;
+    private static StringName? _suppressGuestWhenInactiveMetaName;
     private static StringName EffectHashMetaName => _effectHashMetaName ??= EffectHashMeta;
     private static StringName InitialActiveMetaName => _initialActiveMetaName ??= InitialActiveMeta;
+    private static StringName SuppressGuestWhenInactiveMetaName => _suppressGuestWhenInactiveMetaName ??= SuppressGuestWhenInactiveMeta;
 
     private sealed class LevelFxEntry
     {
         public FableFx? Node;
         public uint EffectHash;
         public bool InitialActive;
+        public bool SuppressGuestWhenInactive;
         public bool? ScriptActiveOverride;
     }
 
@@ -87,6 +91,9 @@ public static class Engine_LevelFx
     public static bool OwnsRecord(uint recordHash) =>
         recordHash != 0u && OwnedRecords.Contains(recordHash);
 
+    /// <summary>Monotonically incremented whenever host-owned level FX placements change.</summary>
+    public static int MountGeneration { get; private set; }
+
     /// <summary>Indexes spawned level FX nodes under <paramref name="region"/> on the main thread and publishes host-owned record hashes.</summary>
     public static void MountRegion(Node3D region)
     {
@@ -96,6 +103,7 @@ public static class Engine_LevelFx
             return;
         }
         CollectRegionFx(region, region);
+        MountGeneration++;
         if (Refii.Host.HostBridge.IsGuestUp)
         {
             if (OwnedRecords.Count == 0)
@@ -123,12 +131,15 @@ public static class Engine_LevelFx
                     ? (uint)fx.GetMeta(EffectHashMetaName).AsInt64()
                     : 0u;
                 bool initialActive = !fx.HasMeta(InitialActiveMetaName) || fx.GetMeta(InitialActiveMetaName).AsBool();
+                bool suppressGuestWhenInactive = fx.HasMeta(SuppressGuestWhenInactiveMetaName) &&
+                    fx.GetMeta(SuppressGuestWhenInactiveMetaName).AsBool();
 
                 var entry = new LevelFxEntry
                 {
                     Node = fx,
                     EffectHash = effectHash,
                     InitialActive = initialActive,
+                    SuppressGuestWhenInactive = suppressGuestWhenInactive,
                 };
                 if (!FxByRecord.TryGetValue(recordHash, out List<LevelFxEntry>? list))
                 {
@@ -216,11 +227,12 @@ public static class Engine_LevelFx
             {
                 LevelFxEntry entry = entries[e];
                 if (entry.EffectHash == effectHash &&
-                    ComputeLevelFxVisible(
+                    (ComputeLevelFxVisible(
                         entry.InitialActive,
                         entry.ScriptActiveOverride,
                         hiddenByStaticWorld: false,
-                        frozenHidden: false))
+                        frozenHidden: false) ||
+                     (entry.SuppressGuestWhenInactive && entry.ScriptActiveOverride != true)))
                 {
                     anyActive = true;
                     break;
@@ -252,7 +264,8 @@ public static class Engine_LevelFx
         uint recordHash,
         uint effectHash,
         Vector3 worldPosition,
-        bool initialActive = true)
+        bool initialActive = true,
+        bool suppressGuestWhenInactive = false)
     {
         if (recordHash == 0u || effectHash == 0u)
         {
@@ -263,6 +276,7 @@ public static class Engine_LevelFx
             Node = null,
             EffectHash = effectHash,
             InitialActive = initialActive,
+            SuppressGuestWhenInactive = suppressGuestWhenInactive,
         };
         if (!FxByRecord.TryGetValue(recordHash, out List<LevelFxEntry>? list))
         {
@@ -273,6 +287,7 @@ public static class Engine_LevelFx
         OwnedRecords.Add(recordHash);
         OwnedRecordEffects.Add((recordHash, effectHash));
         AddPlacedEffect(recordHash, effectHash, worldPosition);
+        MountGeneration++;
     }
 
     public static void SetRecordFxActive(uint recordHash, bool active)
@@ -312,6 +327,7 @@ public static class Engine_LevelFx
         OwnedRecordEffects.Clear();
         OwnedRecords.Clear();
         HiddenByStaticWorld.Clear();
+        MountGeneration++;
     }
 
     private static void ApplyRecordFxVisibility(uint recordHash)
@@ -454,7 +470,8 @@ public static class Engine_LevelFx
         Dictionary<uint, string>? modelPaths = null,
         Dictionary<uint, Node3D>? attachTo = null,
         Refii.Lighting.LightProbeField? probes = null,
-        bool syntheticOnly = false)
+        bool syntheticOnly = false,
+        IReadOnlySet<uint>? zeroDrawDistanceRecords = null)
     {
         // UNDER CLASSIC THE GUEST DRAWS THEM. A placed effect is simulated by the guest like any
         // other, and Engine_ClassicParticles draws every live group with the title's own shaders;
@@ -703,6 +720,10 @@ public static class Engine_LevelFx
             fx.SetMeta(Refii.Level.Engine_PropStreamer.RecordMeta, (long)placement.Hash);
             fx.SetMeta(EffectHashMetaName, (long)hash);
             fx.SetMeta(InitialActiveMetaName, initialActive);
+            if (!initialActive && zeroDrawDistanceRecords is not null && zeroDrawDistanceRecords.Contains(placement.Hash))
+            {
+                fx.SetMeta(SuppressGuestWhenInactiveMetaName, true);
+            }
             if (probes is not null)
             {
                 Transform3D levelXform = xform;
@@ -1014,114 +1035,101 @@ public static class Engine_LevelFx
         var found = new List<FxAttachment>();
         var distinct = new HashSet<FxAttachment>();
         var seen = new HashSet<uint> { root };
-        var queue = new Queue<(uint Hash, int Depth, bool InList, string Dummy, Vector3 Offset,
+        var queue = new Queue<(uint Hash, int Depth, string Dummy, Vector3 Offset,
             bool Orient, bool InitialActive)>();
-        queue.Enqueue((root, 0, false, string.Empty, Vector3.Zero, false, true));
+        queue.Enqueue((root, 0, string.Empty, Vector3.Zero, false, true));
         int budget = 512;
 
         while (queue.Count != 0 && budget-- > 0)
         {
-            (uint hash, int depth, bool inList, string carried, Vector3 carriedOffset,
+            (uint hash, int depth, string carried, Vector3 carriedOffset,
                 bool carriedOrient, bool carriedInitialActive) = queue.Dequeue();
 
-            foreach (GdbView view in views)
+            // THIS ENTRY'S OWN bone and displacement — its own statement, else its nearest
+            // ancestor's, else the one the entry that led here stated. Own-first matters
+            // once more than one attachment is in play: carrying a single dummy forward
+            // across the whole walk, which is what a single pair of out-parameters forced,
+            // gave the second attachment the first's bone.
+            string dummy = Inherited(views, hash, DummyObject, GdbFieldType.String) is
+                { Text.Length: > 0 } statedDummy ? statedDummy.Text : carried;
+
+            Vector3 offset = carriedOffset;
+            if (Inherited(views, hash, OffsetFromDummy, GdbFieldType.Reference) is
+                { Raw: not 0 and not Null } statedOffset)
             {
-                if (!view.TryLookup(hash, out int record))
+                offset = ReadOffsetVector(views, statedOffset.Raw);
+            }
+
+            // Own statement, else inherited, else FALSE — which is the guest's own default
+            // for an absent bool, not a host choice.
+            bool orient = carriedOrient;
+            if (Inherited(views, hash, OrientParticleToAttachmentPoint, GdbFieldType.Bool)
+                is { } statedOrient)
+            {
+                orient = statedOrient.AsBool;
+            }
+
+            bool initialActive = carriedInitialActive;
+            if (Inherited(views, hash, InitialActiveHash, GdbFieldType.Bool) is { } statedActive)
+            {
+                initialActive = statedActive.AsBool;
+            }
+            else if (Inherited(views, hash, StartActiveHash, GdbFieldType.Bool) is { } statedStartActive)
+            {
+                initialActive = statedStartActive.AsBool;
+            }
+
+            // ONE EMITTER PER ENTRY, taken through the parent walk rather than by queueing
+            // `parent` as an edge. Both reach a base entry's effect; only this one lets a
+            // child REPLACE it. Walking parents as an edge and collecting everything found
+            // would hand an overriding entity its own effect plus the one it overrode.
+            if (Inherited(views, hash, ParticleEmitter, GdbFieldType.String) is
+                { Raw: not 0 and not Null } emitter)
+            {
+                uint named = emitter.Text.Length != 0
+                    ? FxBank.Fnv1Lower(emitter.Text)
+                    : emitter.Raw;
+
+                // THE SAME ATTACHMENT REACHED TWICE IS ONE ATTACHMENT. An entity's
+                // ParticleEmitter entryRef and its ParticleEmitterComponent are different
+                // edges that routinely land on entries inheriting the same emitter from the
+                // same base, so the walk sees it once per route — 49 of BWSSlums' 134 hits.
+                // Two attachments are distinct when they differ in what plays or where it
+                // hangs, and identical otherwise, whichever way the walk got there.
+                var attachment = new FxAttachment(named, dummy, offset, orient, initialActive);
+                if (named != 0 && named != Null && distinct.Add(attachment))
                 {
-                    continue;
+                    found.Add(attachment);
                 }
+            }
 
-                List<GdbField> fields = view.Fields(record);
-
-                // THIS ENTRY'S OWN bone and displacement — its own statement, else its nearest
-                // ancestor's, else the one the entry that led here stated. Own-first matters
-                // once more than one attachment is in play: carrying a single dummy forward
-                // across the whole walk, which is what a single pair of out-parameters forced,
-                // gave the second attachment the first's bone.
-                string dummy = Inherited(views, hash, DummyObject, GdbFieldType.String) is
-                    { Text.Length: > 0 } statedDummy ? statedDummy.Text : carried;
-
-                Vector3 offset = carriedOffset;
-                if (Inherited(views, hash, OffsetFromDummy, GdbFieldType.Reference) is
-                    { Raw: not 0 and not Null } statedOffset)
+            if (depth < 6)
+            {
+                foreach (uint edge in new[]
+                         { ParticleEmitter, ParticleEmitterComponent, ParticleAttacherComponent })
                 {
-                    offset = ReadOffsetVector(views, statedOffset.Raw);
-                }
-
-                // Own statement, else inherited, else FALSE — which is the guest's own default
-                // for an absent bool, not a host choice.
-                bool orient = carriedOrient;
-                if (Inherited(views, hash, OrientParticleToAttachmentPoint, GdbFieldType.Bool)
-                    is { } statedOrient)
-                {
-                    orient = statedOrient.AsBool;
-                }
-
-                bool initialActive = carriedInitialActive;
-                if (Inherited(views, hash, InitialActiveHash, GdbFieldType.Bool) is { } statedActive)
-                {
-                    initialActive = statedActive.AsBool;
-                }
-                else if (Inherited(views, hash, StartActiveHash, GdbFieldType.Bool) is { } statedStartActive)
-                {
-                    initialActive = statedStartActive.AsBool;
-                }
-
-                // ONE EMITTER PER ENTRY, taken through the parent walk rather than by queueing
-                // `parent` as an edge. Both reach a base entry's effect; only this one lets a
-                // child REPLACE it. Walking parents as an edge and collecting everything found
-                // would hand an overriding entity its own effect plus the one it overrode.
-                if (Inherited(views, hash, ParticleEmitter, GdbFieldType.String) is
-                    { Raw: not 0 and not Null } emitter)
-                {
-                    uint named = emitter.Text.Length != 0
-                        ? FxBank.Fnv1Lower(emitter.Text)
-                        : emitter.Raw;
-
-                    // THE SAME ATTACHMENT REACHED TWICE IS ONE ATTACHMENT. An entity's
-                    // ParticleEmitter entryRef and its ParticleEmitterComponent are different
-                    // edges that routinely land on entries inheriting the same emitter from the
-                    // same base, so the walk sees it once per route — 49 of BWSSlums' 134 hits.
-                    // Two attachments are distinct when they differ in what plays or where it
-                    // hangs, and identical otherwise, whichever way the walk got there.
-                    var attachment = new FxAttachment(named, dummy, offset, orient, initialActive);
-                    if (named != 0 && named != Null && distinct.Add(attachment))
+                    if (Inherited(views, hash, edge, GdbFieldType.Reference) is
+                            { Raw: not 0 and not Null } hop &&
+                        seen.Add(hop.Raw))
                     {
-                        found.Add(attachment);
+                        queue.Enqueue((hop.Raw, depth + 1, dummy, offset, orient, initialActive));
                     }
                 }
 
-                if (depth < 6)
+                // Resolve ParticlesToAttach through inheritance (many entities set PAC.InitialActive
+                // locally and inherit ParticlesToAttach from a parent PAC), then read the slot
+                // list via CollectParticlesToAttachEntries without walking `parent` edges as items.
+                if (Inherited(views, hash, ParticlesToAttach, GdbFieldType.Reference) is
+                    { Raw: not 0 and not Null } ptaHop)
                 {
-                    foreach (uint edge in new[]
-                             { ParticleEmitter, ParticleEmitterComponent, ParticleAttacherComponent })
+                    foreach (uint apHash in CollectParticlesToAttachEntries(views, ptaHop.Raw))
                     {
-                        if (Inherited(views, hash, edge, GdbFieldType.Reference) is
-                                { Raw: not 0 and not Null } hop &&
-                            seen.Add(hop.Raw))
+                        if (seen.Add(apHash))
                         {
-                            queue.Enqueue((hop.Raw, depth + 1, false, dummy, offset, orient, initialActive));
+                            queue.Enqueue((apHash, depth + 1, dummy, offset, orient, initialActive));
                         }
-                    }
-
-                    foreach (GdbField f in fields)
-                    {
-                        if (!f.IsReference || f.Raw == 0 || f.Raw == Null)
-                        {
-                            continue;
-                        }
-
-                        bool list = f.Hash is ParticlesToAttach or AttachedParticle;
-                        if ((!list && !inList) || !seen.Add(f.Raw))
-                        {
-                            continue;
-                        }
-
-                        queue.Enqueue((f.Raw, depth + 1, true, dummy, offset, orient, initialActive));
                     }
                 }
-
-                break;
             }
         }
 
@@ -1129,8 +1137,75 @@ public static class Engine_LevelFx
     }
 
     /// <summary>
-    /// A property as <c>GDBEntry_FindPropWalkParents</c> (0x821E5A08) reads it: the entry's own
-    /// statement, else the nearest ancestor that makes one, else nothing.
+    /// Collects all active <c>AttachedParticle</c> references on a <c>ParticlesToAttach</c>
+    /// record and its parent chain, matching IDA <c>sub_82A00990</c>: all slots on the most-derived
+    /// ancestor defining a given field hash (including multiple <c>AttachedParticle</c> entries on
+    /// the same record) shadow any inherited entries of that field hash on ancestors.
+    /// </summary>
+    private static List<uint> CollectParticlesToAttachEntries(List<GdbView> views, uint ptaHash)
+    {
+        var entries = new List<uint>();
+        var visitedRecords = new HashSet<uint>();
+        var seenFieldHashes = new HashSet<uint>();
+        var recordFieldHashes = new List<uint>();
+        uint current = ptaHash;
+
+        for (int depth = 0; depth < 64 && current != 0 && current != Null && visitedRecords.Add(current); depth++)
+        {
+            GdbView? owner = null;
+            int record = -1;
+            foreach (GdbView view in views)
+            {
+                if (view.TryLookup(current, out record))
+                {
+                    owner = view;
+                    break;
+                }
+            }
+
+            if (owner is null)
+            {
+                break;
+            }
+
+            recordFieldHashes.Clear();
+            foreach (GdbField f in owner.Fields(record))
+            {
+                if (f.Hash == Parent || seenFieldHashes.Contains(f.Hash))
+                {
+                    continue;
+                }
+
+                recordFieldHashes.Add(f.Hash);
+                if (f.IsReference && f.Raw != 0 && f.Raw != Null)
+                {
+                    entries.Add(f.Raw);
+                }
+            }
+
+            for (int i = 0; i < recordFieldHashes.Count; i++)
+            {
+                seenFieldHashes.Add(recordFieldHashes[i]);
+            }
+
+            if (!owner.TryFindLocal(record, GdbView.HashParent, (int)GdbFieldType.Reference, out GdbField parent) ||
+                parent.Raw == 0)
+            {
+                break;
+            }
+
+            current = parent.Raw;
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// A property as <c>GDBEntry_FindPropWalkParents</c> (0x821E5A08) + <c>sub_8229CE90</c>
+    /// reads it: stops at the entry or nearest ancestor defining <paramref name="fieldHash"/>
+    /// (of any type), and returns it iff its type satisfies <paramref name="type"/> — so a child
+    /// clearing <c>ParticleEmitter = ""</c> (<c>String</c>) shadows and nullifies a parent
+    /// <c>ResourceReference</c>.
     /// </summary>
     /// <remarks>
     /// THE CHAIN CROSSES FILES, which is why this walks the views itself instead of calling
@@ -1171,18 +1246,17 @@ public static class Engine_LevelFx
                 return null;
             }
 
-            if (owner.TryFindLocal(record, fieldHash, (int)type, out GdbField found))
+            // Untyped check first (matching GDBEntry_FindPropWalkParents 0x821E5A08): the first
+            // ancestor defining the hash wins and stops the walk even if its type differs.
+            if (owner.TryFindLocal(record, fieldHash, -1, out GdbField found))
             {
-                return found;
-            }
+                if (found.Type == type ||
+                    (type == GdbFieldType.Reference && found.Type == GdbFieldType.ResourceReference))
+                {
+                    return found;
+                }
 
-            // Reference and ResourceReference are the same edge as far as the walk is concerned
-            // — the data uses both for the component hop — so a Reference miss retries as one.
-            if (type == GdbFieldType.Reference &&
-                owner.TryFindLocal(
-                    record, fieldHash, (int)GdbFieldType.ResourceReference, out GdbField resource))
-            {
-                return resource;
+                return null;
             }
 
             if (!owner.TryFindLocal(record, GdbView.HashParent, (int)GdbFieldType.Reference,

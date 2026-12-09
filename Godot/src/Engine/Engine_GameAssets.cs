@@ -642,6 +642,15 @@ public partial class Engine_GameAssets : Node
 		// A mod's text for Lua's Refii.text and native refii_mod_text: the one lookup Godot's own surfaces use.
 		Refii.Host.HostBridge.SetModTextLookup(text => Refii.Mods.ModText.Text(text));
 
+		// The host's authoritative Babel book for both Godot UI and the guest's TextManager lookups.
+		Refii.Text.Engine_HostText.LoadFromMount(ReadAllBytes);
+		Refii.Host.HostBridge.SetTextLookup(
+			Refii.Text.Engine_HostText.TryLookupKey,
+			() => Refii.Text.Engine_HostText.HasDatabase);
+		Refii.Host.HostBridge.SetTextTagLookup(
+			Refii.Text.Engine_HostText.TryLookupTag,
+			() => Refii.Text.Engine_HostText.HasDatabase);
+
 		// Guest texture requests carry a 32-bit hash and no path; the index is a view of this mount.
 		Refii.Bnk.AssetHashIndex.Build(EnumerateAllFiles());
 		Refii.Host.HostBridge.SetAssetNameResolver(Refii.Bnk.AssetHashIndex.PathForHash);
@@ -759,54 +768,11 @@ public partial class Engine_GameAssets : Node
 	/// FNV-1(world + level), written by `Layers.ActivateScenario`.</summary>
 	public string CurrentScenario { get; set; } = DefaultScenario;
 
-	/// <summary>Picks the level variant whose heightfield the scenario's manifest names.</summary>
-	private bool TryResolveByScenario(
-		List<Refii.Level.LevelEntry> candidates, string world, string name,
-		out Refii.Level.LevelEntry picked)
-	{
-		picked = candidates[0];
-
-		string levelWorld = candidates[0].World;
-		foreach (string scenario in new[] { CurrentScenario, DefaultScenario })
-		{
-			string listPath =
-				$"worlds/{levelWorld}/{name.ToLowerInvariant()}/{scenario}/{scenario}.list";
-			byte[]? bytes = ReadAllBytes(listPath) ?? ReadAllBytes("data/" + listPath);
-			if (bytes is null)
-			{
-				continue;
-			}
-
-			string text = System.Text.Encoding.ASCII.GetString(bytes);
-			if (System.Environment.GetEnvironmentVariable("REFII_DUMP_SCENARIO_LIST") == "1")
-			{
-				GD.Print($"[assets] ==== {listPath} ====\n{text}");
-			}
-
-			foreach (Refii.Level.LevelEntry entry in candidates)
-			{
-				string stem = System.IO.Path.GetFileNameWithoutExtension(entry.HeightfieldPath);
-				if (text.Contains(stem, StringComparison.OrdinalIgnoreCase))
-				{
-					GD.Print($"[assets] {name}: scenario '{scenario}' names {entry.Variant}");
-					entry.Scenario = scenario;
-					picked = entry;
-					return true;
-				}
-			}
-
-			GD.Print($"[assets] {name}: {scenario}.list named no known heightfield");
-		}
-
-		GD.Print($"[assets] {name}: no scenario manifest found; falling back to name order");
-		return false;
-	}
-
 	/// <summary>Builds a level and saves it as a scene (editor path; the game uses <see cref="BuildLevelNode"/>).</summary>
 	public bool TryBuildLevel(string world, string name, out string scenePath, out string error)
 	{
 		scenePath = string.Empty;
-		if (!TryResolveLevel(world, name, out Refii.Level.LevelEntry entry, out error))
+		if (!TryResolveLevel(world, name, CurrentScenario, out Refii.Level.LevelEntry entry, out error))
 		{
 			return false;
 		}
@@ -848,14 +814,23 @@ public partial class Engine_GameAssets : Node
 		return paths;
 	}
 
-	/// <summary>The level the guest's (world, name) resolves to — the game's own resolution.</summary>
+	/// <summary>The level the guest's (world, name) resolves to using <see cref="CurrentScenario"/>.</summary>
 	public bool TryResolve(string world, string name, out Refii.Level.LevelEntry entry, out string error) =>
-		TryResolveLevel(world, name, out entry, out error);
+		TryResolveLevel(world, name, CurrentScenario, out entry, out error);
 
-	/// <summary>Builds a level and returns the live node; no disk trip (`res://` is read-only when exported).</summary>
-	public Node3D? BuildLevelNode(string world, string name, out string error, bool includeStaticEntities = true)
+	/// <summary>The level the guest's (world, name) resolves to for an explicit scenario.</summary>
+	public bool TryResolve(string world, string name, string? scenario, out Refii.Level.LevelEntry entry, out string error) =>
+		TryResolveLevel(world, name, scenario, out entry, out error);
+
+	/// <summary>Builds a level and returns the live node using <see cref="CurrentScenario"/>.</summary>
+	public Node3D? BuildLevelNode(string world, string name, out string error, bool includeStaticEntities = true) =>
+		BuildLevelNode(world, name, CurrentScenario, out error, includeStaticEntities);
+
+	/// <summary>Builds a level and returns the live node for an explicit scenario; no disk trip.</summary>
+	public Node3D? BuildLevelNode(
+		string world, string name, string? scenario, out string error, bool includeStaticEntities = true)
 	{
-		if (!TryResolveLevel(world, name, out Refii.Level.LevelEntry entry, out error))
+		if (!TryResolveLevel(world, name, scenario, out Refii.Level.LevelEntry entry, out error))
 		{
 			return null;
 		}
@@ -866,11 +841,9 @@ public partial class Engine_GameAssets : Node
 
 	/// <summary>Resolves the guest's level: scenario first, then the dev override, then name with world as tiebreak.</summary>
 	private bool TryResolveLevel(
-		string world, string name, out Refii.Level.LevelEntry resolvedEntry, out string error)
+		string world, string name, string? scenario, out Refii.Level.LevelEntry resolvedEntry, out string error)
 	{
 		resolvedEntry = default!;
-		error = string.Empty;
-
 		BnkFileSystem? fs = Snapshot();
 		if (fs is null)
 		{
@@ -879,6 +852,31 @@ public partial class Engine_GameAssets : Node
 		}
 
 		_levels ??= Refii.Level.Engine_LevelIndex.Discover(fs);
+		string? forced = System.Environment.GetEnvironmentVariable("REFII_LEVEL_VARIANT");
+		return ResolveLevelCandidate(
+			_levels, world, name, scenario, ReadAllBytes, forced, out resolvedEntry, out error, GD.Print);
+	}
+
+	/// <summary>
+	/// Pure level and scenario resolution over discovered entries without mutating cached instances.
+	/// </summary>
+	internal static bool ResolveLevelCandidate(
+		IReadOnlyList<Refii.Level.LevelEntry> levels,
+		string world,
+		string name,
+		string? requestedScenario,
+		Func<string, byte[]?> readBytes,
+		string? forcedVariant,
+		out Refii.Level.LevelEntry resolvedEntry,
+		out string error,
+		Action<string>? log = null)
+	{
+		resolvedEntry = default!;
+		error = string.Empty;
+
+		string normalizedScenario = string.IsNullOrWhiteSpace(requestedScenario)
+			? DefaultScenario
+			: requestedScenario.Trim().ToLowerInvariant();
 
 		// The guest may state a nested path (`Caves\GargoylesCave`, backslash-normalised by
 		// `World_ComputeWorldLevelFnv1Key`); `LevelPath` holds the full path, `Name` the leaf.
@@ -887,7 +885,7 @@ public partial class Engine_GameAssets : Node
 
 		// Full path wins; the leaf is a fallback — two worlds can each hold a `GargoylesCave`.
 		var candidates = new List<Refii.Level.LevelEntry>();
-		foreach (Refii.Level.LevelEntry entry in _levels)
+		foreach (Refii.Level.LevelEntry entry in levels)
 		{
 			if (entry.LevelPath.Replace('\\', '/').Equals(wanted, StringComparison.OrdinalIgnoreCase))
 			{
@@ -897,7 +895,7 @@ public partial class Engine_GameAssets : Node
 
 		if (candidates.Count == 0)
 		{
-			foreach (Refii.Level.LevelEntry entry in _levels)
+			foreach (Refii.Level.LevelEntry entry in levels)
 			{
 				if (entry.Name.Equals(leaf, StringComparison.OrdinalIgnoreCase))
 				{
@@ -906,73 +904,139 @@ public partial class Engine_GameAssets : Node
 			}
 		}
 
+		if (candidates.Count == 0)
+		{
+			error = $"no level named '{name}' in the mounted banks " +
+				$"(the guest called its world '{world}'; known worlds carry " +
+				$"{levels.Count} level(s))";
+			return false;
+		}
+
+		// Narrow by matching world when available, keeping non-bank world names (e.g. travel nodes) intact.
+		var worldMatches = new List<Refii.Level.LevelEntry>();
+		foreach (Refii.Level.LevelEntry entry in candidates)
+		{
+			if (entry.World.Equals(world, StringComparison.OrdinalIgnoreCase))
+			{
+				worldMatches.Add(entry);
+			}
+		}
+
+		bool matchedWorld = worldMatches.Count > 0;
+		if (matchedWorld)
+		{
+			candidates = worldMatches;
+		}
+
 		if (candidates.Count > 1)
 		{
-			GD.Print($"[assets] {name}: {candidates.Count} variants — " +
+			log?.Invoke($"[assets] {name}: {candidates.Count} variants — " +
 				string.Join(", ", candidates.ConvertAll(c => c.Variant)));
 		}
 
-		// The scenario picks the heightfield: `Data\Worlds\<World>\<Level>\<Scenario>\<Scenario>.list`
-		// (Level_BuildDataWorldsFilePath 0x8250EED0) names every .ghf loaded unfiltered
-		// (Level_LoadHeightfieldGhfEntry 0x8250ECE0). Default "DefaultScenario", set at 0x8237972C.
-		if (candidates.Count > 1 &&
-			TryResolveByScenario(candidates, world, name, out Refii.Level.LevelEntry scenarioPick))
+		// Resolve scenario manifest using the bank's own LevelPath so nested paths find their `.list`.
+		// Runs for both single- and multi-heightfield levels so shared-GHF multi-scenario levels still
+		// stamp the requested scenario on a cloned LevelEntry.
+		if (TryPickScenarioCandidate(
+				candidates, normalizedScenario, name, readBytes, log, out Refii.Level.LevelEntry scenarioPick))
 		{
 			resolvedEntry = scenarioPick;
 			return true;
 		}
 
 		// REFII_LEVEL_VARIANT is a dev override; it runs after the scenario lookup.
-		string forced = System.Environment.GetEnvironmentVariable("REFII_LEVEL_VARIANT") ?? string.Empty;
-		if (forced.Length != 0)
+		if (!string.IsNullOrEmpty(forcedVariant))
 		{
 			foreach (Refii.Level.LevelEntry entry in candidates)
 			{
-				if (entry.Variant.Contains(forced, StringComparison.OrdinalIgnoreCase))
+				if (entry.Variant.Contains(forcedVariant, StringComparison.OrdinalIgnoreCase))
 				{
-					GD.Print($"[assets] variant forced to {entry.Variant}");
-					resolvedEntry = entry;
+					log?.Invoke($"[assets] variant forced to {entry.Variant}");
+					resolvedEntry = entry.WithScenario(normalizedScenario);
 					return true;
 				}
 			}
 
-			GD.PrintErr($"[assets] no variant of {name} matches '{forced}'");
+			log?.Invoke($"[assets] no variant of {name} matches '{forcedVariant}'");
 		}
 
-
-		// The level name is the key; the world is only a tiebreak. The guest's world slot can
-		// carry a travel-node name ("Travel_TheWell/BWSSlums") that is not a bank world.
-		Refii.Level.LevelEntry? fallback = null;
-		foreach (Refii.Level.LevelEntry level in _levels)
+		Refii.Level.LevelEntry picked = candidates[0];
+		if (!matchedWorld)
 		{
-			// Same two forms as the candidate scan above.
-			if (!level.LevelPath.Replace('\\', '/').Equals(wanted, StringComparison.OrdinalIgnoreCase) &&
-				!level.Name.Equals(leaf, StringComparison.OrdinalIgnoreCase))
+			log?.Invoke($"[assets] the guest asked for {world}/{name}; the banks register it under " +
+				$"{picked.World}/{picked.Name} — building that");
+		}
+
+		resolvedEntry = picked.WithScenario(normalizedScenario);
+		return true;
+	}
+
+	private static bool TryPickScenarioCandidate(
+		List<Refii.Level.LevelEntry> candidates,
+		string requestedScenario,
+		string displayName,
+		Func<string, byte[]?> readBytes,
+		Action<string>? log,
+		out Refii.Level.LevelEntry picked)
+	{
+		picked = default!;
+		string levelWorld = candidates[0].World.ToLowerInvariant();
+		string levelPath = candidates[0].LevelPath.Replace('\\', '/').ToLowerInvariant();
+		string[] probes = string.Equals(requestedScenario, DefaultScenario, StringComparison.OrdinalIgnoreCase)
+			? new[] { requestedScenario }
+			: new[] { requestedScenario, DefaultScenario };
+
+		if (candidates.Count == 1)
+		{
+			Refii.Level.LevelEntry sole = candidates[0];
+			foreach (string scenario in probes)
+			{
+				string listPath = $"worlds/{levelWorld}/{levelPath}/{scenario}/{scenario}.list";
+				bool hasManifest = (readBytes(listPath) ?? readBytes("data/" + listPath)) is not null;
+				bool inScenarios = Array.Exists(
+					sole.Scenarios,
+					s => s.Equals(scenario, StringComparison.OrdinalIgnoreCase));
+				if (hasManifest || inScenarios)
+				{
+					picked = sole.WithScenario(scenario);
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		foreach (string scenario in probes)
+		{
+			string listPath = $"worlds/{levelWorld}/{levelPath}/{scenario}/{scenario}.list";
+			byte[]? bytes = readBytes(listPath) ?? readBytes("data/" + listPath);
+			if (bytes is null)
 			{
 				continue;
 			}
 
-			if (level.World.Equals(world, StringComparison.OrdinalIgnoreCase))
+			string text = System.Text.Encoding.ASCII.GetString(bytes);
+			if (log is not null &&
+				System.Environment.GetEnvironmentVariable("REFII_DUMP_SCENARIO_LIST") == "1")
 			{
-				resolvedEntry = level;
-				return true;
+				log($"[assets] ==== {listPath} ====\n{text}");
 			}
 
-			fallback ??= level;
+			foreach (Refii.Level.LevelEntry entry in candidates)
+			{
+				string stem = System.IO.Path.GetFileNameWithoutExtension(entry.HeightfieldPath);
+				if (text.Contains(stem, StringComparison.OrdinalIgnoreCase))
+				{
+					log?.Invoke($"[assets] {displayName}: scenario '{scenario}' names {entry.Variant}");
+					picked = entry.WithScenario(scenario);
+					return true;
+				}
+			}
+
+			log?.Invoke($"[assets] {displayName}: {scenario}.list named no known heightfield");
 		}
 
-		if (fallback is { } resolved)
-		{
-			GD.Print($"[assets] the guest asked for {world}/{name}; the banks register it under " +
-				$"{resolved.World}/{resolved.Name} — building that");
-
-			resolvedEntry = resolved;
-			return true;
-		}
-
-		error = $"no level named '{name}' in the mounted banks " +
-			$"(the guest called its world '{world}'; known worlds carry " +
-			$"{_levels.Count} level(s))";
+		log?.Invoke($"[assets] {displayName}: no scenario manifest found; falling back to name order");
 		return false;
 	}
 

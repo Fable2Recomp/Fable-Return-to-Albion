@@ -7,8 +7,8 @@ using static GdUnit4.Assertions;
 
 /// <summary>
 /// Headless P2A tests for <see cref="Engine_EntitySkeleton.SelectBoneMap"/> on F2 string names and F3
-/// hashed parent trees, the &lt;50% <c>MapByTree</c> fallback guard, F2 rest-pose read skipping, and
-/// <see cref="Engine_EntitySkeleton.ClearTopologyCache"/> resets.
+/// hashed parent trees, the &lt;50% <c>MapByTree</c> fallback guard, runtime rest-pose caching across
+/// F2 and F3 for unkeyed clip bones, and <see cref="Engine_EntitySkeleton.ClearTopologyCache"/> resets.
 /// </summary>
 [TestSuite]
 public sealed class P2SkeletonCacheAndF3ParentsTests
@@ -63,7 +63,7 @@ public sealed class P2SkeletonCacheAndF3ParentsTests
     [TestCase]
     public void ShouldReadRestPose_AndFacialKeyClear_RespectTitleAndTeardown()
     {
-        AssertThat(Engine_EntitySkeleton.ShouldReadRestPose(reachIncludesGuestRest: false, diagnosticsEnabled: false)).IsFalse();
+        AssertThat(Engine_EntitySkeleton.ShouldReadRestPose(reachIncludesGuestRest: false, diagnosticsEnabled: false)).IsTrue();
         AssertThat(Engine_EntitySkeleton.ShouldReadRestPose(reachIncludesGuestRest: false, diagnosticsEnabled: true)).IsTrue();
         AssertThat(Engine_EntitySkeleton.ShouldReadRestPose(reachIncludesGuestRest: true, diagnosticsEnabled: false)).IsTrue();
 

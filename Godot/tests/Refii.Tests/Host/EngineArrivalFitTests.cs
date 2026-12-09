@@ -153,43 +153,6 @@ public class EngineArrivalFitTests
 	}
 
 	[TestCase]
-	public void TheKeySwitchesLiveWithoutAJump()
-	{
-		var line = new Engine_TickTimeline();
-		double lastX = 0.0;
-		double worst = 0.0;
-		MotionReplay.WithRules(false, () =>
-		{
-			line.Reset(0.0, Transform3D.Identity);
-			for (int frame = 1; frame < 200; frame++)
-			{
-				Engine_TickTimeline.ArrivalFit = frame is >= 60 and < 130;
-
-				// One statement a tick, on time, drawn a tick behind: both rules walk 0.2 m a tick,
-				// 15 cm a frame at 20 fps.
-				double tick = frame * 0.75;
-				if (Math.Floor(tick) > Math.Floor((frame - 1) * 0.75))
-				{
-					line.Observe(Math.Floor(tick), new Transform3D(Basis.Identity, new Vector3(0.2f * (float)Math.Floor(tick), 0f, 0f)));
-				}
-
-				double x = line.Advance(30_000_000UL + ((ulong)frame * FrameUsec), tick - 1.0).Origin.X;
-				if (frame > 30)
-				{
-					worst = Math.Max(worst, Math.Abs(x - lastX));
-				}
-
-				lastX = x;
-			}
-
-			return 0;
-		});
-
-		// Within 1.5x of the walk's own 15 cm a frame, through both switches.
-		AssertThat(worst).IsLess(1.5 * 0.15);
-	}
-
-	[TestCase]
 	public void ATurnOfTheHistoryTurnsTheDrawnTransformWithIt()
 	{
 		var line = new Engine_TickTimeline();
@@ -253,56 +216,16 @@ public class EngineArrivalFitTests
 	}
 
 	[TestCase]
-	public void TheKeyIsARegisteredLiveCVarDefaultOff()
+	public void MotionArrivalFitCVarIsRemovedAndTimelineAlwaysUsesWallClockFit()
 	{
-		RuntimeCVarDefinition? definition = RuntimeCVarsGodot.Definitions.FirstOrDefault(d => d.Name == Engine_TickTimeline.ArrivalFitKey);
-		AssertThat(definition).IsNotNull();
-		AssertThat(definition!.Type).IsEqual(RuntimeCVarType.Bool);
-		AssertThat(definition.DefaultValue).IsEqual("false");
+		AssertThat(RuntimeCVarsGodot.Definitions.Any(d => d.Name == "motion_arrival_fit")).IsFalse();
+		AssertThat(RuntimeCVarSet.All.Any(d => d.Name == "motion_arrival_fit")).IsFalse();
 
-		bool before = Engine_TickTimeline.ArrivalFit;
-		try
-		{
-			Engine_TickTimeline.Configure(new Dictionary<string, string> { [Engine_TickTimeline.ArrivalFitKey] = "true" });
-			AssertThat(Engine_TickTimeline.ArrivalFit).IsTrue();
-			Engine_TickTimeline.Configure(new Dictionary<string, string>());
-			AssertThat(Engine_TickTimeline.ArrivalFit).IsFalse();
-		}
-		finally
-		{
-			Engine_TickTimeline.ArrivalFit = before;
-		}
-
-		// The debug channel's render op flips it live, next to the other motion keys.
-		string server = RepoSourceHelper.ReadGodotPartials("src/game", "GameDebugServer");
-		AssertThat(server).Contains("root.TryGetProperty(\"motionArrivalFit\"");
-		AssertThat(server).Contains("Refii.Core.Engine_TickTimeline.ArrivalFit = maf.GetBoolean();");
-	}
-
-	[TestCase]
-	public void TheMobileLowPresetsTurnItOnAndForwardPlusKeepsItOff()
-	{
-		AssertThat(GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.MobilePhone)![Engine_TickTimeline.ArrivalFitKey]).IsEqual("true");
-		AssertThat(GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.MobilePhone)![Engine_TickTimeline.ArrivalFitKey]).IsEqual("true");
-		AssertThat(GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.MobilePhone)![Engine_TickTimeline.ArrivalFitKey]).IsEqual("false");
-		AssertThat(GraphicsPresets.Values(GraphicsPresets.High, SettingMetadata.MobilePhone)![Engine_TickTimeline.ArrivalFitKey]).IsEqual("false");
-		AssertThat(GraphicsPresets.Revision).IsGreaterEqual(22);
-		var phone = new Dictionary<string, string> { [GraphicsPresets.Key] = "android_low", [GraphicsPresets.RevisionKey] = "5" };
-		AssertThat(GraphicsPresets.Upgrade(phone, SettingMetadata.MobilePhone)).IsTrue();
-		AssertThat(phone[Engine_TickTimeline.ArrivalFitKey]).IsEqual("true");
-
-		SettingMetadata.CapabilitiesOverride = SettingMetadata.DesktopForwardPlus;
-		try
-		{
-			var model = new RuntimeSettingsModel();
-			model.Values.Remove(GraphicsPresets.Key);
-			AssertThat(model.RefreshGraphicsPreset(Engine_TickTimeline.ArrivalFitKey)).IsFalse();
-			AssertThat(RuntimeCVarsGodot.Definitions.First(d => d.Name == Engine_TickTimeline.ArrivalFitKey).DefaultValue).IsEqual("false");
-		}
-		finally
-		{
-			SettingMetadata.CapabilitiesOverride = null;
-		}
+		var line = new Engine_TickTimeline();
+		line.Reset(10.0, Transform3D.Identity);
+		AssertThat(line.FittingArrivals).IsFalse();
+		line.Observe(11.0, new Transform3D(Basis.Identity, new Vector3(0.5f, 0f, 0f)));
+		AssertThat(line.FittingArrivals).IsTrue();
 	}
 
 	private static string Source(string relative, [CallerFilePath] string source = "") =>

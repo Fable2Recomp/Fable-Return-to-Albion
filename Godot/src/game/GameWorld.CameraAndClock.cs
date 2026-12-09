@@ -71,7 +71,6 @@ public partial class GameWorld
 		_hostAimCamera.End();
 		_lastObservedCameraManager = 0u;
 		_lastObservedCameraPush = 0u;
-		_lastObservedCameraGameTick = 0u;
 		HostBridge.SetHostAim(false, Vector3.Zero);
 		HostAimActive = false;
 		HostAimObject = 0u;
@@ -98,7 +97,6 @@ public partial class GameWorld
 		ActiveAimFov = aimFov;
 		HostBridge.SetHostAim(true, guestForward);
 		_cameraLine.Reset(cameraTick, aimDrawn, aimFov);
-		_displayPair = false;
 		_lineDrawn = aimDrawn;
 		_aheadTurn = Basis.Identity;
 		++BlendedCameras;
@@ -231,97 +229,14 @@ public partial class GameWorld
 	private uint _cameraCutsSeen;
 	private uint _lastObservedCameraPush;
 	private uint _lastObservedCameraManager;
-	private uint _lastObservedCameraGameTick;
-	private Refii.Camera.Engine_CameraDisplay.Step _displayFrom;
-	private Refii.Camera.Engine_CameraDisplay.Step _displayTo;
-	private uint _displayPush;
-	private bool _displayPair;
 
-	/// <summary>
-	/// Resolves the timeline stamp for a camera observation. Standard 15 Hz camera pushes align
-	/// with integer game ticks (<paramref name="cameraTick"/>), matching <see cref="GameEntities"/>;
-	/// a sub-tick <paramref name="frameStamp"/> is used only when a second distinct push arrives
-	/// within the same integer game tick (e.g. a genuine 30 Hz camera update).
-	/// </summary>
-	public static double ResolveCameraObserveStamp(
-		bool isEmpty,
-		bool snap,
-		bool managerChanged,
-		bool pushed,
-		uint cameraTick,
-		uint lastObservedGameTick,
-		double frameStamp,
-		double newestTick)
-	{
-		if (!isEmpty && !snap && !managerChanged && pushed &&
-			cameraTick == lastObservedGameTick && !double.IsNaN(frameStamp) && frameStamp > newestTick)
-		{
-			return frameStamp;
-		}
-
-		return cameraTick;
-	}
-
-	private void RecordObservedCameraPush(Refii.Camera.Engine_CameraRig.Manager manager, uint cameraTick)
+	private void RecordObservedCameraPush(Refii.Camera.Engine_CameraRig.Manager manager)
 	{
 		_lastObservedCameraPush = manager.Pushes;
 		_lastObservedCameraManager = manager.Address;
-		_lastObservedCameraGameTick = cameraTick;
 	}
 
 	/// <summary>Frames whose drawn camera took the law's shape between two stated steps; run total.</summary>
 	public static long ShapedCameras;
-
-	private void TakeDisplayStep(Refii.Camera.Engine_CameraRig.Manager manager, bool restart)
-	{
-		if (manager.Live is not { } live)
-		{
-			_displayPair = false;
-			return;
-		}
-
-		if (!restart && manager.Pushes == _displayPush)
-		{
-			return;
-		}
-
-		_displayPair = !restart && manager.Pushes == _displayPush + 1u && manager.Previous is { Known: true };
-		_displayPush = manager.Pushes;
-		_displayTo = new Refii.Camera.Engine_CameraDisplay.Step(live, manager.LiveEase);
-		_displayFrom = _displayPair
-			? new Refii.Camera.Engine_CameraDisplay.Step(manager.Previous!.Value, manager.PreviousEase)
-			: _displayTo;
-	}
-
-	private Transform3D AdvanceCameraLine(out float fov)
-	{
-		Transform3D drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
-			Refii.Entities.Engine_DrawnFrame.DrawTick);
-		fov = _cameraLine.DrawnScalar;
-		if (!_displayPair || !Refii.Camera.Engine_CameraDisplay.Shaped(_displayFrom, _displayTo))
-		{
-			return drawn;
-		}
-
-		float phase = (float)_cameraLine.Phase(Refii.Entities.Engine_DrawnFrame.DrawTick);
-		if (!(phase > 0f) || phase >= 1f)
-		{
-			return drawn;
-		}
-
-		if (Refii.Camera.Engine_CameraFeed.AsGuestCamera(
-				Refii.Camera.Engine_CameraDisplay.Evaluate(_displayFrom, _displayTo, phase)) is not { } law ||
-			Refii.Camera.Engine_CameraFeed.AsGuestCamera(
-				Refii.Camera.Engine_CameraDisplay.Blend(_displayFrom.Block, _displayTo.Block, phase)) is not { } straight ||
-			!TryStatedCamera(law, out Transform3D lawDrawn, out float lawFov) ||
-			!TryStatedCamera(straight, out Transform3D straightDrawn, out float straightFov))
-		{
-			return drawn;
-		}
-
-		++ShapedCameras;
-		fov += lawFov - straightFov;
-		return drawn * (straightDrawn.AffineInverse() * lawDrawn);
-	}
 
 }

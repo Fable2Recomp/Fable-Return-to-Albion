@@ -111,6 +111,47 @@ public class OcclusionBatchingAndBoundsTests
             isFoliage: false, isTree: false, cellInstanceCount: 2,
             forwardPlus: false, occlusionEnabled: true, unbatchedCountSoFar: 0))
             .IsEqual(Engine_LevelProps.PropBatchDecision.SpatialMultiMesh);
+
+        // Translucent rigid props unbatch up to 32 copies/cell so Forward+ sorts each bottle/window cleanly
+        AssertThat(Engine_LevelProps.ResolveBatchingPolicy(
+            "data/art/props/esa_labequip_funnelbottle.mdl",
+            isFoliage: false, isTree: false, cellInstanceCount: 4,
+            forwardPlus: true, occlusionEnabled: true, unbatchedCountSoFar: Engine_LevelProps.ForwardMaxUnbatchedProps,
+            indirectFoliageEligible: false, hasTranslucent: true))
+            .IsEqual(Engine_LevelProps.PropBatchDecision.Individual);
+
+        // Above the 32-instance cap or on foliage/trees, translucent falls back to batching
+        AssertThat(Engine_LevelProps.ResolveBatchingPolicy(
+            "data/art/props/esa_labequip_funnelbottle.mdl",
+            isFoliage: false, isTree: false, cellInstanceCount: Engine_LevelProps.MaxUnbatchedTranslucentCellInstances + 1,
+            forwardPlus: true, occlusionEnabled: true, unbatchedCountSoFar: 0,
+            indirectFoliageEligible: false, hasTranslucent: true))
+            .IsEqual(Engine_LevelProps.PropBatchDecision.SpatialMultiMesh);
+
+        AssertThat(Engine_LevelProps.ResolveBatchingPolicy(
+            "data/art/foliage/fern.mdl",
+            isFoliage: true, isTree: false, cellInstanceCount: 4,
+            forwardPlus: true, occlusionEnabled: true, unbatchedCountSoFar: 0,
+            indirectFoliageEligible: false, hasTranslucent: true))
+            .IsEqual(Engine_LevelProps.PropBatchDecision.SpatialMultiMesh);
+    }
+
+    [TestCase]
+    public void TranslucentSurfaceSplit_ClustersNearbyPanesAndSplitsDistantShopWindows()
+    {
+        // Two left window panes (0.4 m apart) + two right window panes (8.0 m away, 0.3 m apart)
+        Aabb[] paneBoxes =
+        {
+            new Aabb(new Vector3(-4.2f, 1.0f, -10.0f), new Vector3(0.5f, 1.5f, 0.1f)),
+            new Aabb(new Vector3(-3.8f, 1.0f, -10.0f), new Vector3(0.5f, 1.5f, 0.1f)),
+            new Aabb(new Vector3(3.4f, 1.0f, -10.0f), new Vector3(0.5f, 1.5f, 0.1f)),
+            new Aabb(new Vector3(3.8f, 1.0f, -10.0f), new Vector3(0.5f, 1.5f, 0.1f)),
+        };
+
+        var clusters = Engine_TranslucentSurfaceSplit.ClusterSpatialBoxes(paneBoxes, 1.5f);
+        AssertThat(clusters.Count).IsEqual(2);
+        AssertThat(clusters[0]).IsEqual(new System.Collections.Generic.List<int> { 0, 1 });
+        AssertThat(clusters[1]).IsEqual(new System.Collections.Generic.List<int> { 2, 3 });
     }
 
     [TestCase]

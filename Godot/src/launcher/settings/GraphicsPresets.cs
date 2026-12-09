@@ -33,7 +33,7 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 32;
+    public const int Revision = 33;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
@@ -156,6 +156,7 @@ public static class GraphicsPresets
             [Refii.Models.Engine_FurShells.Key] = "0",
             [Refii.Models.Engine_FurShellLods.Key] = "true",
             ["fur_quality"] = "balanced",
+            ["glass_quality"] = "balanced",
             ["render_scaler"] = "bilinear",
             ["fsr_quality"] = "custom",
             ["render_scale_percent"] = "100",
@@ -253,6 +254,7 @@ public static class GraphicsPresets
             ["volumetric_fog"] = "false",
             ["water_quality"] = "low",
             ["fur_quality"] = "low",
+            ["glass_quality"] = "low",
             ["sun_shadows"] = "false",
             ["sun_shadow_splits"] = "2",
             ["sun_shadow_filter"] = "2",
@@ -294,6 +296,7 @@ public static class GraphicsPresets
             ["volumetric_fog"] = "false",
             ["water_quality"] = "low",
             ["fur_quality"] = "low",
+            ["glass_quality"] = "low",
             ["sun_shadow_splits"] = "2",
             ["sun_shadow_filter"] = "2",
             ["sun_shadow_distance"] = "100",
@@ -326,6 +329,7 @@ public static class GraphicsPresets
             ["sdfgi_enabled"] = "true",
             ["water_quality"] = "high",
             ["fur_quality"] = "high",
+            ["glass_quality"] = "high",
             ["sun_shadow_map"] = "4096",
             ["sun_shadow_filter"] = "4",
             ["sun_shadow_distance"] = "200",
@@ -353,6 +357,7 @@ public static class GraphicsPresets
             ["gi_half_resolution"] = "false",
             ["water_quality"] = "ultra",
             ["fur_quality"] = "ultra",
+            ["glass_quality"] = "ultra",
             ["sun_shadow_map"] = "8192",
             ["sun_shadow_filter"] = "5",
             ["sun_shadow_distance"] = "250",
@@ -379,6 +384,7 @@ public static class GraphicsPresets
             [Refii.Models.Engine_ShaderVariant.Key] = "lite",
             ["water_quality"] = "low",
             ["fur_quality"] = "low",
+            ["glass_quality"] = "low",
             ["anisotropic_filtering"] = "2",
             ["entity_draw_distance_scale"] = "1",
             ["corpse_lifetime_seconds"] = "20",
@@ -426,7 +432,6 @@ public static class GraphicsPresets
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "false",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "false",
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "false",
-            ["motion_arrival_fit"] = "false",
         };
 
     private static readonly IReadOnlyDictionary<string, string> MobileUltraLowBase =
@@ -440,7 +445,6 @@ public static class GraphicsPresets
             ["mesh_lod_pixels"] = "4",
             ["corpse_lifetime_seconds"] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey] = "true",
-            ["motion_arrival_fit"] = "true",
             ["tree_lod_bias"] = "0.5",
             ["terrain_lod_bias"] = "0.5",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "0.25",
@@ -471,7 +475,6 @@ public static class GraphicsPresets
             ["render_scale_percent"] = "45",
             ["sun_shadow_distance"] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey] = "true",
-            ["motion_arrival_fit"] = "true",
             ["placed_light_limit"] = "8",
             ["mesh_lod_pixels"] = "3",
             ["corpse_lifetime_seconds"] = "10",
@@ -487,6 +490,7 @@ public static class GraphicsPresets
             ["render_scale_percent"] = "67",
             ["water_quality"] = "balanced",
             ["fur_quality"] = "balanced",
+            ["glass_quality"] = "balanced",
             ["anisotropic_filtering"] = "4",
             [Refii.Level.Engine_TreeCards.StartKey] = "3",
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "false",
@@ -513,6 +517,7 @@ public static class GraphicsPresets
             ["hdr_2d"] = "true",
             ["water_quality"] = "high",
             ["fur_quality"] = "high",
+            ["glass_quality"] = "high",
             ["anisotropic_filtering"] = "8",
             ["sun_shadows"] = "true",
             ["sun_shadow_distance"] = "200",

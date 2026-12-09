@@ -1127,27 +1127,158 @@ public sealed class WaterMeshAndQualityTests
 	}
 
 	[TestCase]
-	public void WaterBorderFoam_SyncsWidthDensityAndSwashToVertexWaveRise()
+	public void WaterFoam_CoastalSurfSyncedOnVistaOceanAndSubtleEdgeRipplesOnCalmWater()
 	{
 		string shaderPath = Path.Combine(FindGodotRoot(), "src", "Engine", "level", "water", "water.gdshader");
 		string clean = StripShaderComments(File.ReadAllText(shaderPath));
 
-		// Unified vertex-to-fragment wave elevation & rise velocity signal feeds always-present shoreline foam
-		// width (trough_band -> crest_band), density (trough_energy -> crest_energy), and swash advection.
-		AssertThat(clean.Contains("varying vec3 v_wave_state;", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("add_swell_wave_vel(", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float trough_band = mix(0.048, 0.072, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float crest_band = mix(0.115, 0.215, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float trough_energy = mix(0.36, 0.48, flat_favor);", StringComparison.Ordinal)).IsTrue();
-		AssertThat(clean.Contains("float crest_energy = mix(0.68, 0.88, flat_favor);", StringComparison.Ordinal)).IsTrue();
+		// Coastal VistaOcean beach foam synced to incoming roller wave + subtle concentric edge ripples on calm water.
+		AssertThat(clean.Contains("varying float v_base_y;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("terrain_probe_vertex(v_local.xz, v_base_y, true, sdir, slope)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("else if (ocean_mode && coastal_surf && water_quality_tier >= 1 && ocean_w > 0.001)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("w_roller_sh", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("edge_ripple_xy", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("bool eval_depth_body = !ocean_mode || (coastal_surf && dist < 88.0);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(clean.Contains("if (coastal_surf && (bed_raw_d > 1e-5 || scene_raw_d > 1e-5) && dist < 58.0)", StringComparison.Ordinal)).IsTrue();
 		AssertThat(clean.Contains("eval_packed_foam(v_world.xz, foam_warp, swash_world, world_xz_dx, world_xz_dy, TIME, foam_energy, single_foam_tap)", StringComparison.Ordinal)).IsTrue();
 
-		// Guard against synthetic periodic wash/pop cycles that cause shoreline foam to vanish and reappear on a patterned rotation.
+		// Guard against circular orbiting depth probes, static silhouette locks, and synthetic periodic wash cycles.
+		AssertThat(clean.Contains("off_a", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("off_b", StringComparison.Ordinal)).IsFalse();
+		AssertThat(clean.Contains("min(vert_depth, raw_depth_here)", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("wash_cycle", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("bank_wash", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("wall_wash", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("pop_shift", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("w_foam_phase", StringComparison.Ordinal)).IsFalse();
 		AssertThat(clean.Contains("w_foam_time", StringComparison.Ordinal)).IsFalse();
+
+		// Coastal surf beach rollers live exclusively on VistaOcean (never WaterBody lakes/rivers/marshes).
+		string waterScenePath = Path.Combine(FindGodotRoot(), "src", "Engine", "level", "scene", "Engine_LevelScene.WaterAndMist.cs");
+		string waterSceneSrc = StripShaderComments(File.ReadAllText(waterScenePath));
+		AssertThat(waterSceneSrc.Contains("bool coastalSurf = false;", StringComparison.Ordinal)).IsTrue();
+		AssertThat(waterSceneSrc.Contains("bool coastalSurf = AllowsCoastalSurf(level);", StringComparison.Ordinal)).IsTrue();
+		AssertThat(waterSceneSrc.Contains("Engine_WaterMesh.BuildVistaOcean(", StringComparison.Ordinal)).IsTrue();
+		AssertThat(waterSceneSrc.Contains("material.SetShaderParameter(\"terrain_height_tex\", terrainTexture);", StringComparison.Ordinal)).IsTrue();
+	}
+
+	[TestCase]
+	public void VistaOceanMesh_SubdividesCoastalShorelinesAndSuppressesWavesUnderAuthoredBodies()
+	{
+		const float seaHeight = 10.0f;
+		const float halfExtent = 2000.0f;
+		const int gridSize = 32;
+		const float spacing = 8.0f;
+		var values = new float[gridSize * gridSize];
+		for (int z = 0; z < gridSize; z++)
+		{
+			for (int x = 0; x < gridSize; x++)
+			{
+				// Sloped coastline along X: western half dry beach (+2..+6 m), eastern half submerged (-6..+1 m).
+				values[(z * gridSize) + x] = seaHeight + 6.0f - (x * 0.45f);
+			}
+		}
+
+		var grid = new GhfHeights
+		{
+			Width = gridSize,
+			Height = gridSize,
+			Values = values,
+			MinHeight = values[^1],
+			MaxHeight = values[0],
+			OriginX = 0f,
+			OriginZ = 0f,
+			Spacing = spacing,
+		};
+
+		// Place an authored sea-level marsh WaterBody overlapping the northern half of the beach.
+		var marshMask = new byte[48];
+		Array.Fill(marshMask, (byte)1);
+		var marshBody = new WaterBody { BaseHeight = seaHeight + 0.1f };
+		marshBody.Tiles.Add(new WaterTile
+		{
+			CentreX = 120f,
+			CentreZ = 200f,
+			ExtentX = 80f,
+			ExtentZ = 60f,
+			CellsX = 8,
+			CellsZ = 6,
+			Mask = marshMask,
+		});
+
+		TerrainMesh ocean = Engine_WaterMesh.BuildVistaOcean(
+			seaHeight, centreX: 128f, centreZ: 128f, halfExtent: halfExtent,
+			terrainGrid: grid, authoredBodies: new[] { marshBody });
+
+		int vertCount = ocean.Positions.Length / 3;
+		AssertThat(vertCount).IsGreater(100);
+		AssertThat(ocean.Indices.Length % 3).IsEqual(0);
+		AssertThat(ocean.Indices.Length).IsGreater(300);
+
+		float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+		float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
+		bool hasFullWaveShoreVert = false;
+		bool hasZeroOuterCorner = false;
+		bool hasZeroMarshVert = false;
+
+		for (int i = 0; i < vertCount; i++)
+		{
+			float px = ocean.Positions[(i * 3) + 0];
+			float py = ocean.Positions[(i * 3) + 1];
+			float pz = ocean.Positions[(i * 3) + 2];
+			float uvX = ocean.Uvs[(i * 2) + 0];
+			AssertThat(py).IsEqual(seaHeight);
+			AssertThat(uvX).IsGreaterEqual(0.0f);
+			AssertThat(uvX).IsLessEqual(1.0f);
+
+			if (px < minX) minX = px;
+			if (px > maxX) maxX = px;
+			if (pz < minZ) minZ = pz;
+			if (pz > maxZ) maxZ = pz;
+
+			if (Math.Abs(px - 106f) < 6f && Math.Abs(pz - 60f) < 6f && uvX > 0.9f)
+			{
+				hasFullWaveShoreVert = true;
+			}
+			if (Math.Abs(Math.Abs(px - 128f) - halfExtent) < 1f && Math.Abs(Math.Abs(pz - 128f) - halfExtent) < 1f)
+			{
+				AssertThat(uvX).IsEqual(0.0f);
+				hasZeroOuterCorner = true;
+			}
+			if (px >= 84f && px <= 156f && pz >= 174f && pz <= 226f)
+			{
+				AssertThat(uvX).IsEqual(0.0f);
+				hasZeroMarshVert = true;
+			}
+		}
+
+		AssertThat(minX).IsEqual(128f - halfExtent);
+		AssertThat(maxX).IsEqual(128f + halfExtent);
+		AssertThat(minZ).IsEqual(128f - halfExtent);
+		AssertThat(maxZ).IsEqual(128f + halfExtent);
+		AssertThat(hasFullWaveShoreVert).IsTrue();
+		AssertThat(hasZeroOuterCorner).IsTrue();
+		AssertThat(hasZeroMarshVert).IsTrue();
+
+		// Every triangle has valid indices and consistent +Y upward winding.
+		for (int t = 0; t < ocean.Indices.Length; t += 3)
+		{
+			int i0 = ocean.Indices[t];
+			int i1 = ocean.Indices[t + 1];
+			int i2 = ocean.Indices[t + 2];
+			AssertThat(i0).IsGreaterEqual(0);
+			AssertThat(i1).IsGreaterEqual(0);
+			AssertThat(i2).IsGreaterEqual(0);
+			AssertThat(i0).IsLess(vertCount);
+			AssertThat(i1).IsLess(vertCount);
+			AssertThat(i2).IsLess(vertCount);
+
+			float ux = ocean.Positions[(i1 * 3) + 0] - ocean.Positions[(i0 * 3) + 0];
+			float uz = ocean.Positions[(i1 * 3) + 2] - ocean.Positions[(i0 * 3) + 2];
+			float vx = ocean.Positions[(i2 * 3) + 0] - ocean.Positions[(i0 * 3) + 0];
+			float vz = ocean.Positions[(i2 * 3) + 2] - ocean.Positions[(i0 * 3) + 2];
+			float crossY = (uz * vx) - (ux * vz);
+			AssertThat(crossY).IsGreater(0.0f);
+		}
 	}
 }

@@ -749,6 +749,7 @@ public partial class Engine_UiPresentationHost : Node3D
 	private void AdoptStrings(Engine_BabelDatabase strings, string source)
 	{
 		Strings = strings;
+		Engine_HostText.Adopt(strings);
 		if (Theme is not null)
 		{
 			Theme.Strings = Strings;

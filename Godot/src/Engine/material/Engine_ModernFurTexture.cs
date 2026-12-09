@@ -57,8 +57,8 @@ public static class Engine_ModernFurTexture
         }
 
         Image image = Image.CreateFromData(BaseSize, BaseSize, useMipmaps: true, Image.Format.Rgba8, packed);
-        ImageTexture created = ImageTexture.CreateFromImage(image);
-        image.Dispose();
+        ImageTexture created = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(image);
+        Refii.Textures.Engine_TextureUpload.RetireTransientImage(image);
 
         lock (CacheGate)
         {

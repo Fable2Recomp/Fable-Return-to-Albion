@@ -59,4 +59,25 @@ public class VistaOceanGatingTests
         bool allowed = Engine_LevelScene.AllowsVistaOcean(entry);
         AssertThat(allowed).IsEqual(expected);
     }
+
+    [TestCase("albion/wraithmarsh", "wraithmarsh", true, true)]
+    [TestCase("albion/bloodstone", "bloodstone", true, true)]
+    [TestCase("albion/westcliff", "westcliff", true, true)]
+    [TestCase("albion/mysteryisland", "mysteryisland", true, true)]
+    [TestCase("albion/bowerlake", "bowerlake", false, false)]
+    [TestCase("albion/bwsmarket", "bwsmarket", false, false)]
+    public void TestCoastalSurfMatchesVistaOceanForOceanSheet(
+        string levelPath, string name, bool expectedVistaOcean, bool expectedCoastalSurf)
+    {
+        var entry = new LevelEntry
+        {
+            World = "albion",
+            LevelPath = levelPath,
+            Name = name,
+            Group = name,
+        };
+
+        AssertThat(Engine_LevelScene.AllowsVistaOcean(entry)).IsEqual(expectedVistaOcean);
+        AssertThat(Engine_LevelScene.AllowsCoastalSurf(entry)).IsEqual(expectedCoastalSurf);
+    }
 }

@@ -480,11 +480,17 @@ public static partial class Engine_LevelLights
 		bool hasVisualFx,
 		bool matchedRigAttachment,
 		string? entityName,
-		string? modelPath)
+		string? modelPath,
+		bool isZeroDrawDistance = false)
 	{
 		if (hasVisualFx)
 		{
 			return false;
+		}
+
+		if (isZeroDrawDistance)
+		{
+			return true;
 		}
 
 		if (IsExplicitAmbientLightName(entityName))
@@ -546,7 +552,7 @@ public static partial class Engine_LevelLights
 		List<Engine_LevelFx.FxAttachment> fxList = Engine_LevelFx.HuntFxAttachments(entity, views);
 		for (int i = 0; i < fxList.Count; i++)
 		{
-			if (IsFlameDummy(fxList[i].Dummy))
+			if (fxList[i].InitialActive && IsFlameDummy(fxList[i].Dummy))
 			{
 				return true;
 			}
@@ -564,6 +570,11 @@ public static partial class Engine_LevelLights
 		var bearing = new HashSet<uint>();
 		foreach (GdbPlacement placement in placements)
 		{
+			if (Refii.Gdb.Engine_GdbDrawSettings.IsZeroDrawDistance(views, placement.Hash))
+			{
+				continue;
+			}
+
 			if ((TryRead(placement.Hash, views, out LightPlacement light) && light.Active) ||
 			    HasFlameFxAttachment(placement.Hash, views))
 			{

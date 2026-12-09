@@ -546,6 +546,10 @@ public static partial class Engine_LevelScene
     public static bool AllowsVistaOcean(LevelEntry level) =>
         Refii.Core.Engine_TitleGame.Active.AllowsVistaOcean(level) ?? false;
 
+    /// <summary>Whether the level's shorelines receive breaking coastal beach surf (defaults to <see cref="AllowsVistaOcean"/> when unset).</summary>
+    public static bool AllowsCoastalSurf(LevelEntry level) =>
+        Refii.Core.Engine_TitleGame.Active.AllowsCoastalSurf(level) ?? AllowsVistaOcean(level);
+
     private static Engine_LandscapeGround GroundOf(List<(StatedLandscape Landscape, GhfHeights? Grid)> grids)
     {
         var ground = new Engine_LandscapeGround();

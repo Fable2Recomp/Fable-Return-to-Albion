@@ -397,6 +397,9 @@ public static partial class HostBridge
 		return _cachedCurrentLevel;
 	}
 
+	private static readonly byte[] _startScenarioScratch = new byte[128];
+	private static readonly byte[] _activeScenarioScratch = new byte[128];
+
 	/// <summary>
 	/// The scenario the guest starts in, or null when it has not stated one yet — this is what
 	/// picks the map. The guest builds
@@ -405,10 +408,10 @@ public static partial class HostBridge
 	/// </summary>
 	public static string? GetStartScenario()
 	{
-		var scenario = new byte[128];
-		return RefiiHostGetStartScenario(scenario, (uint)scenario.Length) == 0
+		System.Array.Clear(_startScenarioScratch, 0, _startScenarioScratch.Length);
+		return RefiiHostGetStartScenario(_startScenarioScratch, (uint)_startScenarioScratch.Length) == 0
 			? null
-			: Decode(scenario);
+			: Decode(_startScenarioScratch);
 	}
 
 	/// <summary>
@@ -419,10 +422,10 @@ public static partial class HostBridge
 	/// </summary>
 	public static string? GetActiveScenario()
 	{
-		var scenario = new byte[128];
-		return RefiiHostGetActiveScenario(scenario, (uint)scenario.Length) == 0
+		System.Array.Clear(_activeScenarioScratch, 0, _activeScenarioScratch.Length);
+		return RefiiHostGetActiveScenario(_activeScenarioScratch, (uint)_activeScenarioScratch.Length) == 0
 			? null
-			: Decode(scenario);
+			: Decode(_activeScenarioScratch);
 	}
 
 	/// <summary>

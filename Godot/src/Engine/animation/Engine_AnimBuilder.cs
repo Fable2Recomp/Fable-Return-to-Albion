@@ -236,11 +236,13 @@ public static class Engine_AnimBuilder
 
                 if (scales is not null)
                 {
+                    // Basis conjugation of a scale matrix: M * diag(sx, sy, sz) * M^-1 = diag(sx, sz, sy),
+                    // matching Engine_EntitySkeleton.ToGodot without sign-flipping or Abs().
                     scales[i][f] = pose.HasScale
-                        ? Engine_AnimSkeleton.ToYUp(new Vector3(
+                        ? new Vector3(
                             pose.BoneScales[i * 3 + 0],
-                            pose.BoneScales[i * 3 + 1],
-                            pose.BoneScales[i * 3 + 2])).Abs()
+                            pose.BoneScales[i * 3 + 2],
+                            pose.BoneScales[i * 3 + 1])
                         : Vector3.One;
                 }
             }

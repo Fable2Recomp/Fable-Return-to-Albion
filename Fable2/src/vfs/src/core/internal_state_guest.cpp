@@ -948,18 +948,17 @@ std::string ReadGuestWideStringObject(uint8_t* base,
       ref_string_guest >= 0x10000 && ref_string_guest < 0x90000000) {
     uint32_t data_guest = 0;
     uint32_t length = 0;
-    if (!TryLoadGuestU32(base, ref_string_guest, &data_guest) ||
-        !TryLoadGuestU32(base, ref_string_guest + 4, &length)) {
-      return {};
-    }
-    std::string value = read_wide(data_guest, length);
-    if (!value.empty()) {
-      return value;
-    }
+    if (TryLoadGuestU32(base, ref_string_guest, &data_guest) &&
+        TryLoadGuestU32(base, ref_string_guest + 4, &length)) {
+      std::string value = read_wide(data_guest, length);
+      if (!value.empty()) {
+        return value;
+      }
 
-    value = read_wide_cstr(ref_string_guest);
-    if (!value.empty()) {
-      return value;
+      value = read_wide_cstr(ref_string_guest);
+      if (!value.empty()) {
+        return value;
+      }
     }
   }
 

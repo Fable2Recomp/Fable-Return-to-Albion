@@ -1,7 +1,9 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using Godot;
 using Refii.Core;
+using Refii.Host;
 
 namespace Refii.Game;
 
@@ -221,7 +223,34 @@ public partial class GamePerfOverlay : CanvasLayer
 			_text.Append("\ngpu passes: set gpu_profile = true");
 		}
 
+		if (GameWhereabouts.Current is { } loc)
+		{
+			string? scenario = HostBridge.GetActiveScenario() ?? HostBridge.GetStartScenario();
+			_text.Append('\n').Append(FormatLocationLine(
+				loc.DisplayName, loc.World, loc.LevelKey, scenario, GameEntities.HeroGuestPosition));
+		}
+
 		return _text.ToString();
+	}
+
+	internal static string FormatLocationLine(
+		string displayName, string world, string levelKey, string? scenario, Vector3? heroGuestPos)
+	{
+		string scen = string.IsNullOrWhiteSpace(scenario) ? "DefaultScenario" : scenario;
+		string worldName = string.IsNullOrWhiteSpace(world) ? "Albion" : world;
+		string namePart = string.IsNullOrWhiteSpace(displayName) ||
+			string.Equals(displayName, levelKey, System.StringComparison.OrdinalIgnoreCase)
+			? $"{worldName}/{levelKey}"
+			: $"{displayName} ({worldName}/{levelKey})";
+		if (heroGuestPos is { } pos)
+		{
+			return string.Format(
+				CultureInfo.InvariantCulture,
+				"loc  {0}  [{1}]  pos=({2:0.00}, {3:0.00}, {4:0.00})",
+				namePart, scen, pos.X, pos.Y, pos.Z);
+		}
+
+		return $"loc  {namePart}  [{scen}]";
 	}
 
 	/// <summary>Which wall the frame is standing on right now, by the largest of the three.</summary>

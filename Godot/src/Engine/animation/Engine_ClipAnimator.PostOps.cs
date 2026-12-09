@@ -42,6 +42,7 @@ public sealed partial class Engine_ClipAnimator
 			{
 				_transientEmptyTicks = 0;
 				_transientEmptyGuestFrame = 0u;
+				ResetClipScaleOwnership();
 			}
 
 			_readCount = HostBridge.GetEntityAnimState(entity, _read, out _readFlags);
@@ -1068,13 +1069,7 @@ public sealed partial class Engine_ClipAnimator
 					_position[b] = currentPosition.Lerp(layerPosition, wb);
 					_positionWeight[b] = 1f;
 
-					if (_scaleWeight[b] > 1e-5f || _layerScaleWeight[b] > 1e-5f)
-					{
-						Vector3 currentScale = _scaleWeight[b] > 1e-5f ? _scale[b] / _scaleWeight[b] : Vector3.One;
-						Vector3 layerScale = _layerScaleWeight[b] > 1e-5f ? _layerScale[b] / _layerScaleWeight[b] : Vector3.One;
-						_scale[b] = currentScale.Lerp(layerScale, wb);
-						_scaleWeight[b] = 1f;
-					}
+					BlendOverlayScale(ref _scale[b], ref _scaleWeight[b], _layerScale[b], _layerScaleWeight[b], wb);
 				}
 			}
 
@@ -1127,6 +1122,12 @@ public sealed partial class Engine_ClipAnimator
 			if ((clipScale - Vector3.One).LengthSquared() > 1e-10f)
 			{
 				anyClipScale = true;
+				if (!_boneEverClipScaled[b])
+				{
+					_boneEverClipScaled[b] = true;
+					_anyBoneEverClipScaled = true;
+					_scaleDirty = true;
+				}
 			}
 		}
 		_hasClipScale = anyClipScale;
@@ -1135,6 +1136,30 @@ public sealed partial class Engine_ClipAnimator
 		_foldTopShare = topShare;
 		_foldTopKey = top?.Leaf.Key ?? 0u;
 		_foldRestBones = restBones;
+	}
+
+	/// <summary>
+	/// Blends an overlay record's scale onto the primary pose only when the overlay itself
+	/// authored scale tracks (<paramref name="overlayScaleWeight"/> &gt; 0). Unscaled partial-body
+	/// overlays (such as Demon Door <c>Phonemes</c>) must leave the primary clip's bone scale
+	/// intact rather than resetting masked bones to <see cref="Vector3.One"/>.
+	/// </summary>
+	internal static void BlendOverlayScale(
+		ref Vector3 primaryScaleAccum,
+		ref float primaryScaleWeight,
+		Vector3 overlayScaleAccum,
+		float overlayScaleWeight,
+		float boneBlendWeight)
+	{
+		if (overlayScaleWeight <= 1e-5f)
+		{
+			return;
+		}
+
+		Vector3 currentScale = primaryScaleWeight > 1e-5f ? primaryScaleAccum / primaryScaleWeight : Vector3.One;
+		Vector3 layerScale = overlayScaleAccum / overlayScaleWeight;
+		primaryScaleAccum = currentScale.Lerp(layerScale, boneBlendWeight);
+		primaryScaleWeight = 1f;
 	}
 
 	/// <summary>

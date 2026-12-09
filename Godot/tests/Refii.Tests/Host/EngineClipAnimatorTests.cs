@@ -637,4 +637,162 @@ public class EngineClipAnimatorTests
         AssertBool(Engine_ClipAnimator.HasBit(bits, 64)).IsTrue();
         AssertBool(Engine_ClipAnimator.HasBit(bits, 127)).IsTrue();
     }
+
+    [TestCase]
+    public void TestResolveSkinScaleNeverSquaresClipScaleAndPreservesProceduralHelpers()
+    {
+        // Bug 1: once a clip has scaled a bone (e.g. Demon Door Pose 0.1 or Spawn overshoot 1.305),
+        // the host owns its scale directly instead of compounding with FoldedLane.
+        var asleep = new Vector3(1f, 1f, 0.1f);
+        AssertThat(Engine_ClipAnimator.ResolveSkinScale(
+            boneEverClipScaled: true,
+            laneCapturesSeen: 5,
+            guestLane: asleep,
+            recordAtCapture: Vector3.One,
+            finalScale: asleep).IsEqualApprox(asleep)).IsTrue();
+
+        var overshoot = new Vector3(1f, 1f, 1.305f);
+        AssertThat(Engine_ClipAnimator.ResolveSkinScale(
+            boneEverClipScaled: true,
+            laneCapturesSeen: 5,
+            guestLane: overshoot,
+            recordAtCapture: Vector3.One,
+            finalScale: overshoot).IsEqualApprox(overshoot)).IsTrue();
+
+        // Hard-cut from Pose (0.1) to unscaled SpeechIdleLower (1.0): ignores stale 0.1 lane.
+        AssertThat(Engine_ClipAnimator.ResolveSkinScale(
+            boneEverClipScaled: true,
+            laneCapturesSeen: 5,
+            guestLane: asleep,
+            recordAtCapture: Vector3.One,
+            finalScale: Vector3.One).IsEqualApprox(Vector3.One)).IsTrue();
+
+        // Non-clip-scaled Fable 3 collapsed helper stays collapsed via SkinScale.
+        var tall = new Vector3(1.2f, 1.2f, 1.2f);
+        var collapsed = new Vector3(3e-5f, 3e-5f, 3e-5f) * tall;
+        Vector3 resolvedHelper = Engine_ClipAnimator.ResolveSkinScale(
+            boneEverClipScaled: false,
+            laneCapturesSeen: 5,
+            guestLane: collapsed,
+            recordAtCapture: tall,
+            finalScale: tall);
+        AssertThat(resolvedHelper.IsEqualApprox(collapsed)).IsTrue();
+        AssertThat(resolvedHelper.X < 1e-3f).IsTrue();
+
+        // Non-clip-scaled Fable 2 exact-zero collapsed bone stays zero.
+        AssertThat(Engine_ClipAnimator.ResolveSkinScale(
+            boneEverClipScaled: false,
+            laneCapturesSeen: 5,
+            guestLane: Vector3.Zero,
+            recordAtCapture: Vector3.One,
+            finalScale: Vector3.One).IsEqualApprox(Vector3.Zero)).IsTrue();
+
+        // Before any lane capture, finalScale is bound directly.
+        AssertThat(Engine_ClipAnimator.ResolveSkinScale(
+            boneEverClipScaled: false,
+            laneCapturesSeen: 0,
+            guestLane: asleep,
+            recordAtCapture: Vector3.One,
+            finalScale: overshoot).IsEqualApprox(overshoot)).IsTrue();
+    }
+
+    [TestCase]
+    public void TestApplyParentScaleToPositionsMatchesGuestSub821E5AC0()
+    {
+        // Bug 2: Shadow_Head (scale 1, 1, 0.1) scales child Shadow_nose / Shadow_jaw translations;
+        // root (parent -1) remains unchanged.
+        int[] parents = [-1, 0, 1];
+        Vector3[] parentScales =
+        [
+            new(1f, 1f, 0.1f),
+            new(1f, 1f, 0.1f),
+            Vector3.One,
+        ];
+        Vector3[] positions =
+        [
+            new(0f, 2.0f, 3.0f),
+            new(0f, -0.05f, -1.71f),
+            new(0f, -0.04f, -1.30f),
+        ];
+
+        Engine_ClipAnimator.ApplyParentScaleToPositions(parents, parentScales, positions);
+
+        AssertThat(positions[0].IsEqualApprox(new Vector3(0f, 2.0f, 3.0f))).IsTrue();
+        AssertThat(positions[1].IsEqualApprox(new Vector3(0f, -0.05f, -0.171f))).IsTrue();
+        AssertThat(positions[2].IsEqualApprox(new Vector3(0f, -0.04f, -0.130f))).IsTrue();
+    }
+
+    [TestCase]
+    public void TestBlendOverlayScalePreservesPrimaryScaleWhenOverlayUnscaled()
+    {
+        // Bug 3: unscaled partial-body overlays (Phonemes) have overlayScaleWeight == 0 and must
+        // leave primary bone scale untouched instead of resetting masked bones to Vector3.One.
+        var primaryAccum = new Vector3(1f, 1f, 0.285f);
+        float primaryWeight = 1.0f;
+        Engine_ClipAnimator.BlendOverlayScale(
+            ref primaryAccum,
+            ref primaryWeight,
+            overlayScaleAccum: Vector3.Zero,
+            overlayScaleWeight: 0f,
+            boneBlendWeight: 1.0f);
+        AssertThat(primaryAccum.IsEqualApprox(new Vector3(1f, 1f, 0.285f))).IsTrue();
+        AssertThat(primaryWeight).IsEqual(1.0f);
+
+        // An overlay that genuinely authors scale tracks still blends cleanly.
+        Engine_ClipAnimator.BlendOverlayScale(
+            ref primaryAccum,
+            ref primaryWeight,
+            overlayScaleAccum: new Vector3(1f, 1f, 0.8f) * 0.5f,
+            overlayScaleWeight: 0.5f,
+            boneBlendWeight: 0.5f);
+        AssertThat(primaryAccum.IsEqualApprox(new Vector3(1f, 1f, 0.5425f))).IsTrue();
+        AssertThat(primaryWeight).IsEqual(1.0f);
+    }
+
+    [TestCase]
+    public void TestAllSparseScalesOwnedByClipSkipsRedundantGuestLanes()
+    {
+        int[] guestToModel = [0, 1, -1, 2];
+        bool[] boneEverClipScaled = [true, true, false];
+
+        // Empty sparse scales must not skip (so TakeSparseStatedLanes can clear active lanes).
+        AssertBool(Engine_ClipAnimator.AllSparseScalesOwnedByClip(
+            ReadOnlySpan<HostBridge.SparseScale>.Empty,
+            guestToModel,
+            boneEverClipScaled,
+            anyBoneEverClipScaled: true)).IsFalse();
+
+        HostBridge.SparseScale[] clipAndUnmapped =
+        [
+            new() { GuestBone = 0, Sx = 1f, Sy = 0.2f, Sz = 1f },
+            new() { GuestBone = 1, Sx = 1f, Sy = 0.2f, Sz = 1f },
+            new() { GuestBone = 2, Sx = 1f, Sy = 0.2f, Sz = 1f }, // unmapped
+        ];
+
+        // Not skipped before any bone on the entity has clip scale ownership.
+        AssertBool(Engine_ClipAnimator.AllSparseScalesOwnedByClip(
+            clipAndUnmapped,
+            guestToModel,
+            boneEverClipScaled,
+            anyBoneEverClipScaled: false)).IsFalse();
+
+        // Skipped once every mapped sparse bone is clip-owned (unmapped guest bone 2 ignored).
+        AssertBool(Engine_ClipAnimator.AllSparseScalesOwnedByClip(
+            clipAndUnmapped,
+            guestToModel,
+            boneEverClipScaled,
+            anyBoneEverClipScaled: true)).IsTrue();
+
+        // Adding guest bone 3 (mapped to model bone 2, which is not clip-owned) must NOT skip.
+        HostBridge.SparseScale[] mixedWithProcedural =
+        [
+            new() { GuestBone = 0, Sx = 1f, Sy = 0.2f, Sz = 1f },
+            new() { GuestBone = 3, Sx = 3e-5f, Sy = 3e-5f, Sz = 3e-5f },
+        ];
+        AssertBool(Engine_ClipAnimator.AllSparseScalesOwnedByClip(
+            mixedWithProcedural,
+            guestToModel,
+            boneEverClipScaled,
+            anyBoneEverClipScaled: true)).IsFalse();
+    }
 }

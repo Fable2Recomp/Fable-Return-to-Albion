@@ -137,6 +137,26 @@ public static class Engine_LightZones
     }
 
     /// <summary>
+    /// Dual-zone layer mask for architectural window portals bridging outdoors and a building interior:
+    /// retains both world layer 1 (outdoor sun &amp; street lamps) and <see cref="IndoorMask"/> (indoor room lights)
+    /// while stripping <see cref="Refii.Level.Engine_ReflectionLayer.Mask"/>.
+    /// </summary>
+    public static uint ZonedWindowPortal(uint layers)
+    {
+        if (!Active || Engine_LightingFrame.CurrentInterior)
+        {
+            return layers;
+        }
+
+        if ((layers & (1u | IndoorMask)) != 0u)
+        {
+            return (layers & ~Refii.Level.Engine_ReflectionLayer.Mask) | 1u | IndoorMask;
+        }
+
+        return layers;
+    }
+
+    /// <summary>
     /// Resolves a light's effective zone from its placement <paramref name="record"/> and the
     /// bridge's <paramref name="rawZone"/> (<c>RefiiHostGetEntityLightZone</c>).
     /// </summary>
@@ -411,11 +431,12 @@ public static class Engine_LightZones
             return;
         }
 
+        string path = node.HasMeta(Refii.Level.Engine_PropStreamer.ModelPathMeta)
+            ? node.GetMeta(Refii.Level.Engine_PropStreamer.ModelPathMeta).AsString()
+            : string.Empty;
+
         if (rawZone == (record & 0x7FFFFFFFu))
         {
-            string path = node.HasMeta(Refii.Level.Engine_PropStreamer.ModelPathMeta)
-                ? node.GetMeta(Refii.Level.Engine_PropStreamer.ModelPathMeta).AsString()
-                : string.Empty;
             int intCount = 0;
             if (entity != 0u && !InteriorCountByEntity.TryGetValue(entity, out intCount))
             {
@@ -425,17 +446,33 @@ public static class Engine_LightZones
             rawZone = ResolvePropZone(record, rawZone, path, intCount, Engine_LevelLights.IsLampHost(record));
         }
 
-        uint layers = Zoned(node.Layers, rawZone);
+        bool isWindowPortal = Refii.Models.Engine_GlassQuality.IsWindowPortalPath(path);
+        uint layers = isWindowPortal ? ZonedWindowPortal(node.Layers) : Zoned(node.Layers, rawZone);
         if (node.Layers != layers)
         {
             node.Layers = layers;
-            bool isIndoorInstance = (layers & (IndoorMask | IndoorLampHostMask)) != 0u;
-            Refii.Level.Engine_StaticHiZCuller.MarkInterior(node, (layers & IndoorMask) != 0u);
-            float instanceAmbient = isIndoorInstance ? Engine_LevelBakedLighting.BuildingInteriorAmbientScale : 1.0f;
+            bool isStrictlyIndoor = (layers & 1u) == 0u && (layers & (IndoorMask | IndoorLampHostMask)) != 0u;
+            Refii.Level.Engine_StaticHiZCuller.MarkInterior(node, isStrictlyIndoor && (layers & IndoorMask) != 0u);
+            float instanceAmbient = isStrictlyIndoor ? Engine_LevelBakedLighting.BuildingInteriorAmbientScale : 1.0f;
             Refii.Core.Engine_InstanceParams.Set(node, Engine_LevelBakedLighting.Param_ambient_scale, instanceAmbient);
             if (node is MeshInstance3D meshNode)
             {
                 Refii.Entities.Engine_ShadowProxy.Sync(meshNode);
+            }
+        }
+
+        int childCount = node.GetChildCount();
+        for (int c = 0; c < childCount; c++)
+        {
+            if (node.GetChild(c) is MeshInstance3D splitChild &&
+                splitChild.HasMeta(Refii.Level.Engine_TranslucentSurfaceSplit.SplitChildMeta))
+            {
+                uint childLayers = ZonedWindowPortal(splitChild.Layers | layers);
+                if (splitChild.Layers != childLayers)
+                {
+                    splitChild.Layers = childLayers;
+                    Refii.Core.Engine_InstanceParams.Set(splitChild, Engine_LevelBakedLighting.Param_ambient_scale, 1.0f);
+                }
             }
         }
     }

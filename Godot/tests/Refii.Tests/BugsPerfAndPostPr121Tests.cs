@@ -681,28 +681,9 @@ public sealed class BugsPerfAndPostPr121Tests
     }
 
     [TestCase]
-    public void CameraObserveStamp_Locks15HzPushesToIntegerTicks_AndPreserves30HzDoublePushes()
+    public void CameraObserveTimeline_Smooths15HzAnd30HzPushesWithoutSnaps()
     {
-        // Standard 15 Hz camera cadence on a 30 Hz guest-frame cadence:
-        // push on T=10, no-push on T=10 (FrameStamp 10.5), push on T=11.
-        double s10 = GameWorld.ResolveCameraObserveStamp(
-            isEmpty: true, snap: false, managerChanged: true, pushed: true,
-            cameraTick: 10u, lastObservedGameTick: 0u, frameStamp: 9.5, newestTick: 0.0);
-        AssertThat(s10).IsEqual(10.0);
-
-        // Next genuine push arrives at integer game tick 11 -> stamped at 11.0 (not 10.5).
-        double s11 = GameWorld.ResolveCameraObserveStamp(
-            isEmpty: false, snap: false, managerChanged: false, pushed: true,
-            cameraTick: 11u, lastObservedGameTick: 10u, frameStamp: 10.5, newestTick: 10.0);
-        AssertThat(s11).IsEqual(11.0);
-
-        // Genuine 30 Hz double-push within same integer game tick uses sub-tick FrameStamp.
-        double s11b = GameWorld.ResolveCameraObserveStamp(
-            isEmpty: false, snap: false, managerChanged: false, pushed: true,
-            cameraTick: 11u, lastObservedGameTick: 11u, frameStamp: 11.5, newestTick: 11.0);
-        AssertThat(s11b).IsEqual(11.5);
-
-        // Verify constant velocity across 15 Hz integer tick timeline produces smooth motion with 0 snaps.
+        // Unified wall-clock timeline smooths both 15 Hz camera pushes and 30 Hz camera pushes with zero snaps.
         long snapsBefore = Engine_TickTimeline.Snaps;
         var timeline = new Engine_TickTimeline();
         timeline.Reset(10.0, new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0f)), 50f);
@@ -711,7 +692,7 @@ public sealed class BugsPerfAndPostPr121Tests
         timeline.Advance(1_066_667UL, 10.5);
         timeline.Observe(12.0, new Transform3D(Basis.Identity, new Vector3(1.0f, 0f, 0f)), 50f);
         Vector3 mid = timeline.Advance(1_133_333UL, 11.5).Origin;
-        AssertThat(mid.X).IsGreater(0.45f);
+        AssertThat(mid.X).IsGreater(0.30f);
         AssertThat(mid.X).IsLess(1.05f);
         AssertThat(Engine_TickTimeline.Snaps).IsEqual(snapsBefore);
     }

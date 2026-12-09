@@ -109,7 +109,8 @@ public static partial class Engine_LevelLights
 		Dictionary<uint, string>? modelPaths,
 		HashSet<uint> hosts,
 		out int duplicate,
-		out int duplicateElsewhere)
+		out int duplicateElsewhere,
+		IReadOnlySet<uint>? zeroDrawDistanceRecords = null)
 	{
 		var views = new List<GdbView>(supplementalViews.Count + 1) { levelView };
 		views.AddRange(supplementalViews);
@@ -194,7 +195,7 @@ public static partial class Engine_LevelLights
 				for (int f = 0; f < fxList.Count; f++)
 				{
 					Engine_LevelFx.FxAttachment fx = fxList[f];
-					if (!IsFlameDummy(fx.Dummy))
+					if (!fx.InitialActive || !IsFlameDummy(fx.Dummy))
 					{
 						continue;
 					}
@@ -257,21 +258,32 @@ public static partial class Engine_LevelLights
 			modelPaths?.TryGetValue(placement.Hash, out model);
 			bool hasModel = model is { Length: > 0 };
 			bool isBuildingRoomModel = IsBuildingRoomModelPath(model);
+			bool isZeroDrawDistance = zeroDrawDistanceRecords is not null
+				? zeroDrawDistanceRecords.Contains(placement.Hash)
+				: Refii.Gdb.Engine_GdbDrawSettings.IsZeroDrawDistance(views, placement.Hash);
 
-			if (hasModel && !isBuildingRoomModel)
+			if (hasModel && !isBuildingRoomModel && !isZeroDrawDistance)
 			{
 				hosts.Add(placement.Hash);
 			}
 
 			List<Engine_LevelFx.FxAttachment> modelFxList = Engine_LevelFx.HuntFxAttachments(placement.Hash, views);
-			bool hasVisualFx = modelFxList.Count != 0;
+			bool hasActiveVisualFx = false;
+			for (int f = 0; f < modelFxList.Count; f++)
+			{
+				if (modelFxList[f].InitialActive)
+				{
+					hasActiveVisualFx = true;
+					break;
+				}
+			}
 
 			// The entity's own origin, which is what AttachToEntityPosition asks for and also the
 			// only thing left when the placement resolved to no model at all.
 			if (light.Dummy.Length == 0 || !hasModel)
 			{
 				bool floating = IsFloatingAmbientPlacement(
-					hasModel, isBuildingRoomModel, hasVisualFx, matchedRigAttachment: false, placement.EntityName, model);
+					hasModel, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, model, isZeroDrawDistance);
 				Emit(placement.Hash, floating ? light with { IsFloatingAmbient = true } : light, placed, placement.EntityName, 0);
 				continue;
 			}
@@ -281,7 +293,7 @@ public static partial class Engine_LevelLights
 			for (int f = 0; f < modelFxList.Count; f++)
 			{
 				Engine_LevelFx.FxAttachment fx = modelFxList[f];
-				if (!IsFlameDummy(fx.Dummy))
+				if (!fx.InitialActive || !IsFlameDummy(fx.Dummy))
 				{
 					continue;
 				}
@@ -308,7 +320,7 @@ public static partial class Engine_LevelLights
 			}
 
 			bool rigFloating = IsFloatingAmbientPlacement(
-				hasModel: true, isBuildingRoomModel, hasVisualFx, matchedRigAttachment: true, placement.EntityName, model);
+				hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: true, placement.EntityName, model, isZeroDrawDistance);
 			LightPlacement rigLight = rigFloating ? light with { IsFloatingAmbient = true } : light;
 
 			string bone = Engine_LevelFx.DummyBoneName(LightDummy);
@@ -332,7 +344,7 @@ public static partial class Engine_LevelLights
 			}
 
 			// Fallback 1: Authored FX attachments.
-			if (index == 0 && hasVisualFx)
+			if (index == 0 && modelFxList.Count != 0)
 			{
 				var usedBones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 				for (int f = 0; f < modelFxList.Count; f++)
@@ -362,7 +374,8 @@ public static partial class Engine_LevelLights
 						xform *= new Transform3D(Basis.Identity, -fx.Offset);
 					}
 
-					Emit(placement.Hash, light with { Dummy = fx.Dummy, IsFloatingAmbient = false }, xform, placement.EntityName, index);
+					bool fallbackFloating = !fx.InitialActive && isZeroDrawDistance;
+					Emit(placement.Hash, light with { Dummy = fx.Dummy, IsFloatingAmbient = fallbackFloating }, xform, placement.EntityName, index);
 					index++;
 				}
 			}
@@ -404,7 +417,7 @@ public static partial class Engine_LevelLights
 			if (index == 0)
 			{
 				bool originFloating = IsFloatingAmbientPlacement(
-					hasModel: true, isBuildingRoomModel, hasVisualFx, matchedRigAttachment: false, placement.EntityName, model);
+					hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, model, isZeroDrawDistance);
 				Emit(placement.Hash, originFloating ? light with { IsFloatingAmbient = true } : light, placed, placement.EntityName, 0);
 			}
 		}
@@ -634,7 +647,8 @@ public static partial class Engine_LevelLights
 		List<GdbPlacement> placements,
 		Dictionary<uint, string>? modelPaths,
 		out List<ResolvedLightInstance> resolvedLights,
-		out HashSet<uint> resolvedLightHosts)
+		out HashSet<uint> resolvedLightHosts,
+		IReadOnlySet<uint>? zeroDrawDistanceRecords = null)
 	{
 		var hosts = new HashSet<uint>();
 		List<ResolvedLightInstance> resolved = ResolvePlacements(
@@ -644,7 +658,8 @@ public static partial class Engine_LevelLights
 			modelPaths,
 			hosts,
 			out int duplicate,
-			out int duplicateElsewhere);
+			out int duplicateElsewhere,
+			zeroDrawDistanceRecords);
 		resolvedLights = resolved;
 		resolvedLightHosts = hosts;
 
@@ -810,7 +825,7 @@ public static partial class Engine_LevelLights
 		node.ShadowOpacity = 0.0f;
 		node.SetMeta(AuthoredShadowMeta, light.CastShadows);
 		node.ShadowCasterMask = CasterMaskOf(
-			includeDynamicEntities: !Refii.Core.Engine_RendererMode.ClassicActive && !light.IsFloatingAmbient,
+			includeDynamicEntities: !Refii.Core.Engine_RendererMode.ClassicActive && (!light.IsFloatingAmbient || light.CastShadows),
 			includeStaticWorld: Refii.Core.Engine_RendererMode.ClassicActive);
 		ApplyShadowTuning(node);
 

@@ -42,6 +42,22 @@ public sealed class LevelEntry
 
     public string World { get; init; } = "albion";
 
+    /// <summary>Returns a shallow clone with <see cref="Scenario"/> set so cached index entries stay immutable.</summary>
+    public LevelEntry WithScenario(string scenario) => new()
+    {
+        LevelPath = LevelPath,
+        Group = Group,
+        Name = Name,
+        Scenarios = Scenarios,
+        Scenario = scenario,
+        HeightfieldPath = HeightfieldPath,
+        HeightfieldSize = HeightfieldSize,
+        AdjacentEhfPaths = AdjacentEhfPaths,
+        MainEhfPath = MainEhfPath,
+        Variant = Variant,
+        World = World,
+    };
+
     public string DisplayName =>
         Variant.Length == 0 ? Name : $"{Name}  ({Variant})";
 

@@ -53,6 +53,22 @@ inline uint32_t WordAt(const Memory& memory, uint32_t address) {
 using EntityFields = GuestSpan<0x14u, 0x91u>;
 using RenderableFields = GuestSpan<0x24u, 0xD4u>;
 
+/// Reads the 8 CECGraphicAppearance words directly from the already-loaded RenderableFields
+/// snapshot (matching hooks/entity_appearance.cpp StateAppearance) when the stated-appearance
+/// cache has no entry (e.g., persisted entities after ClearStatedAppearances on region unload).
+inline void ReadAppearanceFromLook(const RenderableFields& look, uint32_t* out) {
+  out[0] = look.Word(0x70u);  // alpha (+112)
+  out[1] = look.Word(0x74u);  // camera alpha (+116)
+  out[2] = look.Word(0x6Cu);  // scale (+108)
+  out[3] = look.Word(0x50u);  // tint R (+80)
+  out[4] = look.Word(0x54u);  // tint G (+84)
+  out[5] = look.Word(0x58u);  // tint B (+88)
+  out[6] = look.Word(0x5Cu);  // tint A (+92)
+  out[7] = (look.Byte(0xC5u) != 0u ? 1u : 0u) |
+           (look.Byte(0xC4u) != 0u ? 2u : 0u) |
+           (look.Byte(0xC0u) != 0u ? 4u : 0u);
+}
+
 inline bool Live(const EntityFields& fields) { return (fields.Byte(0x90u) & 0x40u) != 0u; }
 
 /// The one component lookup (core/entity_component.h), over this walk's snapshot of the entity.
@@ -664,8 +680,10 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
           callbacks.stated_highlight != nullptr ? callbacks.stated_highlight(renderable) : 0u;
       highlight_rgba = stated_hl != 0u ? stated_hl : comp_hl;
 
-      if (callbacks.stated_appearance != nullptr) {
-        callbacks.stated_appearance(renderable, appearance);
+      const bool have_stated_appearance =
+          callbacks.stated_appearance != nullptr && callbacks.stated_appearance(renderable, appearance);
+      if (!have_stated_appearance) {
+        ReadAppearanceFromLook(look, appearance);
       }
       if (refii::hostcore::IsDeadCreature(memory, creature)) {
         appearance[7] |= refii::hostcore::kAppearanceDeadCreature;

@@ -550,6 +550,17 @@ public sealed partial class Engine_EntitySkeleton
 	/// <summary>Guest skeleton bone parent indices cached alongside bone names.</summary>
 	public int[]? GuestParents { get; private init; }
 
+	/// <summary>
+	/// Per-model-bone local reference pose used by <see cref="Refii.Animations.Engine_ClipAnimator"/>
+	/// for bones lacking a track in the active clip. Uses the guest runtime skeleton's rest pose
+	/// (<c>skel+0x90</c>, matching Xbox 360 <c>sub_822351B0</c>) for parent-aligned mapped bones,
+	/// while keeping <see cref="Skeleton3D.SetBoneRest"/> strictly in <c>.mdl</c> bind space for skinning.
+	/// </summary>
+	public Quaternion[]? ClipRestRotation { get; private init; }
+
+	/// <inheritdoc cref="ClipRestRotation"/>
+	public Vector3[]? ClipRestPosition { get; private init; }
+
 	private readonly record struct CachedSkeletonTopology(
 		string[] GuestNames, int[]? GuestParents, HostBridge.BonePose? GuestRest);
 
@@ -576,9 +587,12 @@ public sealed partial class Engine_EntitySkeleton
 	public static bool TryMarkFacialSkeletonRegistered(ulong skeletonKey) =>
 		skeletonKey != 0ul && RegisteredFacialSkeletonKeys.Add(skeletonKey);
 
-	/// <summary>Skips F2 runtime rest-pose read when <c>!ReachIncludesGuestRest</c> unless diagnostics are enabled.</summary>
-	internal static bool ShouldReadRestPose(bool reachIncludesGuestRest, bool diagnosticsEnabled) =>
-		reachIncludesGuestRest || diagnosticsEnabled;
+	/// <summary>
+	/// Runtime rest pose (<c>skel+0x90</c>) is cached once per unique <c>skeletonKey</c> in
+	/// <see cref="TopologyCache"/> for both Fable 2 and Fable 3 so <c>Engine_ClipAnimator</c>
+	/// matches Xbox 360 <c>sub_822351B0</c> on unkeyed clip bones (e.g. sheath dummies).
+	/// </summary>
+	internal static bool ShouldReadRestPose(bool reachIncludesGuestRest, bool diagnosticsEnabled) => true;
 
 	/// <summary>
 	/// Pushes the guest's current pose into the skeleton. Cheap enough to call every frame —

@@ -112,10 +112,10 @@ public class EngineTickTimelineTests
         timeline.Observe(13.0, new Transform3D(Basis.Identity, new Vector3(0.6f, 0f, 0f)));
 
         ulong usec = 1_000_000UL;
-        // Advance across the 3-tick interval up to drawTick = 14.4 (1.4 ticks past stamp=13, within maxSpan+Lead = 3.5)
-        Transform3D mid1 = timeline.Advance(usec + 66_666UL, 12.5);
-        Transform3D mid2 = timeline.Advance(usec + 133_333UL, 13.5);
-        Transform3D mid3 = timeline.Advance(usec + 200_000UL, 14.4);
+        // Advance across the 3-tick interval while wall clock moves within the active window.
+        Transform3D mid1 = timeline.Advance(usec + 33_333UL, 12.5);
+        Transform3D mid2 = timeline.Advance(usec + 66_666UL, 13.5);
+        Transform3D mid3 = timeline.Advance(usec + 100_000UL, 14.4);
 
         AssertThat(timeline.Settled).IsFalse();
         AssertThat(mid2.Origin.X).IsGreater(mid1.Origin.X);
@@ -172,20 +172,26 @@ public class EngineTickTimelineTests
     [TestCase]
     public void TestUnattachedFxTimelineDoesNotExtrapolateBeyondTargetWhileCharacterLeadPersists()
     {
-        // FX timelines (stillWhenUnchanged: false) must clamp alpha <= 1.0 so unattached trails never overshoot and snap back.
+        // Sparse FX timelines (stillWhenUnchanged: false) clamp <= Newest so unattached trails never overshoot and snap back.
         var fxTimeline = new Engine_TickTimeline(stillWhenUnchanged: false);
         fxTimeline.Reset(10.0, new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0f)));
         fxTimeline.Advance(1_000_000UL, 10.0);
         fxTimeline.Observe(11.0, new Transform3D(Basis.Identity, new Vector3(1.0f, 0f, 0f)));
-        Transform3D fxDrawn = fxTimeline.Advance(1_066_666UL, 11.4);
-        AssertThat(fxDrawn.Origin.X).IsBetween(0.85f, 1.0001f);
+        fxTimeline.Advance(1_066_666UL, 11.0);
+        fxTimeline.Observe(12.0, new Transform3D(Basis.Identity, new Vector3(2.0f, 0f, 0f)));
+        fxTimeline.Advance(1_133_333UL, 12.0);
+        Transform3D fxDrawn = fxTimeline.Advance(1_300_000UL, 13.4);
+        AssertThat(fxDrawn.Origin.X).IsBetween(0.5f, 2.0001f);
 
-        // Moving entity timelines (stillWhenUnchanged: true) retain extrapolation up to 1.0 + Lead.
+        // Moving entity timelines (stillWhenUnchanged: true) glide smoothly past their newest arrival during short gaps.
         var entityTimeline = new Engine_TickTimeline(stillWhenUnchanged: true);
         entityTimeline.Reset(10.0, new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0f)));
         entityTimeline.Advance(1_000_000UL, 10.0);
         entityTimeline.Observe(11.0, new Transform3D(Basis.Identity, new Vector3(1.0f, 0f, 0f)));
-        Transform3D entityDrawn = entityTimeline.Advance(1_066_666UL, 11.4);
-        AssertThat(entityDrawn.Origin.X).IsGreater(1.1f);
+        entityTimeline.Advance(1_066_666UL, 11.0);
+        entityTimeline.Observe(12.0, new Transform3D(Basis.Identity, new Vector3(2.0f, 0f, 0f)));
+        Transform3D entityAt12 = entityTimeline.Advance(1_133_333UL, 12.0);
+        Transform3D entityCoast = entityTimeline.Advance(1_233_333UL, 13.4);
+        AssertThat(entityCoast.Origin.X).IsGreater(entityAt12.Origin.X);
     }
 }

@@ -76,6 +76,11 @@ public partial class GameDevTabLua : GameDevTab
 	private long _nextEvalId = 1;
 	private bool _subscribed;
 	private Button? _worldPauseToggle;
+	private int _catalogMountGen = -1;
+	private bool _gdbRecordsLoaded;
+	private Action? _refreshLevelCatalog;
+	private Action? _refreshEntitySpawner;
+	private Action? _refreshItemSpawner;
 
 	public GameDevTabLua()
 	{
@@ -317,6 +322,13 @@ public partial class GameDevTabLua : GameDevTab
 							{
 								EnsureWorldUnpausedForLua();
 							}
+							if (string.Equals(preset.Id, "hero_pos", StringComparison.Ordinal) &&
+								GameWhereabouts.Current is { } loc)
+							{
+								string? scen = HostBridge.GetActiveScenario() ?? HostBridge.GetStartScenario();
+								AppendInfo(GamePerfOverlay.FormatLocationLine(
+									loc.DisplayName, loc.World, loc.LevelKey, scen, GameEntities.HeroGuestPosition));
+							}
 							ExecuteLua(preset.LuaChunk, preset.Label, addToHistory: false);
 						};
 						sectionBody.AddChild(btn);
@@ -358,13 +370,23 @@ public partial class GameDevTabLua : GameDevTab
 		return pane;
 	}
 
-	private VBoxContainer AddCollapsibleSection(VBoxContainer parent, string sectionKey, string title, int? count = null)
+	private VBoxContainer AddCollapsibleSection(VBoxContainer parent, string sectionKey, string title, int? count = null) =>
+		AddCollapsibleSectionWithCounter(parent, sectionKey, title, count).Body;
+
+	private (VBoxContainer Body, Action<int?> UpdateCount) AddCollapsibleSectionWithCounter(
+		VBoxContainer parent, string sectionKey, string title, int? count = null)
 	{
 		bool collapsed = _collapsedSections.Contains(sectionKey);
-		string suffix = count.HasValue ? $" ({count.Value})" : string.Empty;
+		int? currentCount = count;
+		string FormatHeader(bool isCollapsed)
+		{
+			string suffix = currentCount.HasValue ? $" ({currentCount.Value})" : string.Empty;
+			return $"{(isCollapsed ? "\u25B8" : "\u25BE")} {title}{suffix}";
+		}
+
 		var headerBtn = new Button
 		{
-			Text = $"{(collapsed ? "\u25B8" : "\u25BE")} {title}{suffix}",
+			Text = FormatHeader(collapsed),
 			Alignment = HorizontalAlignment.Left,
 			SizeFlagsHorizontal = SizeFlags.ExpandFill,
 		};
@@ -389,10 +411,19 @@ public partial class GameDevTabLua : GameDevTab
 			}
 
 			body.Visible = !nowCollapsed;
-			headerBtn.Text = $"{(nowCollapsed ? "\u25B8" : "\u25BE")} {title}{suffix}";
+			headerBtn.Text = FormatHeader(nowCollapsed);
 		};
 
-		return body;
+		void UpdateCount(int? nextCount)
+		{
+			currentCount = nextCount;
+			if (GodotObject.IsInstanceValid(headerBtn))
+			{
+				headerBtn.Text = FormatHeader(_collapsedSections.Contains(sectionKey));
+			}
+		}
+
+		return (body, UpdateCount);
 	}
 
 	private void EnsureWorldUnpausedForLua()
@@ -441,7 +472,10 @@ public partial class GameDevTabLua : GameDevTab
 			recordName.Contains("Rabbit", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Bird", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Gull", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Rat", StringComparison.OrdinalIgnoreCase))
+			recordName.Contains("Rat", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Hare", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Crow", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Butterfly", StringComparison.OrdinalIgnoreCase))
 		{
 			return "Dogs / Animals";
 		}
@@ -454,7 +488,15 @@ public partial class GameDevTabLua : GameDevTab
 			recordName.Contains("Gypsy", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Farmer", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Noble", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Bowerstone", StringComparison.OrdinalIgnoreCase))
+			recordName.Contains("Bowerstone", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Oakfield", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Bloodstone", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Townsfolk", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Bard", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Whore", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Beggar", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Blacksmith", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Bartender", StringComparison.OrdinalIgnoreCase))
 		{
 			return "Villagers / NPCs";
 		}
@@ -470,7 +512,14 @@ public partial class GameDevTabLua : GameDevTab
 			recordName.Contains("Guard", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Commandant", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Shard", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Lucien", StringComparison.OrdinalIgnoreCase))
+			recordName.Contains("Lucien", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Mercenary", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Assassin", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Spire", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Thug", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Necromancer", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Shadow", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Wasp", StringComparison.OrdinalIgnoreCase))
 		{
 			return "Enemies / Monsters";
 		}
@@ -507,7 +556,12 @@ public partial class GameDevTabLua : GameDevTab
 			recordName.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Dress", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Skirt", StringComparison.OrdinalIgnoreCase))
+			recordName.Contains("Skirt", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Tattoo", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Hair", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Beard", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Moustache", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Makeup", StringComparison.OrdinalIgnoreCase))
 		{
 			return "Clothing";
 		}
@@ -517,19 +571,24 @@ public partial class GameDevTabLua : GameDevTab
 			recordName.Contains("Wine", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Meat", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Pie", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Apple", StringComparison.OrdinalIgnoreCase))
+			recordName.Contains("Apple", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Produce", StringComparison.OrdinalIgnoreCase))
 		{
 			return "Food & Drink";
 		}
 		if (recordName.Contains("Gift", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Ring", StringComparison.OrdinalIgnoreCase))
+			recordName.Contains("Ring", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Toy", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Trophy", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Key", StringComparison.OrdinalIgnoreCase))
 		{
 			return "Gifts & Gems";
 		}
 		if (recordName.Contains("Book", StringComparison.OrdinalIgnoreCase) ||
 			recordName.Contains("Diary", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Note", StringComparison.OrdinalIgnoreCase))
+			recordName.Contains("Note", StringComparison.OrdinalIgnoreCase) ||
+			recordName.Contains("Expression", StringComparison.OrdinalIgnoreCase))
 		{
 			return "Books";
 		}
@@ -585,9 +644,19 @@ public partial class GameDevTabLua : GameDevTab
 	{
 		foreach (GdbView view in Engine_GameGdb.GetSupplementalViews())
 		{
-			for (int i = 0; i < view.RecordCount; ++i)
+			// Most Fable 2 creature/item names live in the GDB alias table rather than direct
+			// record hashes, so validate every string in `view.Names` through `TryLookup` (which
+			// resolves both direct records and aliases).
+			foreach (KeyValuePair<uint, string> kv in view.Names)
 			{
-				string name = view.RecordName(i);
+				if (kv.Value.Length > 0 && view.TryLookup(kv.Key, out _))
+				{
+					yield return kv.Value;
+				}
+			}
+
+			foreach (string name in view.RecordNames.Values)
+			{
 				if (name.Length > 0)
 				{
 					yield return name;
@@ -698,11 +767,13 @@ public partial class GameDevTabLua : GameDevTab
 
 	private void BuildLevelTeleportSection(VBoxContainer col, GameDevLuaTitleKit kit)
 	{
+		_catalogMountGen = Engine_GameAssets.Instance?.MountGeneration ?? -1;
 		IReadOnlyList<LevelEntry> discovered = Engine_GameAssets.Instance?.DiscoveredLevels() ?? Array.Empty<LevelEntry>();
 		IReadOnlyList<(string Group, List<GameDevLuaLevelOption> Levels)> catalog = BuildLevelCatalog(discovered, kit.Levels);
 		int totalLevels = catalog.Sum(g => g.Levels.Count);
 
-		VBoxContainer body = AddCollapsibleSection(col, "World:Level Teleport", "Level Teleport", totalLevels > 0 ? totalLevels : null);
+		(VBoxContainer body, Action<int?> updateCount) = AddCollapsibleSectionWithCounter(
+			col, "World:Level Teleport", "Level Teleport", totalLevels > 0 ? totalLevels : null);
 
 		var filterEdit = new LineEdit
 		{
@@ -863,6 +934,19 @@ public partial class GameDevTabLua : GameDevTab
 		filterEdit.TextChanged += _ => RebuildAreas();
 		RebuildAreas();
 
+		_refreshLevelCatalog = () =>
+		{
+			IReadOnlyList<LevelEntry> latest = Engine_GameAssets.Instance?.DiscoveredLevels() ?? Array.Empty<LevelEntry>();
+			catalog = BuildLevelCatalog(latest, kit.Levels);
+			int nextTotal = catalog.Sum(g => g.Levels.Count);
+			updateCount(nextTotal > 0 ? nextTotal : null);
+			if (string.IsNullOrEmpty(levelEdit.Text) && catalog.Count > 0 && catalog[0].Levels.Count > 0)
+			{
+				SelectLevel(catalog[0].Levels[0]);
+			}
+			RebuildAreas();
+		};
+
 		body.AddChild(levelEdit);
 		body.AddChild(scenarioOpt);
 
@@ -916,13 +1000,22 @@ public partial class GameDevTabLua : GameDevTab
 	{
 		List<SpawnerRecordEntry> records = CollectGdbRecords(
 			EnumerateSupplementalRecordNames(), "Creature", kit.Spawns, ClassifyCreature);
-		VBoxContainer body = AddCollapsibleSection(col, "Spawn:Entity Spawner", "Entity Spawner", records.Count);
+		(VBoxContainer body, Action<int?> updateCount) = AddCollapsibleSectionWithCounter(
+			col, "Spawn:Entity Spawner", "Entity Spawner", records.Count);
 
-		LineEdit recordEdit = BuildGdbRecordBrowser(
+		(LineEdit recordEdit, Action<List<SpawnerRecordEntry>> reloadRecords) = BuildGdbRecordBrowser(
 			body,
 			records,
 			placeholder: "Entity record name…",
 			onActivate: rec => ExecuteLua(kit.BuildSpawnChunk!(rec), $"Spawn {rec}", addToHistory: false));
+
+		_refreshEntitySpawner = () =>
+		{
+			List<SpawnerRecordEntry> latest = CollectGdbRecords(
+				EnumerateSupplementalRecordNames(), "Creature", kit.Spawns, ClassifyCreature);
+			updateCount(latest.Count);
+			reloadRecords(latest);
+		};
 
 		var spawnRow = new HBoxContainer();
 		spawnRow.AddThemeConstantOverride("separation", 6);
@@ -960,7 +1053,8 @@ public partial class GameDevTabLua : GameDevTab
 	{
 		List<SpawnerRecordEntry> records = CollectGdbRecords(
 			EnumerateSupplementalRecordNames(), "ObjectInventory", kit.Items, ClassifyItem);
-		VBoxContainer body = AddCollapsibleSection(col, "Spawn:Item Spawner", "Item Spawner", records.Count);
+		(VBoxContainer body, Action<int?> updateCount) = AddCollapsibleSectionWithCounter(
+			col, "Spawn:Item Spawner", "Item Spawner", records.Count);
 
 		var qty = new SpinBox
 		{
@@ -972,7 +1066,7 @@ public partial class GameDevTabLua : GameDevTab
 			CustomMinimumSize = new Vector2(96, 0),
 		};
 
-		LineEdit itemEdit = BuildGdbRecordBrowser(
+		(LineEdit itemEdit, Action<List<SpawnerRecordEntry>> reloadRecords) = BuildGdbRecordBrowser(
 			body,
 			records,
 			placeholder: "Item record name…",
@@ -981,6 +1075,14 @@ public partial class GameDevTabLua : GameDevTab
 				int count = Math.Clamp((int)qty.Value, 1, 999);
 				ExecuteLua(kit.BuildGiveItemChunk!(rec, count), $"Give {rec} x{count}", addToHistory: false);
 			});
+
+		_refreshItemSpawner = () =>
+		{
+			List<SpawnerRecordEntry> latest = CollectGdbRecords(
+				EnumerateSupplementalRecordNames(), "ObjectInventory", kit.Items, ClassifyItem);
+			updateCount(latest.Count);
+			reloadRecords(latest);
+		};
 
 		var row = new HBoxContainer();
 		row.AddThemeConstantOverride("separation", 6);
@@ -1009,7 +1111,7 @@ public partial class GameDevTabLua : GameDevTab
 		body.AddChild(row);
 	}
 
-	private static LineEdit BuildGdbRecordBrowser(
+	private static (LineEdit Edit, Action<List<SpawnerRecordEntry>> Reload) BuildGdbRecordBrowser(
 		VBoxContainer body,
 		List<SpawnerRecordEntry> records,
 		string placeholder,
@@ -1024,14 +1126,25 @@ public partial class GameDevTabLua : GameDevTab
 			FitToLongestItem = false,
 			TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
 		};
-		catOpt.AddItem("All", 0);
-		catOpt.AddItem("Curated", 1);
-		var catNames = new List<string> { "All", "Curated" };
-		foreach (string cat in records.Select(r => r.Category).Distinct(StringComparer.Ordinal).OrderBy(c => c, StringComparer.Ordinal))
+		var catNames = new List<string>();
+		void PopulateCategories()
 		{
-			catOpt.AddItem(cat, catNames.Count);
-			catNames.Add(cat);
+			string prev = catOpt.Selected >= 0 && catOpt.Selected < catNames.Count ? catNames[catOpt.Selected] : "All";
+			catOpt.Clear();
+			catNames.Clear();
+			catOpt.AddItem("All", 0);
+			catOpt.AddItem("Curated", 1);
+			catNames.Add("All");
+			catNames.Add("Curated");
+			foreach (string cat in records.Select(r => r.Category).Distinct(StringComparer.Ordinal).OrderBy(c => c, StringComparer.Ordinal))
+			{
+				catOpt.AddItem(cat, catNames.Count);
+				catNames.Add(cat);
+			}
+			int restoreIdx = catNames.IndexOf(prev);
+			catOpt.Selected = restoreIdx >= 0 ? restoreIdx : 0;
 		}
+		PopulateCategories();
 		filterRow.AddChild(catOpt);
 
 		var searchEdit = new LineEdit
@@ -1118,7 +1231,18 @@ public partial class GameDevTabLua : GameDevTab
 		searchEdit.TextChanged += _ => RefreshList();
 		RefreshList();
 
-		return recordEdit;
+		void Reload(List<SpawnerRecordEntry> nextRecords)
+		{
+			records = nextRecords;
+			if (string.IsNullOrEmpty(recordEdit.Text) && records.Count > 0)
+			{
+				recordEdit.Text = records[0].RecordName;
+			}
+			PopulateCategories();
+			RefreshList();
+		}
+
+		return (recordEdit, Reload);
 	}
 
 	private Control BuildTerminalPane()
@@ -1350,6 +1474,17 @@ public partial class GameDevTabLua : GameDevTab
 
 	public override void Refresh()
 	{
+		int mountGen = Engine_GameAssets.Instance?.MountGeneration ?? -1;
+		bool hasGdb = Engine_GameGdb.GetSupplementalViews().Count > 0;
+		if (mountGen != _catalogMountGen || (!_gdbRecordsLoaded && hasGdb))
+		{
+			_catalogMountGen = mountGen;
+			_gdbRecordsLoaded = hasGdb;
+			_refreshLevelCatalog?.Invoke();
+			_refreshEntitySpawner?.Invoke();
+			_refreshItemSpawner?.Invoke();
+		}
+
 		if (HostBridge.TryGetAbiVersion() is null || !HostBridge.IsGuestUp)
 		{
 			_vmStatus.Text = "Game VM: Guest offline";

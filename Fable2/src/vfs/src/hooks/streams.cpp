@@ -1,6 +1,5 @@
 #include "vfs_hooks_private.h"
 #include "core/guest_build.h"
-#include "core/refii_mod.h"
 
 REX_EXTERN(rex_lhStream_DiskStream_GetSize) {
   REX_FUNC_PROLOGUE();
@@ -326,6 +325,8 @@ REX_EXTERN(rex_lhStream_DiskStream_Dtor) {
 }
 
 namespace {
+constexpr uint32_t kHostDiscMemoryLimit = 64u * 1024u * 1024u;
+
 std::string HostOverrideKeyFor(std::string_view path, std::string_view normalized) {
   if (refii::vfs::HostAssetIsOverride(path)) {
     return std::string(path);
@@ -341,96 +342,145 @@ std::string HostOverrideKeyFor(std::string_view path, std::string_view normalize
   return refii::vfs::HostAssetIsOverride(prefixed) ? prefixed : std::string{};
 }
 
-// A disc provider's root: the wide string at provider + 8 (+20 length, +24 capacity, +4 the
-// characters, or their pointer from capacity 8 up — `a2[8] < 8 ? a2 + 3 : a2[3]`, TU1 0x82b40744,
-// disc 0x82b3e5dc). Empty unless it is all ASCII.
-std::string DiscProviderRoot(uint8_t* base, uint32_t provider) {
-  const uint32_t string = provider + 8u;
-  const uint32_t length = refii::vfs::LoadGuestU32(base, string + 20u);
-  const uint32_t capacity = refii::vfs::LoadGuestU32(base, string + 24u);
-  const uint32_t data = capacity >= 8u ? refii::vfs::LoadGuestU32(base, string + 4u) : string + 4u;
-  std::string root;
-  if (length > 2048u || length > capacity || data < 0x10000u || data >= 0xE0000000u) {
-    return root;
+std::string HostMountKeyFor(std::string_view path, std::string_view normalized) {
+  uint32_t size = 0u;
+  if (refii::vfs::HostAssetSize(path, size)) {
+    return std::string(path);
   }
-  for (uint32_t index = 0; index < length; ++index) {
-    const uint16_t unit = refii::vfs::LoadGuestU16(base, data + index * 2u);
+  if (refii::vfs::HostAssetSize(normalized, size)) {
+    return std::string(normalized);
+  }
+  if (normalized.starts_with("data/")) {
+    const std::string_view bare = normalized.substr(5);
+    return refii::vfs::HostAssetSize(bare, size) ? std::string(bare) : std::string{};
+  }
+  const std::string prefixed = "data/" + std::string(normalized);
+  return refii::vfs::HostAssetSize(prefixed, size) ? prefixed : std::string{};
+}
+
+std::string HostModOwnedKeyFor(std::string_view path,
+                               std::string_view normalized,
+                               uint32_t max_bytes) {
+  auto accept = [max_bytes](std::string_view candidate) -> std::string {
+    uint32_t size = 0u;
+    if (refii::vfs::HostAssetOverrideKind(candidate) == 2 &&
+        refii::vfs::HostAssetSize(candidate, size) &&
+        size <= max_bytes) {
+      return std::string(candidate);
+    }
+    return {};
+  };
+
+  if (std::string matched = accept(path); !matched.empty()) {
+    return matched;
+  }
+  if (std::string matched = accept(normalized); !matched.empty()) {
+    return matched;
+  }
+  if (normalized.starts_with("data/")) {
+    return accept(normalized.substr(5));
+  }
+  return accept("data/" + std::string(normalized));
+}
+
+// Reads an Xbox 360 MSVC std::wstring (+4 inline buffer or pointer from capacity 8 up,
+// +20 length, +24 capacity — `a[6] < 8 ? a + 1 : a[1]`, TU1 0x82b40744 / 0x82c6b984).
+// Empty unless valid and all ASCII. Never touches +0 (hash/padding word).
+std::string ReadGuestStdWString(uint8_t* base, uint32_t string_guest) {
+  if (base == nullptr || string_guest < 0x10000u) {
+    return {};
+  }
+  uint32_t length = 0u;
+  uint32_t capacity = 0u;
+  if (!refii::vfs::TryLoadGuestU32(base, string_guest + 20u, &length) ||
+      !refii::vfs::TryLoadGuestU32(base, string_guest + 24u, &capacity) ||
+      length == 0u || length > 2048u || length > capacity || capacity > 0x100000u) {
+    return {};
+  }
+  uint32_t data = string_guest + 4u;
+  if (capacity >= 8u && !refii::vfs::TryLoadGuestU32(base, string_guest + 4u, &data)) {
+    return {};
+  }
+  if (data < 0x10000u || data >= 0xE0000000u) {
+    return {};
+  }
+  std::vector<uint8_t> raw(static_cast<size_t>(length) * 2u);
+  if (refii::vfs::TryCopyGuestBytes(base, data, raw.data(), raw.size()) < raw.size()) {
+    return {};
+  }
+  std::string out;
+  out.reserve(length);
+  for (uint32_t index = 0u; index < length; ++index) {
+    const uint16_t unit = static_cast<uint16_t>(
+        (static_cast<uint16_t>(raw[index * 2u]) << 8) | raw[index * 2u + 1u]);
     if (unit == 0u || unit > 0x7Fu) {
       return {};
     }
-    root.push_back(static_cast<char>(unit));
+    out.push_back(static_cast<char>(unit));
   }
-  return root;
+  return out;
+}
+
+// A disc provider's root: the wide string at provider + 8.
+std::string DiscProviderRoot(uint8_t* base, uint32_t provider) {
+  return ReadGuestStdWString(base, provider + 8u);
 }
 
 bool IsWholeFileTextTable(std::string_view normalized) {
   return normalized.ends_with(".babel");
 }
-
-constexpr uint32_t kRefCountedReleaseSlot = 2u;
 }
 
 REX_EXTERN(rex_lh_OpenDiscFile) {
   REX_FUNC_PROLOGUE();
 
   const PPCContext original_ctx = ctx;
-  __imp__rex_lh_OpenDiscFile(ctx, base);
-
   const uint32_t out_guest = original_ctx.r3.u32;
+  const uint32_t provider_guest = original_ctx.r4.u32;
   const uint32_t name_obj_guest = original_ctx.r5.u32;
   const uint32_t mode = original_ctx.r6.u32;
-  if (out_guest == 0 || name_obj_guest == 0 || mode != 1) {
-    return;
+
+  if (mode == 1u && out_guest != 0u && name_obj_guest != 0u) {
+    std::string name = ReadGuestStdWString(base, name_obj_guest);
+    if (name.empty()) {
+      name = refii::vfs::ReadGuestWideStringObject(base, name_obj_guest, 4096);
+    }
+
+    if (!name.empty()) {
+      // The file the guest opens is its provider's root followed by the name, unless the name holds
+      // a drive (TU1 0x82b40718-0x82b40768, disc 0x82b3e5b0-0x82b3e600: `wcscspn(name, L":")`, else
+      // `wcsncpy(root)` + `wcscat(name)`): "game:\data\language\" + "en-uk\text\book.babel" for
+      // the text tables, which the mount holds as language/en-uk/text/book.babel.
+      const std::string path = name.find(':') != std::string::npos
+          ? name
+          : DiscProviderRoot(base, provider_guest) + name;
+      const std::string normalized = refii::vfs::NormalizeLooseAssetKey(path);
+
+      if (!refii::vfs::IsStartupBikAssetName(normalized) && !normalized.ends_with(".save")) {
+        const std::string host_key = IsWholeFileTextTable(normalized)
+            ? HostMountKeyFor(path, normalized)
+            : HostModOwnedKeyFor(path, normalized, kHostDiscMemoryLimit);
+
+        if (!host_key.empty()) {
+          PPCContext open_ctx = original_ctx;
+          const uint32_t stream_guest = refii::vfs::CreateRefiiHostMemoryStream(
+              open_ctx, base, mode, host_key, host_key);
+          if (stream_guest != 0u) {
+            refii::vfs::StoreGuestU32(base, out_guest, stream_guest);
+            refii::vfs::AddRefGuestObject(open_ctx, base, stream_guest);
+            ctx.r3.u32 = out_guest;
+            REXLOG_INFO("[vfs_disc] Host VFS served '{}' (key: '{}') -> stream 0x{:08X}",
+                        path, host_key, stream_guest);
+            return;
+          }
+          REXLOG_WARN("[vfs_disc] Host VFS open failed for '{}' (key: '{}'); falling back to disc",
+                      path, host_key);
+        }
+      }
+    }
   }
 
-  const uint32_t disc_file_guest = refii::vfs::LoadGuestU32(base, out_guest);
-  if (disc_file_guest == 0) {
-    return;
-  }
-
-  const std::string name =
-      refii::vfs::ReadGuestWideStringObject(base, name_obj_guest, 4096);
-  if (name.empty() || !IsWholeFileTextTable(refii::vfs::NormalizeLooseAssetKey(name))) {
-    return;
-  }
-
-  // The file the guest opens is its provider's root followed by the name, unless the name holds
-  // a drive (TU1 0x82b40718-0x82b40768, disc 0x82b3e5b0-0x82b3e600: `wcscspn(name, L":")`, else
-  // `wcsncpy(root)` + `wcscat(name)`): "game:\data\language\" + "en-uk\text\book.babel" for
-  // the text tables, which the mount holds as language/en-uk/text/book.babel.
-  const std::string path = name.find(':') != std::string::npos
-      ? name
-      : DiscProviderRoot(base, original_ctx.r4.u32) + name;
-  const std::string normalized = refii::vfs::NormalizeLooseAssetKey(path);
-
-  const std::string override_key = HostOverrideKeyFor(path, normalized);
-  if (override_key.empty()) {
-    REXLOG_INFO("[vfs_disc] Text table '{}' opened from disc: the mount holds no override",
-                path);
-    return;
-  }
-
-  PPCContext open_ctx = original_ctx;
-  const uint32_t stream_guest = refii::vfs::CreateRefiiHostMemoryStream(
-      open_ctx, base, mode, override_key, override_key);
-  if (stream_guest == 0) {
-    REXLOG_WARN("[vfs_disc] Text table '{}' (key: '{}') stays on the disc file: the mount "
-                "stream could not be built",
-                path, override_key);
-    return;
-  }
-
-  PPCContext release_ctx = original_ctx;
-  if (!refii::mods::CallVirtual(release_ctx, base, disc_file_guest, kRefCountedReleaseSlot)) {
-    REXLOG_WARN("[vfs_disc] Disc file 0x{:08X} for '{}' could not be released", disc_file_guest,
-                path);
-  }
-  refii::vfs::StoreGuestU32(base, out_guest, stream_guest);
-  refii::vfs::AddRefGuestObject(open_ctx, base, stream_guest);
-  ctx.r3.u32 = out_guest;
-  REXLOG_INFO("[vfs_disc] Text table intercepted: '{}' (key: '{}') -> serving Godot memory "
-              "stream 0x{:08X} in place of disc file 0x{:08X}",
-              path, override_key, stream_guest, disc_file_guest);
+  __imp__rex_lh_OpenDiscFile(ctx, base);
 }
 
 REX_EXTERN(rex_lhBank_OpenStreamByName) {
@@ -448,8 +498,10 @@ REX_EXTERN(rex_lhBank_OpenStreamByName) {
   const uint32_t mode = original_ctx.r6.u32;
 
   if (out_guest != 0 && name_obj_guest != 0) {
-    std::string path =
-        refii::vfs::ReadGuestWideStringObject(base, name_obj_guest, 4096);
+    std::string path = ReadGuestStdWString(base, name_obj_guest);
+    if (path.empty()) {
+      path = refii::vfs::ReadGuestWideStringObject(base, name_obj_guest, 4096);
+    }
     if (!path.empty()) {
       std::string normalized = refii::vfs::NormalizeLooseAssetKey(path);
       const std::string override_key = HostOverrideKeyFor(path, normalized);

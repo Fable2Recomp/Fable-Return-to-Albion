@@ -259,20 +259,4 @@ public sealed class GuestPacerTests
 		AssertThat(HostBridge.ShouldDeferInFlightGuestSample(true, true, 12u, t0 + limit, t0)).IsFalse();
 		AssertThat(HostBridge.ShouldDeferInFlightGuestSample(true, true, 12u, t0 + limit + 10_000UL, t0)).IsFalse();
 	}
-
-	/// <summary>
-	/// Verifies that <see cref="GameEntities.ResolvePlacementStamp"/> preserves normal advancing
-	/// stamps and unmoved ticks, while advancing an already-moved sample whose host tick has not
-	/// incremented yet to <c>frameTick + 1.0</c> instead of overwriting the prior tick.
-	/// </summary>
-	[TestCase]
-	public void ResolvePlacementStamp_AdvancesEarlyMovedSampleWithoutOverwritingCurrentTick()
-	{
-		AssertThat(GameEntities.ResolvePlacementStamp(10u, 9.0, bodyEmpty: false, moved: true)).IsEqual(10.0);
-		AssertThat(GameEntities.ResolvePlacementStamp(10u, 9.0, bodyEmpty: false, moved: false)).IsEqual(10.0);
-		AssertThat(GameEntities.ResolvePlacementStamp(10u, 10.0, bodyEmpty: false, moved: false)).IsEqual(10.0);
-		AssertThat(GameEntities.ResolvePlacementStamp(10u, 10.0, bodyEmpty: true, moved: true)).IsEqual(10.0);
-		AssertThat(GameEntities.ResolvePlacementStamp(10u, 10.0, bodyEmpty: false, moved: true)).IsEqual(11.0);
-		AssertThat(GameEntities.ResolvePlacementStamp(10u, 11.0, bodyEmpty: false, moved: true)).IsEqual(11.0);
-	}
 }

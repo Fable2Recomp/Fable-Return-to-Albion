@@ -42,6 +42,7 @@ public static class Engine_UiGuiText
 		}
 
 		if (!tag.StartsWith(TagPrefix, System.StringComparison.Ordinal) &&
+			!IsAsciiDigits(tag) &&
 			strings.TryGetString(TagPrefix + tag, out string prefixed))
 		{
 			localised = true;
@@ -49,6 +50,19 @@ public static class Engine_UiGuiText
 		}
 
 		return Refii.Text.Engine_OwnWords.Say(Engine_UiHostLabels.Resolve(tag));
+	}
+
+	private static bool IsAsciiDigits(string value)
+	{
+		for (int i = 0; i < value.Length; ++i)
+		{
+			if ((uint)(value[i] - '0') > 9u)
+			{
+				return false;
+			}
+		}
+
+		return value.Length > 0;
 	}
 
 	/// <summary>The display string, discarding whether it resolved.</summary>

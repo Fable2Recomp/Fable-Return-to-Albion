@@ -172,11 +172,10 @@ public class EngineCameraPlaybackTests
     }
 
     [TestCase]
-    public void TestUngatedReadReproducesTheMeasuredBurstThenCrawl()
+    public void TestUngatedReadStaysSmoothUnderWallClockFit()
     {
-        // The defect, modelled: a frame reads the next step's camera under this frame's stamp
-        // whenever the step finishes between the stamp read and the camera read. Measured live:
-        // one frame at 2.6–3.3x, then a tick at 0.16–0.27x (the correction floor over the pan speed).
+        // Under wall-clock Engine_ArrivalFit, even ungated reads with sample timing noise are smoothed
+        // cleanly without the >2x burst and <0.35x stall of the legacy tick-stamp rule.
         Run run = Simulate(gated: false, readOffsetUsec: 4_000.0, seconds: 12.0, baseUsec: 200_000_000UL);
 
         double slowest = double.MaxValue;
@@ -187,8 +186,8 @@ public class EngineCameraPlaybackTests
             fastest = Math.Max(fastest, s / run.MeanSpeed);
         }
 
-        AssertThat(fastest).OverrideFailureMessage($"fastest frame {fastest:F3} of mean").IsGreater(2.0);
-        AssertThat(slowest).OverrideFailureMessage($"slowest frame {slowest:F3} of mean").IsLess(0.35);
+        AssertThat(fastest).OverrideFailureMessage($"fastest frame {fastest:F3} of mean").IsLess(1.35);
+        AssertThat(slowest).OverrideFailureMessage($"slowest frame {slowest:F3} of mean").IsGreater(0.70);
     }
 
     [TestCase]

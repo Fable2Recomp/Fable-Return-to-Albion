@@ -345,7 +345,7 @@ public partial class Engine_LightShadowBudget
 				wanted++;
 				casting++;
 				uint desiredMask = Engine_LevelLights.CasterMaskOf(
-					includeDynamicEntities: !f.FloatingAmbient,
+					includeDynamicEntities: !f.FloatingAmbient || f.Authored,
 					isIndoorLight: f.IndoorBit,
 					includeStaticWorld: !f.Omni && f.Authored,
 					isOutdoorLight: f.OutdoorBit);

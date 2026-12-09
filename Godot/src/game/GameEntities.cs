@@ -398,8 +398,6 @@ public partial class GameEntities : Node3D
     /// <summary>The walk's refii.toml levers follow a live `cvar-set` from the first feed on.</summary>
     public override void _EnterTree()
     {
-        // The bodies' and the camera's timeline rule is read with the walk's levers.
-        Refii.Core.Engine_TickTimeline.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
         if (!_walkConfigHooked)
         {
             _walkConfigHooked = true;
@@ -414,9 +412,6 @@ public partial class GameEntities : Node3D
     {
         switch (name)
         {
-            case Refii.Core.Engine_TickTimeline.ArrivalFitKey:
-                Refii.Core.Engine_TickTimeline.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
-                break;
             case "far_rig_pose_hz":
                 FarRigPoseHz = Refii.Entities.Engine_FarRigPoseRate.Clamp(Refii.Core.Engine_RefiiConfig.Float(
                     Refii.Core.Engine_RefiiConfig.Read(out _), name, 0f));
@@ -882,6 +877,7 @@ public partial class GameEntities : Node3D
         _builtParts = 0;
         _compositePartsUnresolved = 0;
         Refii.Entities.Engine_EntitySkeleton.BeginFrame();
+        _attachments.Refresh();
 
         Transform3D toWorld = GlobalTransform;
         if (guestFrameChanged)
@@ -996,6 +992,14 @@ public partial class GameEntities : Node3D
             // snapshots drained during LoadHold must never build duplicate dynamic nodes or hide static props.
             bool isPrincipal = entity.Address == heroAddress || entity.Address == playerTwo || IsPrincipal(entity.Address);
             if (Refii.Entities.Engine_StaticWorldRegistry.ShouldDeferDynamicCreation(entity.RecordHash, isPrincipal))
+            {
+                RetireStaticOwnedDuplicateNode(rec);
+                ++_prologueSkipped;
+                skipTicks += SectionClock() - prologueFrom;
+                continue;
+            }
+
+            if (IsZeroDrawDistanceHidden(isPrincipal, rec.HasFlag(EntityStateFlags.HasDrawRange), rec.DrawDistance))
             {
                 RetireStaticOwnedDuplicateNode(rec);
                 ++_prologueSkipped;
@@ -2219,7 +2223,6 @@ public partial class GameEntities : Node3D
 
         ++_ticks;
         _tickNow = Refii.Core.Engine_TickClock.GuestGameTick;
-        _attachments.Refresh();
 
         if (_entities.Count != _lastCount)
         {
@@ -3705,16 +3708,6 @@ public partial class GameEntities : Node3D
 
     private bool _walkTornThisFrame;
 
-    public static double ResolvePlacementStamp(uint frameTick, double newestTick, bool bodyEmpty, bool moved)
-    {
-        if (!bodyEmpty && moved && frameTick <= newestTick)
-        {
-            return System.Math.Clamp(newestTick + 1.0, frameTick, frameTick + 1.0);
-        }
-
-        return frameTick;
-    }
-
     private uint _traceAddress;
 
     private int _traceRemaining;
@@ -3965,6 +3958,14 @@ public partial class GameEntities : Node3D
 
     /// <summary>Squares to 1e18, three orders inside float's range, so a depth cannot overflow.</summary>
     private const float MaxPlacementCoordinate = 1e9f;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when a non-principal guest entity states a finite
+    /// <c>MaxDrawDistance &lt;= 0</c>, matching the Xbox 360 gather rule (<c>sub_8221E5F0</c> /
+    /// <c>sub_82219AB8</c>) where non-positive draw distance suppresses both mesh and shadow.
+    /// </summary>
+    public static bool IsZeroDrawDistanceHidden(bool isPrincipal, bool hasDrawRange, float drawDistance) =>
+        !isPrincipal && hasDrawRange && float.IsFinite(drawDistance) && drawDistance <= 0f;
 
     private static bool IsUsablePlacement(Vector3 position) =>
         position.IsFinite() &&

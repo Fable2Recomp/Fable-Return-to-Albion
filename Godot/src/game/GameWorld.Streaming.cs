@@ -32,7 +32,6 @@ public partial class GameWorld
 		}
 		else
 		{
-			Refii.Camera.Engine_CameraFeed.Pump();
 			_cameraLookAfter = _cameraLookBefore;
 		}
 
@@ -151,9 +150,6 @@ public partial class GameWorld
 		}
 
 		uint cameraTick = Refii.Core.Engine_TickClock.GuestGameTick;
-		double frameStamp = double.IsNaN(Refii.Core.Engine_TickClock.FrameStamp)
-			? cameraTick
-			: Refii.Core.Engine_TickClock.FrameStamp;
 		bool torn = false;
 		if (torn)
 		{
@@ -174,9 +170,9 @@ public partial class GameWorld
 
 			if (!_cameraLine.Empty)
 			{
-				_lineDrawn = AdvanceCameraLine(out float tornFov);
+				_lineDrawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
 				Transform3D drawnTorn = DrawMouseLook(_lineDrawn);
-				ApplyCameraToGodot(drawnTorn, tornFov);
+				ApplyCameraToGodot(drawnTorn, _cameraLine.DrawnScalar);
 				SampleCameraTrace(drawnTorn.Origin, CameraCarried, cameraTick);
 				_split.Follow(_camera);
 			}
@@ -262,15 +258,6 @@ public partial class GameWorld
 
 		bool cameraManagerChanged = drawnManager!.Address != _lastObservedCameraManager;
 		bool cameraPushed = _cameraLine.Empty || cameraManagerChanged || drawnManager.Pushes != _lastObservedCameraPush;
-		double cameraStamp = ResolveCameraObserveStamp(
-			_cameraLine.Empty,
-			snap,
-			cameraManagerChanged,
-			cameraPushed,
-			cameraTick,
-			_lastObservedCameraGameTick,
-			frameStamp,
-			_cameraLine.NewestTick);
 
 		bool changed = _cameraLine.Empty ||
 			!stated.Origin.IsEqualApprox(_cameraLine.Newest.Origin) ||
@@ -286,7 +273,8 @@ public partial class GameWorld
 		int how;
 		if ((!stepComplete || !cameraPushed) && !snap && !_cameraLine.Empty)
 		{
-			drawn = AdvanceCameraLine(out drawnFov);
+			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+			drawnFov = _cameraLine.DrawnScalar;
 			++CarriedCameras;
 			how = CameraCarried;
 		}
@@ -294,23 +282,20 @@ public partial class GameWorld
 			_cameraLine.Newest.Origin.DistanceSquaredTo(stated.Origin) >
 				Refii.Core.Engine_TickTimeline.TeleportMetres * Refii.Core.Engine_TickTimeline.TeleportMetres)
 		{
-			// A stated snap (`live+0x34`) restarts the history rather than gliding across it, and
+			// A stated snap (`live+0x34`) restarts the smoother rather than gliding across it, and
 			// so does a jump the bodies treat as a teleport — the two restart together.
-			_cameraLine.Reset(cameraStamp, stated, fov);
-			RecordObservedCameraPush(drawnManager!, cameraTick);
-			TakeDisplayStep(drawnManager!, restart: true);
+			_cameraLine.Reset(cameraTick, stated, fov);
+			RecordObservedCameraPush(drawnManager!);
 			++LiveOnlyCameras;
 			drawn = stated;
 			how = CameraReset;
 		}
 		else
 		{
-			// On the bodies' clock and rule (Engine_TickTimeline): moved by the stated motion
-			// every frame, steered toward the guest's blend at the world's draw point.
-			_cameraLine.Observe(cameraStamp, stated, fov);
-			RecordObservedCameraPush(drawnManager!, cameraTick);
-			TakeDisplayStep(drawnManager!, restart: false);
-			drawn = AdvanceCameraLine(out drawnFov);
+			_cameraLine.Observe(cameraTick, stated, fov);
+			RecordObservedCameraPush(drawnManager!);
+			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+			drawnFov = _cameraLine.DrawnScalar;
 			++BlendedCameras;
 			how = CameraObserved;
 		}
@@ -784,19 +769,25 @@ public partial class GameWorld
 	private static void SetStreamBudget(Node node, double milliseconds) =>
 		Refii.Level.Engine_PropStreamer.SetBudget(node, milliseconds);
 
+	private static string ReadLiveScenario(bool allowStartFallback) =>
+		ResolveEffectiveScenario(
+			HostBridge.GetActiveScenario(),
+			allowStartFallback ? HostBridge.GetStartScenario() : null,
+			allowStartFallback);
+
 	/// <summary>
 	/// Kicks off the region build on a worker thread.
 	///
-	/// The scenario is resolved by the CALLER, on the main thread, before this is reached —
-	/// it is read from the guest and written to shared state on the assets singleton, and
-	/// doing that from the worker would race the very first thing the worker reads.
+	/// The scenario is resolved by the CALLER, on the main thread, before this is reached and passed
+	/// explicitly to the worker so concurrent state reads cannot race or drift.
 	/// </summary>
-	private void StartBuild(Refii.Assets.Engine_GameAssets assets, HostBridge.CurrentLevel start)
+	private void StartBuild(Refii.Assets.Engine_GameAssets assets, HostBridge.CurrentLevel start, string scenario)
 	{
 		if (RetirementBlocksBuild) return;
 		string world = start.World;
 		string level = start.Level;
 		_buildingLevel = $"{world}/{level}";
+		_buildingScenario = scenario;
 
 		_buildClock = System.Diagnostics.Stopwatch.StartNew();
 
@@ -806,7 +797,7 @@ public partial class GameWorld
 		// between the decision to build and the build beginning.
 		SetWorldBuildHeld(true);
 
-		GD.Print($"[game-world] building {world}/{level} on a worker thread; " +
+		GD.Print($"[game-world] building {world}/{level} (scenario '{scenario}') on a worker thread; " +
 			"the guest waits in its own loading screen");
 
 		Refii.Core.Engine_LoadTimeline.Open($"build {world}/{level}");
@@ -815,7 +806,7 @@ public partial class GameWorld
 			long buildFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 			try
 			{
-				_builtRegion = assets.BuildLevelNode(world, level, out string error, includeStaticEntities: false);
+				_builtRegion = assets.BuildLevelNode(world, level, scenario, out string error, includeStaticEntities: false);
 				_buildError = error;
 				Refii.Core.Engine_LoadTimeline.Add(Refii.Core.Engine_LoadTimeline.Category.RegionBuild,
 					System.Diagnostics.Stopwatch.GetTimestamp() - buildFrom);
@@ -839,7 +830,7 @@ public partial class GameWorld
 	/// once, while a build that simply found no banks mounted yet is the ordinary early state
 	/// and is retried in silence.
 	/// </summary>
-	private Node3D? TakeBuiltRegion(HostBridge.CurrentLevel start, out bool failed)
+	private Node3D? TakeBuiltRegion(HostBridge.CurrentLevel start, string targetScenario, out bool failed)
 	{
 		Node3D? region = _builtRegion;
 		_builtRegion = null;
@@ -851,23 +842,23 @@ public partial class GameWorld
 		// and finished while the guest had moved on reported "BowerLake built" and "mounted
 		// BowerLake" over BWSMarket's geometry. The log asserted a level change that had not
 		// happened, which is worse than saying nothing — it is the reason this took a run to
-		// spot. `_buildingLevel` is captured when the worker starts and cannot drift.
+		// spot. `_buildingLevel` and `_buildingScenario` are captured when the worker starts and cannot drift.
 		if (region is not null && _buildClock is not null)
 		{
-			GD.Print($"[game-world] {_buildingLevel} built in " +
+			GD.Print($"[game-world] {_buildingLevel} ({_buildingScenario}) built in " +
 				$"{_buildClock.ElapsedMilliseconds} ms of WALL time off the main thread");
 			_buildClock = null;
 		}
 
 		if (region is not null &&
-			!_buildingLevel.Equals($"{start.World}/{start.Level}",
-				System.StringComparison.OrdinalIgnoreCase))
+			(!_buildingLevel.Equals($"{start.World}/{start.Level}", System.StringComparison.OrdinalIgnoreCase) ||
+			 !_buildingScenario.Equals(targetScenario, System.StringComparison.OrdinalIgnoreCase)))
 		{
-			// The guest moved while we were building. Throwing the region away and rebuilding is
+			// The guest moved or switched scenarios while we were building. Throwing the region away and rebuilding is
 			// the only honest outcome — mounting it would put the wrong world under the camera
 			// and call it the right one.
-			GD.Print($"[game-world] built {_buildingLevel} but the guest is now in " +
-				$"{start.World}/{start.Level} — discarding it and rebuilding");
+			GD.Print($"[game-world] built {_buildingLevel} ({_buildingScenario}) but the guest is now in " +
+				$"{start.World}/{start.Level} ({targetScenario}) — discarding it and rebuilding");
 			region.QueueFree();
 			return null;
 		}
@@ -915,8 +906,10 @@ public partial class GameWorld
 					$"{(_loaded ? _standing : _buildingLevel)} down");
 				TearDownRegion();
 				_torndownKey = 0u;
+				_torndownScenario = string.Empty;
 			}
 
+			_hasMountedAnyRegion = false;
 			return;
 		}
 
@@ -959,6 +952,15 @@ public partial class GameWorld
 			{
 				GD.Print($"[game-world] the guest is changing level (state {change.State}, " +
 					$"travel {change.TravelType}) to {destination} — taking {_standing} down");
+				TearDownRegion();
+				return;
+			}
+
+			string liveScenario = ReadLiveScenario(allowStartFallback: false);
+			if (ShouldTearDownStandingRegion(_standing, _standingScenario, destination, liveScenario))
+			{
+				GD.Print($"[game-world] the guest is changing scenario on {_standing} " +
+					$"({_standingScenario} -> {liveScenario}, state {change.State}, travel {change.TravelType}) — taking it down");
 				TearDownRegion();
 				return;
 			}
@@ -1013,10 +1015,15 @@ public partial class GameWorld
 		// guest names a DIFFERENT one. Cleared as soon as it does.
 		if (_torndownKey != 0u && here.Key == _torndownKey)
 		{
-			return;
+			string guardScenario = ReadLiveScenario(allowStartFallback: false);
+			if (IsSameRegionIdentity(here.Key, guardScenario, _torndownKey, _torndownScenario))
+			{
+				return;
+			}
 		}
 
 		_torndownKey = 0u;
+		_torndownScenario = string.Empty;
 
 		// KEYED ON THE GUEST'S OWN KEY. `here.Key` is Level+0xB4, the guest's FNV-1 of lowercase
 		// "world/level", stamped by the Level constructor from `World_ComputeWorldLevelFnv1Key`.
@@ -1028,8 +1035,30 @@ public partial class GameWorld
 		// and this is the cheaper of the two things to be wrong about.
 		if (_loaded)
 		{
+			if (!ready)
+			{
+				_sawNotReadyWhileLoaded = true;
+			}
+
 			if (here.Key == _standingKey)
 			{
+				if (!ready || _sawNotReadyWhileLoaded)
+				{
+					string liveScenario = ReadLiveScenario(allowStartFallback: false);
+					if (!string.Equals(liveScenario, _standingScenario, System.StringComparison.OrdinalIgnoreCase))
+					{
+						GD.Print($"[game-world] the guest changed scenario on {_standing} " +
+							$"({_standingScenario} -> {liveScenario}) — taking it down");
+						TearDownRegion();
+						return;
+					}
+
+					if (ready)
+					{
+						_sawNotReadyWhileLoaded = false;
+					}
+				}
+
 				return;
 			}
 
@@ -1061,51 +1090,18 @@ public partial class GameWorld
 			return;
 		}
 
-		// THE SCENARIO, BEFORE THE BUILD. It is what selects the heightfield — a level ships one
-		// per story state, and picking by name order put a childhood entrance in chapter 2's
-		// Bowerstone. Taking it from the guest rather than inferring it is the whole point: the
-		// guest states which map it is standing in.
-		// The LIVE scenario wins; the start value is only the fallback before a level is up.
-		//
-		// ONLY WHILE NO BUILD IS IN FLIGHT. This runs every frame, and the worker reads the
-		// scenario off the same singleton to pick the heightfield — so continuing to rewrite it
-		// during the build is a genuine race, and one whose symptom would be the wrong map
-		// loading intermittently rather than anything that looks like a threading fault.
-		if (_build is null &&
-			(HostBridge.GetActiveScenario() ?? HostBridge.GetStartScenario())
-				is { Length: > 0 } scenario)
+		if (_build is null)
 		{
-			assets.CurrentScenario = scenario.ToLowerInvariant();
+			string targetScenario = ReadLiveScenario(allowStartFallback: !_hasMountedAnyRegion);
+			assets.CurrentScenario = targetScenario;
 			if (!_scenarioReported)
 			{
 				_scenarioReported = true;
 				uint[] layers = HostBridge.GetActiveLayers();
-				GD.Print($"[game-world] the guest's scenario is '{assets.CurrentScenario}', " +
+				GD.Print($"[game-world] the guest's scenario is '{targetScenario}', " +
 					$"{layers.Length} layer(s) active");
 			}
-		}
 
-
-		// STRAIGHT TO A NODE, not through a `.tscn` on disk.
-		//
-		// Building the region, saving it to `res://levels/...` and loading that back gets the
-		// same construction through a round trip that cannot survive an export: `res://` is a
-		// read-only pack in an exported build, so the save fails and the game gets no world at
-		// all. The editor still saves, because a scene you can open IS the editor's point.
-		//
-		// AND ON A WORKER THREAD, because it measured 14312 ms in ONE frame — terrain 9357,
-		// props 3634. Every millisecond of that stopped Godot's main loop: nothing drew, no
-		// loading screen was possible, and the guest — which paces itself against the wall
-		// clock in `sub_82276D10` and RESYNCS by dropping ticks when it falls behind — lost
-		// fourteen seconds of simulation in one go.
-		//
-		// Only the construction moves. Godot's scene tree is not thread-safe, so the finished
-		// root is handed back and mounted from `_Process` below. That split is safe because a
-		// node is only tree-bound once something adds it: `AddChild` and `Owner` on a detached
-		// subtree are plain object writes, which is what lets the whole region be assembled
-		// away from the main thread and attached in one step.
-		if (_build is null)
-		{
 			// The back-off from a failed attempt. Costs nothing when there has not been one.
 			if (_retryDelay > 0)
 			{
@@ -1113,7 +1109,7 @@ public partial class GameWorld
 				return;
 			}
 
-			StartBuild(assets, start);
+			StartBuild(assets, start, targetScenario);
 			return;
 		}
 
@@ -1197,7 +1193,8 @@ public partial class GameWorld
 		_waitingForGuest = false;
 		_entityWaitFrames = 0;
 
-		Node3D? region = TakeBuiltRegion(start, out bool failed);
+		string currentScenario = ReadLiveScenario(allowStartFallback: !_hasMountedAnyRegion);
+		Node3D? region = TakeBuiltRegion(start, currentScenario, out bool failed);
 		if (region is null)
 		{
 			// A FAILED BUILD MUST NOT LATCH — but it must not spin either.
@@ -1238,6 +1235,9 @@ public partial class GameWorld
 		HasActiveWorld = true;
 		_standing = $"{start.World}/{start.Level}";
 		_standingKey = here.Key;
+		_standingScenario = _buildingScenario;
+		_hasMountedAnyRegion = true;
+		_sawNotReadyWhileLoaded = false;
 		_meshCopiesForgottenForRegion = null;
 		_region = region;
 		_holdingForProps = true;
@@ -1335,7 +1335,7 @@ public partial class GameWorld
 		// changing with the lamps in reach (`stable_light_counts`, off unless configured).
 		Refii.Renderer.Mobile.MobileStableLightCounts.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
 		Refii.Renderer.Mobile.MobileStableLightCounts.Mount(this);
-		GD.Print($"[game-world] built and mounted {start.World}/{start.Level} in " +
+		GD.Print($"[game-world] built and mounted {start.World}/{start.Level} ({_standingScenario}) in " +
 			$"{System.Diagnostics.Stopwatch.GetElapsedTime(mountFrom).TotalMilliseconds:0} ms (tree {mountTreeMs:0}, " +
 			$"static world {staticWorldTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0}, " +
 			$"gc pause {(System.GC.GetTotalPauseDuration() - mountPause).TotalMilliseconds:0})");
@@ -1411,6 +1411,7 @@ public partial class GameWorld
 		// REMEMBERED BEFORE IT IS CLEARED. Everything below forgets what was standing, and the
 		// one thing the next build must not do is recreate it.
 		_torndownKey = _standingKey;
+		_torndownScenario = _standingScenario;
 
 		EndHostAim(forwardResidualDelta: false);
 		_cameraDirty = true;
@@ -1423,6 +1424,9 @@ public partial class GameWorld
 		System.Threading.Interlocked.Exchange(ref _settleFrames, 0);
 		_standing = string.Empty;
 		_standingKey = 0u;
+		_standingScenario = string.Empty;
+		_buildingScenario = string.Empty;
+		_sawNotReadyWhileLoaded = false;
 		_waitingForGuest = false;
 		_holdingForProps = false;
 		Refii.Lighting.Engine_GiRefresh.HoldForWorldLoad = false;

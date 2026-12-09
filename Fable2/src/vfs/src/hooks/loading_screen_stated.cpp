@@ -43,6 +43,7 @@
 
 #include "vfs_hooks_private.h"
 #include "core/guest_state.h"
+#include "core/payload_bridge.h"
 #include "core/payload_bridge_fable2.h"
 #include "hooks/ppc_externs.h"
 
@@ -205,12 +206,60 @@ REX_EXTERN(rex_lhLoadingScreen_DrawTip) {
     REXLOG_INFO("Refii loading screen: {:08X} tip {}/{} tag {:08X}", screen, index + 1u, count, key);
 }
 
-// (out, textManager, key*): the tag DrawTip resolves is its tip.
+// (out, textManager, key*): the tag DrawTip resolves is its tip; lookups resolve from Godot's host book.
 REX_EXTERN(rex_lhTextManager_GetString) {
     REX_FUNC_PROLOGUE();
+    const uint32_t out_guest = ctx.r3.u32;
+    const uint32_t key = ctx.r5.u32 != 0u ? refii::vfs::LoadGuestU32(base, ctx.r5.u32) : 0u;
     if (t_tip_screen != 0u && t_tip_key == 0u) {
-        t_tip_key = refii::vfs::LoadGuestU32(base, ctx.r5.u32);
+        t_tip_key = key;
     }
+
+    constexpr uint32_t kHostTextCapacity = 4096u;
+    uint16_t utf16[kHostTextCapacity];
+    const int32_t host_len = refii_bridge_host_text_lookup(key, utf16, kHostTextCapacity);
+    if (host_len != -2 && out_guest != 0u) {
+        if (host_len < 0) {
+            PPCContext make = ctx;
+            make.r1.u32 = (ctx.r1.u32 - 0x40u) & ~0xFu;
+            make.r3.u32 = out_guest;
+            make.r4.u32 = 0u;
+            rex_lhWideString_CtorFromWStr(make, base);
+            ctx.r3.u32 = out_guest;
+            return;
+        }
+
+        const uint32_t count = static_cast<uint32_t>(host_len);
+        uint32_t wstr_guest = 0u;
+        uint32_t call_sp = 0u;
+        bool heap_allocated = false;
+        if (count < 512u) {
+            wstr_guest = (ctx.r1.u32 - 0x440u) & ~0xFu;
+            call_sp = (wstr_guest - 0x40u) & ~0xFu;
+        } else {
+            wstr_guest = refii::vfs::CallLhMalloc(ctx, base, (count + 1u) * 2u);
+            call_sp = (ctx.r1.u32 - 0x40u) & ~0xFu;
+            heap_allocated = (wstr_guest != 0u);
+        }
+
+        if (wstr_guest != 0u) {
+            for (uint32_t i = 0u; i < count; ++i) {
+                refii::vfs::StoreGuestU16(base, wstr_guest + i * 2u, utf16[i]);
+            }
+            refii::vfs::StoreGuestU16(base, wstr_guest + count * 2u, 0u);
+            PPCContext make = ctx;
+            make.r1.u32 = call_sp;
+            make.r3.u32 = out_guest;
+            make.r4.u32 = wstr_guest;
+            rex_lhWideString_CtorFromWStr(make, base);
+            if (heap_allocated) {
+                refii::vfs::CallLhFree(ctx, base, wstr_guest);
+            }
+            ctx.r3.u32 = out_guest;
+            return;
+        }
+    }
+
     __imp__rex_lhTextManager_GetString(ctx, base);
 }
 

@@ -977,7 +977,7 @@ public partial class GameEntities
             return stated;
         }
 
-        uint tick = Refii.Core.Engine_TickClock.CompletedGameTick;
+        uint tick = Refii.Core.Engine_TickClock.GuestGameTick;
         if (rec.Timeline is not { } body)
         {
             body = new Refii.Core.Engine_TickTimeline();
@@ -1015,19 +1015,14 @@ public partial class GameEntities
             return stated;
         }
 
-        if (moved || (_tickCompletedThisWalk && tick - body.NewestTick >= 4.0))
-        {
-            double stamp = ResolvePlacementStamp(tick, body.NewestTick, body.Empty, moved);
-            body.Observe(stamp, stated);
-        }
         if (moved)
         {
+            body.Observe(tick, stated);
             DynamicEntityRecord.HotAdd(_movers, rec, ref rec.MoverIndex);
             Refii.Entities.Engine_DrawnFrame.NoteRestated();
         }
 
-        Transform3D drawn = body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
-            Refii.Entities.Engine_DrawnFrame.DrawTick);
+        Transform3D drawn = body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
         if (body.Settled)
         {
             DynamicEntityRecord.RemoveMover(_movers, rec);

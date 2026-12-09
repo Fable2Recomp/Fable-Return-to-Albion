@@ -1577,6 +1577,13 @@ public sealed partial class Engine_FxSystem
     public static bool ShouldUseAdditiveMesh(bool hasAddMesh, bool additiveLayerPresent) =>
         hasAddMesh && additiveLayerPresent;
 
+    /// <summary>
+    /// Effective visibility for detached additive/displacement layers and FX lights: both the
+    /// FX node's scene-tree visibility and its culling/freeze state must allow rendering.
+    /// </summary>
+    public static bool ComputeEffectiveLayerVisible(bool visibleInTree, bool renderHidden) =>
+        visibleInTree && !renderHidden;
+
     public const string FreezeDistanceKey = "fx_freeze_distance";
 
     /// <summary>Near freeze distance used under Classic or when Modern lighting is inactive.</summary>

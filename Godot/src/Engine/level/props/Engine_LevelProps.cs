@@ -49,6 +49,8 @@ public sealed class PropBuildStats
 
     public int ShellBadPosition { get; set; }
 
+    public int ZeroDrawDistance { get; set; }
+
     public int Instances { get; set; }
 
     public int Blocks { get; set; }
@@ -111,7 +113,7 @@ public sealed class PropBuildStats
         $"skipped(skeletal={Skeletal} unnamed={Unnamed} " +
         $"nomodel={NoModelHash}(of which {NoModelHashWithAppearance} DECLARE A MESH) " +
         $"unresolved={UnresolvedModel} character={RejectedCharacter} " +
-        $"shellpos={ShellBadPosition}) " +
+        $"shellpos={ShellBadPosition} zerodraw={ZeroDrawDistance}) " +
         $"companions={Companions} (" +
         $"duprecord={DuplicateRecord} duptransform={DuplicateTransform}) " +
         $"engine_level(blocks={EngineLevelBlocks} inst={EngineLevelInstances} " +
@@ -165,11 +167,76 @@ public static partial class Engine_LevelProps
         GpuIndirectFoliage = 2,
     }
 
+    /// <summary>Maximum cell instances for which translucent rigid props stay unbatched so Forward+ sorts each bottle/window at its true center.</summary>
+    public const int MaxUnbatchedTranslucentCellInstances = 32;
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool>
+        _translucentModelCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Clears cached per-model translucent surface checks (call on region release).</summary>
+    public static void ClearTranslucentModelCache() => _translucentModelCache.Clear();
+
     /// <summary>
-    /// 3-Tier occlusion-friendly batching policy: keeps large hero buildings as individual
-    /// <c>MeshInstance3D</c>s for tight Embree occlusion + Forward+ auto-instancing, while keeping
-    /// repeated props (&gt;= 2 copies) in 24 m zone-split <c>MultiMesh</c> cells so <see cref="Engine_PropShadow"/>
-    /// merges their shadow draws instead of spawning thousands of individual proxies.
+    /// Returns <see langword="true"/> when <paramref name="modelPath"/> is a non-vegetation model
+    /// whose header material table names at least one <c>0x80</c> translucent diffuse texture.
+    /// Result is cached once per unique model path per region (zero per-frame cost).
+    /// </summary>
+    public static bool HasTranslucentSurface(string modelPath, Func<string, byte[]?> read)
+    {
+        if (string.IsNullOrEmpty(modelPath))
+        {
+            return false;
+        }
+
+        if (_translucentModelCache.TryGetValue(modelPath, out bool cached))
+        {
+            return cached;
+        }
+
+        bool result = false;
+        try
+        {
+            byte[]? bytes = read(modelPath);
+            if (bytes is not null &&
+                Refii.Models.Engine_MdlData.TryParseInfo(bytes, modelPath, out Refii.Models.MdlInfo info, out _) &&
+                info.MovementMode == 0 &&
+                !info.SwaysInWind &&
+                info.MeshKind is not (1 or 4))
+            {
+                Func<string, byte[]?> texHeaderReader = Refii.Models.Engine_BnkMeshLoader.ReadTextureHeader;
+                foreach (Refii.Models.MdlMesh mesh in info.Meshes)
+                {
+                    foreach (Refii.Models.MdlMaterial mat in mesh.Materials)
+                    {
+                        if (!string.IsNullOrEmpty(mat.Diffuse) &&
+                            Refii.Textures.Engine_TexLibrary.IsTranslucent(mat.Diffuse, texHeaderReader))
+                        {
+                            result = true;
+                            break;
+                        }
+                    }
+
+                    if (result)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            result = false;
+        }
+
+        _translucentModelCache[modelPath] = result;
+        return result;
+    }
+
+    /// <summary>
+    /// 3-Tier occlusion-friendly batching policy: keeps large hero buildings and bounded
+    /// translucent props (&lt;= <see cref="MaxUnbatchedTranslucentCellInstances"/>) as individual
+    /// <c>MeshInstance3D</c>s for accurate alpha depth sorting and tight Hi-Z occlusion, while keeping
+    /// repeated opaque props (&gt;= 2 copies) in 24 m zone-split <c>MultiMesh</c> cells.
     /// </summary>
     public static PropBatchDecision ResolveBatchingPolicy(
         string modelPath,
@@ -179,11 +246,17 @@ public static partial class Engine_LevelProps
         bool forwardPlus,
         bool occlusionEnabled,
         int unbatchedCountSoFar,
-        bool indirectFoliageEligible = false)
+        bool indirectFoliageEligible = false,
+        bool hasTranslucent = false)
     {
         if (isFoliage && indirectFoliageEligible)
         {
             return PropBatchDecision.GpuIndirectFoliage;
+        }
+
+        if (hasTranslucent && !isFoliage && !isTree && cellInstanceCount <= MaxUnbatchedTranslucentCellInstances)
+        {
+            return PropBatchDecision.Individual;
         }
 
         string lower = (modelPath ?? string.Empty).Replace('\\', '/').ToLowerInvariant();
@@ -345,6 +418,9 @@ public static partial class Engine_LevelProps
     /// `AlwaysOn` branch at 0x823664D0 spawns without consulting either runtime list.
     /// </summary>
     public const string AlwaysOnLayersMeta = "layer_alwayson";
+
+    /// <summary>Record hashes skipped from static mesh emission because <c>MaxDrawDistance &lt;= 0</c>.</summary>
+    public const string ZeroDrawDistanceRecordsMeta = "zero_draw_distance_records";
 
     public static string NormalisePath(string path) =>
         path.Replace('\\', '/').ToLowerInvariant();

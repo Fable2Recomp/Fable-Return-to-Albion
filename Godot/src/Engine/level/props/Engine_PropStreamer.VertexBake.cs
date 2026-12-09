@@ -713,6 +713,20 @@ public partial class Engine_PropStreamer
                 }
             }
 
+            if (Refii.Lighting.Engine_LightZones.Active &&
+                Refii.Models.Engine_GlassQuality.IsWindowPortalPath(path))
+            {
+                uint portalLayers = Refii.Lighting.Engine_LightZones.ZonedWindowPortal(instance.Layers);
+                if (instance.Layers != portalLayers)
+                {
+                    instance.Layers = portalLayers;
+                    if (instance is MeshInstance3D portalMesh)
+                    {
+                        Refii.Entities.Engine_ShadowProxy.Sync(portalMesh);
+                    }
+                }
+            }
+
             // Modern: the prop's light zone, once the walk has joined its record to an entity.
             if (Refii.Lighting.Engine_LightZones.Active && instance.HasMeta(RecordMeta))
             {
@@ -731,6 +745,20 @@ public partial class Engine_PropStreamer
             long t4 = System.Diagnostics.Stopwatch.GetTimestamp();
             Refii.Lighting.Engine_LevelBakedLighting.ApplyInstanceLighting(
                 instance, RegionLighting(), staticProp: true);
+            if (instance is MeshInstance3D splitCandidate &&
+                !attachedCloth &&
+                !Engine.IsEditorHint() &&
+                !Engine_LevelScene.ForceEditorMode &&
+                !Refii.Models.Engine_ClassicMaterial.Active &&
+                splitCandidate.Mesh is ArrayMesh splitSource)
+            {
+                Engine_TranslucentSurfaceSplit.TryApply(
+                    path,
+                    splitCandidate,
+                    splitSource,
+                    child => Refii.Lighting.Engine_LevelBakedLighting.ApplyInstanceLighting(
+                        child, RegionLighting(), staticProp: true));
+            }
             _stepLightMs = Ms(t4);
             Refii.Lighting.Engine_GiRefresh.StaticGeometryArrived(instance);
 

@@ -319,6 +319,12 @@ public sealed class GraphicsPresetTests
         AssertThat(high["fur_quality"]).IsEqual("balanced");
         AssertThat(ultra["fur_quality"]).IsEqual("high");
 
+        AssertThat(ultraLow["glass_quality"]).IsEqual("low");
+        AssertThat(low["glass_quality"]).IsEqual("low");
+        AssertThat(balanced["glass_quality"]).IsEqual("low");
+        AssertThat(high["glass_quality"]).IsEqual("balanced");
+        AssertThat(ultra["glass_quality"]).IsEqual("high");
+
         var fwdUltraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.DesktopForwardPlus)!;
         var fwdLow = GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.DesktopForwardPlus)!;
         var fwdBalanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
@@ -329,6 +335,12 @@ public sealed class GraphicsPresetTests
         AssertThat(fwdBalanced["fur_quality"]).IsEqual("balanced");
         AssertThat(fwdHigh["fur_quality"]).IsEqual("high");
         AssertThat(fwdUltra["fur_quality"]).IsEqual("ultra");
+
+        AssertThat(fwdUltraLow["glass_quality"]).IsEqual("low");
+        AssertThat(fwdLow["glass_quality"]).IsEqual("low");
+        AssertThat(fwdBalanced["glass_quality"]).IsEqual("balanced");
+        AssertThat(fwdHigh["glass_quality"]).IsEqual("high");
+        AssertThat(fwdUltra["glass_quality"]).IsEqual("ultra");
 
         AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 640").Preset).IsEqual(GraphicsPresets.UltraLow);
         AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 640").Cap).IsEqual(GraphicsPresets.TouchFrameCap);

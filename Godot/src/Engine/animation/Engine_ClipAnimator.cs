@@ -962,6 +962,41 @@ public sealed partial class Engine_ClipAnimator : System.Threading.IThreadPoolWo
 	private static float Swap(float lane, float atCapture, float now) =>
 		lane == 1f ? now : Mathf.Abs(atCapture) > 1e-6f ? lane / atCapture * now : lane;
 
+	/// <summary>
+	/// Chooses the skin scale for one bone: once a host clip has authored a non-unit scale on
+	/// <paramref name="boneEverClipScaled"/>, the host's <paramref name="finalScale"/>
+	/// (<c>_morphScale * _clipScale</c>) owns the bone directly so the guest's clip scale in
+	/// <paramref name="guestLane"/> is never applied a second time (squared) and stale lanes
+	/// never flash back when cutting to an unscaled clip. Bones never scaled by clips keep
+	/// <see cref="SkinScale"/> so Fable 3's <c>3e-5</c> and Fable 2's <c>(0,0,0)</c> procedural
+	/// helper collapses remain intact.
+	/// </summary>
+	internal static Vector3 ResolveSkinScale(
+		bool boneEverClipScaled,
+		int laneCapturesSeen,
+		Vector3 guestLane,
+		Vector3 recordAtCapture,
+		Vector3 finalScale) =>
+		boneEverClipScaled || laneCapturesSeen == 0
+			? finalScale
+			: SkinScale(guestLane, recordAtCapture, finalScale);
+
+	/// <summary>Per-bone sticky flag: true once any clip on the current entity authored a non-unit scale on this bone.</summary>
+	private bool[] _boneEverClipScaled = System.Array.Empty<bool>();
+
+	/// <summary>True once any bone on the current entity has been claimed by host clip scale tracks.</summary>
+	private bool _anyBoneEverClipScaled;
+
+	private void ResetClipScaleOwnership()
+	{
+		if (_anyBoneEverClipScaled)
+		{
+			System.Array.Clear(_boneEverClipScaled);
+			_anyBoneEverClipScaled = false;
+			_scaleDirty = true;
+		}
+	}
+
 	/// <summary>The rig's <c>FoldedCaptures</c> the skin was last composed from.</summary>
 	private int _laneCapturesSeen;
 

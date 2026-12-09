@@ -220,6 +220,14 @@ public static partial class RuntimeCVarsGodot
             + "Ultra increases density to 10-38 shells with directional tuft self-shadowing. Applies immediately.",
             "low|Low,balanced|Balanced,high|High,ultra|Ultra"),
 
+        new("glass_quality", LightingCategory, RuntimeCVarType.String, "balanced",
+            "Glass and architectural window rendering fidelity in Modern mode across both translucent and facade panes: "
+            + "Low uses lean Fresnel reflections; "
+            + "Balanced enables antique hand-blown wave normals, roughness-blurred cubemaps, sky/lantern analytical reflections, Beer-Lambert rim tint, single-lobe GGX clearcoat, backlit jewel scatter, and delicate thin-film sheen; "
+            + "High adds dual-layer thick-glass ghost reflection echoes and fine secondary wave ripples; "
+            + "Ultra adds dual-lobe GGX microfacet sparkle and richer spectral dispersion. Applies immediately.",
+            "low|Low,balanced|Balanced,high|High,ultra|Ultra"),
+
         new("gi_half_resolution", LightingCategory, RuntimeCVarType.Bool, "true",
             "Resolve the bounced light at half the screen's resolution and scale it up. The "
             + "bounce itself is unchanged; its edges where one surface meets another are a "

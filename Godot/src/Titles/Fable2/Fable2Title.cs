@@ -278,6 +278,8 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override bool? AllowsVistaOcean(Refii.Level.LevelEntry level) => Fable2LevelRules.AllowsVistaOcean(level);
 
+	public override bool? AllowsCoastalSurf(Refii.Level.LevelEntry level) => Fable2LevelRules.AllowsCoastalSurf(level);
+
 	public override Refii.Level.DynamicWeatherRule? WeatherRule(Refii.Level.LevelEntry level) => Fable2LevelRules.WeatherRule(level);
 
 	public override bool HandleBusLine(int kind, string fields)
@@ -457,10 +459,12 @@ public sealed class Fable2Title : Engine_TitleGame
 				Tab: "Hero"),
 			new(
 				"hero_pos", "Combat & Vitals", "Print Hero Position",
-				"Print the hero entity address and current coordinates.",
+				"Print the current level, scenario, hero handle, and world coordinates.",
 				"local h = QuestManager.HeroEntity; assert(h, 'no QuestManager.HeroEntity')\n" +
 				"local p = h:GetPosition()\n" +
-				"print(string.format('hero=0x%X pos=(%.3f, %.3f, %.3f)', Refii.handle(h) or 0, p:GetX(), p:GetY(), p:GetZ()))",
+				"local lvl = (GetGameflowLevelName and GetGameflowLevelName()) or 'unknown'\n" +
+				"local scen = (Layers and Layers.GetActiveScenarioForLevel and Layers.GetActiveScenarioForLevel('Albion', lvl)) or 'DefaultScenario'\n" +
+				"print(string.format('level=%s scenario=%s hero=0x%X pos=(%.3f, %.3f, %.3f)', tostring(lvl), tostring(scen), Refii.handle(h) or 0, p:GetX(), p:GetY(), p:GetZ()))",
 				Tab: "Hero"),
 			// Hero -> Alignment & Physique
 			new(
@@ -658,12 +662,12 @@ public sealed class Fable2Title : Engine_TitleGame
 			string literal = Refii.Mods.ModLuaLane.Literal(recordName.Trim());
 			int qty = System.Math.Clamp(count, 1, 999);
 			return
-				"local h = Refii.player_hero(1); assert(h, 'no active hero')\n" +
+				"local h = QuestManager.HeroEntity; assert(h, 'no QuestManager.HeroEntity')\n" +
 				"local rec = " + literal + "\n" +
-				"local def = Refii.hash(rec)\n" +
-				"assert(Refii.record_exists(def), 'item record not found: ' .. rec)\n" +
-				"local _, added = Refii.add_item(h, def, " + qty + ")\n" +
-				"return 'Added ' .. tostring(added or " + qty + ") .. 'x ' .. rec";
+				"local r = GDB.GetRecord(rec)\n" +
+				"assert(r and not r:IsNull(), 'item record not found: ' .. rec)\n" +
+				"for i = 1, " + qty + " do Inventory.AddItemOfType(h, rec) end\n" +
+				"return 'Added " + qty + "x ' .. rec";
 		},
 		Levels: new Refii.Game.GameDevLuaLevelOption[]
 		{

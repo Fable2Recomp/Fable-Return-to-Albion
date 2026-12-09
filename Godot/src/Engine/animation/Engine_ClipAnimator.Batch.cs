@@ -246,15 +246,15 @@ public sealed partial class Engine_ClipAnimator
 	}
 
 	/// <summary>
-	/// WHAT THE GUEST'S PUBLISHED POSE STATES THAT NO CLIP HERE CARRIES, read once per guest frame
-	/// on the main thread (<see cref="HostBridge.GetEntityPose"/>):
-	/// <para>THE SCALE LANES, on every rig. A clip's scale is not sampled here; the bone's scale is
-	/// the pose block's own lane (+0x20), which the skin binds with (<see cref="SkinScale"/>). The
-	/// rig pairs it with its record (<see cref="Refii.Entities.Engine_EntitySkeleton.TakeStatedLanes"/>),
-	/// so a lane the pose feed captured before the clips took the rig over is not kept after the
-	/// guest's has moved on — a Demon Door's head is 0.1 deep asleep and 1 awake.</para>
+	/// WHAT THE GUEST'S PUBLISHED POSE STATES BEYOND HOST CLIP TRACKS, read once per guest frame
+	/// on the main thread:
+	/// <para>THE NON-CLIP SCALE LANES, for bones without host clip scale tracks (such as Fable 3's
+	/// <c>3e-5</c> collapsed helpers or Fable 2's <c>(0,0,0)</c> procedural collapses), paired with
+	/// the morph record (<see cref="Refii.Entities.Engine_EntitySkeleton.TakeSparseStatedLanes"/>).
+	/// Once host clips own a bone's scale, guest sparse scale capture is skipped for those bones so
+	/// clip scale tracks evaluate 100% on the host without redundant morph reads.</para>
 	/// <para>THE FACE, on a facial rig. The block is what the mesh is skinned with and what the eye
-	/// models ride (`sub_82209480` reads the posed `Shadow_L_Eye` / `Shadow_R_Eye`), so a facial
+	/// models ride (<c>sub_82209480</c> reads the posed <c>Shadow_L_Eye</c> / <c>Shadow_R_Eye</c>), so a facial
 	/// bone's local rotation is that block's: conj(parent) ⊗ bone, eased on the host clock between
 	/// guest frames.</para>
 	/// A torn or absent block keeps the last statement.
@@ -270,6 +270,7 @@ public sealed partial class Engine_ClipAnimator
 		{
 			_transientEmptyTicks = 0;
 			_transientEmptyGuestFrame = 0u;
+			ResetClipScaleOwnership();
 		}
 
 		_readFlags = header.AnimFlags;
@@ -337,7 +338,10 @@ public sealed partial class Engine_ClipAnimator
 
 		if ((header.Status & HostBridge.PoseDeltaHeader.StatusUnchanged) == 0)
 		{
-			Rig?.TakeSparseStatedLanes(entity, scales);
+			if (Rig is { } rig && !AllSparseScalesOwnedByClip(scales, _guestToModel, _boneEverClipScaled, _anyBoneEverClipScaled))
+			{
+				rig.TakeSparseStatedLanes(entity, scales);
+			}
 			if (_hasFacialRig)
 			{
 				if (!withinFacialDistance)
@@ -384,6 +388,40 @@ public sealed partial class Engine_ClipAnimator
 
 		_faceFrame = Refii.Core.Engine_GuestFrame.Frame;
 		_batchPoseDeltaPrimed = true;
+	}
+
+	/// <summary>
+	/// Returns true when <paramref name="scales"/> is non-empty and every mapped model bone it
+	/// touches is already owned by host clip scale tracks, allowing <see cref="ApplyBatchPoseDelta"/>
+	/// to skip redundant guest <c>TakeSparseStatedLanes</c> / <c>GetBoneMorph</c> work.
+	/// </summary>
+	internal static bool AllSparseScalesOwnedByClip(
+		ReadOnlySpan<HostBridge.SparseScale> scales,
+		ReadOnlySpan<int> guestToModel,
+		ReadOnlySpan<bool> boneEverClipScaled,
+		bool anyBoneEverClipScaled)
+	{
+		if (scales.IsEmpty || !anyBoneEverClipScaled)
+		{
+			return false;
+		}
+
+		for (int i = 0; i < scales.Length; ++i)
+		{
+			int gb = scales[i].GuestBone;
+			int b = (uint)gb < (uint)guestToModel.Length ? guestToModel[gb] : -1;
+			if ((uint)b >= (uint)boneEverClipScaled.Length)
+			{
+				continue;
+			}
+
+			if (!boneEverClipScaled[b])
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 }

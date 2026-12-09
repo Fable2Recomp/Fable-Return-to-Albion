@@ -188,6 +188,43 @@ public partial class GameWorld : Node3D
 		worldActive && !(hasFullLoadInFlight && inFlightState < 5);
 
 	/// <summary>
+	/// Resolves the normalized scenario name from live guest state.
+	/// Only falls back to <paramref name="startScenario"/> on initial boot (<paramref name="allowStartFallback"/>)
+	/// so subsequent levels lacking an override default cleanly to <paramref name="defaultScenario"/>.
+	/// </summary>
+	public static string ResolveEffectiveScenario(
+		string? activeScenario,
+		string? startScenario,
+		bool allowStartFallback,
+		string defaultScenario = Refii.Assets.Engine_GameAssets.DefaultScenario)
+	{
+		if (!string.IsNullOrWhiteSpace(activeScenario))
+		{
+			return activeScenario.Trim().ToLowerInvariant();
+		}
+
+		if (allowStartFallback && !string.IsNullOrWhiteSpace(startScenario))
+		{
+			return startScenario.Trim().ToLowerInvariant();
+		}
+
+		return defaultScenario;
+	}
+
+	/// <summary>Returns true when both the FNV-1 world/level key and scenario match.</summary>
+	public static bool IsSameRegionIdentity(
+		uint keyA, string scenarioA, uint keyB, string scenarioB) =>
+		keyA == keyB &&
+		string.Equals(scenarioA, scenarioB, System.StringComparison.OrdinalIgnoreCase);
+
+	/// <summary>Returns true when either the world/level or scenario changed from the standing region.</summary>
+	public static bool ShouldTearDownStandingRegion(
+		string standingLevel, string standingScenario,
+		string destinationLevel, string destinationScenario) =>
+		!string.Equals(standingLevel, destinationLevel, System.StringComparison.OrdinalIgnoreCase) ||
+		!string.Equals(standingScenario, destinationScenario, System.StringComparison.OrdinalIgnoreCase);
+
+	/// <summary>
 	/// Bitmask for <c>dx12_skip_3d</c> / <c>REFII_DX12_SKIP_3D</c> isolation bisection
 	/// (comma-separated: <c>terrain</c>, <c>props</c>, <c>entities</c>, <c>hero</c>, <c>fx</c>, <c>environment</c>,
 	/// <c>water</c>, <c>reflections</c>, <c>ssao</c>, <c>sunshadows</c>, <c>lights</c>,
@@ -585,6 +622,9 @@ public partial class GameWorld : Node3D
 	/// reported against a level the guest moved to in the meantime.</summary>
 	private string _buildingLevel = string.Empty;
 
+	/// <summary>Normalized scenario the in-flight build was started for.</summary>
+	private string _buildingScenario = string.Empty;
+
 	private System.Diagnostics.Stopwatch? _buildClock;
 
 	private int _entityTicks;
@@ -599,6 +639,9 @@ public partial class GameWorld : Node3D
 	/// </summary>
 	private string _standing = string.Empty;
 
+	/// <summary>Normalized scenario of the region currently standing.</summary>
+	private string _standingScenario = string.Empty;
+
 	/// <summary>
 	/// The guest's own key for the standing region — Level+0xB4, its FNV-1 of lowercase
 	/// "world/level". This is what the level-change edge compares; <see cref="_standing"/> is
@@ -612,6 +655,15 @@ public partial class GameWorld : Node3D
 	/// level it just left, and unlike the level-change command it is always available.
 	/// </summary>
 	private uint _torndownKey;
+
+	/// <summary>Normalized scenario recorded at teardown alongside <see cref="_torndownKey"/>.</summary>
+	private string _torndownScenario = string.Empty;
+
+	/// <summary>True once at least one region has mounted in the current session.</summary>
+	private bool _hasMountedAnyRegion;
+
+	/// <summary>Latched when <c>WorldIsReady</c> drops while loaded, enabling a one-time scenario check on non-command loads.</summary>
+	private bool _sawNotReadyWhileLoaded;
 
 	/// <summary>The standing region and its entity feed, held so they can be taken down.</summary>
 	private Node3D? _region;

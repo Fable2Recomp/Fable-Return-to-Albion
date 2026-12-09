@@ -95,7 +95,7 @@ public static partial class Engine_LevelProps
             level, read, null, null, createSilverKeyNodes: false, preloadedSupplemental: null,
             out gdbPath, out GdbView view, out _, out _,
             out List<GdbPlacement> placements, out List<GdbView> supplementalViews,
-            out lightHosts, out Dictionary<string, PropBlockBuild> blocks,
+            out lightHosts, out HashSet<uint> zeroDrawDistanceRecords, out Dictionary<string, PropBlockBuild> blocks,
             out List<string> order, out _, out Dictionary<uint, string> fxModelPaths,
             out _, out _))
         {
@@ -121,7 +121,8 @@ public static partial class Engine_LevelProps
         }
 
         lights = Refii.Lighting.Engine_LevelLights.ResolvePlacements(
-            view, supplementalViews, placements, fxModelPaths, lightHosts, out _, out _);
+            view, supplementalViews, placements, fxModelPaths, lightHosts, out _, out _,
+            zeroDrawDistanceRecords);
 
         foreach (uint h in lightHosts)
         {
@@ -148,6 +149,7 @@ public static partial class Engine_LevelProps
         out List<GdbPlacement> placements,
         out List<GdbView> supplementalViews,
         out HashSet<uint> lightHosts,
+        out HashSet<uint> zeroDrawDistanceRecords,
         out Dictionary<string, PropBlockBuild> blocks,
         out List<string> order,
         out List<SilverKeyNode> silverKeys,
@@ -162,6 +164,7 @@ public static partial class Engine_LevelProps
         placements = new List<GdbPlacement>();
         supplementalViews = new List<GdbView>();
         lightHosts = new HashSet<uint>();
+        zeroDrawDistanceRecords = new HashSet<uint>();
         blocks = new Dictionary<string, PropBlockBuild>();
         order = new List<string>();
         silverKeys = new List<SilverKeyNode>();
@@ -276,6 +279,9 @@ public static partial class Engine_LevelProps
             buildStats.Instances++;
         }
 
+        var allViews = new List<GdbView>(supplementalViews.Count + 1) { view };
+        allViews.AddRange(supplementalViews);
+
         foreach (GdbPlacement placement in placements)
         {
             string entityName = placement.EntityName ?? string.Empty;
@@ -335,6 +341,13 @@ public static partial class Engine_LevelProps
             }
 
             fxModelPaths[placement.Hash] = modelPath;
+
+            if (!isEditor && Engine_GdbDrawSettings.IsZeroDrawDistance(allViews, placement.Hash))
+            {
+                zeroDrawDistanceRecords.Add(placement.Hash);
+                stats.ZeroDrawDistance++;
+                continue;
+            }
 
             if (Engine_LevelFx.IsSilverKeyPlacement(placement) &&
                 !NormalisePath(modelPath).Contains("silverkey", StringComparison.Ordinal))
@@ -398,7 +411,7 @@ public static partial class Engine_LevelProps
             }
 
             StatedRange? placedRange = block.ModelClass == PropModelClass.Tree
-                ? StatePlacedTree(block, placement, view, supplementalViews, blocks, stats)
+                ? StatePlacedTree(block, placement, allViews, blocks, stats)
                 : null;
             block.AddInstance(
                 transform,
@@ -501,12 +514,14 @@ public static partial class Engine_LevelProps
             out string gdbPath, out GdbView view, out List<SaveEntity> saveEntities,
             out EditorPropHierarchy? editorHierarchy, out List<GdbPlacement> placements,
             out List<GdbView> supplementalViews, out HashSet<uint> lightHosts,
+            out HashSet<uint> zeroDrawDistanceRecords,
             out Dictionary<string, PropBlockBuild> blocks, out List<string> order,
             out List<SilverKeyNode> silverKeys, out Dictionary<uint, string> fxModelPaths,
             out Dictionary<uint, Node3D> fxAttachTo, out stats))
         {
             return null;
         }
+        lightHosts.ExceptWith(zeroDrawDistanceRecords);
 
         if (OS.GetEnvironment("REFII_VERIFY_BAKE_FIT") == "1")
         {
@@ -888,6 +903,12 @@ public static partial class Engine_LevelProps
             stats.RangeSplitBatches += cells.Count - distinctCells.Count;
             MergeSparseCells(block, cells, stats);
 
+            bool blockHasTranslucent = editorHierarchy is null &&
+                !block.Foliage &&
+                block.ModelClass != PropModelClass.Tree &&
+                batched.Count >= 2 &&
+                HasTranslucentSurface(block.ModelPath, read);
+
             foreach (KeyValuePair<(Vector3I Cell, StatedRange? Range, byte Casting, byte ZoneBucket), List<int>> celled in cells)
             {
                 List<int> cellIndices = celled.Value;
@@ -899,12 +920,17 @@ public static partial class Engine_LevelProps
                         cellIndices.Count,
                         forwardPlus,
                         occlusionEnabled,
-                        unbatchedForwardProps) == PropBatchDecision.Individual)
+                        unbatchedForwardProps,
+                        indirectFoliageEligible: false,
+                        hasTranslucent: blockHasTranslucent) == PropBatchDecision.Individual)
                 {
                     for (int i = 0; i < cellIndices.Count; i++)
                     {
                         AddSingle(block, cellIndices[i]);
-                        unbatchedForwardProps++;
+                        if (!blockHasTranslucent)
+                        {
+                            unbatchedForwardProps++;
+                        }
                     }
 
                     continue;
@@ -1149,7 +1175,7 @@ public static partial class Engine_LevelProps
         bool guestOwnsLevelFx = Refii.Fx.Engine_LiveFx.GuestOwnsLevelEffects(Refii.Core.Engine_RefiiConfig.Read(out _));
         int levelFx = Engine_LevelFx.Spawn(
             container, view, supplementalViews, placements, fxModelPaths, fxAttachTo, probes,
-            syntheticOnly: guestOwnsLevelFx);
+            syntheticOnly: guestOwnsLevelFx, zeroDrawDistanceRecords: zeroDrawDistanceRecords);
         if (guestOwnsLevelFx)
         {
             GD.Print(levelFx != 0
@@ -1167,7 +1193,8 @@ public static partial class Engine_LevelProps
         int lights = Refii.Lighting.Engine_LevelLights.Spawn(
             container, view, supplementalViews, placements, fxModelPaths,
             out List<Refii.Lighting.Engine_LevelLights.ResolvedLightInstance> resolvedLights,
-            out HashSet<uint> resolvedLightHosts);
+            out HashSet<uint> resolvedLightHosts,
+            zeroDrawDistanceRecords);
         if (lights != 0)
         {
             GD.Print($"[props] {level}: {lights} placed lights");
@@ -1222,6 +1249,16 @@ public static partial class Engine_LevelProps
         }
 
         StoreLayerMap(container, saveEntities);
+        if (zeroDrawDistanceRecords.Count > 0)
+        {
+            var zeroDrawArray = new long[zeroDrawDistanceRecords.Count];
+            int zIdx = 0;
+            foreach (uint h in zeroDrawDistanceRecords)
+            {
+                zeroDrawArray[zIdx++] = h;
+            }
+            container.SetMeta(ZeroDrawDistanceRecordsMeta, zeroDrawArray);
+        }
 
         if (OS.GetThreadCallerId() != OS.GetMainThreadId())
         {
@@ -1701,29 +1738,16 @@ public static partial class Engine_LevelProps
     private static StatedRange? StatePlacedTree(
         PropBlockBuild block,
         GdbPlacement placement,
-        GdbView view,
-        List<GdbView> supplementalViews,
+        List<GdbView> allViews,
         Dictionary<string, PropBlockBuild> blocks,
         PropBuildStats stats)
     {
         GdbDrawSettings? found = null;
         foreach (uint record in new[] { placement.Hash, placement.ParentHash })
         {
-            if (Engine_GdbDrawSettings.TryRead(view, record, out GdbDrawSettings stated))
+            if (Engine_GdbDrawSettings.TryRead(allViews, record, out GdbDrawSettings stated))
             {
                 found = stated;
-                break;
-            }
-            foreach (GdbView supplemental in supplementalViews)
-            {
-                if (Engine_GdbDrawSettings.TryRead(supplemental, record, out stated))
-                {
-                    found = stated;
-                    break;
-                }
-            }
-            if (found is not null)
-            {
                 break;
             }
         }
@@ -2239,6 +2263,7 @@ public static partial class Engine_LevelProps
         }
 
         var placed = new HashSet<uint>();
+
         foreach (GdbPlacement placement in placements)
         {
             if (placement.Hash != 0)

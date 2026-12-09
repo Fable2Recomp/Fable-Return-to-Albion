@@ -730,13 +730,18 @@ public partial class FableFx : Node3D
 	{
 		SetNotifyTransform(true);
 		EnsureBuilt();
+		_visibleInTree = IsVisibleInTree();
 
 		// Godot turns processing on in NOTIFICATION_READY, after _EnterTree and before this
 		// body; the driver's say is applied again here so it survives that.
 		EnterDriver();
 	}
 
-	public override void _EnterTree() => EnterDriver();
+	public override void _EnterTree()
+	{
+		_visibleInTree = IsVisibleInTree();
+		EnterDriver();
+	}
 
 	/// <summary>The driver steps every system but a GUI stage's, which its stage steps.</summary>
 	private void EnterDriver()
@@ -837,13 +842,8 @@ public partial class FableFx : Node3D
 		}
 		else if (what == NotificationVisibilityChanged)
 		{
-			bool visible = IsVisibleInTree();
-			_addInstance?.SetVisible(visible);
-			_dispInstance?.SetVisible(visible);
-			foreach (Engine_FxLayerInstance instance in _meshInstances.Values)
-			{
-				instance.SetVisible(visible);
-			}
+			_visibleInTree = IsVisibleInTree();
+			ApplyDetachedAndLightVisibility(invalidateLightsWhenVisible: _visibleInTree && !_renderHidden);
 		}
 	}
 
@@ -870,7 +870,7 @@ public partial class FableFx : Node3D
 		}
 
 		Transform3D world = CachedGlobalTransform;
-		bool visible = IsVisibleInTree();
+		bool visible = Engine_FxSystem.ComputeEffectiveLayerVisible(_visibleInTree, _renderHidden);
 		if (needAdd &&
 			Engine_FxLayerInstance.Create(_addMesh!.GetRid(), Engine_FxAdditiveLayer.Scenario,
 				Engine_FxAdditiveLayer.LayerMask, 1f, world, visible) is { } add)
@@ -948,7 +948,7 @@ public partial class FableFx : Node3D
 		Vector3? sharedCameraPos = null,
 		Transform3D? sharedCameraTransform = null)
 	{
-		if (!Playing || Refii.Core.Engine_RdHealth.IsDeviceLost)
+		if (!Playing || Refii.Core.Engine_RdHealth.IsDeviceLost || !_visibleInTree)
 		{
 			return;
 		}
@@ -1683,6 +1683,7 @@ public partial class FableFx : Node3D
 		}
 	}
 
+	private bool _visibleInTree = true;
 	private bool _renderHidden;
 
 	private void SetRenderHidden(bool hidden)
@@ -1693,7 +1694,12 @@ public partial class FableFx : Node3D
 		}
 
 		_renderHidden = hidden;
-		bool vis = !hidden;
+		ApplyDetachedAndLightVisibility(invalidateLightsWhenVisible: true);
+	}
+
+	private void ApplyDetachedAndLightVisibility(bool invalidateLightsWhenVisible)
+	{
+		bool vis = Engine_FxSystem.ComputeEffectiveLayerVisible(_visibleInTree, _renderHidden);
 		if (_surface is not null && IsInstanceValid(_surface) && _surface.Visible != vis)
 		{
 			_surface.Visible = vis;
@@ -1749,7 +1755,7 @@ public partial class FableFx : Node3D
 				continue;
 			}
 			FxLightCache cache = _lightCache[i];
-			if (hidden)
+			if (!vis)
 			{
 				if (cache.Visible)
 				{
@@ -1759,7 +1765,7 @@ public partial class FableFx : Node3D
 					_lightCache[i] = cache;
 				}
 			}
-			else
+			else if (invalidateLightsWhenVisible)
 			{
 				cache.Applied = false;
 				_lightCache[i] = cache;

@@ -91,6 +91,30 @@ public static class Engine_DrawnFrame
 		: (ulong)((System.Diagnostics.Stopwatch.GetTimestamp() * 1_000_000.0) / System.Diagnostics.Stopwatch.Frequency);
 
 	private static ulong _now;
+	private static ulong _prevWallRawUsec;
+
+	/// <summary>
+	/// Monotonic wall clock in microseconds that freezes cleanly while the guest states a pause
+	/// or a loading cover is active, preventing bogus gaps or false stops on resume.
+	/// </summary>
+	public static ulong WorldWallUsec { get; private set; }
+
+	private static void AdvanceWorldWallClock(ulong nowUsec, bool paused)
+	{
+		if (_prevWallRawUsec == 0UL)
+		{
+			_prevWallRawUsec = nowUsec;
+			WorldWallUsec = nowUsec;
+			return;
+		}
+
+		if (!paused && nowUsec > _prevWallRawUsec)
+		{
+			WorldWallUsec += System.Math.Min(nowUsec - _prevWallRawUsec, 250_000UL);
+		}
+
+		_prevWallRawUsec = nowUsec;
+	}
 
 	/// <summary>Stamps the instant this frame is drawn for. Called from `Engine_FrameStartNode`
 	/// (`ProcessPriority` = `int.MinValue`), so it runs before any feed that draws. Explicitly
@@ -100,6 +124,7 @@ public static class Engine_DrawnFrame
 	{
 		_now = nowUsec;
 		bool paused = Refii.Core.Engine_StatedPause.Latched || Refii.Core.Engine_ServerSyncs.LoadCoverActive;
+		AdvanceWorldWallClock(nowUsec, paused);
 		Playhead.BeginFrame(nowUsec, paused);
 	}
 
@@ -119,6 +144,7 @@ public static class Engine_DrawnFrame
 		_now = nowUsec;
 		GuestSeconds = guestSeconds;
 		bool paused = Refii.Core.Engine_StatedPause.Latched || Refii.Core.Engine_ServerSyncs.LoadCoverActive;
+		AdvanceWorldWallClock(nowUsec, paused);
 		Playhead.BeginFrame(nowUsec, paused);
 	}
 
@@ -140,6 +166,8 @@ public static class Engine_DrawnFrame
 	public static void ResetForTests()
 	{
 		_now = 0UL;
+		_prevWallRawUsec = 0UL;
+		WorldWallUsec = 0UL;
 		GuestSeconds = double.NaN;
 		_statedTick = 0u;
 		_heldByPause = false;
@@ -189,7 +217,7 @@ public static class Engine_DrawnFrame
 			return;
 		}
 
-		uint tick = Refii.Core.Engine_TickClock.CompletedGameTick;
+		uint tick = Refii.Core.Engine_TickClock.GuestGameTick;
 		if (tick == 0u || tick == _statedTick)
 		{
 			return;

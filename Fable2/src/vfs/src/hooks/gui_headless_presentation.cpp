@@ -96,6 +96,7 @@
 #include "core/guest_state.h"
 #include "core/gui_native_calls.h"
 #include "core/headless_presentation.h"
+#include "core/payload_bridge.h"
 #include "core/payload_bridge_fable2.h"
 #include "gui/gui_told_statements.h"
 #include "hooks/page_fills_stated.h"
@@ -302,10 +303,44 @@ PPCContext& ContextOf(PPCRegister& r3) {
     return reinterpret_cast<PPCContext&>(r3);
 }
 
-/// A text tag's string as the guest resolves it (SetTextFromTag TU1 0x82425F40 / disc 0x823F83D8),
-/// on a scratch frame below sp: copy (`sub_821F0240`), lookup (`sub_8230E0E8`, which frees the
-/// copy), then the wide string's dtor (`LHString_CCharString_CCharString_0`).
+/// A CCharString's bytes (`rep = *handle`, `*rep` the chars, `rep+4` the length).
+std::string CharStringText(uint8_t* base, uint32_t handle) {
+    std::string text;
+    const uint32_t rep = Plausible(handle) ? LoadGuestU32(base, handle) : 0u;
+    const uint32_t data = Plausible(rep) ? LoadGuestU32(base, rep) : 0u;
+    if (!Plausible(data)) {
+        return text;
+    }
+    const uint32_t length = std::min(LoadGuestU32(base, rep + 4u), kMaxTextUnits);
+    text.reserve(length);
+    for (uint32_t i = 0; i < length; ++i) {
+        const char c = static_cast<char>(base[data + i]);
+        if (c == '\0') {
+            break;
+        }
+        text.push_back(c);
+    }
+    return text;
+}
+
+/// A text tag's string: resolved on the host (`Engine_HostText`) when installed, falling back to
+/// the guest's `sub_8230E0E8` only when no host provider is registered.
 std::vector<uint16_t> TagText(PPCContext& ctx, uint8_t* base, uint32_t tag) {
+    const std::string tag_str = CharStringText(base, tag);
+    uint16_t buf[kMaxTextUnits];
+    const int32_t len = refii_bridge_host_text_tag(tag_str.data(), tag_str.size(), buf, kMaxTextUnits);
+    if (len >= 0) {
+        return std::vector<uint16_t>(buf, buf + static_cast<size_t>(len));
+    }
+    if (len == -1) {
+        std::vector<uint16_t> literal;
+        literal.reserve(tag_str.size());
+        for (unsigned char c : tag_str) {
+            literal.push_back(static_cast<uint16_t>(c));
+        }
+        return literal;
+    }
+
     const uint32_t frame = (ctx.r1.u32 - 0x100u) & ~0xFu;
     const uint32_t copy = frame + 0x80u;
     const uint32_t text = frame + 0x88u;
@@ -989,26 +1024,6 @@ void RefiiHeadlessSetTextureByName(PPCRegister& r3, PPCRegister& r4) {
 namespace {
 
 std::atomic<uint64_t> g_wheel_items_stated{0};
-
-/// A CCharString's bytes (`rep = *handle`, `*rep` the chars, `rep+4` the length).
-std::string CharStringText(uint8_t* base, uint32_t handle) {
-    std::string text;
-    const uint32_t rep = Plausible(handle) ? LoadGuestU32(base, handle) : 0u;
-    const uint32_t data = Plausible(rep) ? LoadGuestU32(base, rep) : 0u;
-    if (!Plausible(data)) {
-        return text;
-    }
-    const uint32_t length = std::min(LoadGuestU32(base, rep + 4u), kMaxTextUnits);
-    text.reserve(length);
-    for (uint32_t i = 0; i < length; ++i) {
-        const char c = static_cast<char>(base[data + i]);
-        if (c == '\0') {
-            break;
-        }
-        text.push_back(c);
-    }
-    return text;
-}
 
 }  // namespace
 

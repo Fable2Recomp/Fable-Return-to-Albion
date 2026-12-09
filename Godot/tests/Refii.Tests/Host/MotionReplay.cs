@@ -365,14 +365,11 @@ internal static class MotionReplay
 	}
 
 	/// <summary>
-	/// Runs <paramref name="body"/> with `motion_arrival_fit` set as given and the shared pace put
-	/// back to a healthy guest before and after, so a replay neither inherits nor leaves state; a
-	/// <paramref name="pace"/> other than 1 is played for thirty seconds first, so a replay starts
-	/// where the phone's pace already was.
+	/// Runs <paramref name="body"/> with the shared pace put back to a healthy guest before and after.
 	/// </summary>
 	public static T WithRules<T>(bool arrivalFit, Func<T> body, double pace = 1.0)
 	{
-		bool fitBefore = Engine_TickTimeline.ArrivalFit;
+		_ = arrivalFit;
 		Engine_StatedPause.BeginFrame(false);
 		WarmPace(1.0);
 		if (pace != 1.0)
@@ -380,14 +377,12 @@ internal static class MotionReplay
 			WarmPace(pace);
 		}
 
-		Engine_TickTimeline.ArrivalFit = arrivalFit;
 		try
 		{
 			return body();
 		}
 		finally
 		{
-			Engine_TickTimeline.ArrivalFit = fitBefore;
 			WarmPace(1.0);
 		}
 	}

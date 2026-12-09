@@ -268,7 +268,27 @@ public sealed class Engine_BabelDatabase
 	/// </summary>
 	public static string HeroTextSuffix { get; set; } = string.Empty;
 
-	/// <summary>Look up by tag, e.g. <c>GUI_BACK</c> (or hex <c>0x1234ABCD</c>). Case sensitive.</summary>
+	/// <summary>
+	/// Parses a <c>TEXT_&lt;decimal&gt;</c> tag produced by <c>LuaAPI_FormatTextTagHash</c>
+	/// (<c>0x8245B2D0</c>) into its direct unsigned 32-bit Babel key, matching the fallback in
+	/// <c>sub_8230E0E8</c> (<c>0x8230E18C</c>..0x8230E200).
+	/// </summary>
+	private static bool TryParseTextHashTag(string tag, out uint key)
+	{
+		const string prefix = "TEXT_";
+		if (tag.Length > prefix.Length &&
+			tag.StartsWith(prefix, StringComparison.Ordinal) &&
+			uint.TryParse(tag.AsSpan(prefix.Length), System.Globalization.NumberStyles.None,
+				System.Globalization.CultureInfo.InvariantCulture, out key))
+		{
+			return true;
+		}
+
+		key = 0u;
+		return false;
+	}
+
+	/// <summary>Look up by tag, e.g. <c>GUI_BACK</c>, <c>0x1234ABCD</c>, or <c>TEXT_138977146</c>. Case sensitive.</summary>
 	/// <remarks>
 	/// A tag is tried with the hero's suffix first, as every guest lookup is: `sub_8230E3A0`
 	/// takes `tag + suffix` when that key exists and the bare tag otherwise. Some strings exist
@@ -288,7 +308,17 @@ public sealed class Engine_BabelDatabase
 			return true;
 		}
 
-		return TryGetString(Engine_GameHash.Fnv1(tag), out value);
+		if (TryGetString(Engine_GameHash.Fnv1(tag), out value))
+		{
+			return true;
+		}
+
+		if (TryParseTextHashTag(tag, out uint decimalKey))
+		{
+			return TryGetString(decimalKey, out value);
+		}
+
+		return false;
 	}
 
 	/// <summary>
@@ -339,7 +369,9 @@ public sealed class Engine_BabelDatabase
 		return true;
 	}
 
-	public bool ContainsKey(string tag) => Array.BinarySearch(_keys, Engine_GameHash.Fnv1(tag)) >= 0;
+	public bool ContainsKey(string tag) =>
+		Array.BinarySearch(_keys, Engine_GameHash.Fnv1(tag)) >= 0 ||
+		(TryParseTextHashTag(tag, out uint decimalKey) && Array.BinarySearch(_keys, decimalKey) >= 0);
 
 	/// <summary>All record keys, ascending. Useful for browsing or diffing a language.</summary>
 	public ReadOnlySpan<uint> Keys => _keys;

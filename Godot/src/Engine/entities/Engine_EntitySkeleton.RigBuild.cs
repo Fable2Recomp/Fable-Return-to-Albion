@@ -168,6 +168,8 @@ public sealed partial class Engine_EntitySkeleton
 		}
 
 		(float bindGap, string bindGapBone, float guestReach) = SetRest(skeleton, rig, modelToGuest, guestRest);
+		(Quaternion[] clipRestRotation, Vector3[] clipRestPosition) =
+			BuildClipRestPose(rig, modelToGuest, guestParents, guestRest);
 
 		// ONCE PER DISTINCT FINDING, not once per instance.
 		//
@@ -210,7 +212,69 @@ public sealed partial class Engine_EntitySkeleton
 			GuestRestReach = guestReach,
 			SkeletonKey = skeletonKey,
 			GuestParents = guestParents,
+			ClipRestRotation = clipRestRotation,
+			ClipRestPosition = clipRestPosition,
 		};
+	}
+
+	/// <summary>
+	/// Builds the per-model-bone local rest pose for clip evaluation (<c>sub_822351B0</c>), taking
+	/// the guest runtime skeleton's reference pose (<c>skel+0x90</c>) for every mapped non-root bone
+	/// whose parent hierarchy agrees with the guest skeleton, and preserving the <c>.mdl</c> local
+	/// rest for unmapped bones, parent-mismatched flat-name fallbacks, or non-finite values.
+	/// </summary>
+	internal static (Quaternion[] Rotation, Vector3[] Position) BuildClipRestPose(
+		Engine_MdlRig rig,
+		int[] modelToGuest,
+		int[]? guestParents,
+		HostBridge.BonePose? guestRest)
+	{
+		int count = rig.BoneCount;
+		var rotations = new Quaternion[count];
+		var positions = new Vector3[count];
+
+		int[]? parents = guestParents ?? guestRest?.Parents;
+		int guestRoot = parents is not null ? System.Array.IndexOf(parents, -1) : -1;
+
+		for (int m = 0; m < count; ++m)
+		{
+			int pm = rig.Parents[m];
+			if (pm < 0 || pm >= count || pm == m)
+			{
+				rotations[m] = Quaternion.Identity;
+				positions[m] = Vector3.Zero;
+				continue;
+			}
+
+			Transform3D modelLocal = ToGodot(rig.Rotation(m), rig.Translation(m), rig.Scale(m));
+			Quaternion rot = modelLocal.Basis.GetRotationQuaternion();
+			Vector3 pos = modelLocal.Origin;
+
+			int g = m < modelToGuest.Length ? modelToGuest[m] : -1;
+			if (guestRest is { } rest && g >= 0 && g < rest.BoneCount)
+			{
+				int mappedParent = pm < modelToGuest.Length ? modelToGuest[pm] : -1;
+				bool parentAligned = parents is not null && g < parents.Length &&
+					((mappedParent >= 0 && parents[g] == mappedParent) ||
+					 (rig.Parents[pm] < 0 && guestRoot >= 0 && parents[g] == guestRoot));
+
+				if (parentAligned)
+				{
+					Quaternion rawRot = rest.Rotation(g);
+					Vector3 guestPos = Swizzle(rest.Translation(g));
+					if (rawRot.IsFinite() && rawRot.LengthSquared() > 1e-8f && guestPos.IsFinite())
+					{
+						rot = GuestRotation(rawRot).Normalized();
+						pos = guestPos;
+					}
+				}
+			}
+
+			rotations[m] = rot;
+			positions[m] = pos;
+		}
+
+		return (rotations, positions);
 	}
 
 	/// <summary>

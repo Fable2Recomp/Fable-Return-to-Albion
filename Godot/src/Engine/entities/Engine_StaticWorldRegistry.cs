@@ -209,6 +209,23 @@ public static class Engine_StaticWorldRegistry
             }
         }
 
+        if (props.HasMeta(Engine_LevelProps.ZeroDrawDistanceRecordsMeta))
+        {
+            foreach (long rawRecord in props.GetMeta(Engine_LevelProps.ZeroDrawDistanceRecordsMeta).AsInt64Array())
+            {
+                if (rawRecord <= 0L)
+                {
+                    continue;
+                }
+
+                uint hash = (uint)rawRecord;
+                if (!HandlesByRecord.ContainsKey(hash))
+                {
+                    RegisterStaticSingle(hash, node: null, layerHash: LayerOfRecord.GetValueOrDefault(hash), standing: Transform3D.Identity);
+                }
+            }
+        }
+
         PublishStaticRecordsToHost();
         Engine_LevelFx.MountRegion(region);
         if (HandlesByRecord.Count == 0)

@@ -82,6 +82,33 @@ public sealed class GameRegionRetirement
         inGame && currentKey is { } key && (departingKey == 0 || key != departingKey) &&
         (fullLoadState is null || fullLoadState >= 3);
 
+    /// <summary>
+    /// Preserves the preload fence when <paramref name="currentScenario"/> differs from
+    /// <paramref name="departingScenario"/> even if the destination shares the same level key
+    /// (in-place <c>Layers.ActivateScenario</c> transition).
+    /// </summary>
+    public static bool PreservePreloadHold(
+        bool inGame,
+        uint? currentKey,
+        uint departingKey,
+        uint? fullLoadState,
+        string? currentScenario,
+        string? departingScenario)
+    {
+        if (!inGame || currentKey is not { } key)
+        {
+            return false;
+        }
+
+        bool sameDepartingKey = departingKey != 0 && key == departingKey;
+        bool scenarioChanged = sameDepartingKey &&
+            !string.IsNullOrEmpty(currentScenario) &&
+            !string.Equals(currentScenario, departingScenario, StringComparison.OrdinalIgnoreCase);
+
+        return (!sameDepartingKey || scenarioChanged) &&
+            (fullLoadState is null || fullLoadState >= 3);
+    }
+
     /// <summary>Waits another deletion frame when an abandoned worker produced a late detached root.</summary>
     /// <param name="frame">Frame in which that root was queued for deletion.</param>
     public void RequireDeletionFrame(ulong frame) => _minimumFrame = Math.Max(_minimumFrame, frame + 1);

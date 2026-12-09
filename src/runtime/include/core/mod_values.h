@@ -65,4 +65,13 @@ size_t DrainErrorsForHost(char* out, size_t capacity);
 using HostModTextFn = int32_t (*)(const char* text, uint32_t length, char* out, uint32_t capacity);
 void SetHostModTextLookup(HostModTextFn lookup);
 
+/// Godot's Babel lookup by uint32 key and by tag string: returns UTF-16 unit count (>= 0),
+/// -1 on miss, or -2 when no database is loaded/registered.
+using HostTextLookupFn = int32_t (*)(uint32_t key, uint16_t* out_utf16, uint32_t capacity);
+void SetHostTextLookup(HostTextLookupFn lookup);
+
+using HostTextTagLookupFn = int32_t (*)(const char* tag, uint32_t length, uint16_t* out_utf16,
+                                        uint32_t capacity);
+void SetHostTextTagLookup(HostTextTagLookupFn lookup);
+
 }  // namespace refii::mods

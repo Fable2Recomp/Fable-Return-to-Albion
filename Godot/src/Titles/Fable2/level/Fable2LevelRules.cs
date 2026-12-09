@@ -66,6 +66,12 @@ public static class Fable2LevelRules
                name.Contains("wraithmarsh");
     }
 
+    /// <summary>
+    /// Whether a level's <c>VistaOcean</c> sheet should receive coastal beach rollers and wave-synced surf foam.
+    /// Authored inland/marsh <c>WaterBody</c> meshes always keep <c>coastal_surf = false</c> so marshes and lakes stay calm.
+    /// </summary>
+    public static bool AllowsCoastalSurf(LevelEntry level) => AllowsVistaOcean(level);
+
     /// <summary>The weather Fable 2 fixes for a level, or null to leave it to the shell's rules.</summary>
     public static DynamicWeatherRule? WeatherRule(LevelEntry level)
     {

@@ -81,6 +81,21 @@ public sealed class RegionRetirementTests
         AssertThat(GameRegionRetirement.PreservePreloadHold(false, null, 0, null)).IsFalse();
     }
 
+    /// <summary>An in-place scenario switch preserves the preload hold even when the level key matches the departing region.</summary>
+    [TestCase]
+    public void PreloadFenceHandoffPreservesInPlaceScenarioChange()
+    {
+        AssertThat(GameRegionRetirement.PreservePreloadHold(true, 1, 1, 3, "winter", "defaultscenario")).IsTrue();
+        AssertThat(GameRegionRetirement.PreservePreloadHold(true, 1, 1, 7, "Summer", "winter")).IsTrue();
+        AssertThat(GameRegionRetirement.PreservePreloadHold(true, 1, 1, null, "winter", "defaultscenario")).IsTrue();
+        AssertThat(GameRegionRetirement.PreservePreloadHold(true, 1, 1, 2, "winter", "defaultscenario")).IsFalse();
+
+        AssertThat(GameRegionRetirement.PreservePreloadHold(true, 1, 1, 7, "winter", "winter")).IsFalse();
+        AssertThat(GameRegionRetirement.PreservePreloadHold(true, 1, 1, 7, "WINTER", "winter")).IsFalse();
+        AssertThat(GameRegionRetirement.PreservePreloadHold(true, 1, 1, 7, "", "winter")).IsFalse();
+        AssertThat(GameRegionRetirement.PreservePreloadHold(true, 1, 1, 7, null, "winter")).IsFalse();
+    }
+
     /// <summary>Three passes are separated by rendered epochs, including after the last pass.</summary>
     [TestCase]
     public void QuiescentGateRequiresDeletionAndThreeSeparatedFinalizerPasses()

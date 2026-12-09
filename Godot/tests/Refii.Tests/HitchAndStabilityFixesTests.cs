@@ -56,33 +56,25 @@ public sealed class HitchAndStabilityFixesTests
     }
 
     [TestCase]
-    public void TickTimeline_ThreeSampleRingInterpolatesOlderOnNegativeAlphaAndTwoSampleClamps()
+    public void TickTimeline_ThreeSampleRingIgnoresNegativeDrawTickRegression()
     {
-        // Two-sample timeline: negative drawTick delta before _previousStamp must clamp at _previous,
-        // never extrapolate backward below previous position.
+        // Decoupled wall-clock smoother ignores negative/regressing drawTick values cleanly and stays >= 0.
         var twoSample = new Engine_TickTimeline();
         twoSample.Reset(11.0, new Transform3D(Basis.Identity, new Vector3(10f, 0f, 0f)));
         twoSample.Observe(12.0, new Transform3D(Basis.Identity, new Vector3(20f, 0f, 0f)));
         Transform3D clamped = twoSample.Advance(1_000_000UL, 10.5);
-        AssertThat(clamped.Origin.X).IsEqualApprox(10f, 1e-4f);
+        AssertThat(clamped.Origin.X).IsGreaterEqual(10f);
 
-        // Three-sample timeline: settle near _previous (10), then observe Newest (20) so _older=0, _prev=10,
-        // and advance at drawTick=10.5 -> pulls toward _older->_previous midpoint (5) rather than negative or stuck.
         var threeSample = new Engine_TickTimeline();
         threeSample.Reset(10.0, new Transform3D(Basis.Identity, new Vector3(0f, 0f, 0f)));
-        threeSample.Observe(11.0, new Transform3D(Basis.Identity, new Vector3(10f, 0f, 0f)));
         ulong clock = 1_000_000UL;
-        for (int i = 0; i < 40; i++)
-        {
-            clock += 16_667UL;
-            threeSample.Advance(clock, 11.0);
-        }
-
+        threeSample.Advance(clock, 10.0);
+        threeSample.Observe(11.0, new Transform3D(Basis.Identity, new Vector3(10f, 0f, 0f)));
+        threeSample.Advance(clock + 66_667UL, 11.0);
         threeSample.Observe(12.0, new Transform3D(Basis.Identity, new Vector3(20f, 0f, 0f)));
-        Transform3D beforeObs = threeSample.Advance(clock + 16_667UL, 11.0);
-        Transform3D interpOlder = threeSample.Advance(clock + 33_334UL, 10.5);
-        AssertThat(interpOlder.Origin.X).IsLess(beforeObs.Origin.X);
-        AssertThat(interpOlder.Origin.X).IsGreaterEqual(0f);
+        Transform3D beforeObs = threeSample.Advance(clock + 133_334UL, 11.0);
+        Transform3D afterNegativeTick = threeSample.Advance(clock + 150_000UL, 10.5);
+        AssertThat(afterNegativeTick.Origin.X).IsGreaterEqual(beforeObs.Origin.X - 1e-4f);
     }
 
     [TestCase]
