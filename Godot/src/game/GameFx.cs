@@ -94,7 +94,7 @@ public partial class GameFx : Node3D
         public uint Owner;
         public uint Attached;
         public uint OwnerRecordHash;
-        public bool CheckedLevelFxDedup;
+        public int DedupMountGeneration = -1;
         public bool HasRoot;
         public bool HasPendingOrient;
         public bool HasAttachedLocalOffset;
@@ -194,9 +194,13 @@ public partial class GameFx : Node3D
             return true;
         }
 
+        // CECParticleAttacher particles have a synthetic nodeless Particle `owner` entity that
+        // sits in GameEntities as a dynamic wrapper even when `attachedEntity` is a static prop.
+        // Only treat an effect as dynamically owned if its attachment target (when attached) or
+        // its standalone emitter owner (when unattached) is dynamic.
+        bool targetIsDynamic = attachedEntity != 0u ? attachedIsDynamic : ownerIsDynamic;
         return hasWorldOrigin &&
-            !attachedIsDynamic &&
-            !ownerIsDynamic &&
+            !targetIsDynamic &&
             Refii.Level.Engine_LevelFx.TryMatchActiveHostOwnedEffect(
                 effectHash, worldOrigin, HostOwnedLevelFxMatchRadiusMetres, out _);
     }
@@ -701,14 +705,15 @@ public partial class GameFx : Node3D
         }
 
         GameEntities? entities = GameEntities.Current;
+        int mountGen = Refii.Level.Engine_LevelFx.MountGeneration;
         _levelFxDupScratch.Clear();
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            if (!tracked.HasRoot || tracked.CheckedLevelFxDedup)
+            if (!tracked.HasRoot || tracked.DedupMountGeneration == mountGen)
             {
                 continue;
             }
-            tracked.CheckedLevelFxDedup = true;
+            tracked.DedupMountGeneration = mountGen;
             bool attachedDyn = entities?.IsDynamicEntity(tracked.Attached) == true;
             bool ownerDyn = entities?.IsDynamicEntity(tracked.Owner) == true;
             if (ShouldSuppressAsHostOwnedLevelFx(
@@ -1077,7 +1082,7 @@ public partial class GameFx : Node3D
                         {
                             atTracked.HasAttachedLocalOffset = false;
                             atTracked.AttachedLocalOffsetTarget = 0u;
-                            atTracked.CheckedLevelFxDedup = false;
+                            atTracked.DedupMountGeneration = -1;
                         }
                         atTracked.Owner = ev.OwnerEntity;
                         atTracked.Attached = nextAttached;
@@ -1193,7 +1198,7 @@ public partial class GameFx : Node3D
             if (ev.OwnerEntity != 0u) existing.Owner = ev.OwnerEntity;
             if (ev.AttachedEntity != 0u) existing.Attached = ev.AttachedEntity;
             if (ev.Reserved != 0u) existing.OwnerRecordHash = ev.Reserved;
-            existing.CheckedLevelFxDedup = false;
+            existing.DedupMountGeneration = -1;
             existing.Scene = ev.Scene;
             existing.DirtyAppearance = true;
             existing.DirtyPlacement = true;
@@ -1279,7 +1284,7 @@ public partial class GameFx : Node3D
 
         if (!tracked.HasRoot && next.HasRoot)
         {
-            tracked.CheckedLevelFxDedup = false;
+            tracked.DedupMountGeneration = -1;
         }
         tracked.HasRoot = next.HasRoot;
         tracked.HasPendingOrient = next.HasPendingOrient;

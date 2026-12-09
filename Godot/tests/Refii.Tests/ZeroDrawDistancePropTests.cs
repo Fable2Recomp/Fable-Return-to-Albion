@@ -4,6 +4,7 @@ using GdUnit4;
 using Godot;
 using Refii.Core;
 using Refii.Entities;
+using Refii.Fx;
 using Refii.Game;
 using Refii.Gdb;
 using Refii.Host;
@@ -293,31 +294,43 @@ public sealed class ZeroDrawDistancePropTests
         Engine_LevelFx.ClearLevelFx();
         try
         {
+            int genBefore = Engine_LevelFx.MountGeneration;
             Engine_LevelFx.RegisterHostOwnedPlacementForTest(
                 zeroDrawCandleHash, flameHash, candlePos, initialActive: false, suppressGuestWhenInactive: true);
             Engine_LevelFx.RegisterHostOwnedPlacementForTest(
                 visibleQuestBrazierHash, flameHash, brazierPos, initialActive: false, suppressGuestWhenInactive: false);
+            AssertThat(Engine_LevelFx.MountGeneration > genBefore).IsTrue();
 
-            // Leaked guest flame on static zero-draw candle -> suppressed.
+            // Leaked guest flame on static zero-draw candle -> suppressed even when the synthetic
+            // Particle `owner` entity is tracked as dynamic by GameEntities (F2/F3 CECParticleAttacher).
             AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
-                flameHash, attachedEntity: 0x42001000u, ownerRecordHash: 0x99999999u,
-                hasWorldOrigin: true, candlePos, attachedIsDynamic: false, ownerIsDynamic: false)).IsTrue();
+                flameHash, attachedEntity: 0x42B314B0u, ownerRecordHash: 0x12F0F354u,
+                hasWorldOrigin: true, candlePos, attachedIsDynamic: false, ownerIsDynamic: true)).IsTrue();
 
-            // Carried torch near that same spot -> preserved.
+            // Carried torch attached to a dynamic character at that same spot -> preserved.
             AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
-                flameHash, attachedEntity: 0x42002000u, ownerRecordHash: 0x99999999u,
-                hasWorldOrigin: true, candlePos, attachedIsDynamic: true, ownerIsDynamic: false)).IsFalse();
+                flameHash, attachedEntity: 0x42002000u, ownerRecordHash: 0x12F0F354u,
+                hasWorldOrigin: true, candlePos, attachedIsDynamic: true, ownerIsDynamic: true)).IsFalse();
+
+            // Standalone dynamic emitter (not attached to a static prop) -> preserved.
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                flameHash, attachedEntity: 0u, ownerRecordHash: 0x12F0F354u,
+                hasWorldOrigin: true, candlePos, attachedIsDynamic: false, ownerIsDynamic: true)).IsFalse();
 
             // If script activates the record later, still suppressed (handled by host node).
             Engine_LevelFx.SetRecordFxActive(zeroDrawCandleHash, true);
             AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
-                flameHash, attachedEntity: 0x42001000u, ownerRecordHash: 0x99999999u,
-                hasWorldOrigin: true, candlePos, attachedIsDynamic: false, ownerIsDynamic: false)).IsTrue();
+                flameHash, attachedEntity: 0x42B314B0u, ownerRecordHash: 0x12F0F354u,
+                hasWorldOrigin: true, candlePos, attachedIsDynamic: false, ownerIsDynamic: true)).IsTrue();
 
             // Visible quest brazier with InitialActive=false -> guest flame preserved until script lights it.
             AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
-                flameHash, attachedEntity: 0x42003000u, ownerRecordHash: 0x99999999u,
-                hasWorldOrigin: true, brazierPos, attachedIsDynamic: false, ownerIsDynamic: false)).IsFalse();
+                flameHash, attachedEntity: 0x42003000u, ownerRecordHash: 0x12F0F354u,
+                hasWorldOrigin: true, brazierPos, attachedIsDynamic: false, ownerIsDynamic: true)).IsFalse();
+
+            int genBeforeClear = Engine_LevelFx.MountGeneration;
+            Engine_LevelFx.ClearLevelFx();
+            AssertThat(Engine_LevelFx.MountGeneration > genBeforeClear).IsTrue();
         }
         finally
         {
@@ -374,5 +387,196 @@ public sealed class ZeroDrawDistancePropTests
         {
             Engine_StaticWorldRegistry.Clear();
         }
+    }
+
+    [TestCase]
+    public void HuntFxAttachments_InheritsParticlesToAttachWhenPacOverridesInitialActive()
+    {
+        // Mirrors Wraithmarsh Candle_with_LightComp (0x67227D85): PAC overrides InitialActive = 0
+        // locally while inheriting ParticlesToAttach from parent PAC.
+        var db = new GdbPatchDatabase();
+
+        const uint candleFlameHash = 0x6E4BB265u;
+        const uint pec = 0x70000001u;
+        var pecRec = new GdbPatchEntry(pec, 0x01);
+        pecRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleEmitter, GdbFieldType.String, candleFlameHash));
+        db.Entries.Add(pecRec);
+
+        const uint pe = 0x70000002u;
+        var peRec = new GdbPatchEntry(pe, 0x01);
+        peRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleEmitterComponent, GdbFieldType.Reference, pec));
+        db.Entries.Add(peRec);
+
+        const uint ap = 0x70000003u;
+        var apRec = new GdbPatchEntry(ap, 0x01);
+        apRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleEmitter, GdbFieldType.ResourceReference, pe));
+        db.Entries.Add(apRec);
+
+        const uint pta = 0x70000004u;
+        var ptaRec = new GdbPatchEntry(pta, 0x01);
+        ptaRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.AttachedParticle, GdbFieldType.Reference, ap));
+        db.Entries.Add(ptaRec);
+
+        const uint basePac = 0x70000005u;
+        var basePacRec = new GdbPatchEntry(basePac, 0x01);
+        basePacRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticlesToAttach, GdbFieldType.Reference, pta));
+        basePacRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.InitialActiveHash, GdbFieldType.Bool, 1u));
+        db.Entries.Add(basePacRec);
+
+        const uint childPac = 0x70000006u;
+        var childPacRec = new GdbPatchEntry(childPac, 0x01);
+        childPacRec.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, basePac));
+        childPacRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.InitialActiveHash, GdbFieldType.Bool, 0u));
+        db.Entries.Add(childPacRec);
+
+        const uint candle = 0x67227D85u;
+        var candleRec = new GdbPatchEntry(candle, 0x01);
+        candleRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleAttacherComponent, GdbFieldType.Reference, childPac));
+        db.Entries.Add(candleRec);
+
+        byte[] bytes = GdbWriter.Serialize(db);
+        AssertThat(GdbView.TryParse(bytes, out GdbView view, out _)).IsTrue();
+
+        List<Engine_LevelFx.FxAttachment> attachments =
+            Engine_LevelFx.HuntFxAttachments(candle, new List<GdbView> { view });
+        AssertThat(attachments.Count).IsEqual(1);
+        AssertThat(attachments[0].Effect).IsEqual(candleFlameHash);
+        AssertThat(attachments[0].InitialActive).IsFalse();
+    }
+
+    [TestCase]
+    public void HuntFxAttachments_ClearedAttachedParticleOverridesParentEmitter()
+    {
+        // Mirrors rvsritualcave BrazierWall1_Spotlight_Yellow_3/4 (String 0x811C9DC5 clearing
+        // parent ResourceReference fire), RITCAVBrazierFloor (ResourceReference 0x00000000),
+        // and statue-top RITCAVBrazierWall_34 (InitialActive = 1 with valid fire emitter).
+        var db = new GdbPatchDatabase();
+
+        const uint fireHash = 0x11223344u;
+        const uint firePec = 0x71000001u;
+        var firePecRec = new GdbPatchEntry(firePec, 0x01);
+        firePecRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleEmitter, GdbFieldType.String, fireHash));
+        db.Entries.Add(firePecRec);
+
+        const uint firePe = 0x71000002u;
+        var firePeRec = new GdbPatchEntry(firePe, 0x01);
+        firePeRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleEmitterComponent, GdbFieldType.Reference, firePec));
+        db.Entries.Add(firePeRec);
+
+        const uint parentAp = 0x71000003u;
+        var parentApRec = new GdbPatchEntry(parentAp, 0x01);
+        parentApRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleEmitter, GdbFieldType.ResourceReference, firePe));
+        db.Entries.Add(parentApRec);
+
+        const uint parentPta = 0x71000004u;
+        var parentPtaRec = new GdbPatchEntry(parentPta, 0x01);
+        parentPtaRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.AttachedParticle, GdbFieldType.Reference, parentAp));
+        db.Entries.Add(parentPtaRec);
+
+        // 1. Spotlight clears ParticleEmitter with empty String (0x811C9DC5) on child AttachedParticle.
+        const uint clearedStrAp = 0x71000010u;
+        var clearedStrApRec = new GdbPatchEntry(clearedStrAp, 0x01);
+        clearedStrApRec.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, parentAp));
+        clearedStrApRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleEmitter, GdbFieldType.String, Engine_LevelFx.Null));
+        db.Entries.Add(clearedStrApRec);
+
+        const uint spotPta = 0x71000011u;
+        var spotPtaRec = new GdbPatchEntry(spotPta, 0x01);
+        spotPtaRec.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, parentPta));
+        spotPtaRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.AttachedParticle, GdbFieldType.Reference, clearedStrAp));
+        db.Entries.Add(spotPtaRec);
+
+        const uint spotPac = 0x71000012u;
+        var spotPacRec = new GdbPatchEntry(spotPac, 0x01);
+        spotPacRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticlesToAttach, GdbFieldType.Reference, spotPta));
+        spotPacRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.InitialActiveHash, GdbFieldType.Bool, 0u));
+        db.Entries.Add(spotPacRec);
+
+        const uint spotlight = 0x26943FEBu;
+        var spotRec = new GdbPatchEntry(spotlight, 0x01);
+        spotRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleAttacherComponent, GdbFieldType.Reference, spotPac));
+        db.Entries.Add(spotRec);
+
+        // 2. Floor brazier clears ParticleEmitter with ResourceReference = 0 on child AttachedParticle.
+        const uint clearedRefAp = 0x71000020u;
+        var clearedRefApRec = new GdbPatchEntry(clearedRefAp, 0x01);
+        clearedRefApRec.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, parentAp));
+        clearedRefApRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleEmitter, GdbFieldType.ResourceReference, 0u));
+        db.Entries.Add(clearedRefApRec);
+
+        const uint floorPta = 0x71000021u;
+        var floorPtaRec = new GdbPatchEntry(floorPta, 0x01);
+        floorPtaRec.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, parentPta));
+        floorPtaRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.AttachedParticle, GdbFieldType.Reference, clearedRefAp));
+        db.Entries.Add(floorPtaRec);
+
+        const uint floorPac = 0x71000022u;
+        var floorPacRec = new GdbPatchEntry(floorPac, 0x01);
+        floorPacRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticlesToAttach, GdbFieldType.Reference, floorPta));
+        floorPacRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.InitialActiveHash, GdbFieldType.Bool, 1u));
+        db.Entries.Add(floorPacRec);
+
+        const uint floorBrazier = 0x281FC52Au;
+        var floorRec = new GdbPatchEntry(floorBrazier, 0x01);
+        floorRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleAttacherComponent, GdbFieldType.Reference, floorPac));
+        db.Entries.Add(floorRec);
+
+        // 3. Statue-top wall brazier (RITCAVBrazierWall_34) keeps its active fire attachment.
+        const uint wallPac = 0x71000030u;
+        var wallPacRec = new GdbPatchEntry(wallPac, 0x01);
+        wallPacRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticlesToAttach, GdbFieldType.Reference, parentPta));
+        wallPacRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.InitialActiveHash, GdbFieldType.Bool, 1u));
+        db.Entries.Add(wallPacRec);
+
+        const uint wallBrazier = 0x04CD34E4u;
+        var wallRec = new GdbPatchEntry(wallBrazier, 0x01);
+        wallRec.Properties.Add(new GdbPatchProperty(
+            Engine_LevelFx.ParticleAttacherComponent, GdbFieldType.Reference, wallPac));
+        db.Entries.Add(wallRec);
+
+        byte[] bytes = GdbWriter.Serialize(db);
+        AssertThat(GdbView.TryParse(bytes, out GdbView view, out _)).IsTrue();
+        var views = new List<GdbView> { view };
+
+        AssertThat(Engine_LevelFx.HuntFxAttachments(spotlight, views).Count).IsEqual(0);
+        AssertThat(Engine_LevelFx.HuntFxAttachments(floorBrazier, views).Count).IsEqual(0);
+
+        List<Engine_LevelFx.FxAttachment> wallAttachments = Engine_LevelFx.HuntFxAttachments(wallBrazier, views);
+        AssertThat(wallAttachments.Count).IsEqual(1);
+        AssertThat(wallAttachments[0].Effect).IsEqual(fireHash);
+        AssertThat(wallAttachments[0].InitialActive).IsTrue();
+    }
+
+    [TestCase]
+    public void FableFx_EffectiveLayerVisibilityRespectsHiddenNodeTree()
+    {
+        AssertThat(Engine_FxSystem.ComputeEffectiveLayerVisible(visibleInTree: false, renderHidden: false)).IsFalse();
+        AssertThat(Engine_FxSystem.ComputeEffectiveLayerVisible(visibleInTree: false, renderHidden: true)).IsFalse();
+        AssertThat(Engine_FxSystem.ComputeEffectiveLayerVisible(visibleInTree: true, renderHidden: true)).IsFalse();
+        AssertThat(Engine_FxSystem.ComputeEffectiveLayerVisible(visibleInTree: true, renderHidden: false)).IsTrue();
     }
 }
