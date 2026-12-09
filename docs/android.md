@@ -84,7 +84,7 @@ one step from a config file naming the tools. It runs, each as a script of its o
 | .NET SDK | 9.0 with the `android` workload (the desktop stays on .NET 8) |
 | Java, Android SDK, NDK | JDK 17; platform 36 and build-tools 36.1.0; NDK r28c (28.2.13676358) |
 | Native tools | CMake 3.25+, Ninja, Python 3.11+, rustup with `aarch64-linux-android` |
-| ReXGlue generator | the desktop `rexglued` built from this checkout's SDK |
+| ReXGlue generator | only to generate a module on the PC (`build-native.py --game-directory`): the desktop `rexglue` built from this checkout's SDK, as the config's optional `host_codegen` |
 | Phone compiler tools | `build-phone-tools.py`, or an earlier phone compiler bundle (see below) |
 
 Initialize the submodules first (`git submodule update --init --recursive`), copy
@@ -116,50 +116,69 @@ this checkout's headers, payload hooks, version configs and runtime libraries.
 Tests: `dotnet test Godot/refii-launcher.sln` and
 `python -B -m unittest discover -s tools/android/tests -p 'test_*.py'`.
 
-### Automating the build
+### Release builds (GitHub)
 
-`build-apk.py` needs no input and exits non-zero at the first failed step, so a scheduled
-job can call it as it is. The machine needs the toolchains, the patched templates and a
-phone compiler bundle on disk, so use a build machine or a self-hosted CI runner:
+`.github/workflows/android-arm64.yml` builds the release APK on GitHub's ubuntu runners, as
+the desktop platforms are built, and `releases.yml` publishes it with them as
+`Fable Return to Albion-android-arm64.apk` (to a tag's draft release, or the nightly). It runs
+three jobs (`reusable-build-android.yml`):
+
+- **templates**: the patched Godot templates (`build-templates.py`), from Godot's source and
+  official templates;
+- **llvm**: the phone compiler's Clang and LLD, cross-built from llvm-project at the
+  `NATIVE.md` pin (`build-phone-tools.py --llvm-only`);
+- **apk**: `build-native.py`, then `build-phone-tools.py --tools-from` the llvm job's output
+  (the generator and bridge are always this checkout's), then `build-apk.py --native`.
+
+The first two take an hour and several hours from nothing and change only with their pins, so
+each is kept in the Actions cache under a key of its pin and its scripts, saved from `main` only
+(tag and pull-request runs read `main`'s). The cache drops an entry unused for 7 days: the next
+build after a quiet week builds it again.
+
+Every release build is signed with the project's release key and installs as
+`org.refii.android`. The workflow reads four repository secrets: `ANDROID_KEYSTORE_B64` (the
+keystore, base64), `ANDROID_KEY_ALIAS`, `ANDROID_STORE_PASSWORD` and `ANDROID_KEY_PASSWORD`. A
+pull request from a fork has none and builds with a throwaway key; a tag or nightly build without
+them fails. Make the keystore once and keep it: an APK signed with another key cannot update an
+install.
 
 ```sh
-#!/bin/sh
-set -e
-cd /src/refii && git pull --ff-only && git submodule update --init --recursive
-python3 tools/android/build-apk.py --config /etc/refii/build-apk.toml \
-  --output "/builds/refii-android-$(date +%Y%m%d-%H%M)"
+keytool -genkeypair -v -keystore release.keystore -alias refii -keyalg RSA -keysize 4096 -validity 36500
+base64 -w0 release.keystore   # the ANDROID_KEYSTORE_B64 secret
 ```
 
-In CI, keep the keystore and its two passwords as secrets: write the keystore to the path
-the config's `keystore` names, set the two password variables for the step, and archive
-`refii-android.apk`, `SHA256SUMS.txt`, `build-apk.json` and `apk/native-symbols/`
-(for crash backtraces). A GitHub Actions job on a self-hosted runner (an example, not yet
-run on GitHub):
+The config's `version_name` names the build (the tag, or `nightly-<date>-<commit>`);
+`version_code` is left at the preset's, so every build installs over any other and a player can
+move between the nightly and the betas either way. The launcher tells builds apart by the APK's
+SHA-256, not its version code.
 
-```yaml
-jobs:
-  apk:
-    runs-on: [self-hosted, linux, refii-android]
-    steps:
-      - uses: actions/checkout@v4
-        with: { submodules: recursive }
-      - run: echo "$KEYSTORE_B64" | base64 -d > /etc/refii/release.keystore
-        env: { KEYSTORE_B64: "${{ secrets.ANDROID_KEYSTORE_B64 }}" }
-      - run: python3 tools/android/build-apk.py --config /etc/refii/build-apk.toml --output "$RUNNER_TEMP/apk"
-        env:
-          REFII_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          REFII_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-      - uses: actions/upload-artifact@v4
-        with: { name: refii-android, path: "${{ runner.temp }}/apk/refii-android.apk" }
-```
+The same scripts run on any machine: `build-apk.py` needs no input and exits non-zero at the
+first failed step, so a scheduled job can call it as it is.
 
 ## Install or update on a phone
 
 `adb install -r refii-android.apk`, or open the APK on the phone. Install over an earlier
 build signed with the same key to keep its saves and extracted game; never uninstall first.
 In the launcher, **Launch options → Install → Extract and compile on this phone** prepares
-the game. An update whose phone compiler bundle differs compiles it again by itself when the
-launcher opens; let it finish (Cancel keeps playing the earlier build meanwhile). The
+the game. An update whose phone compiler bundle differs says so ("This update changes the
+game's code") and turns Play into **Build Game Code**; the build starts when the player
+chooses it.
+
+**In-app updates.** The launcher looks at the project's releases when it opens and on the
+Updates tab (`AndroidSelfUpdate`), on the channel chosen there (the numbered betas or the
+nightly), and offers a build whose APK differs from the one running: it compares the running
+`base.apk`'s SHA-256 with the digest GitHub states for the release's
+`…-android-arm64.apk`. Update downloads it through Godot into the app's cache
+(`cache/update/update.apk`), checks its size and digest, and hands it to Android's package
+installer through the `RefiiInstall` plugin (`installApk`, a `PackageInstaller` session, its
+outcome heard by `RefiiUpdateReceiver`). Android shows its own confirmation; the first time it
+first asks to allow the app to install apps (**Allow from this source**), after which Update is
+chosen again and the download is reused. Android then replaces the app and closes it; saves, the
+extracted game and settings are kept. A cancelled install keeps the download until the launcher
+next opens. An update never runs during a compile or bake, and Play and Build wait for it. A
+release build only installs over one signed with the same key: a preview build signed with
+another key is a separate app (`org.refii.androidpresentationprobe`), whose heroes move across
+with Export saves and Import save. The
 launcher then removes the extracted game copies and builds it no longer uses. A rebuild reuses
 every unit whose inputs did not change (`phone-object-cache`); a change to the compiler, its flags
 or `AndroidPhoneCompiler.RecipeRevision` compiles every unit once.

@@ -11,7 +11,6 @@
 2	Godot/src/game/GameDevTabTracy.cs
 1	Godot/src/game/GameTracy.cs
 1	Godot/src/launcher/LauncherApp.cs
-1	Godot/src/launcher/updates/UpdateChecker.cs
 3	rexglue-net/shadow/rexglue-sdk/CMakeLists.txt
 1	rexglue-net/shadow/rexglue-sdk/include/rex/chrono/chrono.h
 1	rexglue-net/shadow/rexglue-sdk/include/rex/chrono/chrono_steady_cast.h

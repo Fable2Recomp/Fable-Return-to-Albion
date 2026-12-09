@@ -27,7 +27,8 @@ namespace Refii.Launcher.Recompile;
 /// NATIVE TARGET, deliberately: no <c>-target</c> is passed. The module is compiled on the
 /// machine it will run on, and it has to link against the libraries this install shipped,
 /// so zig detecting the host's own glibc is exactly right — naming a triple would pin a
-/// libc version the shipped libraries were not built against.
+/// libc version the shipped libraries were not built against. macOS and Windows on ARM do name
+/// one, for their own reasons (GameCodeBuild.TargetFlags).
 ///
 /// On Windows that native target is the GNU/MinGW ABI, which is the half of Zig that needs
 /// nothing preinstalled; the MSVC ABI would send us back to requiring Visual Studio. That

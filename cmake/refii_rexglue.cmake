@@ -61,7 +61,7 @@ set(REFII_REXGLUE_SELECTED_TREE
 # Default the RexNet module on; -DREXGLUE_ENABLE_REXNET=OFF still works for a build
 # without the networking module.
 set(REXGLUE_ENABLE_REXNET ON CACHE BOOL "Build the RexNet netplay module")
-if(NOT WIN32 AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "20.0")
+if(NOT WIN32 AND NOT APPLE AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "20.0")
     message(WARNING
         "The ReXGlue SDK needs Clang 20+ on Linux (std::expected); found "
         "${CMAKE_CXX_COMPILER_VERSION}. Pass "

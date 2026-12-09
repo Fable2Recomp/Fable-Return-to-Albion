@@ -151,6 +151,13 @@ public sealed class Engine_Title
 	public string BinDirectory => System.IO.Path.Combine(Engine_AppRoot.BinDirectory, Folder);
 
 	/// <summary>
+	/// <c>bin/&lt;Folder&gt;</c> under the writable root: where this title's game-code module,
+	/// <c>build-info.json</c> and <c>module-inputs.txt</c> are written. The same directory as
+	/// <see cref="BinDirectory"/> unless the package is sealed (<see cref="Engine_AppRoot.ShippedRoot"/>).
+	/// </summary>
+	public string ModuleDirectory => System.IO.Path.Combine(Engine_AppRoot.ModuleBinDirectory, Folder);
+
+	/// <summary>
 	/// The title's folder in a save profile (<see cref="Refii.Save.Engine_SaveLayout"/>): the game's own
 	/// name, "Fable 2" and "Fable 3", as a player looks for it.
 	/// </summary>

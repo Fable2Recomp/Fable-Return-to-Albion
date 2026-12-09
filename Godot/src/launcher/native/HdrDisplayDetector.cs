@@ -128,7 +128,7 @@ public static class HdrDisplayDetector
 
     /// <summary>
     /// Queries the primary display for HDR capabilities and peak luminance.
-    /// Supports Windows (DXGI 1.6) and Linux (DRM sysfs CTA-861 EDID + compositor detection).
+    /// Supports Windows (DXGI 1.6), Linux (DRM sysfs CTA-861 EDID + compositor detection) and macOS (EDR).
     /// </summary>
     public static HdrDisplayInfo QueryPrimaryDisplay()
     {
@@ -142,7 +142,30 @@ public static class HdrDisplayDetector
             return QueryLinuxDisplay();
         }
 
+        if (OperatingSystem.IsMacOS())
+        {
+            return QueryMacOSDisplay();
+        }
+
         return new HdrDisplayInfo(false, false, 0f, 0f, "HDR display query not supported on this operating system");
+    }
+
+    /// <summary>
+    /// macOS: Godot's own display server states whether the window's screen has extended dynamic
+    /// range (the EDR headroom macOS reports), so ask it rather than the OS.
+    /// </summary>
+    private static HdrDisplayInfo QueryMacOSDisplay()
+    {
+        const int Main = (int)DisplayServer.MainWindowId;
+        if (!DisplayServer.HasFeature(DisplayServer.Feature.HdrOutput) ||
+            !DisplayServer.WindowIsHdrOutputSupported(Main))
+        {
+            return new HdrDisplayInfo(false, false, 0f, 0f, "This display has no extended dynamic range");
+        }
+
+        float peak = DisplayServer.WindowGetHdrOutputCurrentMaxLuminance(Main);
+        float reportedPeak = peak > 0f ? peak : 1000f;
+        return new HdrDisplayInfo(true, true, reportedPeak, 0f, $"Detected {Math.Round(reportedPeak)} nits (macOS EDR)");
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]

@@ -141,6 +141,13 @@ function(refii_define_godot_export_target)
             set(_preset "Windows Desktop")
         endif()
         set(_binary "${REFII_PACKAGE_NAME}.exe")
+    elseif(APPLE)
+        # Apple Silicon only. The export is a bundle, and the packager stages the natives into
+        # its Contents/Resources (a quarantined app is translocated alone, so nothing beside
+        # it is visible) and signs it ad-hoc after staging.
+        set(_platform "macos")
+        set(_preset "macOS ARM64")
+        set(_binary "${REFII_PACKAGE_NAME}.app")
     else()
         set(_platform "linux")
         if(REFII_GODOT_ARCH STREQUAL "arm64")
@@ -160,6 +167,8 @@ function(refii_define_godot_export_target)
     # host's build while the export template has to be the target's.
     if(CMAKE_HOST_WIN32)
         set(_host_platform "windows")
+    elseif(CMAKE_HOST_APPLE)
+        set(_host_platform "macos")
     else()
         set(_host_platform "linux")
     endif()

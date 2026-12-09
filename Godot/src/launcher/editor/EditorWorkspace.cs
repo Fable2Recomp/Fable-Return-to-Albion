@@ -106,13 +106,19 @@ public static class EditorWorkspace
 	/// The Godot editor this install downloaded, or null.
 	///
 	/// Matched by name — the archive unpacks into a versioned folder, and the version is not
-	/// known ahead of time because the latest stable is what gets fetched.
+	/// known ahead of time because the latest stable is what gets fetched. On macOS it is the
+	/// executable inside the app bundle each version unpacks into its own folder.
 	/// </summary>
 	public static string? FindEditor()
 	{
 		if (!Directory.Exists(GodotRoot))
 		{
 			return null;
+		}
+
+		if (OperatingSystem.IsMacOS())
+		{
+			return FindMacOSEditor();
 		}
 
 		string[] candidates;
@@ -149,6 +155,47 @@ public static class EditorWorkspace
 
 		return best;
 	}
+
+	/// <summary>The newest version folder's <c>&lt;name&gt;.app/Contents/MacOS/Godot</c>.</summary>
+	private static string? FindMacOSEditor()
+	{
+		string? best = null;
+		try
+		{
+			foreach (string version in Directory.GetDirectories(GodotRoot, "Godot_v*"))
+			{
+				foreach (string bundle in Directory.GetDirectories(version, "*.app"))
+				{
+					string executable = Path.Combine(bundle, "Contents", "MacOS", "Godot");
+					if (File.Exists(executable) &&
+						(best is null || string.CompareOrdinal(version, VersionFolderOf(best)) > 0))
+					{
+						best = executable;
+					}
+				}
+			}
+		}
+		catch (Exception)
+		{
+			return null;
+		}
+
+		return best;
+	}
+
+	/// <summary>The version folder an editor found by <see cref="FindMacOSEditor"/> sits in.</summary>
+	private static string VersionFolderOf(string executable) =>
+		Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(executable)!)!)!)!;
+
+	/// <summary>
+	/// Where an editor archive unpacks: the Godot folder itself, whose archives carry a versioned
+	/// top folder, or on macOS a folder named for the archive, since its root is a bare
+	/// <c>Godot_mono.app</c> that every version would otherwise share.
+	/// </summary>
+	public static string UnpackDirectoryFor(string archiveName) =>
+		OperatingSystem.IsMacOS()
+			? Path.Combine(GodotRoot, Path.GetFileNameWithoutExtension(archiveName))
+			: GodotRoot;
 
 	/// <summary>The bundled .NET SDK if one was fetched, else one on PATH, else null.</summary>
 	public static string? FindDotnet()
@@ -238,6 +285,12 @@ public static class EditorWorkspace
 	/// </summary>
 	public static string? ArchiveNameFor(string version, EditorPins pins)
 	{
+		// Godot ships macOS as one universal app.
+		if (OperatingSystem.IsMacOS())
+		{
+			return $"Godot_v{version}_{pins.Flavour}_macos.universal.zip";
+		}
+
 		string? platform = (OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture) switch
 		{
 			(true, Architecture.X64) => "win64",

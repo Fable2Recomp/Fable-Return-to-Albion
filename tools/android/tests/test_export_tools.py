@@ -137,6 +137,23 @@ class ElfAndExportTests(unittest.TestCase):
         self.assertIn('package/unique_name="org.example.test"', result)
         self.assertIn('gradle_build/min_sdk="31"', result)
 
+    def test_staged_preset_takes_the_version_only_when_given(self):
+        source = ('[preset.4]\nname="Android ARM64"\n[preset.4.options]\nversion/code=1\nversion/name="0.1"\n'
+                  'package/unique_name="org.refii.android"\ngradle_build/min_sdk="33"\ngradle_build/target_sdk="36"\n')
+        kept = exporter.set_preset(source, "org.refii.android", 33, 36)
+        self.assertIn('version/code=1\n', kept)
+        self.assertIn('version/name="0.1"', kept)
+        result = exporter.set_preset(source, "org.refii.android", 33, 36, version_code=491520, version_name="nightly-20261209-e11f9a22d")
+        self.assertIn('version/code=491520\n', result)
+        self.assertIn('version/name="nightly-20261209-e11f9a22d"', result)
+
+    def test_the_apk_version_code_is_read_from_the_package_line(self):
+        verifier = exporter.load_verifier()
+        self.assertEqual(verifier.parse_version_code(
+            "package: name='org.refii.android' versionCode='491520' versionName='beta-9'\n"), 491520)
+        with self.assertRaises(ValueError):
+            verifier.parse_version_code("package: name='org.refii.android'\n")
+
     def test_android_app_label_uses_the_shared_game_name(self):
         root = Path(__file__).resolve().parents[3]
         presets = (root / "Godot/export_presets.cfg").read_text(encoding="utf-8")

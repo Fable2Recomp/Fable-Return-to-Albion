@@ -172,9 +172,11 @@ public partial class LauncherApp : Control
 		// The recompiled game module has to land where the runtime looks for it, which is
 		// beside the other native libraries — the per-architecture staging root, the one
 		// location that survives an export. Same convention Engine_TexEnhance uses for the
-		// upscaler weights.
+		// upscaler weights. A sealed package (macOS) writes it under the writable root instead,
+		// and HostBridge.Initialize names it to the runtime.
 		Refii.Core.Engine_AppRoot.EnsureLayout();
 		Recompile.GameCodeBuild.BinDirectory = Refii.Core.Engine_AppRoot.BinDirectory;
+		Recompile.GameCodeBuild.ModuleRootDirectory = Refii.Core.Engine_AppRoot.ModuleBinDirectory;
 
 		// THIS PROCESS IS THE ELEVATED RELAY, headless: it starts the game as Administrator and
 		// exits with it (see GameElevatedLaunch). Nothing of the launcher is built here either.
@@ -241,7 +243,7 @@ public partial class LauncherApp : Control
 		_updates = new UpdateChecker();
 		if (UpdateChecker.CanUpdate)
 		{
-			_recoveredUpdate = ReleaseInstaller.Recover(Platform.GetExecutableDirectory());
+			_recoveredUpdate = ReleaseInstaller.Recover(ReleaseInstaller.InstallRoot());
 		}
 
 		InitPatches();
@@ -321,6 +323,13 @@ public partial class LauncherApp : Control
 	/// </summary>
 	private void StartFileCheck()
 	{
+		// A macOS app is checked by its code signature, which seals every file in the bundle; the
+		// package's hash list stays beside the bundle, where a translocated launch cannot see it.
+		if (OperatingSystem.IsMacOS())
+		{
+			return;
+		}
+
 		string root = Platform.GetExecutableDirectory();
 		if (!PackageIntegrity.IsDue(root))
 		{
@@ -1313,14 +1322,15 @@ public partial class LauncherApp : Control
 			_reinstallPanel.CompileShadersRequested += StartShaderBuild;
 			_reinstallPanel.BuildModernizedAssetsRequested += StartAssetPrebuild;
 			_reinstallPanel.UninstallRequested += OnUninstallTitle;
-			_updatePanel.ChannelChanged += channel =>
-			{
-				ReleaseUpdates.Channel = channel;
-				StartUpdateCheck("Update check: ", ask: false);
-			};
-			_updatePanel.CheckRequested += () => StartUpdateCheck("Update check: ", ask: false);
-			_updatePanel.InstallRequested += StartUpdateInstall;
 		}
+
+		_updatePanel.ChannelChanged += channel =>
+		{
+			ReleaseUpdates.Channel = channel;
+			StartUpdateCheck("Update check: ", ask: false);
+		};
+		_updatePanel.CheckRequested += () => StartUpdateCheck("Update check: ", ask: false);
+		_updatePanel.InstallRequested += StartUpdateInstall;
 
 		ApplyScale();
 	}
@@ -2554,7 +2564,7 @@ public partial class LauncherApp : Control
 	/// <summary>Downloads and installs the newest build found, then offers the restart that loads it.</summary>
 	private void StartUpdateInstall()
 	{
-		if (_downloadProgress is not null || _pipeline.Running || _launch.GameIsRunning)
+		if (_downloadProgress is not null || _pipeline.Running || _launch.GameIsRunning || AndroidInstalling)
 		{
 			Log("An update waits for the running game or build to finish.");
 			return;

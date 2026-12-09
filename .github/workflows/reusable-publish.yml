@@ -39,7 +39,9 @@ jobs:
         run: |
           # releases.yml creates the draft within a minute of the tag; a build takes far longer.
           gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null
-          gh release upload "$TAG" packages/*.zip --repo "${{ github.repository }}" --clobber
+          # A desktop package is a zip, the phone's an APK.
+          shopt -s nullglob
+          gh release upload "$TAG" packages/*.zip packages/*.apk --repo "${{ github.repository }}" --clobber
 
       - name: Replace this platform's package in the nightly pre-release
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -55,4 +57,5 @@ jobs:
               --title "Nightly dev build $(date -u +%Y-%m-%d) (${GITHUB_SHA::9})" \
               --notes "**Nightly dev build, not a release.** Untested beyond the automated checks; expect breakage. Betas are the numbered releases."
           fi
-          gh release upload nightly packages/*.zip --repo "${{ github.repository }}" --clobber
+          shopt -s nullglob
+          gh release upload nightly packages/*.zip packages/*.apk --repo "${{ github.repository }}" --clobber

@@ -24,8 +24,10 @@ public enum UpdateChannel
 /// <param name="AssetUrl">Where the package downloads from.</param>
 /// <param name="AssetSize">The package's size in bytes, 0 when not stated.</param>
 /// <param name="AssetUpdatedAt">When the package was uploaded, as GitHub states it (ISO 8601).</param>
+/// <param name="AssetDigest">The package's SHA-256 as GitHub states it (lower-case hex); empty when not stated.</param>
 public sealed record ReleaseBuild(
-	string Tag, string Title, string AssetName, string AssetUrl, long AssetSize, string AssetUpdatedAt)
+	string Tag, string Title, string AssetName, string AssetUrl, long AssetSize, string AssetUpdatedAt,
+	string AssetDigest = "")
 {
 	/// <summary>
 	/// What identifies this build among every build of its channel: the nightly's tag is reused
@@ -76,9 +78,15 @@ public static class ReleaseUpdates
 	public static string ChannelName(UpdateChannel channel) =>
 		channel == UpdateChannel.Nightly ? "Nightly dev build" : "Release (beta)";
 
-	/// <summary>How this machine's package name ends: <c>-linux-x86_64.zip</c>, <c>-windows-arm64.zip</c>.</summary>
+	/// <summary>How this machine's package name ends: <c>-linux-x86_64.zip</c>, <c>-windows-arm64.zip</c>,
+	/// <c>-macos-arm64.zip</c> (macOS ships for Apple Silicon only).</summary>
 	public static string AssetSuffix() =>
-		AssetSuffix(OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
+		OperatingSystem.IsMacOS()
+			? MacOSAssetSuffix
+			: AssetSuffix(OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
+
+	/// <summary>The macOS package's suffix, as .github/workflows/macos-arm64.yml names it.</summary>
+	public const string MacOSAssetSuffix = "-macos-arm64.zip";
 
 	/// <inheritdoc cref="AssetSuffix()"/>
 	public static string AssetSuffix(bool windows, bool arm64) =>
@@ -131,7 +139,8 @@ public static class ReleaseUpdates
 					long size = asset.TryGetProperty("size", out JsonElement stated) && stated.ValueKind == JsonValueKind.Number
 						? stated.GetInt64()
 						: 0L;
-					return new ReleaseBuild(tag, title.Length != 0 ? title : tag, name, url, size, Text(asset, "updated_at"));
+					return new ReleaseBuild(tag, title.Length != 0 ? title : tag, name, url, size, Text(asset, "updated_at"),
+						DigestHex(Text(asset, "digest")));
 				}
 			}
 		}
@@ -140,6 +149,27 @@ public static class ReleaseUpdates
 		}
 
 		return null;
+	}
+
+	/// <summary>The hex of a GitHub asset digest (<c>sha256:&lt;hex&gt;</c>), lower case; empty for any other form.</summary>
+	public static string DigestHex(string digest)
+	{
+		const string Prefix = "sha256:";
+		if (!digest.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) || digest.Length != Prefix.Length + 64)
+		{
+			return string.Empty;
+		}
+
+		string hex = digest[Prefix.Length..].ToLowerInvariant();
+		foreach (char c in hex)
+		{
+			if (!Uri.IsHexDigit(c))
+			{
+				return string.Empty;
+			}
+		}
+
+		return hex;
 	}
 
 	/// <summary>How much later than the install's own build a package must be to count as another build.</summary>

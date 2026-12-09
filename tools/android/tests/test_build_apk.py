@@ -53,8 +53,22 @@ class BuildApkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'build-apk.toml'
             path.write_text('godot = "/g"\n', encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'host_codegen'):
+            with self.assertRaisesRegex(ValueError, 'phone_tools_from'):
                 build_apk.load_config(path)
+
+    def test_the_generator_and_version_pass_through_only_when_configured(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = self.config(temp)
+            steps = dict(build_apk.plan(config, Path(temp) / 'out', None))
+            self.assertEqual(steps['native'][steps['native'].index('--host-codegen') + 1], str(Path('/rexglued').resolve()))
+            self.assertNotIn('--version-code', steps['export'])
+            del config['host_codegen']
+            config.update(version_code=4242, version_name='beta-9')
+            steps = dict(build_apk.plan(config, Path(temp) / 'out', None))
+            self.assertNotIn('--host-codegen', steps['native'])
+            export = steps['export']
+            self.assertEqual(export[export.index('--version-code') + 1], '4242')
+            self.assertEqual(export[export.index('--version-name') + 1], 'beta-9')
 
     def test_the_release_build_runs_native_bundle_and_export_with_the_release_flags(self):
         with tempfile.TemporaryDirectory() as temp:

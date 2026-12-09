@@ -136,7 +136,9 @@ public static partial class Engine_NativeLibraries
 
 	/// <summary>Platform file name for one of our libraries.</summary>
 	public static string FileNameFor(string library) =>
-		OperatingSystem.IsWindows() ? $"{library}.dll" : $"lib{library}.so";
+		OperatingSystem.IsWindows() ? $"{library}.dll"
+		: OperatingSystem.IsMacOS() ? $"lib{library}.dylib"
+		: $"lib{library}.so";
 
 	private static IEnumerable<string> FileNamesFor(string library)
 	{
@@ -144,6 +146,13 @@ public static partial class Engine_NativeLibraries
 		{
 			yield return $"{library}.dll";
 			yield return $"lib{library}.dll";
+			yield break;
+		}
+
+		if (OperatingSystem.IsMacOS())
+		{
+			yield return $"lib{library}.dylib";
+			yield return $"{library}.dylib";
 			yield break;
 		}
 

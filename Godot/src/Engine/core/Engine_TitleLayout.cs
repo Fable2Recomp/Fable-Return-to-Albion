@@ -48,7 +48,7 @@ public static class Engine_TitleLayout
 			? null
 			: Path.GetFullPath(Path.Combine(projectDir, "..", "assets"));
 		return MigrateLegacyLayout(
-			Engine_AppRoot.AssetsDirectory, Engine_AppRoot.BinDirectory, repoAssets, Engine_AppRoot.CacheDirectory);
+			Engine_AppRoot.AssetsDirectory, Engine_AppRoot.ModuleBinDirectory, repoAssets, Engine_AppRoot.CacheDirectory);
 	}
 
 	/// <summary>

@@ -349,6 +349,19 @@ public static partial class HostBridge
 			RefiiHostSetConfigPath(Refii.Core.Engine_AppRoot.ConfigPath);
 			RefiiHostSetLogDirectory(Refii.Core.Engine_Title.Active.LogsDirectory);
 
+			// A SEALED PACKAGE (macOS) writes the module under the writable root, not beside this
+			// bridge where the loader looks by default, so its path is stated. Unsealed, the
+			// loader's own search is left as it is. The runtime refuses a path stated after its
+			// first load attempt and keeps the one it was given, so a second boot's refusal is
+			// not an error; a missing module is reported by the load itself, with this path.
+			if (Refii.Core.Engine_AppRoot.HasSeparateShippedRoot)
+			{
+				Engine_Title title = Engine_Title.Active;
+				RefiiHostSetGameModulePath(
+					System.IO.Path.Combine(title.ModuleDirectory, Engine_NativeLibraries.FileNameFor(title.ModuleName)),
+					message, (nuint)message.Length);
+			}
+
 			int ok = RefiiHostInitialize(gameDirectory, packed, message, (nuint)message.Length);
 			if (ok == 1)
 			{

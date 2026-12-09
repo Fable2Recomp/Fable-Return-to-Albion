@@ -69,10 +69,12 @@ public static partial class RuntimeCVarsGodot
             + "gliding; above 1.5 adds lag for nothing."),
 
         new("rendering_driver", DisplayCategory, RuntimeCVarType.String,
-            OperatingSystem.IsWindows() ? "d3d12" : "vulkan",
+            OperatingSystem.IsWindows() ? "d3d12"
+            : OperatingSystem.IsMacOS() ? "metal"
+            : "vulkan",
             "The graphics API Godot draws the game with. Windows offers Direct3D 12 (required for HDR) "
-            + "or Vulkan; everywhere else it is Vulkan. Takes effect at the next launch.",
-            "d3d12|Direct3D 12,vulkan|Vulkan",
+            + "or Vulkan; macOS uses Metal; everywhere else it is Vulkan. Takes effect at the next launch.",
+            OperatingSystem.IsMacOS() ? "metal|Metal" : "d3d12|Direct3D 12,vulkan|Vulkan",
             Capabilities: SettingCapabilities.DesktopWindow,
             ApplyTiming: SettingApplyTiming.NextLaunch),
 

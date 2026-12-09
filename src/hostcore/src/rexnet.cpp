@@ -17,7 +17,11 @@
 #include <sys/syscall.h>
 #include <sys/resource.h>
 #include <setjmp.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>  // Darwin's <ucontext.h> demands _XOPEN_SOURCE; the types are all we use.
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 #include <ctime>
 #endif

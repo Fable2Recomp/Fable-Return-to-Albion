@@ -17,6 +17,7 @@ public partial class LauncherApp
     private VBoxContainer? _phoneContainer;
     private GameScopeSelector? _phoneScope;
     private string _phoneStatus = "";
+    private double _updateRefresh;
 
     /// <summary>The launcher is on its way straight to the game (<see cref="SkipLauncher"/>): hidden and not built.</summary>
     private bool _skippingLauncher;
@@ -66,7 +67,7 @@ public partial class LauncherApp
         SeedAndroidConfig();
         _patches = new Patches();
         _launch = new LaunchController(_patches);
-        _updates = new UpdateChecker();
+        _updates = new UpdateChecker(AndroidSelfUpdate.Target);
         BindNodes();
         AddAndroidInstallation();
         if (SkipLauncher()) return;
@@ -131,6 +132,8 @@ public partial class LauncherApp
         CallDeferred(MethodName.PlayEntrance);
         if (_launchDock == null) _primaryButton.GrabFocus();
         FetchGitHubData();
+        AndroidSelfUpdate.CleanupAtStart();
+        StartUpdateCheck("Update check: ");
     }
 
     /// <summary>
@@ -153,6 +156,7 @@ public partial class LauncherApp
     private void OnPhoneDockPrimary(Engine_Title title, TitleCardActionKind action)
     {
         if (_phone == null || _phone.IsInstalling) return;
+        if (_downloadProgress != null) { Log("Wait for the update to finish, or cancel it on Android's screen."); return; }
         if (title != Engine_Title.Active)
         {
             SwitchTitle(title);
@@ -312,6 +316,15 @@ public partial class LauncherApp
         RefreshPhoneDock(running);
         _warningLabel.Text = _phone.Status;
         RefreshInfoBody();
+        // A finished update leaves the state, a failure keeping its reason for the Updates tab, as on the desktop.
+        if (_downloadProgress is { IsComplete: true } finished)
+        {
+            _updateError = finished.HasError ? finished.GetErrorMessage() : "";
+            if (finished.HasError) Log("The update failed: " + _updateError);
+            _downloadProgress = null;
+        }
+
+        RefreshUpdateDots();
     }
 
     /// <summary>Routes Play to Android activation and Install to the original launcher's installation drawer.</summary>
@@ -330,6 +343,14 @@ public partial class LauncherApp
         if (_skippingLauncher) return;
         _backgrounds.Update((float)delta);
         UpdateArtCredit();
+        // The update's progress and Android's install status, four times a second while one runs.
+        if (_downloadProgress != null && (_updateRefresh += delta) >= 0.25)
+        {
+            _updateRefresh = 0;
+            RefreshAndroidState();
+            RefreshAndroidDrawer();
+        }
+
         if (_phone == null || _phoneStatus == _phone.Status) return;
         _phoneStatus = _phone.Status;
         if (_consoleLines.Count >= 80) _consoleLines.RemoveAt(0);
@@ -372,6 +393,14 @@ public partial class LauncherApp
         _phone.Visible = _settingsTabs.CurrentTab == 2;
         _savesPanel.Visible = _settingsTabs.CurrentTab == 3;
         if (_savesPanel.Visible) _savesPanel.Refresh(_launch.GameIsRunning);
+        _updatePanel.Visible = _settingsTabs.CurrentTab == 4;
+        if (_updatePanel.Visible)
+        {
+            bool updating = _downloadProgress != null;
+            _updatePanel.SetState(DescribeUpdateState(updating), DescribeInstalledBuild(),
+                installs: !updating && _updates.UpdateAvailable, enabled: !updating && !_phone.IsInstalling);
+        }
+
         _reinstallPanel.Hide();
         return true;
     }

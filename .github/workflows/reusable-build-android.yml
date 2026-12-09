@@ -1,0 +1,338 @@
+# The Android ARM64 build (android-arm64.yml): a signed APK, built by tools/android/build-apk.py
+# as docs/android.md describes. Three jobs, because two inputs take hours from nothing and change
+# only with their pins:
+#
+#   templates   Godot's Android templates with tools/android/godot-patches applied
+#   llvm        the phone compiler's Clang and LLD, cross-built from llvm-project at the pin
+#   apk         the runtime, the phone generator and bridge, the bundle and the export
+#
+# templates and llvm restore their output from the Actions cache and build it only on a miss. The
+# cache is saved from main alone, so tag and pull-request runs read main's (a cache saved on a tag
+# is visible to that tag only).
+name: Build Android (shared steps)
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: The name the package is uploaded under
+        type: string
+        required: true
+    secrets:
+      ANDROID_KEYSTORE_B64:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_STORE_PASSWORD:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: 4.7.1
+  NDK_RUNTIME: 28.2.13676358
+  NDK_TEMPLATES: 29.0.14206865
+  LLVM_PIN: 97a699bf4812a18fb657c2779f5296a4ab2694d2
+  # The package release builds install as. Preview builds were org.refii.androidpresentationprobe;
+  # a release installs beside one, and saves move across with Export and Import save.
+  ANDROID_PACKAGE: org.refii.android
+
+jobs:
+  templates:
+    name: Godot Android templates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: key
+        run: echo "key=godot-android-templates-${GODOT_VERSION}-ndk${NDK_TEMPLATES}-${{ hashFiles('tools/android/godot-patches/*.diff', 'tools/android/godot-patches/build-templates.py') }}" >> "$GITHUB_OUTPUT"
+
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/templates
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Build the patched templates
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/templates-work"
+          mkdir -p "$work/official"
+          # yes only accepts the licences; it ends on a broken pipe when sdkmanager is done, which
+          # pipefail would report, so its status is dropped and sdkmanager's kept.
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_TEMPLATES" \
+            > "$RUNNER_TEMP/sdkmanager.log" || { cat "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          test -f "$ANDROID_HOME/ndk/$NDK_TEMPLATES/source.properties"
+          # Only the Android files: build-templates.py copies every file of the folder it is given.
+          curl -fsSLo "$work/templates.tpz" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_mono_export_templates.tpz"
+          echo "ef9a708be51ecd974cd7dccdcafd7a1870da3d3e1c24c072bdbb9818c7a7db63  $work/templates.tpz" | sha256sum -c
+          unzip -q -j "$work/templates.tpz" templates/android_debug.apk templates/android_release.apk \
+            templates/android_source.zip templates/version.txt -d "$work/official"
+          rm "$work/templates.tpz"
+          git clone -q --depth 1 --branch "${GODOT_VERSION}-stable" https://github.com/godotengine/godot.git "$work/godot"
+          (cd "$work/godot" && python3 misc/scripts/install_swappy_android.py)
+          pip install --quiet scons
+          python3 -B tools/android/godot-patches/build-templates.py --godot-source "$work/godot" \
+            --official-templates "$work/official" --out "$RUNNER_TEMP/templates" --jobs "$(nproc)"
+
+      - if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/templates
+          key: ${{ steps.key.outputs.key }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-templates
+          path: ${{ runner.temp }}/templates
+          if-no-files-found: error
+          retention-days: 1
+
+  llvm:
+    name: Phone Clang and LLD
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: key
+        run: echo "key=phone-llvm-${LLVM_PIN}-ndk${NDK_RUNTIME}-${{ hashFiles('tools/android/build-phone-tools.py', 'tools/android/phone-tools/lld_main.cpp') }}" >> "$GITHUB_OUTPUT"
+
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/llvm-tools
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Build Clang and LLD for the phone
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_RUNTIME" \
+            > "$RUNNER_TEMP/sdkmanager.log" || { cat "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          test -f "$ANDROID_HOME/ndk/$NDK_RUNTIME/source.properties"
+          llvm="$RUNNER_TEMP/llvm-project"
+          git init -q "$llvm"
+          git -C "$llvm" remote add origin https://github.com/llvm/llvm-project.git
+          git -C "$llvm" sparse-checkout set llvm clang lld cmake third-party
+          git -C "$llvm" fetch -q --depth 1 origin "$LLVM_PIN"
+          git -C "$llvm" checkout -q FETCH_HEAD
+          python3 -B tools/android/build-phone-tools.py --llvm-only --ndk "$ANDROID_HOME/ndk/$NDK_RUNTIME" \
+            --llvm-source "$llvm" --work "$RUNNER_TEMP/llvm-work" --out "$RUNNER_TEMP/llvm-tools" --jobs "$(nproc)"
+
+      - if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/llvm-tools
+          key: ${{ steps.key.outputs.key }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-llvm
+          path: ${{ runner.temp }}/llvm-tools
+          if-no-files-found: error
+          retention-days: 1
+
+  apk:
+    name: Build APK
+    needs: [templates, llvm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 15
+        with:
+          submodules: recursive
+
+      - name: Free disk space
+        # Keeps the Android SDK (platform 36, build-tools 36.1.0), which this build uses.
+        run: |
+          sudo rm -rf /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL \
+            "$ANDROID_HOME"/ndk/27.* "$ANDROID_HOME"/ndk/30.* "$ANDROID_HOME"/system-images
+          df -h /
+
+      - name: Install the Android NDK, SDK parts and build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+          # Godot's export refuses to run without platform-tools/adb, though no device is used.
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_RUNTIME" \
+            "platforms;android-36" "build-tools;36.1.0" "platform-tools" \
+            > "$RUNNER_TEMP/sdkmanager.log" || { cat "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          test -f "$ANDROID_HOME/ndk/$NDK_RUNTIME/source.properties"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+
+      # The Android launcher targets net9.0 (docs/android.md); global.json below pins it, because
+      # the image's newest SDK would otherwise build it. Installed into a folder the runner's user
+      # owns: a workload installs into the SDK's own folder, and the image's /usr/share/dotnet
+      # belongs to root, where `sudo dotnet` fails its first-run setup on the user's /run/user.
+      - uses: actions/setup-dotnet@v4
+        id: dotnet
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+
+      - name: Pin the .NET 9 SDK and install the android workload
+        run: |
+          set -euo pipefail
+          sdk9=$(dotnet --list-sdks | awk '/^9\./ {print $1}' | sort -V | tail -1)
+          mkdir -p "$RUNNER_TEMP/work"
+          printf '{"sdk":{"version":"%s","rollForward":"latestPatch"}}\n' "$sdk9" > "$RUNNER_TEMP/work/global.json"
+          command -v dotnet
+          (cd "$RUNNER_TEMP/work" && dotnet --version && dotnet workload install android)
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: android-arm64
+          max-size: 2G
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-android-arm64-${{ hashFiles('rexglue-net/rexglue-sdk/src/rexnet/core/Cargo.lock') }}
+          restore-keys: cargo-android-arm64-
+
+      - name: Cache Gradle and NuGet
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/work/cache
+          key: android-export-cache-${{ hashFiles('Godot/refii-launcher.csproj', 'Godot/src/android/Android.targets') }}
+          restore-keys: android-export-cache-
+
+      - name: Godot editor
+        run: |
+          set -euo pipefail
+          curl -fsSLo "$RUNNER_TEMP/godot.zip" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64.zip"
+          echo "6ca7ff0459f1b806900be683c1b0837c607a9c16834c530dc68c81b9fc3ae1f6  $RUNNER_TEMP/godot.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          rm "$RUNNER_TEMP/godot.zip"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-templates
+          path: ${{ runner.temp }}/templates
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-llvm
+          path: ${{ runner.temp }}/llvm-tools
+
+      - name: Build the runtime libraries
+        run: |
+          python3 -B tools/android/build-native.py --ndk "$ANDROID_HOME/ndk/$NDK_RUNTIME" \
+            --output "$RUNNER_TEMP/work/native" --jobs "$(nproc)" --rexnet
+
+      - name: Build the phone generator and bridge
+        run: |
+          python3 -B tools/android/build-phone-tools.py --ndk "$ANDROID_HOME/ndk/$NDK_RUNTIME" \
+            --native "$RUNNER_TEMP/work/native" --tools-from "$RUNNER_TEMP/llvm-tools" \
+            --out "$RUNNER_TEMP/work/phone-tools" --jobs "$(nproc)"
+
+      - name: Version and signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          # The version code stays the preset's: every build carries the same one, so a player can
+          # move between the nightly and the betas either way (Android refuses only a lower code).
+          # The launcher tells builds apart by the APK's digest. The name says which build it is.
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            name="${GITHUB_REF_NAME}"
+          else
+            name="nightly-$(git show -s --format=%cd --date=format:%Y%m%d HEAD)-${GITHUB_SHA::9}"
+          fi
+          config="$RUNNER_TEMP/work/build-apk.toml"
+          {
+            echo "godot = \"$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64/Godot_v${GODOT_VERSION}-stable_mono_linux.x86_64\""
+            echo "templates = \"$RUNNER_TEMP/templates\""
+            echo "dotnet = \"$(dirname "$(readlink -f "$(command -v dotnet)")")\""
+            echo "jdk = \"$JAVA_HOME_17_X64\""
+            echo "sdk = \"$ANDROID_HOME\""
+            echo "ndk = \"$ANDROID_HOME/ndk/$NDK_RUNTIME\""
+            echo "phone_tools_from = \"$RUNNER_TEMP/work/phone-tools\""
+            echo "package = \"$ANDROID_PACKAGE\""
+            echo "version_name = \"$name\""
+            echo "cache_root = \"$RUNNER_TEMP/work/cache\""
+            echo "jobs = $(nproc)"
+          } > "$config"
+          # A pull request from a fork has no secrets: it builds with a throwaway debug key, which
+          # is fine for a check and never published.
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "keystore = \"$RUNNER_TEMP/release.keystore\"" >> "$config"
+            echo "alias = \"${KEY_ALIAS:-refii}\"" >> "$config"
+          elif [ "${GITHUB_EVENT_NAME}" != pull_request ]; then
+            echo "::error::ANDROID_KEYSTORE_B64 is not set; a published APK must be signed with the release key"
+            exit 1
+          fi
+          cat "$config"
+
+      - name: Build, sign and verify the APK
+        env:
+          REFII_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          REFII_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        working-directory: ${{ runner.temp }}/work
+        run: |
+          python3 -B "$GITHUB_WORKSPACE/tools/android/build-apk.py" --config build-apk.toml \
+            --native "$RUNNER_TEMP/work/native" --output "$RUNNER_TEMP/work/out"
+
+      # Named like the desktop packages (cmake/refii_godot_export.cmake). The launcher's updater
+      # finds it by its "-android-arm64.apk" ending (AndroidSelfUpdate.AssetSuffix) and checks the
+      # download against the SHA-256 GitHub states for the asset.
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/package"
+          cp "$RUNNER_TEMP/work/out/refii-android.apk" "$RUNNER_TEMP/package/Fable Return to Albion-android-arm64.apk"
+          sha256sum "$RUNNER_TEMP/package/"*.apk
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
+          retention-days: 14
+
+      # For crash backtraces and the build's record; not published in the release.
+      - name: Upload symbols and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-reports
+          path: |
+            ${{ runner.temp }}/work/out/build-apk.json
+            ${{ runner.temp }}/work/out/logs
+            ${{ runner.temp }}/work/out/apk/build-report.json
+            ${{ runner.temp }}/work/out/apk/native-symbols
+          if-no-files-found: ignore
+          retention-days: 30

@@ -61,7 +61,8 @@ endif()
 # Resolved at link time, for the same reason as refii_hostbridge: this is dlopen'd by .NET
 # with lazy binding, and an unresolved reference would end the process on first use with
 # no message.
-if(NOT WIN32)
+# Apple's linker has no --no-undefined; its default (-undefined error) is the same rule.
+if(NOT WIN32 AND NOT APPLE)
     target_link_options(refii_recompiler PRIVATE -Wl,--no-undefined)
 endif()
 

@@ -15,8 +15,8 @@ namespace Refii.Launcher.Recompile;
 /// the one burning the core running. Children are found by parent id at the moment of the
 /// call, suspended after their parent (which can then spawn nothing new) and resumed before it.
 ///
-/// Linux: SIGSTOP and SIGCONT, which the kernel applies regardless of what the process is
-/// doing. Windows: NtSuspendProcess and NtResumeProcess, the calls the debugger and Process
+/// Linux and macOS: SIGSTOP and SIGCONT, which the kernel applies regardless of what the
+/// process is doing (their numbers differ between the two). Windows: NtSuspendProcess and NtResumeProcess, the calls the debugger and Process
 /// Explorer use; undocumented in name only, unchanged since Windows 2000.
 ///
 /// A process that exits between the walk and the signal is simply missed; a pid reused in
@@ -153,6 +153,26 @@ internal static class ProcessSuspension
 			}
 		}
 
+		if (OperatingSystem.IsMacOS())
+		{
+			// No /proc: every pid from libproc, each one's parent from its BSD info.
+			int count = proc_listallpids(null, 0);
+			if (count > 0)
+			{
+				int[] pids = new int[count + 64];
+				count = proc_listallpids(pids, pids.Length * sizeof(int));
+				byte[] info = new byte[ProcBsdInfoSize];
+				for (int i = 0; i < count && i < pids.Length; i++)
+				{
+					if (pids[i] > 0
+						&& proc_pidinfo(pids[i], PROC_PIDTBSDINFO, 0, info, info.Length) == info.Length)
+					{
+						Add(BitConverter.ToInt32(info, ProcBsdInfoParentOffset), pids[i]);
+					}
+				}
+			}
+		}
+
 		return map;
 	}
 
@@ -199,6 +219,10 @@ internal static class ProcessSuspension
 			{
 				kill(pid, suspend ? SIGSTOP : SIGCONT);
 			}
+			else if (OperatingSystem.IsMacOS())
+			{
+				kill(pid, suspend ? MacSIGSTOP : MacSIGCONT);
+			}
 		}
 		catch (Exception)
 		{
@@ -210,6 +234,23 @@ internal static class ProcessSuspension
 
 	[DllImport("libc", SetLastError = true)]
 	private static extern int kill(int pid, int signal);
+
+	// <sys/signal.h> on Darwin.
+	private const int MacSIGSTOP = 17;
+	private const int MacSIGCONT = 19;
+
+	// <sys/proc_info.h>: struct proc_bsdinfo is 136 bytes, pbi_ppid the fifth uint32.
+	private const int PROC_PIDTBSDINFO = 3;
+	private const int ProcBsdInfoSize = 136;
+	private const int ProcBsdInfoParentOffset = 16;
+
+	/// <summary>libproc: the pids, as a count of pids written (all of them when the buffer is null).</summary>
+	[DllImport("/usr/lib/libSystem.dylib")]
+	private static extern int proc_listallpids(int[]? buffer, int bufferSize);
+
+	/// <summary>libproc: one flavour of a process's info; returns the bytes written.</summary>
+	[DllImport("/usr/lib/libSystem.dylib")]
+	private static extern int proc_pidinfo(int pid, int flavor, ulong arg, byte[] buffer, int bufferSize);
 
 	private const uint PROCESS_SUSPEND_RESUME = 0x0800;
 	private const uint TH32CS_SNAPPROCESS = 0x2;

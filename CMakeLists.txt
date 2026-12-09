@@ -7,6 +7,10 @@ cmake_minimum_required(VERSION 3.25)
 include(cmake/refii_compiler_cache.cmake)
 refii_configure_compiler_cache()
 project(refii LANGUAGES CXX)
+# SDL3's Cocoa/Metal sources are Objective-C, and they link into our targets.
+if(APPLE)
+    enable_language(C OBJC OBJCXX)
+endif()
 
 if(POLICY CMP0144)
   cmake_policy(SET CMP0144 NEW)
@@ -168,7 +172,7 @@ set(REFII_PACKAGE_STAMP_DIR "${CMAKE_BINARY_DIR}/package/stamps")
 
 include(CMakeDependentOption)
 set(REFII_SDL3_WINDOW_SUPPORTED OFF)
-if((UNIX AND NOT APPLE) OR WIN32)
+if(UNIX OR WIN32)
     set(REFII_SDL3_WINDOW_SUPPORTED ON)
 endif()
 if(NOT REFII_SDL3_WINDOW_SUPPORTED)
@@ -181,6 +185,16 @@ option(
 )
 if(NOT REFII_SDL3_WINDOW_ENABLED)
     message(FATAL_ERROR "Refii now requires REFII_SDL3_WINDOW_ENABLED=ON")
+endif()
+
+# Loader-relative rpath root for every target: ELF $ORIGIN, Mach-O @loader_path. On Apple the
+# build tree carries the install rpaths too, so a staged dylib never points into out/build.
+if(APPLE)
+    set(REFII_RPATH_ORIGIN "@loader_path")
+    set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+    set(CMAKE_INSTALL_RPATH "@loader_path;@loader_path/..")
+else()
+    set(REFII_RPATH_ORIGIN "\$ORIGIN")
 endif()
 
 include(cmake/refii_rexglue.cmake)
@@ -348,15 +362,17 @@ endif()
 # A TITLE library (one of a title's ReXGlue instance, staged into bin/<Title>/) also looks one
 # directory up, where the shared natives it links are staged.
 function(refii_apply_origin_rpath target_name)
-    if(UNIX AND NOT APPLE AND TARGET "${target_name}")
+    if(UNIX AND TARGET "${target_name}")
+        set(_refii_origin "${REFII_RPATH_ORIGIN}")
         get_target_property(_refii_rpath_target_type "${target_name}" TYPE)
         if(_refii_rpath_target_type STREQUAL "EXECUTABLE")
-            set(_refii_rpath "\$ORIGIN;\$ORIGIN/../lib;\$ORIGIN/lib")
+            set(_refii_rpath "${_refii_origin};${_refii_origin}/../lib;${_refii_origin}/lib")
         elseif("${target_name}" IN_LIST REFII_TITLE_INSTANCE_TARGETS)
-            set(_refii_rpath "\$ORIGIN;\$ORIGIN/..;\$ORIGIN/lib")
+            set(_refii_rpath "${_refii_origin};${_refii_origin}/..;${_refii_origin}/lib")
         else()
-            set(_refii_rpath "\$ORIGIN;\$ORIGIN/lib")
+            set(_refii_rpath "${_refii_origin};${_refii_origin}/lib")
         endif()
+        unset(_refii_origin)
         set_target_properties("${target_name}" PROPERTIES
             BUILD_RPATH "${_refii_rpath}"
             INSTALL_RPATH "${_refii_rpath}"
@@ -644,8 +660,8 @@ set_target_properties(refii_generated PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY "${REFII_LIBRARY_OUTPUT_DIR}"
     LIBRARY_OUTPUT_DIRECTORY "${REFII_LIBRARY_OUTPUT_DIR}"
     RUNTIME_OUTPUT_DIRECTORY "${REFII_LIBRARY_OUTPUT_DIR}"
-    BUILD_RPATH "$ORIGIN"
-    INSTALL_RPATH "$ORIGIN"
+    BUILD_RPATH "${REFII_RPATH_ORIGIN}"
+    INSTALL_RPATH "${REFII_RPATH_ORIGIN}"
 )
 # The recompiled guest payload is the ONE target where optimisation actually
 # decides framerate. Measured 2026-07-28: with the observer removed from the hook

@@ -65,7 +65,9 @@ def stage_install_service(project: Path) -> None:
     if app is None:
         raise ValueError("Android template has no application")
     app.set(android + "debuggable", "false")
-    for name in ("FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "FOREGROUND_SERVICE_SPECIAL_USE", "WAKE_LOCK"):
+    # REQUEST_INSTALL_PACKAGES: the launcher installs its own update (RefiiInstallPlugin.installApk).
+    for name in ("FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "FOREGROUND_SERVICE_SPECIAL_USE", "WAKE_LOCK",
+                 "REQUEST_INSTALL_PACKAGES"):
         permission = "android.permission." + name
         if not any(row.get(android + "name") == permission for row in root.findall("uses-permission")):
             ET.SubElement(root, "uses-permission", {android + "name": permission})
@@ -78,6 +80,9 @@ def stage_install_service(project: Path) -> None:
         android + "exported": "false", android + "stopWithTask": "true", android + "foregroundServiceType": "specialUse"})
     ET.SubElement(play, "property", {android + "name": "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
         android + "value": "Keeps a running game in memory while another app is in front"})
+    # Hears the update's install session; only the system's PendingIntent reaches it.
+    ET.SubElement(app, "receiver", {android + "name": "com.godot.game.refii.RefiiUpdateReceiver",
+        android + "exported": "false"})
     ET.SubElement(app, "meta-data", {android + "name": "org.godotengine.plugin.v2.RefiiInstall",
         android + "value": "com.godot.game.refii.RefiiInstallPlugin"})
     ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
@@ -85,7 +90,7 @@ def stage_install_service(project: Path) -> None:
     tree.write(manifest, encoding="utf-8", xml_declaration=True)
     destination = project / "android/build/src/main/java/com/godot/game/refii"
     destination.mkdir(parents=True, exist_ok=False)
-    for name in ("RefiiInstallPlugin.java", "RefiiInstallService.java", "RefiiPlayService.java"):
+    for name in ("RefiiInstallPlugin.java", "RefiiInstallService.java", "RefiiPlayService.java", "RefiiUpdateReceiver.java"):
         shutil.copyfile(project / "src/android/installer" / name, destination / name)
 
 
@@ -156,8 +161,12 @@ NATIVEAOT_RID = "linux-bionic-arm64"
 
 
 def set_preset(text: str, package: str, minimum: int, target: int, debug_network: bool = False,
-        netplay: bool = False, nativeaot: bool = False) -> str:
+        netplay: bool = False, nativeaot: bool = False, version_code: int | None = None,
+        version_name: str | None = None) -> str:
     """Change only the Android preset in the staged copy.
+
+    A version code and name, when given, replace the preset's: Android installs an update only
+    when its version code is not lower than the installed one's.
 
     Netplay adds exactly the permissions RexNet co-op needs: sockets, the network and Wi-Fi
     state its address discovery reads, and the multicast lock that lets LAN mDNS through.
@@ -174,8 +183,13 @@ def set_preset(text: str, package: str, minimum: int, target: int, debug_network
         raise ValueError("Android ARM64 preset missing")
     for i, section in enumerate(sections):
         if section.startswith(f"[preset.{number}.options]"):
-            for key, value in {"package/unique_name": json.dumps(package), "gradle_build/min_sdk": json.dumps(str(minimum)),
-                "gradle_build/target_sdk": json.dumps(str(target))}.items():
+            options = {"package/unique_name": json.dumps(package), "gradle_build/min_sdk": json.dumps(str(minimum)),
+                "gradle_build/target_sdk": json.dumps(str(target))}
+            if version_code is not None:
+                options["version/code"] = str(version_code)
+            if version_name is not None:
+                options["version/name"] = json.dumps(version_name)
+            for key, value in options.items():
                 section, count = re.subn(r"(?m)^" + re.escape(key) + r"=.*$", key + "=" + value, section)
                 if count != 1:
                     raise ValueError("Missing or duplicate Android option: " + key)
@@ -512,6 +526,8 @@ def main() -> int:
     parser.add_argument("--min-sdk", type=int, default=33)
     parser.add_argument("--target-sdk", type=int, default=36)
     parser.add_argument("--package", default="org.refii.android")
+    parser.add_argument("--version-code", type=int, help="Android versionCode; absent keeps the preset's")
+    parser.add_argument("--version-name", help="Android versionName; absent keeps the preset's")
     parser.add_argument("--build-tools", default="36.1.0")
     parser.add_argument("--rendering-method", choices=("forward_plus", "mobile"), default="forward_plus",
         help="Android renderer in the staged project and APK; default preserves Forward+ launch arguments")
@@ -544,6 +560,10 @@ def main() -> int:
         parser.error("Require minSDK>=31 and targetSDK>=minSDK")
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", args.package):
         parser.error("Invalid Android package name")
+    if args.version_code is not None and not 1 <= args.version_code <= 2_100_000_000:
+        parser.error("Android versionCode must be 1 to 2100000000")
+    if args.version_name is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", args.version_name):
+        parser.error("Invalid Android versionName")
     for name in ("godot", "templates", "dotnet", "jdk", "sdk", "ndk", "native_manifest", "cache_root", "gradle_archive", "keystore", "private_module", "private_module_manifest", "phone_compiler_bundle"):
         value = getattr(args, name)
         if value:
@@ -576,7 +596,7 @@ def main() -> int:
         raise ValueError("Android entry scene missing; wait for source completion before export")
     preset = project / "export_presets.cfg"
     preset.write_text(set_preset(preset.read_text(encoding="utf-8"), args.package, args.min_sdk, args.target_sdk,
-        args.debug_network, args.netplay, args.nativeaot), encoding="utf-8")
+        args.debug_network, args.netplay, args.nativeaot, args.version_code, args.version_name), encoding="utf-8")
     bundled = stage_bundled_mods(source, project)
     preset.write_text(include_resource(preset.read_text(encoding="utf-8"), BUNDLED_MODS), encoding="utf-8")
     (output / "bundled-mods.json").write_text(json.dumps(bundled, indent=2), encoding="utf-8")
@@ -737,8 +757,8 @@ def main() -> int:
             (output / "phone-compiler-bundle-proof.json").write_text(json.dumps(proof, indent=2), encoding="utf-8")
     verify_args = argparse.Namespace(apk=final, native_manifest=args.native_manifest, ndk=args.ndk, sdk=args.sdk,
         output=output / "verification", build_tools=args.build_tools, min_sdk=args.min_sdk, target_sdk=args.target_sdk,
-        package=args.package, private_module=args.private_module, private_module_manifest=args.private_module_manifest,
-        published_dll=dll, project=project, debug_network=args.debug_network, netplay=args.netplay, phone_installer=bool(args.phone_compiler_bundle),
+        package=args.package, version_code=args.version_code, private_module=args.private_module,
+        private_module_manifest=args.private_module_manifest, published_dll=dll, project=project, debug_network=args.debug_network, netplay=args.netplay, phone_installer=bool(args.phone_compiler_bundle),
         nativeaot=args.nativeaot, published_native=published_native)
     result = verifier.audit(verify_args)
     result = dict(apk=str(final), apk_sha256=result["apk_sha256"], apk_bytes=final.stat().st_size,
@@ -746,8 +766,8 @@ def main() -> int:
         native_manifest_sha256=sha256(args.native_manifest),
         source_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip(),
         staged_source_count=len(files), source_unchanged_during_export=True, version=version,
-        package=args.package, min_sdk=args.min_sdk, target_sdk=args.target_sdk,
-        rendering_method=args.rendering_method, gpu_profile=args.gpu_profile, command_line=launch_report,
+        package=args.package, version_code=args.version_code, version_name=args.version_name,
+        min_sdk=args.min_sdk, target_sdk=args.target_sdk, rendering_method=args.rendering_method, gpu_profile=args.gpu_profile, command_line=launch_report,
         debug_network=args.debug_network, netplay=args.netplay, nativeaot=args.nativeaot,
         android_permissions=result["android_permissions"],
         private_module_packaged=False, private_assets_or_saves_packaged=False,

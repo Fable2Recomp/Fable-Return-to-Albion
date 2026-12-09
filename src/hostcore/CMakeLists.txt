@@ -90,7 +90,8 @@ target_include_directories(refii_hostcore PUBLIC
 # and is allowed.
 function(refii_link_hostcore target)
     target_link_libraries(${target} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,refii_hostcore>")
-    if(NOT WIN32)
+    # Apple's linker has no --no-undefined; its default (-undefined error) is the same rule.
+    if(NOT WIN32 AND NOT APPLE)
         target_link_options(${target} PRIVATE -Wl,--no-undefined)
     endif()
     set_target_properties(${target} PROPERTIES

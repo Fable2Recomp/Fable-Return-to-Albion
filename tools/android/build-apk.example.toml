@@ -15,8 +15,9 @@ jdk = "/usr/lib/jvm/java-17-openjdk-amd64"
 sdk = "/opt/android-sdk"                         # platform 36, build-tools 36.1.0
 ndk = "/opt/android-sdk/ndk/28.2.13676358"       # r28c
 
-# The desktop ReXGlue generator built from this checkout's SDK (a desktop build's rexglued).
-host_codegen = "/src/refii/out/build/linux-amd64-release/rexglue-sdk-shadow/out/linux-amd64/rexglued"
+# Optional: the desktop ReXGlue generator built from this checkout's SDK, needed only to generate
+# a game module on the PC (build-native.py --game-directory); the APK's own build never runs it.
+# host_codegen = "/src/refii/out/build/linux-amd64-release-netplay/rexglue-sdk-shadow/out/linux-amd64/rexglue"
 # For a worktree without initialized submodules: initialized SDK and zlib trees to read.
 # sdk_source = "/src/refii/rexglue-net/rexglue-sdk"
 # zlib_source = "/src/refii/src/extractor/thirdparty/zlib"
@@ -32,6 +33,8 @@ phone_tools_from = "/builds/earlier-build-apk-output/compiler-bundle"
 # alias = "androiddebugkey"
 
 package = "org.refii.androidpresentationprobe"   # the previews' package: updates keep saves
+# Release builds (.github/workflows/android-arm64.yml) install as org.refii.android instead.
+# version_name = "beta-9"                         # the build's name; the version code stays the preset's
 # cache_root = "/cache/refii-android"            # gradle-home/ and nuget-packages/
 # min_sdk = 31
 # target_sdk = 36

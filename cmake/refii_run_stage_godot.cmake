@@ -66,6 +66,23 @@ if(REFII_STAGE_SHADER_TOOL_FILES)
         if(EXISTS "${_src_file}")
             get_filename_component(_fname "${_src_file}" NAME)
             file(COPY_FILE "${_src_file}" "${REFII_STAGE_BIN_DIR}/dxc/${_fname}" ONLY_IF_DIFFERENT)
+            # dxc-macos looks for libdxcompiler.dylib at @executable_path/../lib; it is staged in
+            # bin/, one level up from bin/dxc/. The edit voids the signature, so it is re-signed.
+            if(CMAKE_HOST_APPLE AND _fname STREQUAL "dxc-macos")
+                execute_process(
+                    COMMAND install_name_tool -add_rpath "@executable_path/.."
+                        "${REFII_STAGE_BIN_DIR}/dxc/${_fname}"
+                    RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+                if(NOT _rc EQUAL 0 AND NOT _err MATCHES "would duplicate path")
+                    message(FATAL_ERROR "install_name_tool on dxc-macos failed: ${_err}")
+                endif()
+                execute_process(
+                    COMMAND codesign --force -s - "${REFII_STAGE_BIN_DIR}/dxc/${_fname}"
+                    RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+                if(NOT _rc EQUAL 0)
+                    message(FATAL_ERROR "codesign of dxc-macos failed: ${_err}")
+                endif()
+            endif()
         endif()
     endforeach()
 endif()

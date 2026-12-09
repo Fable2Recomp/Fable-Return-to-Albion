@@ -1,6 +1,7 @@
 # Where the builds are published. The builds themselves are one workflow per platform
-# (linux-x86_64.yml, linux-arm64.yml, windows-x86_64.yml, windows-arm64.yml), each with its own
-# status badge; this workflow owns the two releases they publish into.
+# (linux-x86_64.yml, linux-arm64.yml, windows-x86_64.yml, windows-arm64.yml, macos-arm64.yml,
+# android-arm64.yml),
+# each with its own status badge; this workflow owns the two releases they publish into.
 #
 #   tag beta-N or vN    creates the tag's DRAFT pre-release, named for the tag: beta-7 is
 #                       "Beta 7". The same tag starts every platform workflow, and each adds its
@@ -27,7 +28,7 @@ permissions:
   contents: read
 
 env:
-  PLATFORM_WORKFLOWS: linux-x86_64.yml linux-arm64.yml windows-x86_64.yml windows-arm64.yml
+  PLATFORM_WORKFLOWS: linux-x86_64.yml linux-arm64.yml windows-x86_64.yml windows-arm64.yml macos-arm64.yml android-arm64.yml
 
 jobs:
   draft:

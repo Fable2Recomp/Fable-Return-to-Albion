@@ -20,7 +20,11 @@
 #include <sys/syscall.h>
 #include <sys/resource.h>
 #include <setjmp.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>  // Darwin's <ucontext.h> demands _XOPEN_SOURCE; the types are all we use.
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 #include <ctime>
 #endif
@@ -85,6 +89,7 @@
 #include "host_abi.h"
 #include "guest_span.h"
 #include "host_core.h"
+#include "host_thread_id.h"
 
 #if defined(__aarch64__) && !defined(_WIN32)
 /// Copies `size` bytes and returns 1. A leaf with no stack frame, so a fault on either access
@@ -92,6 +97,42 @@
 /// Unaligned accesses are fine on normal memory, which guest memory is.
 extern "C" int refii_guarded_copy(void* dst, const void* src, std::size_t size);
 extern "C" const char refii_guarded_copy_end[];
+#if defined(__APPLE__)
+// Mach-O: C names carry a leading underscore, .private_extern is .hidden, and the end label is an
+// .alt_entry so the linker keeps it inside the copy's atom (the fault range is [copy, end)).
+asm(R"(
+    .text
+    .p2align 4
+    .globl _refii_guarded_copy
+    .private_extern _refii_guarded_copy
+_refii_guarded_copy:
+    cmp x2, #16
+    b.lo 2f
+1:  ldp x3, x4, [x1], #16
+    stp x3, x4, [x0], #16
+    sub x2, x2, #16
+    cmp x2, #16
+    b.hs 1b
+2:  tbz x2, #3, 3f
+    ldr x3, [x1], #8
+    str x3, [x0], #8
+3:  tbz x2, #2, 4f
+    ldr w3, [x1], #4
+    str w3, [x0], #4
+4:  tbz x2, #1, 5f
+    ldrh w3, [x1], #2
+    strh w3, [x0], #2
+5:  tbz x2, #0, 6f
+    ldrb w3, [x1]
+    strb w3, [x0]
+6:  mov w0, #1
+    ret
+    .globl _refii_guarded_copy_end
+    .private_extern _refii_guarded_copy_end
+    .alt_entry _refii_guarded_copy_end
+_refii_guarded_copy_end:
+)");
+#else
 asm(R"(
     .text
     .p2align 4
@@ -125,6 +166,7 @@ refii_guarded_copy:
 refii_guarded_copy_end:
     .size refii_guarded_copy, refii_guarded_copy_end - refii_guarded_copy
 )");
+#endif  // __APPLE__
 #elif defined(__x86_64__) && !defined(_WIN32)
 /// SysV x86-64 frameless leaf copy (`rdi`=dst, `rsi`=src, `rdx`=size) returning 1, or 0 via
 /// `refii_guarded_copy_fault` when `fault::FixupGuardedCopy` redirects `REG_RIP`. Eliminates
@@ -292,7 +334,7 @@ thread_local GuardSlot* t_guard_slot = nullptr;
     if (t_guard_slot != nullptr) {
         return t_guard_slot;
     }
-    const long tid = static_cast<long>(::syscall(SYS_gettid));
+    const long tid = refii_host_thread::CurrentTid();
     for (GuardSlot& slot : g_guard_slots) {
         long expected = 0;
         // A free slot, or the slot a dead thread with this tid left behind.
@@ -306,7 +348,7 @@ thread_local GuardSlot* t_guard_slot = nullptr;
 
 /// The guard the faulting thread published, or null. Called from the signal handler.
 sigjmp_buf* GuardForFaultingThread() {
-    const long tid = static_cast<long>(::syscall(SYS_gettid));
+    const long tid = refii_host_thread::CurrentTid();
     for (GuardSlot& slot : g_guard_slots) {
         if (slot.tid.load(std::memory_order_relaxed) == tid) {
             return slot.guard;

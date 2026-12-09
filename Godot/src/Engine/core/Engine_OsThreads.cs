@@ -12,7 +12,8 @@ namespace Refii.Core;
 /// (utime + stime, in `CLOCK_TCK` ticks). Windows keeps the name as the thread DESCRIPTION
 /// (`SetThreadDescription`, which Godot and .NET both call; read back with
 /// `GetThreadDescription`, Windows 10 1607 and later) and the CPU time in `GetThreadTimes`
-/// (kernel + user, 100 ns units). Both clocks accrue at the scheduler tick, so a share is only
+/// (kernel + user, 100 ns units). macOS keeps both in `proc_pidinfo(PROC_PIDTHREADINFO)` for
+/// the thread's handle (.NET's thread id is that handle's low 32 bits). The clocks accrue at the scheduler tick, so a share is only
 /// meaningful over many ticks — ask over a second, not over a frame.
 /// </remarks>
 public static class Engine_OsThreads
@@ -23,6 +24,11 @@ public static class Engine_OsThreads
 		if (OperatingSystem.IsWindows())
 		{
 			return WindowsName(tid);
+		}
+
+		if (OperatingSystem.IsMacOS())
+		{
+			return MacOSThreadInfo(tid, out MacOSProcThreadInfo info) ? MacOSName(info) : null;
 		}
 
 		try
@@ -67,6 +73,13 @@ public static class Engine_OsThreads
 			return WindowsCpuSeconds(tid);
 		}
 
+		if (OperatingSystem.IsMacOS())
+		{
+			return MacOSThreadInfo(tid, out MacOSProcThreadInfo info)
+				? (info.UserNanoseconds + info.SystemNanoseconds) / 1e9
+				: double.NaN;
+		}
+
 		// .NET reports Android as its own OS, not Linux; its /proc is the same.
 		if (!OperatingSystem.IsLinux() && !Refii.Core.Engine_Platform.IsAndroid)
 		{
@@ -84,6 +97,70 @@ public static class Engine_OsThreads
 		{
 			return double.NaN;
 		}
+	}
+
+	private const int ProcPidThreadInfo = 5;
+	private const int ProcPidListThreads = 6;
+
+	/// <summary>`struct proc_threadinfo` from &lt;sys/proc_info.h&gt;: times in nanoseconds.</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	private unsafe struct MacOSProcThreadInfo
+	{
+		public ulong UserNanoseconds;
+		public ulong SystemNanoseconds;
+		public int CpuUsage;
+		public int Policy;
+		public int RunState;
+		public int Flags;
+		public int SleepTime;
+		public int CurrentPriority;
+		public int Priority;
+		public int MaxPriority;
+		public fixed byte Name[64];
+	}
+
+	[DllImport("/usr/lib/libSystem.dylib", EntryPoint = "proc_pidinfo")]
+	private static extern unsafe int MacOSProcPidInfo(int pid, int flavor, ulong arg, void* buffer, int size);
+
+	/// <summary>The thread whose handle's low 32 bits are <paramref name="tid"/>, as .NET numbers it.</summary>
+	private static unsafe bool MacOSThreadInfo(int tid, out MacOSProcThreadInfo info)
+	{
+		info = default;
+		try
+		{
+			int pid = Environment.ProcessId;
+			var handles = new ulong[4096];
+			int bytes;
+			fixed (ulong* list = handles)
+			{
+				bytes = MacOSProcPidInfo(pid, ProcPidListThreads, 0, list, handles.Length * sizeof(ulong));
+			}
+
+			for (int i = 0; i < bytes / sizeof(ulong); i++)
+			{
+				if ((int)handles[i] != tid)
+				{
+					continue;
+				}
+
+				fixed (MacOSProcThreadInfo* result = &info)
+				{
+					return MacOSProcPidInfo(pid, ProcPidThreadInfo, handles[i], result,
+						sizeof(MacOSProcThreadInfo)) == sizeof(MacOSProcThreadInfo);
+				}
+			}
+		}
+		catch (Exception)
+		{
+		}
+
+		return false;
+	}
+
+	private static unsafe string? MacOSName(MacOSProcThreadInfo info)
+	{
+		string name = Marshal.PtrToStringUTF8((IntPtr)info.Name) ?? string.Empty;
+		return name.Length == 0 ? null : name;
 	}
 
 	/// <summary>Linux `CLOCK_TCK`; 100 on every distribution kernel.</summary>

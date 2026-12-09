@@ -17,11 +17,16 @@
 #ifndef _WIN32
 #include <dlfcn.h>
 #include "host_backtrace.h"
+#include "host_thread_id.h"
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <sys/resource.h>
 #include <setjmp.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>  // Darwin's <ucontext.h> demands _XOPEN_SOURCE; the types are all we use.
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 #include <ctime>
 #endif
@@ -39,6 +44,10 @@
 #include <unordered_map>
 #include <vector>
 
+
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -133,6 +142,12 @@ void ResolvePath() {
     if (dir.empty()) {
         return;
     }
+#elif defined(__APPLE__)
+    char exe_buffer[4096] = {};
+    uint32_t exe_size = sizeof(exe_buffer);
+    std::filesystem::path dir = _NSGetExecutablePath(exe_buffer, &exe_size) == 0
+                                    ? std::filesystem::path(exe_buffer).parent_path()
+                                    : std::filesystem::current_path(ec);
 #else
     std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
     std::filesystem::path dir = ec ? std::filesystem::current_path(ec) : exe.parent_path();
@@ -216,7 +231,7 @@ void WriteRecord(const char* line, uintptr_t pc) {
     }
     char header[160];
     std::snprintf(header, sizeof(header), "\n=== %ld tid=%ld ", static_cast<long>(::time(nullptr)),
-                  static_cast<long>(::syscall(SYS_gettid)));
+                  refii_host_thread::CurrentTid());
     Append(fd, header);
     Append(fd, line);
     Append(fd, "\n");
@@ -310,7 +325,9 @@ void CaptureManagedActions() {
 
 uintptr_t ProgramCounter(void* context) {
     auto* ucontext = static_cast<ucontext_t*>(context);
-#if defined(__x86_64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+    return static_cast<uintptr_t>(ucontext->uc_mcontext->__ss.__pc);
+#elif defined(__x86_64__)
     return static_cast<uintptr_t>(ucontext->uc_mcontext.gregs[REG_RIP]);
 #elif defined(__aarch64__)
     return static_cast<uintptr_t>(ucontext->uc_mcontext.pc);
@@ -349,7 +366,7 @@ bool IsSpinning(uintptr_t pc, uintptr_t address) {
     }
     timespec now{};
     ::clock_gettime(CLOCK_MONOTONIC, &now);
-    const long tid = static_cast<long>(::syscall(SYS_gettid));
+    const long tid = refii_host_thread::CurrentTid();
     bool spinning = false;
     if (g_tracker.tid == tid && g_tracker.pc == pc && g_tracker.address == address) {
         const double ms = static_cast<double>(now.tv_sec - g_tracker.first.tv_sec) * 1e3 +
@@ -416,7 +433,17 @@ void Chain(int sig, const struct sigaction& to, siginfo_t* info, void* context) 
 /// A fault inside `refii_guarded_copy` (guest_access.cpp) returns 0 cleanly without sigsetjmp.
 bool FixupGuardedCopy(void* context) {
     auto* ucontext = static_cast<ucontext_t*>(context);
-#if defined(__aarch64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+    auto& ss = ucontext->uc_mcontext->__ss;  // Darwin: uc_mcontext is a pointer; x30 is __lr.
+    const uintptr_t pc = static_cast<uintptr_t>(ss.__pc);
+    if (pc < reinterpret_cast<uintptr_t>(&refii_guarded_copy) ||
+        pc >= reinterpret_cast<uintptr_t>(refii_guarded_copy_end)) {
+        return false;
+    }
+    ss.__x[0] = 0;
+    ss.__pc = ss.__lr;
+    return true;
+#elif defined(__aarch64__)
     const uintptr_t pc = static_cast<uintptr_t>(ucontext->uc_mcontext.pc);
     if (pc < reinterpret_cast<uintptr_t>(&refii_guarded_copy) ||
         pc >= reinterpret_cast<uintptr_t>(refii_guarded_copy_end)) {
@@ -499,7 +526,7 @@ void OnExit() {
     char line[256];
     std::snprintf(line, sizeof(line),
                   "[hostbridge] exit() called on tid=%ld — the backtrace names the caller",
-                  static_cast<long>(::syscall(SYS_gettid)));
+                  refii_host_thread::CurrentTid());
     crash::Report(line, 0);
 }
 
