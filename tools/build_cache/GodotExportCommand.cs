@@ -458,7 +458,9 @@ public static class GodotExportCommand
             return;
         }
 
-        if (!proc.WaitForExit(180_000))
+        // A first import on a clean machine encodes every VRAM texture for the target; ASTC (macOS
+        // ARM64, Android) of the 4K HDR starmap alone outlasts minutes on a CI runner.
+        if (!proc.WaitForExit(ImportExportTimeoutMs))
         {
             try
             {
@@ -524,7 +526,7 @@ public static class GodotExportCommand
         proc.BeginErrorReadLine();
 
         var totalTimer = Stopwatch.StartNew();
-        const int totalTimeoutMs = 180_000;
+        const int totalTimeoutMs = ImportExportTimeoutMs;
         const double postSavepackGraceSeconds = 5.0;
 
         while (!proc.WaitForExit(250))
@@ -580,6 +582,10 @@ public static class GodotExportCommand
         proc.WaitForExit();
         return proc.ExitCode;
     }
+
+    /// <summary>The ceiling on one Godot --import or --export-release. A hung teardown after a
+    /// verified savepack is ended by its own check, not by this.</summary>
+    private const int ImportExportTimeoutMs = 30 * 60 * 1000;
 
     private static bool CanOpenExclusively(string filePath)
     {
