@@ -6,9 +6,10 @@
 #   llvm        the phone compiler's Clang and LLD, cross-built from llvm-project at the pin
 #   apk         the runtime, the phone generator and bridge, the bundle and the export
 #
-# templates and llvm restore their output from the Actions cache and build it only on a miss. The
-# cache is saved from main alone, so tag and pull-request runs read main's (a cache saved on a tag
-# is visible to that tag only).
+# templates and llvm restore their output from the Actions cache and build it only on a miss. A
+# miss is saved from main and from pull requests: a pull request's later runs then skip the
+# 35-minute LLVM build, and every run reads main's. Tags skip the save (a tag's cache is visible to
+# that tag only).
 name: Build Android (shared steps)
 
 on:
@@ -85,7 +86,7 @@ jobs:
           python3 -B tools/android/godot-patches/build-templates.py --godot-source "$work/godot" \
             --official-templates "$work/official" --out "$RUNNER_TEMP/templates" --jobs "$(nproc)"
 
-      - if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      - if: steps.cache.outputs.cache-hit != 'true' && github.ref_type != 'tag'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/templates
@@ -135,7 +136,7 @@ jobs:
           python3 -B tools/android/build-phone-tools.py --llvm-only --ndk "$ANDROID_HOME/ndk/$NDK_RUNTIME" \
             --llvm-source "$llvm" --work "$RUNNER_TEMP/llvm-work" --out "$RUNNER_TEMP/llvm-tools" --jobs "$(nproc)"
 
-      - if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      - if: steps.cache.outputs.cache-hit != 'true' && github.ref_type != 'tag'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/llvm-tools
