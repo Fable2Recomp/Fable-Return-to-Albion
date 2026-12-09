@@ -49,7 +49,7 @@ def load_config(path: Path) -> dict:
         raise ValueError('build-apk config is missing: ' + ', '.join(missing))
     base = path.resolve().parent
     for key, value in list(config.items()):
-        if isinstance(value, str) and key not in ('package', 'alias', 'rendering_method', 'game_version'):
+        if isinstance(value, str) and key not in ('package', 'alias', 'rendering_method', 'game_version', 'version_name'):
             config[key] = str((base / Path(value).expanduser()).resolve())
     return config
 

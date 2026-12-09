@@ -70,6 +70,14 @@ class BuildApkTests(unittest.TestCase):
             self.assertEqual(export[export.index('--version-code') + 1], '4242')
             self.assertEqual(export[export.index('--version-name') + 1], 'beta-9')
 
+    def test_the_version_name_is_not_read_as_a_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'build-apk.toml'
+            path.write_text('godot = "/g"\ntemplates = "/t"\ndotnet = "/d"\njdk = "/j"\nsdk = "/s"\n'
+                            'ndk = "/n"\nphone_tools_from = "/p"\nversion_name = "nightly-20261209-abc"\n',
+                            encoding='utf-8')
+            self.assertEqual(build_apk.load_config(path)['version_name'], 'nightly-20261209-abc')
+
     def test_the_release_build_runs_native_bundle_and_export_with_the_release_flags(self):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / 'out'
