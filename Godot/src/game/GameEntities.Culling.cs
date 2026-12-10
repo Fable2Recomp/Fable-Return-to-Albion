@@ -118,7 +118,8 @@ public partial class GameEntities
 
         int streak = rec.ExtentHeldStreak;
         int cadence = VisibleExtentCadence(streak, Refii.Entities.Engine_EntityHighlight.IsLit(node));
-        if (!Due(rec.Address, cadence) || Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
+        if ((rec.HasMeasuredPoseExtent && !Due(rec.Address, cadence)) ||
+            Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
         {
             return;
         }
@@ -131,6 +132,11 @@ public partial class GameEntities
         {
             return;
         }
+
+        rec.HasMeasuredPoseExtent = true;
+        // A scripted rig can draw metres away from its entity pivot. The oracle needs that
+        // extent too, or it can stop the very animation that moved the mesh into view.
+        rec.PoseCullBounds = meshLocal.Grow(BoneSkinMargin).Encloses(live) ? null : box;
 
         if (!meshLocal.Encloses(live))
         {

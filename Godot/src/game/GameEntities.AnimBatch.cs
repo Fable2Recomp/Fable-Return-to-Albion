@@ -1009,6 +1009,13 @@ public partial class GameEntities
         if (moved && body.Newest.Origin.DistanceSquaredTo(stated.Origin) >
             Refii.Core.Engine_TickTimeline.TeleportMetres * Refii.Core.Engine_TickTimeline.TeleportMetres)
         {
+            // A scripted actor can shift its pivot when a new clip takes over placement.
+            // Publish one fresh pose and its bounds before relying on visibility again.
+            if (rec.Skeleton is not null && !Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
+            {
+                rec.InvalidatePoseExtent();
+            }
+
             body.Reset(tick, stated);
             DynamicEntityRecord.RemoveMover(_movers, rec);
             ++LiveOnlyEntities;

@@ -1473,13 +1473,30 @@ public static partial class Engine_VisibilityOracle
     /// <summary>
     /// Computes tight world-space bounds for a skinned entity from its mesh AABB, trimming
     /// outstretched T-pose bind-pose arm width on upright humanoids while padding rigid props
-    /// minimally (+0.06 m). Pure managed helper (safe in headless unit tests).
+    /// minimally (+0.06 m). A displaced pose can provide a measured extent that must survive
+    /// without the humanoid clamp. Pure managed helper (safe in headless unit tests).
     /// </summary>
+    /// <param name="rigWorld">World transform of the rig.</param>
+    /// <param name="meshLocalAabb">Bind mesh bounds in rig space.</param>
+    /// <param name="isCharacterRig">Whether to apply the character-specific bind bounds rules.</param>
+    /// <param name="poseLocalAabb">Padded bounds of a pose extending outside its bind mesh.</param>
+    /// <returns>The world-space center and half extents for the visibility oracle.</returns>
     public static (Vector3 Center, Vector3 HalfExtents) ComputeSkinnedEntityWorldBounds(
         Transform3D rigWorld,
         Aabb? meshLocalAabb,
-        bool isCharacterRig)
+        bool isCharacterRig,
+        Aabb? poseLocalAabb = null)
     {
+        if (poseLocalAabb is { } pose)
+        {
+            Aabb posedWorld = rigWorld * pose;
+            if (posedWorld.Position.IsFinite() && posedWorld.Size.IsFinite() &&
+                posedWorld.Size.LengthSquared() is > 1e-6f and < 1e6f)
+            {
+                return (posedWorld.GetCenter(), (posedWorld.Size * 0.5f).Max(new Vector3(0.15f, 0.15f, 0.15f)));
+            }
+        }
+
         Vector3 rigAt = rigWorld.Origin;
         Aabb? worldBox = null;
         if (meshLocalAabb is { } local && local.Size.LengthSquared() > 1e-6f)

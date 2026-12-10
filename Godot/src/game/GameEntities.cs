@@ -1427,7 +1427,7 @@ public partial class GameEntities : Node3D
                 {
                     meshSwapped = true;
                     _dirtyPlaceHides = true;
-                    rec.ExtentHeldStreak = 0;
+                    rec.InvalidatePoseExtent();
                     node.Mesh = mesh;
                     node.CustomAabb = new Aabb();
                     rec.NodeMesh = mesh;
@@ -1871,7 +1871,8 @@ public partial class GameEntities : Node3D
                         bool isCharacterRig = rec.Animator is null || rec.Animator.IsCharacterRig;
                         (Vector3 boundsCenter, Vector3 computedHalf) =
                             Refii.Core.Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
-                                rigWorld, node.Mesh is { } m ? GetCachedMeshAabb(m) : (Aabb?)null, isCharacterRig);
+                                rigWorld, node.Mesh is { } m ? GetCachedMeshAabb(m) : (Aabb?)null,
+                                isCharacterRig, rec.PoseCullBounds);
                         boundsHalf = computedHalf;
                         float nearGuard = isCharacterRig ? 0.35f : 0.25f;
                         if (visSlot < 0)
@@ -2725,6 +2726,7 @@ public partial class GameEntities : Node3D
     private void SetSkeleton(DynamicEntityRecord rec, Refii.Entities.Engine_EntitySkeleton? skeleton)
     {
         rec.Skeleton = skeleton;
+        rec.InvalidatePoseExtent();
         rec.CachedEveryFrame = -1;
         rec.CachedDedicatedShadowSkel = -1;
         if (skeleton is not null)
