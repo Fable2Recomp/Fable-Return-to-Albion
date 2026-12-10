@@ -73,9 +73,7 @@ public static class GdbTransformMath
     }
 
     /// <summary>
-    /// A guest quaternion (Fable 3's placement Rotation) through the same guest matrix and the same
-    /// mapping <see cref="RotationBasis"/> uses: the matrix D3DX builds for it, rows the rotated
-    /// axes, so a yaw-only quaternion gives exactly the Euler yaw's matrix.
+    /// Projects the rotated axes of a Fable 3 placement quaternion into Godot region space.
     /// </summary>
     public static Basis QuaternionBasis(float x, float y, float z, float w, float scale = 1f)
     {
@@ -101,13 +99,14 @@ public static class GdbTransformMath
         game[7] = 2f * ((y * z) - (x * w));
         game[8] = 1f - (2f * ((x * x) + (y * y)));
 
+        // D3DX stores the rotated local axes in rows. Godot's Basis takes them as columns.
         ReadOnlySpan<int> map = stackalloc int[] { 0, 2, 1 };
         Span<float> m = stackalloc float[9];
         for (int row = 0; row < 3; row++)
         {
             for (int col = 0; col < 3; col++)
             {
-                m[(row * 3) + col] = game[(map[row] * 3) + map[col]] * scale;
+                m[(row * 3) + col] = game[(map[col] * 3) + map[row]] * scale;
             }
         }
 
