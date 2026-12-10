@@ -347,10 +347,13 @@ public partial class Fable3WorldIcons : SubViewportContainer
 					if (inOne)
 					{
 						(Vector3 anchor, Vector2 nudge) = Engine_HudScreenOffset.For(split, sprite.Anchor, placement, _views[0].Frame);
+						// On the shared camera, the guest has already moved the choice to its final
+						// screen point, which the hold ring also uses. Entity interpolation would move it again.
+						bool useStatedAnchor = !split && sprite.Type == EmotionIconType;
 						_guestSprites.Add(new Engine_HudWorldSprites.Sprite(
 							sprite.Type, sprite.Pooled ? 0u : sprite.TextureHash, sprite.Colour, sprite.Entity, anchor,
 							sprite.Scale * SizeFor(sprite.Type), sprite.Title, sprite.Opinion, sprite.Object, Texture: glyph,
-							Nudge: nudge));
+							Nudge: nudge, UseStatedAnchor: useStatedAnchor));
 					}
 
 					// Player two's half: their own keycap for a prompt; any other art by hash through ResolveTextureTwo.

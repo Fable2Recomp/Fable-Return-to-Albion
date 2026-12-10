@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using GdUnit4;
+using Godot;
 using Refii.Game;
 using Refii.Host;
 using static GdUnit4.Assertions;
@@ -10,6 +11,26 @@ namespace Refii.Tests;
 [TestSuite]
 public sealed class P4DynamicEntityRecordConsolidationTests
 {
+    /// <summary>Changing a rig discards its displaced box and schedules a fresh extent sample.</summary>
+    [TestCase]
+    public void DynamicEntityRecord_InvalidationDiscardsPoseExtent()
+    {
+        var record = new DynamicEntityRecord
+        {
+            HasMeasuredPoseExtent = true,
+            PoseCullBounds = new Aabb(Vector3.One, new Vector3(8f, 2f, 3f)),
+            ExtentHeldStreak = 4,
+            BoneWriteAskedMs = 500ul,
+        };
+
+        record.InvalidatePoseExtent();
+
+        AssertThat(record.HasMeasuredPoseExtent).IsFalse();
+        AssertThat(record.PoseCullBounds.HasValue).IsFalse();
+        AssertThat(record.ExtentHeldStreak).IsEqual(0);
+        AssertThat(record.BoneWriteAskedMs).IsEqual(0ul);
+    }
+
     [TestCase]
     public void DynamicEntityRecord_FlagsAndDirtyResetWorkHeadlessly()
     {

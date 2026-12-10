@@ -64,10 +64,11 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	/// Added to the anchor's place, in seat canvas units: the guest's own screen offset from the anchor
 	/// (<see cref="Engine_HudScreenOffset"/>). Zero for a sprite placed at its anchor.
 	/// </param>
+	/// <param name="UseStatedAnchor">Project the guest anchor directly if the guest already laid it out for this camera.</param>
 	public readonly record struct Sprite(
 		uint Type, uint TextureHash, Color Colour, uint Entity, Vector3 Anchor, float Scale,
 		string Title, string Opinion, uint Object = 0, string Badge = "", Texture2D? Texture = null, Bar? Meter = null,
-		Vector2 Nudge = default);
+		Vector2 Nudge = default, bool UseStatedAnchor = false);
 
 	/// <summary>A world meter's bar: the fill and the trail (fractions of the bar, 0..1) and the fill's colour.</summary>
 	public readonly record struct Bar(float Fill, float Trail, Color Colour);
@@ -486,7 +487,8 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				if (PlaceWorld is not null)
 				{
 					Vector3 world = _anchorTracker.ResolveWorldPosition(
-						drawn.Key, sprite.Anchor, sprite.Entity, guestTick, nowUsec, drawTick, frame);
+						drawn.Key, sprite.Anchor, sprite.Entity, guestTick, nowUsec, drawTick, frame,
+						useStatedAnchor: sprite.UseStatedAnchor);
 					placed = PlaceWorld(world);
 				}
 				else

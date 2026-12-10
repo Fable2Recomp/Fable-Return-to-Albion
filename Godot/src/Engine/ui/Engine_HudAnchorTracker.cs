@@ -128,6 +128,7 @@ public sealed class Engine_HudAnchorTracker
 	/// <summary>
 	/// Resolves the interpolated Godot world position for icon <paramref name="key"/> this display frame.
 	/// </summary>
+	/// <param name="useStatedAnchor">Project a world point already laid out for this camera directly.</param>
 	public Vector3 ResolveWorldPosition(
 		uint key,
 		Vector3 guestAnchor,
@@ -136,12 +137,18 @@ public sealed class Engine_HudAnchorTracker
 		ulong nowUsec,
 		double drawTick,
 		ulong frameId,
-		EntityBasisResolver? resolveBasis = null)
+		EntityBasisResolver? resolveBasis = null,
+		bool useStatedAnchor = false)
 	{
+		Vector3 godotAnchor = GuestToGodotWorld(guestAnchor);
+		if (useStatedAnchor)
+		{
+			return godotAnchor;
+		}
+
 		Entry entry = Acquire(key);
 		entry.LastVisitedFrame = frameId;
 
-		Vector3 godotAnchor = GuestToGodotWorld(guestAnchor);
 		Vector3 drawnWorld = Vector3.Zero;
 		Vector3 statedWorld = Vector3.Zero;
 		Vector3 prevStatedWorld = Vector3.Zero;

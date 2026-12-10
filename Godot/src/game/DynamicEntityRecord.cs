@@ -111,6 +111,10 @@ public sealed class DynamicEntityRecord
 	public sbyte CachedDedicatedShadowSkel = -1;
 	public int AwaitingRigAttempts;
 	public int ExtentHeldStreak;
+	/// <summary>Whether the current rig has supplied a usable posed extent.</summary>
+	public bool HasMeasuredPoseExtent;
+	/// <summary>Local culling bounds when the pose extends materially outside the bind mesh.</summary>
+	public Aabb? PoseCullBounds;
 	public ulong BoneWriteAskedMs;
 	public Vector3 LastLitAt;
 	public long LastLitGen = -1;
@@ -145,6 +149,15 @@ public sealed class DynamicEntityRecord
 	public FollowerData GetOrCreateFollower() => Follower ??= new FollowerData();
 
 	public bool HasFlag(EntityStateFlags flag) => (Flags & flag) != 0;
+
+	/// <summary>Requests a fresh pose and extent after a rig change or placement discontinuity.</summary>
+	public void InvalidatePoseExtent()
+	{
+		HasMeasuredPoseExtent = false;
+		PoseCullBounds = null;
+		ExtentHeldStreak = 0;
+		BoneWriteAskedMs = 0ul;
+	}
 
 	public void SetFlag(EntityStateFlags flag, bool value)
 	{

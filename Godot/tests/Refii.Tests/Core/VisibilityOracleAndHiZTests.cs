@@ -378,6 +378,24 @@ public class VisibilityOracleAndHiZTests
         AssertThat(npcCenter.Y).IsGreater(4.5f);
     }
 
+    /// <summary>A posed mesh can reach the camera from a pivot outside the frustum.</summary>
+    [TestCase]
+    public void SkinnedEntityWorldBounds_EnclosesDisplacedPose()
+    {
+        var pivot = new Transform3D(Basis.Identity, new Vector3(38f, 0f, -10f));
+        var bind = new Aabb(new Vector3(-0.5f, 0f, -0.25f), new Vector3(1f, 1.5f, 0.5f));
+        var pose = new Aabb(new Vector3(-11f, 0f, -0.4f), new Vector3(10f, 2f, 0.8f));
+
+        (Vector3 bindCenter, Vector3 bindHalf) =
+            Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(pivot, bind, isCharacterRig: true);
+        (Vector3 poseCenter, Vector3 poseHalf) =
+            Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(pivot, bind, isCharacterRig: true, poseLocalAabb: pose);
+
+        AssertThat(bindCenter.X - bindHalf.X).IsGreater(30f);
+        AssertThat(poseCenter.X - poseHalf.X).IsEqual(27f);
+        AssertThat(poseCenter.X + poseHalf.X).IsEqual(37f);
+    }
+
     [TestCase]
     public void FableFx_ComputeOracleWorldBounds_Avoids28mCubeInflationOnSmallFx()
     {
