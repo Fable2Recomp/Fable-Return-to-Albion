@@ -2172,6 +2172,7 @@ public static partial class Engine_LevelProps
             GuestToGodot(new Vector3(values[0], values[1], values[2])));
     }
 
+    /// <summary>Resolves models inherited from supplemental databases for placements with no model override.</summary>
     public static void AugmentPlacementModelHashes(
         List<GdbPlacement> placements,
         List<GdbView> views,
@@ -2184,7 +2185,7 @@ public static partial class Engine_LevelProps
 
         foreach (GdbPlacement p in placements)
         {
-            if (p.Hash == 0 || p.ModelPathHash != 0)
+            if (p.Hash == 0 || p.ModelPathHash != 0 || p.ClearsInheritedModel)
             {
                 continue;
             }
@@ -2195,18 +2196,30 @@ public static partial class Engine_LevelProps
             foreach (GdbView view in views)
             {
                 if (Engine_GdbPlacements.TryLookupModelPathHashes(
-                        view, p.Hash, out List<uint> byEntity, out uint parentHash))
+                        view, p.Hash, out List<uint> byEntity, out uint parentHash, out bool clearsInheritedModel))
                 {
                     found = byEntity;
                     foundParent = parentHash;
                     break;
                 }
 
+                if (clearsInheritedModel)
+                {
+                    p.ClearsInheritedModel = true;
+                    break;
+                }
+
                 if (p.ParentHash != 0 &&
                     Engine_GdbPlacements.TryLookupModelPathHashes(
-                        view, p.ParentHash, out List<uint> byParent, out _))
+                        view, p.ParentHash, out List<uint> byParent, out _, out clearsInheritedModel))
                 {
                     found = byParent;
+                    break;
+                }
+
+                if (clearsInheritedModel)
+                {
+                    p.ClearsInheritedModel = true;
                     break;
                 }
             }
@@ -2284,8 +2297,17 @@ public static partial class Engine_LevelProps
             foreach (GdbView view in views)
             {
                 if (!Engine_GdbPlacements.TryLookupPlacement(
-                        view, entity.Key, entity.Value, true, out GdbPlacement placement) ||
-                    placement.ModelPathHashes.Count == 0)
+                        view, entity.Key, entity.Value, true, out GdbPlacement placement))
+                {
+                    continue;
+                }
+
+                if (placement.ClearsInheritedModel)
+                {
+                    break;
+                }
+
+                if (placement.ModelPathHashes.Count == 0)
                 {
                     continue;
                 }

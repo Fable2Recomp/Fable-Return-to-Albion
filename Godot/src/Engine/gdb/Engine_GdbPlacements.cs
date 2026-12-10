@@ -44,6 +44,9 @@ public sealed class GdbPlacement
 
     public List<uint> ModelPathHashes { get; set; } = new();
 
+    /// <summary>Whether the static mesh component explicitly clears its inherited model.</summary>
+    public bool ClearsInheritedModel { get; set; }
+
     /// <summary>
     /// This placement declares a mesh component but no model hash came out of it.
     ///
@@ -73,6 +76,7 @@ public sealed class GdbPlacement
         SkeletonFileHash = SkeletonFileHash,
         RetargetSkeletonFileHash = RetargetSkeletonFileHash,
         ModelPathHashes = new List<uint>(ModelPathHashes),
+        ClearsInheritedModel = ClearsInheritedModel,
         StatesAppearance = StatesAppearance,
     };
 }
@@ -230,18 +234,20 @@ public static class Engine_GdbPlacements
             result.ParentHash = parent;
         }
 
-        result.ModelPathHashes = CollectModelPathHashes(view, record);
-        if (result.ModelPathHashes.Count == 0 && result.ParentHash != 0 &&
+        result.ModelPathHashes = CollectModelPathHashes(view, record, out bool clearsInheritedModel);
+        result.ClearsInheritedModel = clearsInheritedModel;
+        if (result.ModelPathHashes.Count == 0 && !result.ClearsInheritedModel && result.ParentHash != 0 &&
             view.TryLookup(result.ParentHash, out int parentRecord))
         {
-            result.ModelPathHashes = CollectModelPathHashes(view, parentRecord);
+            result.ModelPathHashes = CollectModelPathHashes(view, parentRecord, out clearsInheritedModel);
+            result.ClearsInheritedModel = clearsInheritedModel;
         }
 
         if (result.ModelPathHashes.Count != 0)
         {
             result.ModelPathHash = result.ModelPathHashes[0];
         }
-        else
+        else if (!result.ClearsInheritedModel)
         {
             // Only when there is nothing — this walks the parent chain a second time, and the
             // answer is only interesting for the placements that came back empty.
@@ -554,11 +560,18 @@ public static class Engine_GdbPlacements
         return Finite3(x, y, z);
     }
 
+    /// <summary>Resolves a placement's mesh hashes and archetype.</summary>
     public static bool TryLookupModelPathHashes(
-        GdbView view, uint recordHash, out List<uint> hashes, out uint parentHash)
+        GdbView view, uint recordHash, out List<uint> hashes, out uint parentHash) =>
+        TryLookupModelPathHashes(view, recordHash, out hashes, out parentHash, out _);
+
+    /// <summary>Resolves a placement's mesh hashes and reports an explicit clearing of the static model.</summary>
+    public static bool TryLookupModelPathHashes(
+        GdbView view, uint recordHash, out List<uint> hashes, out uint parentHash, out bool clearsInheritedModel)
     {
         hashes = new List<uint>();
         parentHash = 0;
+        clearsInheritedModel = false;
 
         if (recordHash == 0 || !view.TryLookup(recordHash, out int record))
         {
@@ -570,18 +583,23 @@ public static class Engine_GdbPlacements
             parentHash = parent;
         }
 
-        hashes = CollectModelPathHashes(view, record);
-        if (hashes.Count == 0 && parentHash != 0 &&
+        hashes = CollectModelPathHashes(view, record, out clearsInheritedModel);
+        if (hashes.Count == 0 && !clearsInheritedModel && parentHash != 0 &&
             view.TryLookup(parentHash, out int parentRecord))
         {
-            hashes = CollectModelPathHashes(view, parentRecord);
+            hashes = CollectModelPathHashes(view, parentRecord, out clearsInheritedModel);
         }
 
         return hashes.Count != 0;
     }
 
-    public static List<uint> CollectModelPathHashes(GdbView view, int record)
+    /// <summary>Collects model path hashes from a placement and its available ancestors.</summary>
+    public static List<uint> CollectModelPathHashes(GdbView view, int record) =>
+        CollectModelPathHashes(view, record, out _);
+
+    private static List<uint> CollectModelPathHashes(GdbView view, int record, out bool clearsInheritedModel)
     {
+        clearsInheritedModel = false;
         var hashes = new List<uint>();
         var seen = new HashSet<int>();
         var strippedSlots = new HashSet<uint>();
@@ -611,9 +629,10 @@ public static class Engine_GdbPlacements
             }
 
             // 2. Static mesh component
+            bool staticModelCleared = false;
             if (hashes.Count == 0 && !strippedSlots.Contains(GdbHash.StaticMeshComponent))
             {
-                CollectStaticMeshModelPathHashes(view, current, hashes);
+                staticModelCleared = CollectStaticMeshModelPathHashes(view, current, hashes);
             }
 
             // 3. Static multiple mesh component
@@ -632,6 +651,14 @@ public static class Engine_GdbPlacements
             // Descendants override ancestral appearances.
             if (hashes.Count > 0)
             {
+                break;
+            }
+
+            // A level can keep an archetype's placement while clearing its model. Stop here
+            // so the ancestor's mesh cannot reappear through the entity or supplemental GDB.
+            if (staticModelCleared)
+            {
+                clearsInheritedModel = true;
                 break;
             }
 
@@ -758,7 +785,8 @@ public static class Engine_GdbPlacements
         }
     }
 
-    private static void CollectModelFileFieldsAndParents(
+    /// <returns>Whether the resolved mesh record explicitly clears its primary model.</returns>
+    private static bool CollectModelFileFieldsAndParents(
         GdbView view, int record, List<uint> hashes)
     {
         var seen = new HashSet<int>();
@@ -768,29 +796,34 @@ public static class Engine_GdbPlacements
         {
             if (!seen.Add(current))
             {
-                return;
+                return false;
             }
 
             int before = hashes.Count;
-            bool hasModelFileField =
-                view.TryFindLocalRaw(current, GdbHash.ModelFile, -1, out _, out _) ||
+            bool hasPrimaryField = view.TryFindLocalRaw(
+                current, GdbHash.ModelFile, -1, out uint primaryModel, out GdbFieldType primaryType);
+            bool hasModelFileField = hasPrimaryField ||
                 view.TryFindLocalRaw(current, GdbHash.ModelFile1, -1, out _, out _) ||
                 view.TryFindLocalRaw(current, GdbHash.ModelFile2, -1, out _, out _);
 
             CollectModelFileFields(view, current, hashes);
             if (hasModelFileField || hashes.Count != before)
             {
-                return;
+                return hashes.Count == before && hasPrimaryField &&
+                    primaryType is GdbFieldType.String or GdbFieldType.Float &&
+                    primaryModel is 0 or GdbHash.Null;
             }
 
             if (!view.TryFindLocalRaw(current, GdbView.HashParent, 6, out uint parent, out _) ||
                 parent == 0 || !view.TryLookup(parent, out int parentRecord))
             {
-                return;
+                return false;
             }
 
             current = parentRecord;
         }
+
+        return false;
     }
 
     private static void CollectMeshRecordModelPathHashes(
@@ -861,17 +894,17 @@ public static class Engine_GdbPlacements
         }
     }
 
-    private static void CollectStaticMeshModelPathHashes(
+    private static bool CollectStaticMeshModelPathHashes(
         GdbView view, int record, List<uint> hashes)
     {
         if (!view.TryFindLocalRaw(
                 record, GdbHash.StaticMeshComponent, 6, out uint modelRaw, out _) ||
             !view.TryLookup(modelRaw, out int modelRecord))
         {
-            return;
+            return false;
         }
 
-        CollectModelFileFieldsAndParents(view, modelRecord, hashes);
+        return CollectModelFileFieldsAndParents(view, modelRecord, hashes);
     }
 
     private static readonly uint UseDisplacementHash = Refii.Core.Engine_GameHash.Fnv1("UseDisplacement");

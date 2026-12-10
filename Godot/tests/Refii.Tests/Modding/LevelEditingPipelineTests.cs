@@ -88,6 +88,60 @@ public class LevelEditingPipelineTests
         AssertThat(runtimeEntities.Any(e => e.Record == 0x50000001u)).IsFalse();
     }
 
+    /// <summary>Explicitly cleared static meshes stay empty with local or supplemental archetypes.</summary>
+    [TestCase(true, true)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(false, false)]
+    public void StaticModelOverrideSurvivesArchetypeLookup(bool clearModel, bool supplemental)
+    {
+        const uint positionId = 0x10000010;
+        const uint transformId = 0x10000011;
+        const uint meshOverrideId = 0x10000012;
+        const uint archetypeMeshId = 0x10000013;
+        const uint modelHash = 0x0BADC0DE;
+        var level = new GdbPatchDatabase();
+        var archetypes = supplemental ? new GdbPatchDatabase() : level;
+        var position = new GdbPatchEntry(positionId, 1);
+        position.Properties.Add(new GdbPatchProperty(GdbView.HashVecX, GdbFieldType.Float, 0));
+        position.Properties.Add(new GdbPatchProperty(GdbView.HashVecY, GdbFieldType.Float, 0));
+        position.Properties.Add(new GdbPatchProperty(GdbView.HashVecZ, GdbFieldType.Float, 0));
+        level.Entries.Add(position);
+        var transform = new GdbPatchEntry(transformId, 1);
+        transform.Properties.Add(new GdbPatchProperty(GdbHash.Position, GdbFieldType.Reference, positionId));
+        level.Entries.Add(transform);
+
+        var archetype = new GdbPatchEntry(PropArchHash, 1);
+        archetype.Properties.Add(new GdbPatchProperty(GdbHash.StaticMeshComponent, GdbFieldType.Reference, archetypeMeshId));
+        archetypes.Entries.Add(archetype);
+        var archetypeMesh = new GdbPatchEntry(archetypeMeshId, 1);
+        archetypeMesh.Properties.Add(new GdbPatchProperty(GdbHash.ModelFile, GdbFieldType.String, modelHash));
+        archetypes.Entries.Add(archetypeMesh);
+
+        var prop = new GdbPatchEntry(PropTableHash, 1);
+        prop.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, PropArchHash));
+        prop.Properties.Add(new GdbPatchProperty(GdbHash.SimpleTransformComponent, GdbFieldType.Reference, transformId));
+        if (clearModel)
+        {
+            prop.Properties.Add(new GdbPatchProperty(GdbHash.StaticMeshComponent, GdbFieldType.Reference, meshOverrideId));
+            var mesh = new GdbPatchEntry(meshOverrideId, 1);
+            mesh.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, archetypeMeshId));
+            mesh.Properties.Add(new GdbPatchProperty(GdbHash.ModelFile, GdbFieldType.String, GdbHash.Null));
+            level.Entries.Add(mesh);
+        }
+        level.Entries.Add(prop);
+
+        AssertThat(GdbView.TryParse(GdbWriter.Serialize(level), out GdbView view, out _)).IsTrue();
+        AssertThat(GdbView.TryParse(GdbWriter.Serialize(archetypes), out GdbView supplement, out _)).IsTrue();
+        var placements = Engine_GdbPlacements.Parse(view, new[] { KeyValuePair.Create(PropTableHash, "TestProp") });
+        var stats = new PropBuildStats();
+        Engine_LevelProps.AugmentPlacementModelHashes(placements, new List<GdbView> { supplement }, stats);
+
+        AssertThat(placements.Count).IsEqual(1);
+        AssertThat(placements[0].ModelPathHash).IsEqual(clearModel ? 0u : modelHash);
+        AssertThat(stats.SupplementalModelFills).IsEqual(!clearModel && supplemental ? 1 : 0);
+    }
+
     [TestCase]
     public void TestGdbTransformMath_RoundTripAndParentGroupInvariance()
     {
