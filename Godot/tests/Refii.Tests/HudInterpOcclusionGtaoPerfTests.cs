@@ -114,6 +114,31 @@ public sealed class HudInterpOcclusionGtaoPerfTests
         AssertThat(tracker.ActiveCount).IsEqual(0);
     }
 
+    /// <summary>A camera-placed icon takes the current guest anchor even while its actor is moving.</summary>
+    [TestCase]
+    public void CameraPlacedHudAnchorUsesTheCurrentGuestPoint()
+    {
+        var tracker = new Engine_HudAnchorTracker();
+        Vector3 anchor = new(24.96f, 95.11f, 109.46f);
+        Vector3 movedAnchor = anchor + new Vector3(0.1f, 0f, 0.2f);
+
+        Vector3 first = tracker.ResolveWorldPosition(123u, anchor, 456u, 10u, 1_000_000UL, 10.0, 1UL,
+            ResolveMovingActor, useStatedAnchor: true);
+        Vector3 second = tracker.ResolveWorldPosition(123u, movedAnchor, 456u, 11u, 1_033_333UL, 10.5, 2UL,
+            ResolveMovingActor, useStatedAnchor: true);
+
+        AssertThat(first).IsEqual(new Vector3(-anchor.X, anchor.Z, anchor.Y));
+        AssertThat(second).IsEqual(new Vector3(-movedAnchor.X, movedAnchor.Z, movedAnchor.Y));
+        AssertThat(tracker.ActiveCount).IsEqual(0);
+
+        static bool ResolveMovingActor(uint _, out Vector3 drawn, out Vector3 stated, out Vector3 previous)
+        {
+            stated = previous = new Vector3(-25f, 108f, 95f);
+            drawn = stated + Vector3.Up;
+            return true;
+        }
+    }
+
     [TestCase]
     public void EnsureReversedZeroToOneConvertsOpenGlAndPreservesReversedZ()
     {
