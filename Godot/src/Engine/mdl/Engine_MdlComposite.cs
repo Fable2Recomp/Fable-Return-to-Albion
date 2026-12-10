@@ -25,6 +25,9 @@ public static class Engine_MdlComposite
 
     public const string PartSpansMeta = "mdl_part_spans";
 
+    /// <summary>The original input index for each resolved path in <see cref="PartPathsMeta"/>.</summary>
+    public const string PartIndicesMeta = "mdl_part_indices";
+
     /// <summary>
     /// The model paths behind a drawn mesh — every part of a composite, or the one model a
     /// bank-loaded mesh came from. What the cloth, the attachments and the hides key on.
@@ -114,6 +117,7 @@ public static class Engine_MdlComposite
 
         var partPaths = new List<string>();
         var partSpans = new List<int>();
+        var partIndices = new List<int>();
         int partVertexBase = 0;
 
         // EYES ARE POSITIONAL, NOT NAMED. The guest hangs the model at comp7+0x18 on
@@ -181,6 +185,7 @@ public static class Engine_MdlComposite
                 : partVertices;
 
             partPaths.Add(path);
+            partIndices.Add(partIndex);
             partSpans.Add(partVertexBase);
             partSpans.Add(partVertices);
             partVertexBase += partVertices;
@@ -409,6 +414,7 @@ public static class Engine_MdlComposite
         {
             mesh.SetMeta(PartPathsMeta, partPaths.ToArray());
             mesh.SetMeta(PartSpansMeta, partSpans.ToArray());
+            mesh.SetMeta(PartIndicesMeta, partIndices.ToArray());
         }
 
         mesh.SetMeta(Engine_MdlMesh.SurfaceRegionsMeta, surfaceRegions.ToArray());

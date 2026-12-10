@@ -65,29 +65,47 @@ public static class Engine_ClothPieces
         }
     }
 
+    /// <summary>Joins the requested models' cloth blocks to their surfaces, materials and bones on <paramref name="mesh"/>.</summary>
+    /// <param name="modelPaths">Virtual paths of the models that may carry cloth.</param>
+    /// <param name="mesh">A single model or a composite built from the models.</param>
+    /// <param name="resolvePart">Resolves the original mesh of a composite part.</param>
+    /// <returns>Cloth pieces expressed in the drawn mesh's surface and bone indices.</returns>
     public static List<ClothPiece> ForMesh(
-        IReadOnlyList<string> modelPaths, ArrayMesh mesh, Func<string, ArrayMesh?> resolvePart)
+        IReadOnlyList<string> modelPaths, ArrayMesh mesh, Func<string, ArrayMesh?> resolvePart) =>
+        ForMesh(modelPaths, mesh, resolvePart, For);
+
+    /// <summary>Joins cloth using a reader that takes a model path and that model's source mesh.</summary>
+    internal static List<ClothPiece> ForMesh(
+        IReadOnlyList<string> modelPaths, ArrayMesh mesh, Func<string, ArrayMesh?> resolvePart,
+        Func<string, ArrayMesh, IReadOnlyList<ClothPiece>> readPieces)
     {
         var pieces = new List<ClothPiece>();
 
-        if (mesh.HasMeta(Engine_MdlMesh.SourceVertexMapMeta))
+        // Composites also carry a source vertex map, with each part's vertices rebased into
+        // the joined mesh. A cloth record still uses the part's own numbering.
+        if (!mesh.HasMeta(Engine_MdlComposite.SurfacePartsMeta))
         {
-            foreach (string path in modelPaths)
+            if (mesh.HasMeta(Engine_MdlMesh.SourceVertexMapMeta))
             {
-                pieces.AddRange(For(path, mesh));
+                foreach (string path in modelPaths)
+                {
+                    pieces.AddRange(readPieces(path, mesh));
+                }
             }
 
             return pieces;
         }
 
-        if (!mesh.HasMeta(Engine_MdlComposite.PartPathsMeta) ||
-            !mesh.HasMeta(Engine_MdlComposite.SurfacePartsMeta))
+        if (!mesh.HasMeta(Engine_MdlComposite.PartPathsMeta))
         {
             return pieces;
         }
 
         string[] partPaths = mesh.GetMeta(Engine_MdlComposite.PartPathsMeta).AsStringArray();
         int[] surfaceParts = mesh.GetMeta(Engine_MdlComposite.SurfacePartsMeta).AsInt32Array();
+        int[] partIndices = mesh.HasMeta(Engine_MdlComposite.PartIndicesMeta)
+            ? mesh.GetMeta(Engine_MdlComposite.PartIndicesMeta).AsInt32Array()
+            : Array.Empty<int>();
         Dictionary<string, int>? unionBones = UnionBoneIndex(mesh);
 
         for (int i = 0; i < partPaths.Length; i++)
@@ -110,10 +128,12 @@ public static class Engine_ClothPieces
             }
 
             int[]? remap = RemapForPart(part, unionBones);
+            // Surface owners index the original input. The resolved paths skip missing parts.
+            int partIndex = i < partIndices.Length ? partIndices[i] : i;
 
-            foreach (ClothPiece piece in For(path, part))
+            foreach (ClothPiece piece in readPieces(path, part))
             {
-                UInt128 lifted = LiftSurfaces(piece.HiddenSurfaces, i, surfaceParts);
+                UInt128 lifted = LiftSurfaces(piece.HiddenSurfaces, partIndex, surfaceParts);
                 if (lifted == UInt128.Zero)
                 {
                     continue;
@@ -123,7 +143,7 @@ public static class Engine_ClothPieces
                 {
                     Asset = piece.Asset,
                     HiddenSurfaces = lifted,
-                    Material = CompositeMaterial(piece, mesh, i, surfaceParts),
+                    Material = CompositeMaterial(piece, mesh, partIndex, surfaceParts),
                     MaterialSurface = piece.MaterialSurface,
                     BoneRemap = remap is null ? piece.BoneRemap : Compose(piece.BoneRemap, remap),
                     ModelPath = path,
