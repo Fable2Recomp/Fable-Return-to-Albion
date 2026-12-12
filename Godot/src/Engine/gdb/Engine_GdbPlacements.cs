@@ -87,8 +87,11 @@ public static class GdbHash
     public const uint PhysicsSimulationKeyframedComponent = 0x6B177DD0;
     public const uint PhysicsSimulationStaticComponent = 0x5883C406;
     public const uint PhysicsSimulationDynamicComponent = 0xFC8A57C5;
+    public const uint PhysicsSimpleScaledComponent = 0x4A69285D;
+    public const uint Scale = 0xF110C125;
     public const uint GraphicAppearanceComponent = 0xA7B6EF56;
     public const uint GraphicAppearanceAnimatedMeshComponent = 0x21D312CA;
+    public const uint GraphicAppearancePortalComponent = 0xD2632C58;
     public const uint StaticMeshComponent = 0x29CF50D1;
     public const uint StaticMultipleMeshComponent = 0xCE642A15;
     public const uint StaticMultipleModelList = 0x77679B84;
@@ -205,6 +208,12 @@ public static class Engine_GdbPlacements
             return false;
         }
 
+        if (MathF.Abs(transform.Scale - 1f) <= 1e-4f &&
+            TryReadPhysicsScaledComponentScale(view, record, out float componentScale))
+        {
+            transform.Scale = componentScale;
+        }
+
         var result = new GdbPlacement
         {
             Hash = recordHash,
@@ -296,6 +305,9 @@ public static class Engine_GdbPlacements
                    transform, lenient) ||
                TryComponentTransformField(
                    view, record, GdbHash.PhysicsSimulationDynamicComponent,
+                   transform, lenient) ||
+               TryComponentTransformField(
+                   view, record, GdbHash.PhysicsSimpleScaledComponent,
                    transform, lenient);
     }
 
@@ -413,10 +425,15 @@ public static class Engine_GdbPlacements
             view.TryFindLocalRaw(record, HashScale, (int)GdbFieldType.Float, out rawScale, out _))
         {
             float s = BitConverter.Int32BitsToSingle(unchecked((int)rawScale));
-            if (float.IsFinite(s) && s > 0.001f && s <= 100f)
+            if (float.IsFinite(s) && s > 0.0001f && s <= 100f)
             {
                 transform.Scale = s;
             }
+        }
+        else if (TryReadScaleVec3(view, record, out float vecScale) ||
+                 (owner != record && TryReadScaleVec3(view, owner, out vecScale)))
+        {
+            transform.Scale = vecScale;
         }
 
         return true;
@@ -628,6 +645,12 @@ public static class Engine_GdbPlacements
                 CollectModelFileFields(view, current, hashes);
             }
 
+            // 5. Portal appearance component (Fable 3: mounts alongside or instead of StaticMeshComponent)
+            if (!strippedSlots.Contains(GdbHash.GraphicAppearancePortalComponent))
+            {
+                CollectPortalModelPathHashes(view, current, hashes);
+            }
+
             // Once a record provides an appearance that resolves models, we stop!
             // Descendants override ancestral appearances.
             if (hashes.Count > 0)
@@ -677,6 +700,7 @@ public static class Engine_GdbPlacements
             if (view.TryFindLocalRaw(current, GdbHash.StaticMeshComponent, 6, out _, out _) ||
                 view.TryFindLocalRaw(current, GdbHash.GraphicAppearanceAnimatedMeshComponent, 6, out _, out _) ||
                 view.TryFindLocalRaw(current, GdbHash.StaticMultipleMeshComponent, 6, out _, out _) ||
+                view.TryFindLocalRaw(current, GdbHash.GraphicAppearancePortalComponent, 6, out _, out _) ||
                 view.TryFindLocalRaw(current, GdbHash.GraphicAppearanceComponent, 6, out _, out _))
             {
                 return true;
@@ -872,6 +896,46 @@ public static class Engine_GdbPlacements
         }
 
         CollectModelFileFieldsAndParents(view, modelRecord, hashes);
+    }
+
+    private static void CollectPortalModelPathHashes(
+        GdbView view, int record, List<uint> hashes)
+    {
+        if (!view.TryFindLocalRaw(
+                record, GdbHash.GraphicAppearancePortalComponent, 6, out uint portalRaw, out _) ||
+            !view.TryLookup(portalRaw, out int portalRecord))
+        {
+            return;
+        }
+
+        CollectModelFileFieldsAndParents(view, portalRecord, hashes);
+    }
+
+    private static bool TryReadScaleVec3(GdbView view, int record, out float scale)
+    {
+        scale = 1f;
+        if (!view.TryFindFieldOwner(record, GdbHash.Scale, 6, out GdbField scaleField, out _) ||
+            !view.TryReadVec3Ref(scaleField.Raw, out float sx, out _, out _) ||
+            !float.IsFinite(sx) || sx <= 0.0001f || sx > 100f)
+        {
+            return false;
+        }
+
+        scale = sx;
+        return true;
+    }
+
+    private static bool TryReadPhysicsScaledComponentScale(GdbView view, int record, out float scale)
+    {
+        scale = 1f;
+        if (!view.TryFindFieldOwner(
+                record, GdbHash.PhysicsSimpleScaledComponent, 6, out GdbField componentField, out _) ||
+            !view.TryLookup(componentField.Raw, out int componentRecord))
+        {
+            return false;
+        }
+
+        return TryReadScaleVec3(view, componentRecord, out scale);
     }
 
     private static readonly uint UseDisplacementHash = Refii.Core.Engine_GameHash.Fnv1("UseDisplacement");

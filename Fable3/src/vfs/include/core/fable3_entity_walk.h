@@ -323,16 +323,12 @@ inline bool LivePlacement(const Memory& memory, uint32_t placement, uint32_t* ou
   return false;
 }
 
+// HighlightColour sits at comp3+0x60 as 4 bytes {B, G, R, A} (0x000000FF = OFF), written by
+// Lua_GraphicAppearance_SetHighlightColour (disc 0x82688C00, TU3 0x826B2EF0) and compared
+// against dword_832A5038 (0x000000FF) in SyncInitialRenderState (disc 0x82687E68).
+// comp3+0xD0 is FresnelMaterialColour (default [1,1,1,1]), not highlight.
 inline uint32_t HighlightWord(const RenderableFields& look) {
-  uint32_t bytes[3];
-  bool lit = false;
-  for (uint32_t lane = 0; lane < 3u; ++lane) {
-    const float value = FloatOf(look.Word(0xD0u + (lane * 4u)));
-    const float clamped = !(value > 0.0f) ? 0.0f : (value > 1.0f ? 1.0f : value);
-    bytes[lane] = static_cast<uint32_t>(clamped * 255.0f + 0.5f);
-    lit = lit || bytes[lane] != 0u;
-  }
-  return lit ? (bytes[2] << 24) | (bytes[1] << 16) | (bytes[0] << 8) | 0xFFu : 0x000000FFu;
+  return look.Word(0x60u);
 }
 
 inline uint32_t AppearanceFlagsWord(const RenderableFields& look, bool dead_creature) {

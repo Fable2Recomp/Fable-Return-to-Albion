@@ -2051,44 +2051,17 @@ public static partial class Engine_LevelProps
         var origin = new Vector3(values[0], values[2], values[1]);
 
         // X AND W ARE NOT THE WHOLE QUATERNION. Y and Z come from the same four half-float
-        // reads and are just as able to be NaN; the lengthSquared test below cannot catch them
-        // because every comparison against NaN is false.
-        if (rotation is not { } q || !float.IsFinite(q.X) || !float.IsFinite(q.Y) ||
-            !float.IsFinite(q.Z) || !float.IsFinite(q.W))
+        // reads and are just as able to be NaN; the TryQuaternionToGuestAxes test catches all four.
+        if (rotation is not { } q ||
+            !Refii.Gdb.GdbTransformMath.TryQuaternionToGuestAxes(q.X, q.Y, q.Z, q.W, out _, out _, out _))
         {
             return new Transform3D(YawScaleBasis(values[6], values[7], sx, sy, sz), origin);
         }
 
-        float lengthSquared = (q.X * q.X) + (q.Y * q.Y) + (q.Z * q.Z) + (q.W * q.W);
-        if (lengthSquared < 1e-8f)
-        {
-            return new Transform3D(YawScaleBasis(values[6], values[7], sx, sy, sz), origin);
-        }
-
-        // The guest's own quaternion-to-matrix, sub_8220C8F0: s = 2/|q|^2, and it produces the
-        // ROW-vector form whose rows are the local axes in guest world space.
-        float s = 2f / lengthSquared;
-        var localX = new Vector3(
-            1f - (s * ((q.Y * q.Y) + (q.Z * q.Z))),
-            s * ((q.X * q.Y) + (q.Z * q.W)),
-            s * ((q.X * q.Z) - (q.Y * q.W)));
-        var localY = new Vector3(
-            s * ((q.X * q.Y) - (q.Z * q.W)),
-            1f - (s * ((q.X * q.X) + (q.Z * q.Z))),
-            s * ((q.Y * q.Z) + (q.X * q.W)));
-        var localZ = new Vector3(
-            s * ((q.X * q.Z) + (q.Y * q.W)),
-            s * ((q.Y * q.Z) - (q.X * q.W)),
-            1f - (s * ((q.X * q.X) + (q.Y * q.Y))));
-
-        // Same column order as BuildStaticPlacementTransform, and for the same reason: the mesh
-        // is already mapped by M(x,y,z) = (x, z, -y) while placements use P(x,y,z) = (x, z, y),
-        // so the basis is P * R * M^-1 and M^-1 sends e0,e1,e2 to localX, localZ and -localY.
+        // GdbTransformMath.QuaternionBasis builds the exact region-space basis P * R * M^-1
+        // under RegionRoot's mirror.
         return new Transform3D(
-            new Basis(
-                GuestToGodot(localX) * sx,
-                GuestToGodot(localZ) * sz,
-                -GuestToGodot(localY) * sy),
+            Refii.Gdb.GdbTransformMath.QuaternionBasis(q.X, q.Y, q.Z, q.W, sx, sy, sz),
             origin);
     }
 

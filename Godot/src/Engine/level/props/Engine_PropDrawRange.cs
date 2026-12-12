@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Godot;
@@ -131,22 +132,39 @@ public static class Engine_PropDrawRange
 	}
 
 	/// <summary>
-	/// A model's class from its header (`MeshHeader_ReadFlags` 0x82B8F568): byte 77 is the
-	/// dword at resource+0x68 the create slot compares with 2 (0x82a443d8), byte 78 != 0 the
-	/// flag at resource+0x6C. Cached per path.
+	/// A model's class from its header. Fable 2 v36 (<c>MeshHeader_ReadFlags</c> 0x82B8F568)
+	/// places MeshType at byte 77 and Repeated at byte 78; Fable 3 v46/v47 (<c>sub_82D70950</c>)
+	/// places them at bytes 89 and 90 after the 16-byte LodSizes array. Cached per path.
 	/// </summary>
-	public static PropModelClass ClassOf(string modelPath) =>
-		Classes.GetOrAdd(modelPath, static path =>
+	public static PropModelClass ClassifyHeader(ReadOnlySpan<byte> bytes)
+	{
+		if (Refii.Models.Engine_MdlEngine47.IsMeshFile47(bytes))
 		{
-			byte[]? bytes = Refii.Models.Engine_BnkMeshLoader.ReadHead(path, 79);
-			if (bytes is null || bytes.Length <= 78)
+			if (bytes.Length <= Refii.Models.Engine_MdlEngine47.RepeatedOffset)
 			{
 				return PropModelClass.Static;
 			}
 
-			return bytes[77] == 2 ? PropModelClass.Tree
-				: bytes[78] != 0 ? PropModelClass.Repeated
+			return bytes[Refii.Models.Engine_MdlEngine47.MeshTypeOffset] == 2 ? PropModelClass.Tree
+				: bytes[Refii.Models.Engine_MdlEngine47.RepeatedOffset] != 0 ? PropModelClass.Repeated
 				: PropModelClass.Static;
+		}
+
+		if (bytes.Length <= 78)
+		{
+			return PropModelClass.Static;
+		}
+
+		return bytes[77] == 2 ? PropModelClass.Tree
+			: bytes[78] != 0 ? PropModelClass.Repeated
+			: PropModelClass.Static;
+	}
+
+	public static PropModelClass ClassOf(string modelPath) =>
+		Classes.GetOrAdd(modelPath, static path =>
+		{
+			byte[]? bytes = Refii.Models.Engine_BnkMeshLoader.ReadHead(path, 91);
+			return bytes is null ? PropModelClass.Static : ClassifyHeader(bytes);
 		});
 
 	/// <summary>

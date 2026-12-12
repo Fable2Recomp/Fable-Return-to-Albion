@@ -17,7 +17,7 @@ public static class GdbTransformMath
     public static Transform3D BuildTransform(GdbPlacement placement)
     {
         float scale = float.IsFinite(placement.Scale) &&
-                      placement.Scale > 0.01f && placement.Scale < 100f
+                      placement.Scale > 0.0001f && placement.Scale < 100f
             ? placement.Scale
             : 1f;
 
@@ -73,45 +73,68 @@ public static class GdbTransformMath
     }
 
     /// <summary>
-    /// A guest quaternion (Fable 3's placement Rotation) through the same guest matrix and the same
-    /// mapping <see cref="RotationBasis"/> uses: the matrix D3DX builds for it, rows the rotated
-    /// axes, so a yaw-only quaternion gives exactly the Euler yaw's matrix.
+    /// Converts a guest quaternion (D3DX row-vector convention, <c>sub_8220C8F0</c>) into the three
+    /// rotated local axes in guest world space (rows of the rotation matrix). Returns false when the
+    /// quaternion is non-finite or degenerate (<c>lengthSquared &lt; 1e-8f</c>).
     /// </summary>
-    public static Basis QuaternionBasis(float x, float y, float z, float w, float scale = 1f)
+    public static bool TryQuaternionToGuestAxes(
+        float x, float y, float z, float w,
+        out Vector3 localX, out Vector3 localY, out Vector3 localZ)
     {
-        float length = MathF.Sqrt((x * x) + (y * y) + (z * z) + (w * w));
-        if (!float.IsFinite(length) || length < 1e-6f)
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) || !float.IsFinite(w))
         {
-            return YawBasis(0f, scale);
+            localX = localY = localZ = default;
+            return false;
         }
 
-        x /= length;
-        y /= length;
-        z /= length;
-        w /= length;
-
-        Span<float> game = stackalloc float[9];
-        game[0] = 1f - (2f * ((y * y) + (z * z)));
-        game[1] = 2f * ((x * y) + (z * w));
-        game[2] = 2f * ((x * z) - (y * w));
-        game[3] = 2f * ((x * y) - (z * w));
-        game[4] = 1f - (2f * ((x * x) + (z * z)));
-        game[5] = 2f * ((y * z) + (x * w));
-        game[6] = 2f * ((x * z) + (y * w));
-        game[7] = 2f * ((y * z) - (x * w));
-        game[8] = 1f - (2f * ((x * x) + (y * y)));
-
-        ReadOnlySpan<int> map = stackalloc int[] { 0, 2, 1 };
-        Span<float> m = stackalloc float[9];
-        for (int row = 0; row < 3; row++)
+        float lengthSquared = (x * x) + (y * y) + (z * z) + (w * w);
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-8f)
         {
-            for (int col = 0; col < 3; col++)
-            {
-                m[(row * 3) + col] = game[(map[row] * 3) + map[col]] * scale;
-            }
+            localX = localY = localZ = default;
+            return false;
         }
 
-        return ToGodotBasis(m);
+        float s = 2f / lengthSquared;
+        localX = new Vector3(
+            1f - (s * ((y * y) + (z * z))),
+            s * ((x * y) + (z * w)),
+            s * ((x * z) - (y * w)));
+        localY = new Vector3(
+            s * ((x * y) - (z * w)),
+            1f - (s * ((x * x) + (z * z))),
+            s * ((y * z) + (x * w)));
+        localZ = new Vector3(
+            s * ((x * z) + (y * w)),
+            s * ((y * z) - (x * w)),
+            1f - (s * ((x * x) + (y * y))));
+        return true;
+    }
+
+    /// <summary>
+    /// Converts a guest quaternion (Fable 3's placement Rotation) to a Godot region-space
+    /// <see cref="Basis"/> matching the guest's D3DX row-vector rotation (<c>sub_8220C8F0</c>).
+    /// </summary>
+    public static Basis QuaternionBasis(float x, float y, float z, float w, float scale = 1f) =>
+        QuaternionBasis(x, y, z, w, scale, scale, scale);
+
+    /// <summary>
+    /// Converts a guest quaternion to a Godot region-space <see cref="Basis"/> with per-axis scale.
+    /// </summary>
+    public static Basis QuaternionBasis(float x, float y, float z, float w, float sx, float sy, float sz)
+    {
+        if (!TryQuaternionToGuestAxes(x, y, z, w, out Vector3 localX, out Vector3 localY, out Vector3 localZ))
+        {
+            return YawScaleBasis(0f, 1f, sx, sy, sz);
+        }
+
+        // Region-space (pre-RegionRoot X-mirror): meshes are already mapped by M(x,y,z) = (x, z, -y)
+        // while placements use P(x,y,z) = (x, z, y), so Basis = P * R * M^-1 has columns
+        // (P(localX), P(localZ), -P(localY)). Left-multiplying by RegionRoot diag(-1,1,1) yields
+        // the exact GameEntities.ToGodot basis (GuestToGodot(localX), GuestToGodot(localZ), -GuestToGodot(localY)).
+        return new Basis(
+            ToGodotPosition(localX.X, localX.Y, localX.Z) * sx,
+            ToGodotPosition(localZ.X, localZ.Y, localZ.Z) * sz,
+            -ToGodotPosition(localY.X, localY.Y, localY.Z) * sy);
     }
 
     /// <summary>The heading of a guest quaternion, in the Euler yaw's sense (row 0 = (cos, sin, ·)).</summary>

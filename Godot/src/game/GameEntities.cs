@@ -3909,27 +3909,14 @@ public partial class GameEntities : Node3D
         // rotation that has nothing to do with the character, and every downstream check passes.
         // Rejecting it makes the failure visible as "everyone faces one way" instead of
         // "everyone faces a plausible wrong way", and the counter below says how often.
-        if (!float.IsFinite(lengthSquared) || lengthSquared < 0.98f || lengthSquared > 1.02f)
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 0.98f || lengthSquared > 1.02f ||
+            !Refii.Gdb.GdbTransformMath.TryQuaternionToGuestAxes(
+                rotation.X, rotation.Y, rotation.Z, rotation.W,
+                out Vector3 localX, out Vector3 localY, out Vector3 localZ))
         {
             ++NonUnitRotations;
             return new Transform3D(Basis.Identity, ToGodot(position));
         }
-
-        float s = 2f / lengthSquared;
-        float x = rotation.X, y = rotation.Y, z = rotation.Z, w = rotation.W;
-
-        var localX = new Vector3(
-            1f - (s * ((y * y) + (z * z))),
-            s * ((x * y) + (z * w)),
-            s * ((x * z) - (y * w)));
-        var localY = new Vector3(
-            s * ((x * y) - (z * w)),
-            1f - (s * ((x * x) + (z * z))),
-            s * ((y * z) + (x * w)));
-        var localZ = new Vector3(
-            s * ((x * z) + (y * w)),
-            s * ((y * z) - (x * w)),
-            1f - (s * ((x * x) + (y * y))));
 
         return new Transform3D(
             new Basis(ToGodot(localX), ToGodot(localZ), -ToGodot(localY)),

@@ -33,6 +33,10 @@ public static class Engine_PropShadow
 
 	public static int SurfacesMerged;
 
+	/// <summary>True when <paramref name="batch"/> casts shadows via a merged shadow twin (leaving the batch itself CastShadow.Off).</summary>
+	public static bool HasShadowTwin(MultiMesh? batch) =>
+		batch is not null && Twins.TryGetValue(batch, out _);
+
 	private static readonly ConditionalWeakTable<MultiMesh, MultiMesh> Twins = new();
 
 	private static readonly List<(MultiMeshInstance3D Batch, MultiMeshInstance3D Twin, float LongestAxis, float BatchSpread)> Pairs = new();

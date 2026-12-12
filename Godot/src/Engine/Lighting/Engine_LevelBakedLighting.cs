@@ -333,6 +333,67 @@ public static class Engine_LevelBakedLighting
 		GC.KeepAlive(probe);
 	}
 
+	/// <summary>
+	/// Copies baked lighting state from a <see cref="MultiMeshInstance3D"/> batch (and optional
+	/// per-slot linear probe/bake colour) onto a standalone swap <see cref="MeshInstance3D"/> proxy
+	/// and re-applies its instance shader parameters.
+	/// </summary>
+	public static void CopyBatchSlotLightingToProxy(
+		MultiMeshInstance3D batched, int slot, MeshInstance3D proxy)
+	{
+		if (batched is null || proxy is null)
+		{
+			return;
+		}
+
+		if (batched.HasMeta(BakeModeMetaName) &&
+			batched.GetMeta(BakeModeMetaName) is { VariantType: Variant.Type.Int } storedMode &&
+			storedMode.AsInt32() == 2 &&
+			batched.Multimesh is { } mm &&
+			(uint)slot < (uint)mm.InstanceCount)
+		{
+			Color c = Refii.Level.Engine_PropShadow.InstanceColor(mm, slot);
+			float denom = ShBand0 * MathF.Max(AmbientScale, 1e-4f);
+			var probe = new Godot.Collections.Array<Vector4>
+			{
+				new Vector4(c.R / denom, 0f, 0f, 0f),
+				new Vector4(c.G / denom, 0f, 0f, 0f),
+				new Vector4(c.B / denom, 0f, 0f, 0f),
+			};
+			proxy.SetMeta(ProbeMetaName, probe);
+			GC.KeepAlive(probe);
+			if (proxy.HasMeta(BakeModeMetaName))
+			{
+				proxy.RemoveMeta(BakeModeMetaName);
+			}
+			proxy.SetMeta(InstanceBakedAoMetaName, (double)Mathf.Clamp(c.A, 0f, 1f));
+		}
+		else
+		{
+			CopyOrClearMeta(batched, proxy, ProbeMetaName);
+			CopyOrClearMeta(batched, proxy, BakeModeMetaName);
+			CopyOrClearMeta(batched, proxy, InstanceBakedAoMetaName);
+		}
+
+		if (!Refii.Core.Engine_AppRoot.IsTestHost && proxy.Mesh is not null)
+		{
+			LightingFrame? frame = Refii.Level.Engine_SkyEnvironmentNode.Current?.Lighting;
+			ApplyInstanceLighting(proxy, frame, staticProp: true);
+		}
+	}
+
+	private static void CopyOrClearMeta(Node from, Node to, StringName key)
+	{
+		if (from.HasMeta(key))
+		{
+			to.SetMeta(key, from.GetMeta(key));
+		}
+		else if (to.HasMeta(key))
+		{
+			to.RemoveMeta(key);
+		}
+	}
+
 	private static float? _ambientScale;
 
 	private static float? _buildingInteriorAmbientScale;

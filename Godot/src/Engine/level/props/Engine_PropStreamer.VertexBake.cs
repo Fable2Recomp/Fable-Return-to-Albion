@@ -564,10 +564,22 @@ public partial class Engine_PropStreamer
                     // From the build's own record: no buffer read, no render-thread sync.
                     Aabb local = mesh.GetAabb();
                     Aabb bounds = default;
+                    bool hasValid = false;
                     for (int i = 0; i < count; i++)
                     {
+                        if (stated[i].Basis.X.LengthSquared() <= 1e-12f)
+                        {
+                            continue;
+                        }
+
                         Aabb box = stated[i] * local;
-                        bounds = i == 0 ? box : bounds.Merge(box);
+                        bounds = !hasValid ? box : bounds.Merge(box);
+                        hasValid = true;
+                    }
+
+                    if (!hasValid && count > 0)
+                    {
+                        bounds = new Aabb(stated[0].Origin, Vector3.Zero);
                     }
 
                     Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.PropBounds);
@@ -587,6 +599,7 @@ public partial class Engine_PropStreamer
                 {
                     Aabb local = mesh.GetAabb();
                     Aabb bounds = default;
+                    bool hasValid = false;
                     for (int i = 0; i < count; i++)
                     {
                         int o = i * stride;
@@ -595,14 +608,26 @@ public partial class Engine_PropStreamer
                             new Vector3(buffer[o + 1], buffer[o + 5], buffer[o + 9]),
                             new Vector3(buffer[o + 2], buffer[o + 6], buffer[o + 10]),
                             new Vector3(buffer[o + 3], buffer[o + 7], buffer[o + 11]));
+                        if (placed.Basis.X.LengthSquared() <= 1e-12f)
+                        {
+                            continue;
+                        }
+
                         Aabb box = placed * local;
-                        bounds = i == 0 ? box : bounds.Merge(box);
+                        bounds = !hasValid ? box : bounds.Merge(box);
+                        hasValid = true;
+                    }
+
+                    if (!hasValid && count > 0 && stride >= 12)
+                    {
+                        bounds = new Aabb(new Vector3(buffer[3], buffer[7], buffer[11]), Vector3.Zero);
                     }
 
                     Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.PropBounds);
                     multi.Multimesh.CustomAabb = ComputeTightBatchBounds(bounds, SwaysInWind(mesh));
                     multi.SetMeta(ExactBoundsMeta, true);
                 }
+                Refii.Entities.Engine_StaticWorldRegistry.OnMultiMeshLoaded(multi);
                 _stepBoundsMs = Ms(tm);
             }
             else if (instance is MeshInstance3D single)
