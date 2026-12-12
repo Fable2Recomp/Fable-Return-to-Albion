@@ -258,6 +258,12 @@ public static partial class Engine_LevelShadowMaps
 	public static string GetShadowMapRelativePath(LevelEntry level, string gdbPath = "")
 	{
 		string world = SanitizeSegment(level.World.Length != 0 ? level.World : "albion");
+		// Old Fable III shadows and ground AO used inverted prop rotations.
+		if (world == "fable3")
+		{
+			world += "/placement-v2";
+		}
+
 		string levelPath = level.LevelPath.Replace('\\', '/').Trim('/');
 		if (levelPath.Length == 0)
 		{

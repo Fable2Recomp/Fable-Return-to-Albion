@@ -159,6 +159,7 @@ public static class SettingMetadata
 
     /// <summary>Returns the plain-language explanation for <paramref name="key"/> when curated, else null.</summary>
     public static string? About(string key) =>
+        key == "render_scale_percent" && Refii.AndroidRuntime.AndroidGraphicsPresets.Supports(ActiveCapabilities) ? Refii.AndroidRuntime.AndroidGraphicsOptions.ResolutionHelp :
         PlainLanguageMetadata.TryGetValue(key, out var plain) ? plain.About
         : Explicit.TryGetValue(key, out SettingPresentation? known) ? known.Summary
         : null;
@@ -191,9 +192,9 @@ public static class SettingMetadata
             return GraphicsPresets.TouchFrameCap;
         }
 
-        return GraphicsPresets.Values(GraphicsPresets.DefaultPreset)?.TryGetValue(name, out string? presetVal) == true
+        return GraphicsPresets.Values(GraphicsPresets.InitialPreset)?.TryGetValue(name, out string? presetVal) == true
             ? presetVal
-            : null;
+            : Refii.AndroidRuntime.AndroidPhoneLauncher.InstallDefault(name);
     }
 
     /// <summary>Bulk tab-reset overrides for the given preset (or active capability profile's default preset).</summary>
@@ -205,13 +206,14 @@ public static class SettingMetadata
             baseline = GraphicsPresets.Values(activePreset);
         }
 
-        baseline ??= GraphicsPresets.Values(GraphicsPresets.DefaultPreset);
+        baseline ??= GraphicsPresets.Values(GraphicsPresets.InitialPreset);
         if (baseline is null)
         {
             return null;
         }
 
         var defaults = new Dictionary<string, string>(baseline, StringComparer.Ordinal);
+        Refii.AndroidRuntime.AndroidPhoneLauncher.ApplyInstallDefaults(defaults);
         if (IsTouchLayout)
         {
             defaults["max_fps"] = GraphicsPresets.TouchFrameCap;
@@ -276,6 +278,7 @@ public static class SettingMetadata
         }
 
         string name = definition.Name;
+        if (name == "region_cache_budget_mb") presentation = presentation with { Range = new NumericRange(0, 512, 16, " MiB", AllowGreater: true) };
         if (PlainLanguageMetadata.TryGetValue(name, out var plain))
         {
             presentation = presentation with
@@ -586,7 +589,7 @@ public static class SettingMetadata
     private static readonly HashSet<string> TouchTuningSectionKeys = new(StringComparer.Ordinal)
     {
         "sun_shadow_filter",
-        "android_tex_upload_cache", "android_eac_normals", "android_render_thread",
+        "android_tex_upload_cache", "android_eac_normals", "android_render_thread", "region_cache_budget_mb",
         "shader_variant", "android_optimize_index_order", "lite_shadowless", "lite_bake_variants",
         "lite_material_folds", "lite_material_folds_low_ram",
         Refii.Models.Engine_ShaderSpecialisation.VegetationFoldsKey, "lite_terrain_single_fetch",
@@ -651,7 +654,7 @@ public static class SettingMetadata
         Refii.Core.Engine_GuestIdleWaits.CompletionKey, Refii.Core.Engine_GuestIdleWaits.RexNetIdleKey,
         Refii.Core.Engine_GuestIdleWaits.WaitCheckKey,
         Refii.Physics.Engine_ClothLand.Key, Refii.Game.GameIdlePower.ScreenMinutesKey,
-        "hdr_2d", Refii.Game.GameCanvasResolution.Key,
+        "hdr_2d", Refii.Game.GameCanvasResolution.Key, Refii.AndroidRuntime.AndroidGraphicsPresets.ScreenScaleKey,
         "android_loh_compaction", "android_memory_release",
         Refii.Core.Engine_MemoryTier.BigCoreThreadKey, Refii.Core.Engine_MemoryTier.NonBlockingKey, Refii.Core.Engine_MemoryTier.CeilingKey,
         Refii.Core.Engine_MemoryTier.LowRamModeKey,
@@ -685,6 +688,8 @@ public static class SettingMetadata
         ["render_scale_percent"] = ("Resolution",
             "How sharp the world is drawn, as a percentage of the screen's own resolution. Menus and text "
             + "stay sharp either way. The biggest single cost: lower is softer and faster."),
+        [Refii.AndroidRuntime.AndroidGraphicsPresets.ScreenScaleKey] = ("Scale from screen",
+            "Apply the resolution percentage to the screen instead of 720p. Sharper on large displays, but slower."),
         [Refii.Game.GameStartup.SkipVideosKey] = ("Skip intro videos",
             "Goes straight past the logo videos when the game starts."),
         [Refii.Launcher.LauncherApp.SkipLauncherKey] = ("Skip launcher on startup",
@@ -805,6 +810,7 @@ public static class SettingMetadata
         ["android_loh_compaction"] = ("Tidy memory after loading", "Packs memory together after each loading screen, which frees some."),
         ["anim_collapse_constant_tracks"] = ("Lighter animations", "Animation data that never changes is stored once. The same motion."),
         ["fx_prefetch_prepare"] = ("Prepare effects in the background", "Effect images are readied ahead instead of when first seen."),
+        ["region_cache_budget_mb"] = ("Texture memory between regions", "How many MiB of textures to keep for the next area. Zero frees the cache on travel."),
         ["android_render_thread"] = ("Separate render thread", "Draws on a thread of its own. Takes effect at the next start."),
         [Refii.Models.Engine_MeshCompression.Key] = ("Compact scenery models", "Scenery models take less graphics memory, in a slightly coarser form. Takes effect at the next start."),
         ["lite_material_folds_low_ram"] = ("Prebuilt shaders (low memory)", "Which prebuilt material choices the low-memory mode keeps: all of them by default, as without it. The same picture."),
