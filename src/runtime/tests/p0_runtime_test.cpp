@@ -1531,6 +1531,71 @@ void TestFxSplinesMultiEmitter324AndReconcileZombies() {
   refii_bridge_fx_ev_clear();
 }
 
+void TestFxHostRecordHashUpdateAndStaticTransformSuppress() {
+  refii_bridge_fx_ev_clear();
+  refii_bridge_static_world_clear();
+
+  const uint32_t handle = 0x42DEE6E0u;
+  const uint32_t effect_hash = 0xB873C3D9u;
+  const uint32_t owner_child = 0x42DFC750u;
+  const uint32_t child_template_hash = 0xB41624EAu;
+  const uint32_t parent_streetlight = 0x428DA770u;
+  const uint32_t host_save_hash = 0x4267ACF3u;
+
+  refii_bridge_fx_ev_create(handle, effect_hash, owner_child, parent_streetlight,
+                            REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_attach(handle, owner_child, parent_streetlight, child_template_hash);
+  // Updating owner_record_hash to the true .save record hash must re-emit ATTACH even when
+  // owner_entity and attached_entity stay identical.
+  refii_bridge_fx_ev_attach(handle, owner_child, parent_streetlight, host_save_hash);
+
+  RefiiFxEvent evs[16]{};
+  float pts[16]{};
+  uint32_t pt_count = 0u;
+  uint32_t count = refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+  bool saw_host_hash_attach = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_ATTACH && evs[i].reserved == host_save_hash) {
+      saw_host_hash_attach = true;
+    }
+  }
+  Require(saw_host_hash_attach,
+          "attach updating owner_record_hash emits REFII_FX_EVENT_ATTACH with new .save hash");
+
+  // Standalone (attached == 0) handle owned by static world suppresses repeat transforms.
+  const uint32_t standalone_handle = 0x42DEE700u;
+  const uint32_t static_rec = 0x7A0307A1u;
+  const uint32_t owned[1] = {static_rec};
+  refii_bridge_static_world_set_owned_records(owned, 1u);
+
+  refii_bridge_fx_ev_create(standalone_handle, effect_hash, 0x42001000u, 0u,
+                            REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_attach(standalone_handle, 0x42001000u, 0u, static_rec);
+  const float pos0[3] = {10.0f, 20.0f, 30.0f};
+  const float pos1[3] = {11.0f, 20.0f, 30.0f};
+  const float ori[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  refii_bridge_fx_ev_transform_xyz(
+      standalone_handle, pos0, ori, REFII_FX_EVENT_FLAG_HAS_POS | REFII_FX_EVENT_FLAG_HAS_ORIENT);
+  count = refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+  bool saw_initial_tf = false;
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (evs[i].kind == REFII_FX_EVENT_TRANSFORM && evs[i].handle == standalone_handle) {
+      saw_initial_tf = true;
+    }
+  }
+  Require(saw_initial_tf, "static-world-owned standalone handle emits initial transform");
+
+  refii_bridge_fx_ev_transform_xyz(standalone_handle, pos1, ori, REFII_FX_EVENT_FLAG_HAS_POS);
+  count = refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+  for (uint32_t i = 0u; i < count; ++i) {
+    Require(evs[i].kind != REFII_FX_EVENT_TRANSFORM,
+            "static-world-owned standalone handle suppresses per-tick transforms");
+  }
+
+  refii_bridge_static_world_clear();
+  refii_bridge_fx_ev_clear();
+}
+
 }  // namespace
 
 int main() {
@@ -1561,5 +1626,6 @@ int main() {
   TestStaticWorldInitialHostPositionMismatchPromotes();
   TestTextureLayersEmptyCommitSemantics();
   TestFxSplinesMultiEmitter324AndReconcileZombies();
+  TestFxHostRecordHashUpdateAndStaticTransformSuppress();
   return 0;
 }

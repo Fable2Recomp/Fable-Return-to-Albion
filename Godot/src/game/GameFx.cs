@@ -86,15 +86,17 @@ public partial class GameFx : Node3D
     {
         public ulong Uid;
         public uint Handle;
-        public FableFx Node = null!;
+        public FableFx? Node;
         public ulong InstanceId;
         public bool? CachedVisible;
         public uint EffectHash;
         public uint Scene;
         public uint Owner;
         public uint Attached;
-        public uint OwnerRecordHash;
-        public int DedupMountGeneration = -1;
+        public uint HostRecordHash;
+        public int OwnershipGeneration = -1;
+        public bool DirtyOwnership = true;
+        public bool SuppressedByHost;
         public bool HasRoot;
         public bool HasPendingOrient;
         public bool HasAttachedLocalOffset;
@@ -188,21 +190,18 @@ public partial class GameFx : Node3D
         bool attachedIsDynamic,
         bool ownerIsDynamic)
     {
-        if (attachedEntity == 0u && ownerRecordHash != 0u &&
-            Refii.Level.Engine_LevelFx.OwnsRecordEffect(ownerRecordHash, effectHash))
-        {
-            return true;
-        }
-
         // CECParticleAttacher particles have a synthetic nodeless Particle `owner` entity that
         // sits in GameEntities as a dynamic wrapper even when `attachedEntity` is a static prop.
         // Only treat an effect as dynamically owned if its attachment target (when attached) or
         // its standalone emitter owner (when unattached) is dynamic.
         bool targetIsDynamic = attachedEntity != 0u ? attachedIsDynamic : ownerIsDynamic;
-        return hasWorldOrigin &&
-            !targetIsDynamic &&
-            Refii.Level.Engine_LevelFx.TryMatchActiveHostOwnedEffect(
-                effectHash, worldOrigin, HostOwnedLevelFxMatchRadiusMetres, out _);
+        return Refii.Level.Engine_LevelFx.ResolveOwnership(
+            ownerRecordHash,
+            effectHash,
+            hasWorldOrigin,
+            worldOrigin,
+            HostOwnedLevelFxMatchRadiusMetres,
+            targetIsDynamic) == Refii.Level.Engine_LevelFx.LevelFxOwnership.HostOwned;
     }
 
     public static uint ResolveAttachedTarget(uint currentAttached, uint owner, uint incomingAttached) =>
@@ -414,7 +413,6 @@ public partial class GameFx : Node3D
     private readonly Dictionary<uint, Vector3[]> _drawnSplineByKey = new();
     private readonly List<(FableFx Node, double RetireTime)> _retiringNodes = new();
     private readonly List<ulong> _sceneKillScratch = new();
-    private readonly List<ulong> _levelFxDupScratch = new();
     private readonly HostBridge.FxEvent[] _eventBuffer = new HostBridge.FxEvent[EventBufferCapacity];
     private readonly float[] _pointBuffer = new float[PointBufferCapacity];
     private readonly Vector3[] _localSplineScratch = new Vector3[512];
@@ -441,7 +439,11 @@ public partial class GameFx : Node3D
     private double _tickNow;
 
     public int NodesRead { get; private set; }
-    public int DrawnCount => _trackedByUid.Count;
+    public int DrawnCount => _activeDrawnCount;
+    public int MutedByHostCount => _mutedByHostCount;
+
+    private int _activeDrawnCount;
+    private int _mutedByHostCount;
 
     public static long StatedPlacements;
     public static long WalkedPlacements;
@@ -481,15 +483,17 @@ public partial class GameFx : Node3D
     {
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            if (IsInstanceValid(tracked.Node))
+            if (tracked.Node is { } node && IsInstanceValid(node))
             {
-                tracked.Node.QueueFree();
+                node.QueueFree();
             }
         }
         _trackedByUid.Clear();
         _uidByHandle.Clear();
         _boneRoots.Clear();
         _drawnSplineByKey.Clear();
+        _activeDrawnCount = 0;
+        _mutedByHostCount = 0;
         Engine_RemasterMagicCircle.ClearAll();
     }
 
@@ -525,9 +529,12 @@ public partial class GameFx : Node3D
         var rows = new List<(float Distance, uint Key, TrackedEffect Tracked)>(_trackedByUid.Count);
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            if (IsInstanceValid(tracked.Node) && tracked.Node.IsInsideTree())
+            if (!tracked.SuppressedByHost &&
+                tracked.Node is { } node &&
+                IsInstanceValid(node) &&
+                node.IsInsideTree())
             {
-                rows.Add((eye.DistanceTo(tracked.Node.GlobalPosition), tracked.Handle, tracked));
+                rows.Add((eye.DistanceTo(node.GlobalPosition), tracked.Handle, tracked));
             }
         }
 
@@ -535,7 +542,7 @@ public partial class GameFx : Node3D
         var described = new List<string>();
         foreach ((float distance, uint key, TrackedEffect tracked) in rows.GetRange(0, Math.Min(take, rows.Count)))
         {
-            FableFx node = tracked.Node;
+            FableFx node = tracked.Node!;
             Vector3 p = node.GlobalPosition;
             uint effect = tracked.EffectHash;
             Vector3 g = tracked.StatedGuestPos;
@@ -560,7 +567,10 @@ public partial class GameFx : Node3D
         var mine = new HashSet<FableFx>(_trackedByUid.Count);
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            mine.Add(tracked.Node);
+            if (tracked.Node is { } activeNode)
+            {
+                mine.Add(activeNode);
+            }
         }
 
         var level = new List<FableFx>();
@@ -584,8 +594,10 @@ public partial class GameFx : Node3D
         var rows = new List<string>();
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            FableFx node = tracked.Node;
-            if (!IsInstanceValid(node) || !node.IsInsideTree())
+            if (tracked.SuppressedByHost ||
+                tracked.Node is not { } node ||
+                !IsInstanceValid(node) ||
+                !node.IsInsideTree())
             {
                 continue;
             }
@@ -613,8 +625,10 @@ public partial class GameFx : Node3D
         var rows = new List<(float Distance, string Row)>();
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            FableFx node = tracked.Node;
-            if (!IsInstanceValid(node) || !node.IsInsideTree())
+            if (tracked.SuppressedByHost ||
+                tracked.Node is not { } node ||
+                !IsInstanceValid(node) ||
+                !node.IsInsideTree())
             {
                 continue;
             }
@@ -633,12 +647,14 @@ public partial class GameFx : Node3D
     {
         if (!_uidByHandle.TryGetValue(instance, out ulong uid) ||
             !_trackedByUid.TryGetValue(uid, out TrackedEffect? tracked) ||
-            !IsInstanceValid(tracked.Node))
+            tracked.SuppressedByHost ||
+            tracked.Node is not { } node ||
+            !IsInstanceValid(node))
         {
             return null;
         }
 
-        Vector3 at = tracked.Node.GlobalPosition;
+        Vector3 at = node.GlobalPosition;
         return new[] { at.X, at.Y, at.Z };
     }
 
@@ -699,41 +715,64 @@ public partial class GameFx : Node3D
         }
         if (!_draw || (_trackedByUid.Count == 0 && !hudChargerActive))
         {
+            _activeDrawnCount = 0;
+            _mutedByHostCount = 0;
             Engine_RemasterMagicCircle.ClearAll();
             Report();
             return;
         }
 
         GameEntities? entities = GameEntities.Current;
-        int mountGen = Refii.Level.Engine_LevelFx.MountGeneration;
-        _levelFxDupScratch.Clear();
+        int ownershipGen = Refii.Level.Engine_LevelFx.OwnershipGeneration;
+        int activeDrawn = 0;
+        int mutedByHost = 0;
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            if (!tracked.HasRoot || tracked.DedupMountGeneration == mountGen)
-            {
-                continue;
-            }
-            tracked.DedupMountGeneration = mountGen;
             bool attachedDyn = entities?.IsDynamicEntity(tracked.Attached) == true;
             bool ownerDyn = entities?.IsDynamicEntity(tracked.Owner) == true;
-            if (ShouldSuppressAsHostOwnedLevelFx(
-                    tracked.EffectHash,
-                    tracked.Attached,
-                    tracked.OwnerRecordHash,
-                    tracked.HasRoot,
-                    tracked.LastRootTransform.Origin,
-                    attachedDyn,
-                    ownerDyn))
+            bool targetIsDynamic = tracked.Attached != 0u ? attachedDyn : ownerDyn;
+            bool needsEvaluation = tracked.DirtyOwnership ||
+                tracked.OwnershipGeneration != ownershipGen ||
+                (tracked.HostRecordHash == 0u && !tracked.HasRoot) ||
+                (tracked.SuppressedByHost && targetIsDynamic && !Refii.Level.Engine_LevelFx.OwnsRecord(tracked.HostRecordHash));
+            if (needsEvaluation)
             {
-                _levelFxDupScratch.Add(tracked.Uid);
+                Refii.Level.Engine_LevelFx.LevelFxOwnership ownership =
+                    Refii.Level.Engine_LevelFx.ResolveOwnership(
+                        tracked.HostRecordHash,
+                        tracked.EffectHash,
+                        tracked.HasRoot,
+                        tracked.LastRootTransform.Origin,
+                        HostOwnedLevelFxMatchRadiusMetres,
+                        targetIsDynamic);
+
+                tracked.OwnershipGeneration = ownershipGen;
+                tracked.DirtyOwnership = false;
+                if (ownership == Refii.Level.Engine_LevelFx.LevelFxOwnership.HostOwned)
+                {
+                    tracked.SuppressedByHost = true;
+                    ReleaseMutedNode(tracked);
+                }
+                else
+                {
+                    tracked.SuppressedByHost = false;
+                    EnsureNode(tracked);
+                }
+            }
+
+            if (tracked.SuppressedByHost)
+            {
+                mutedByHost++;
+            }
+            else
+            {
+                activeDrawn++;
             }
         }
-        for (int i = 0; i < _levelFxDupScratch.Count; i++)
-        {
-            RetireTrackedByUid(_levelFxDupScratch[i]);
-        }
+        _activeDrawnCount = activeDrawn;
+        _mutedByHostCount = mutedByHost;
 
-        if (_trackedByUid.Count == 0 && !hudChargerActive)
+        if (activeDrawn == 0 && !hudChargerActive)
         {
             Engine_RemasterMagicCircle.ClearAll();
             Report();
@@ -748,7 +787,8 @@ public partial class GameFx : Node3D
         float maxMagicWaveIntensity = 0f;
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            if (tracked.EffectHash == Engine_RemasterMagicCircle.MagicCircleWaveEffectHash &&
+            if (!tracked.SuppressedByHost &&
+                tracked.EffectHash == Engine_RemasterMagicCircle.MagicCircleWaveEffectHash &&
                 float.IsFinite(tracked.Intensity) &&
                 tracked.Intensity > maxMagicWaveIntensity)
             {
@@ -759,13 +799,12 @@ public partial class GameFx : Node3D
 
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            if (!IsInstanceValid(tracked.Node))
+            if (tracked.SuppressedByHost || tracked.Node is not { } node || !IsInstanceValid(node))
             {
                 continue;
             }
 
             UpdateFadeOut(tracked);
-            FableFx node = tracked.Node;
 
             bool hasAttachment = tracked.Owner != 0u || tracked.Attached != 0u;
             bool hasWeaponSpline = tracked.WeaponSplineLocal is { Length: >= 2 } || tracked.LastStatedSplineCount >= 2;
@@ -1068,21 +1107,25 @@ public partial class GameFx : Node3D
                     if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? atTracked))
                     {
                         uint nextAttached = ResolveAttachedTarget(atTracked.Attached, ev.OwnerEntity, ev.AttachedEntity);
-                        if (nextAttached == 0u && ev.Reserved != 0u &&
-                            Refii.Level.Engine_LevelFx.OwnsRecordEffect(ev.Reserved, atTracked.EffectHash))
+                        bool ownershipChanged = false;
+                        if (ev.Reserved != 0u && atTracked.HostRecordHash != ev.Reserved)
                         {
-                            RetireTrackedByUid(ev.Uid);
-                            break;
-                        }
-                        if (ev.Reserved != 0u)
-                        {
-                            atTracked.OwnerRecordHash = ev.Reserved;
+                            atTracked.HostRecordHash = ev.Reserved;
+                            ownershipChanged = true;
                         }
                         if (atTracked.Attached != nextAttached)
                         {
                             atTracked.HasAttachedLocalOffset = false;
                             atTracked.AttachedLocalOffsetTarget = 0u;
-                            atTracked.DedupMountGeneration = -1;
+                            ownershipChanged = true;
+                        }
+                        if (atTracked.Owner != ev.OwnerEntity)
+                        {
+                            ownershipChanged = true;
+                        }
+                        if (ownershipChanged)
+                        {
+                            atTracked.DirtyOwnership = true;
                         }
                         atTracked.Owner = ev.OwnerEntity;
                         atTracked.Attached = nextAttached;
@@ -1136,7 +1179,10 @@ public partial class GameFx : Node3D
                     {
                         fTracked.WasEmitting = false;
                         fTracked.SawGuestEmitting = false;
-                        fTracked.Node.Emitting = false;
+                        if (fTracked.Node is { } fadeNode && IsInstanceValid(fadeNode))
+                        {
+                            fadeNode.Emitting = false;
+                        }
                         fTracked.FadeDuration = MathF.Max(0f, ev.Scalar);
                         fTracked.FadeStartTick = _tickNow;
                         // Keep Fade = 1 on zero-frame kill fades so live flourish ribbon particles
@@ -1170,12 +1216,6 @@ public partial class GameFx : Node3D
         {
             return;
         }
-        if (ev.AttachedEntity == 0u && ev.Reserved != 0u &&
-            Refii.Level.Engine_LevelFx.OwnsRecordEffect(ev.Reserved, ev.NameHash))
-        {
-            RetireTrackedByUid(ev.Uid);
-            return;
-        }
 
         if (!_everSawAny)
         {
@@ -1194,11 +1234,27 @@ public partial class GameFx : Node3D
 
         if (_trackedByUid.TryGetValue(ev.Uid, out TrackedEffect? existing))
         {
+            bool ownershipChanged = existing.EffectHash != ev.NameHash;
             existing.EffectHash = ev.NameHash;
-            if (ev.OwnerEntity != 0u) existing.Owner = ev.OwnerEntity;
-            if (ev.AttachedEntity != 0u) existing.Attached = ev.AttachedEntity;
-            if (ev.Reserved != 0u) existing.OwnerRecordHash = ev.Reserved;
-            existing.DedupMountGeneration = -1;
+            if (ev.OwnerEntity != 0u && existing.Owner != ev.OwnerEntity)
+            {
+                existing.Owner = ev.OwnerEntity;
+                ownershipChanged = true;
+            }
+            if (ev.AttachedEntity != 0u && existing.Attached != ev.AttachedEntity)
+            {
+                existing.Attached = ev.AttachedEntity;
+                ownershipChanged = true;
+            }
+            if (ev.Reserved != 0u && existing.HostRecordHash != ev.Reserved)
+            {
+                existing.HostRecordHash = ev.Reserved;
+                ownershipChanged = true;
+            }
+            if (ownershipChanged)
+            {
+                existing.DirtyOwnership = true;
+            }
             existing.Scene = ev.Scene;
             existing.DirtyAppearance = true;
             existing.DirtyPlacement = true;
@@ -1210,34 +1266,16 @@ public partial class GameFx : Node3D
             return;
         }
 
-        long madeFrom = System.Diagnostics.Stopwatch.GetTimestamp();
-        bool suppressOriginal = Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(ev.NameHash);
-        var newNode = new FableFx
-        {
-            EffectName = $"FX_{ev.NameHash:X8}",
-            Loop = LiveFxDefaultLoop,
-            Emitting = !suppressOriginal,
-            SuppressLights = suppressOriginal,
-            RequireDoubleTrailSpan = true,
-            RequireBeamSpline = true,
-            Visible = false,
-        };
-        AddChild(newNode);
-        Refii.Core.Engine_SpikeNotes.Since(Refii.Core.Engine_SpikeNotes.Kind.FxNode, madeFrom);
-
         var tracked = new TrackedEffect
         {
             Uid = ev.Uid,
             Handle = ev.Handle,
-            Node = newNode,
-            InstanceId = newNode.GetInstanceId(),
-            CachedVisible = false,
-            WasSuppressedOriginal = suppressOriginal,
             EffectHash = ev.NameHash,
             Scene = ev.Scene,
             Owner = ev.OwnerEntity,
             Attached = ev.AttachedEntity,
-            OwnerRecordHash = ev.Reserved,
+            HostRecordHash = ev.Reserved,
+            DirtyOwnership = true,
             StatedColour = new Color(ev.ColorR, ev.ColorG, ev.ColorB, ev.ColorA > 0f ? ev.ColorA : 1f),
             Scale = ev.Scalar > 0f ? ev.Scalar : 1f,
             Intensity = ev.ColorA > 0f ? ev.ColorA : 1f,
@@ -1248,6 +1286,58 @@ public partial class GameFx : Node3D
         if ((ev.Flags & (HostBridge.FxEventFlags.HasPos | HostBridge.FxEventFlags.HasOrient)) != 0)
         {
             ApplyEventTransform(tracked, in ev);
+        }
+    }
+
+    private FableFx EnsureNode(TrackedEffect tracked)
+    {
+        if (tracked.Node is { } existing && IsInstanceValid(existing))
+        {
+            return existing;
+        }
+
+        long madeFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool suppressOriginal = Engine_RemasterMagicCircle.ShouldSuppressOriginalEffect(tracked.EffectHash);
+        var newNode = new FableFx
+        {
+            EffectName = $"FX_{tracked.EffectHash:X8}",
+            Loop = LiveFxDefaultLoop,
+            Emitting = !suppressOriginal && tracked.WasEmitting,
+            SuppressLights = suppressOriginal,
+            RequireDoubleTrailSpan = true,
+            RequireBeamSpline = true,
+            Visible = false,
+        };
+        AddChild(newNode);
+        Refii.Core.Engine_SpikeNotes.Since(Refii.Core.Engine_SpikeNotes.Kind.FxNode, madeFrom);
+
+        tracked.Node = newNode;
+        tracked.InstanceId = newNode.GetInstanceId();
+        tracked.CachedVisible = false;
+        tracked.WasSuppressedOriginal = suppressOriginal;
+        tracked.DirtyPlacement = true;
+        tracked.DirtyAppearance = true;
+        tracked.HasSplineOverride = false;
+        tracked.HasBeamSplines = false;
+        tracked.HasDoubleTrailSpan = false;
+        return newNode;
+    }
+
+    private void ReleaseMutedNode(TrackedEffect tracked)
+    {
+        if (tracked.Node is { } node)
+        {
+            if (IsInstanceValid(node))
+            {
+                node.QueueFree();
+            }
+            tracked.Node = null;
+            tracked.InstanceId = 0;
+            tracked.CachedVisible = null;
+            tracked.HasSplineOverride = false;
+            tracked.HasBeamSplines = false;
+            tracked.HasDoubleTrailSpan = false;
+            Engine_RemasterMagicCircle.Remove(tracked.Handle);
         }
     }
 
@@ -1284,7 +1374,7 @@ public partial class GameFx : Node3D
 
         if (!tracked.HasRoot && next.HasRoot)
         {
-            tracked.DedupMountGeneration = -1;
+            tracked.DirtyOwnership = true;
         }
         tracked.HasRoot = next.HasRoot;
         tracked.HasPendingOrient = next.HasPendingOrient;
@@ -1377,8 +1467,9 @@ public partial class GameFx : Node3D
 
     private void RetireTrackedNode(TrackedEffect tracked)
     {
-        FableFx node = tracked.Node;
-        if (!IsInstanceValid(node))
+        FableFx? node = tracked.Node;
+        tracked.Node = null;
+        if (node is null || !IsInstanceValid(node))
         {
             return;
         }
@@ -1408,7 +1499,7 @@ public partial class GameFx : Node3D
 
         foreach (TrackedEffect tracked in _trackedByUid.Values)
         {
-            if (!IsInstanceValid(tracked.Node))
+            if (tracked.SuppressedByHost || tracked.Node is not { } node || !IsInstanceValid(node))
             {
                 continue;
             }
@@ -1417,7 +1508,7 @@ public partial class GameFx : Node3D
             bool hasAttachment = tracked.Owner != 0u || tracked.Attached != 0u;
             bool hasTimeline = tracked.Timeline is { Settled: false };
             bool hasDoubleTrail = tracked.IsDoubleTrailHostLatched ||
-                (tracked.Node.IsWeaponDoubleTrail && (hasAttachment || tracked.DoubleTrailWeaponTarget != 0u));
+                (node.IsWeaponDoubleTrail && (hasAttachment || tracked.DoubleTrailWeaponTarget != 0u));
             if (!hasWeaponSpline && !hasAttachment && !hasTimeline && !hasDoubleTrail)
             {
                 continue;
@@ -1602,9 +1693,10 @@ public partial class GameFx : Node3D
             tracked.Timeline = null;
             if (tracked.HasPreviousPlacedOrigin &&
                 tracked.PreviousPlacedOrigin.DistanceTo(placed.Origin) > AttachedTeleportMetres &&
-                IsInstanceValid(tracked.Node))
+                tracked.Node is { } resetTrailNode &&
+                IsInstanceValid(resetTrailNode))
             {
-                tracked.Node.ResetTrails();
+                resetTrailNode.ResetTrails();
             }
             smoothed = placed;
             activeWorldSpline = statedWorldSpline;
@@ -1618,7 +1710,10 @@ public partial class GameFx : Node3D
         tracked.PreviousPlacedOrigin = smoothed.Origin;
         tracked.HasPreviousPlacedOrigin = true;
 
-        FableFx node = tracked.Node;
+        if (tracked.Node is not { } node || !IsInstanceValid(node))
+        {
+            return;
+        }
         if (!node.Placed.IsEqualApprox(smoothed))
         {
             Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.Fx);
@@ -1880,9 +1975,9 @@ public partial class GameFx : Node3D
             (_tickNow > timeline.NewestTick && _tickNow - timeline.NewestTick > 8))
         {
             timeline.Reset(_tickNow, entityStated);
-            if (IsInstanceValid(tracked.Node))
+            if (tracked.Node is { } resetNode && IsInstanceValid(resetNode))
             {
-                tracked.Node.ResetTrails();
+                resetNode.ResetTrails();
             }
             return stated;
         }

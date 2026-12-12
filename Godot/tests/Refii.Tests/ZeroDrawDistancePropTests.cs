@@ -301,15 +301,21 @@ public sealed class ZeroDrawDistancePropTests
                 visibleQuestBrazierHash, flameHash, brazierPos, initialActive: false, suppressGuestWhenInactive: false);
             AssertThat(Engine_LevelFx.MountGeneration > genBefore).IsTrue();
 
-            // Leaked guest flame on static zero-draw candle -> suppressed even when the synthetic
-            // Particle `owner` entity is tracked as dynamic by GameEntities (F2/F3 CECParticleAttacher).
+            // Leaked guest flame on static zero-draw candle -> suppressed by exact hostRecordHash
+            // (resolved from attached prop by F2/F3 hooks) AND by hostRecordHash=0 fallback before Attach.
             AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
-                flameHash, attachedEntity: 0x42B314B0u, ownerRecordHash: 0x12F0F354u,
+                flameHash, attachedEntity: 0x42B314B0u, ownerRecordHash: zeroDrawCandleHash,
+                hasWorldOrigin: true, candlePos, attachedIsDynamic: false, ownerIsDynamic: true)).IsTrue();
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                flameHash, attachedEntity: 0x42B314B0u, ownerRecordHash: 0u,
                 hasWorldOrigin: true, candlePos, attachedIsDynamic: false, ownerIsDynamic: true)).IsTrue();
 
             // Carried torch attached to a dynamic character at that same spot -> preserved.
             AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
                 flameHash, attachedEntity: 0x42002000u, ownerRecordHash: 0x12F0F354u,
+                hasWorldOrigin: true, candlePos, attachedIsDynamic: true, ownerIsDynamic: true)).IsFalse();
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                flameHash, attachedEntity: 0x42002000u, ownerRecordHash: 0u,
                 hasWorldOrigin: true, candlePos, attachedIsDynamic: true, ownerIsDynamic: true)).IsFalse();
 
             // Standalone dynamic emitter (not attached to a static prop) -> preserved.
@@ -320,12 +326,15 @@ public sealed class ZeroDrawDistancePropTests
             // If script activates the record later, still suppressed (handled by host node).
             Engine_LevelFx.SetRecordFxActive(zeroDrawCandleHash, true);
             AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
-                flameHash, attachedEntity: 0x42B314B0u, ownerRecordHash: 0x12F0F354u,
+                flameHash, attachedEntity: 0x42B314B0u, ownerRecordHash: zeroDrawCandleHash,
                 hasWorldOrigin: true, candlePos, attachedIsDynamic: false, ownerIsDynamic: true)).IsTrue();
 
             // Visible quest brazier with InitialActive=false -> guest flame preserved until script lights it.
             AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
-                flameHash, attachedEntity: 0x42003000u, ownerRecordHash: 0x12F0F354u,
+                flameHash, attachedEntity: 0x42003000u, ownerRecordHash: visibleQuestBrazierHash,
+                hasWorldOrigin: true, brazierPos, attachedIsDynamic: false, ownerIsDynamic: true)).IsFalse();
+            AssertThat(GameFx.ShouldSuppressAsHostOwnedLevelFx(
+                flameHash, attachedEntity: 0x42003000u, ownerRecordHash: 0u,
                 hasWorldOrigin: true, brazierPos, attachedIsDynamic: false, ownerIsDynamic: true)).IsFalse();
 
             int genBeforeClear = Engine_LevelFx.MountGeneration;

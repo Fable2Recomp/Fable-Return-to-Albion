@@ -96,7 +96,9 @@ public sealed class P3CullingAndLevelFxRegistryTests
 
         string registrySrc = RepoSourceHelper.ReadGodotFile("src/Engine/entities/Engine_StaticWorldRegistry.cs");
         AssertThat(registrySrc.Contains("Engine_LevelFx.MountRegion(", StringComparison.Ordinal)).IsTrue();
-        AssertThat(registrySrc.Contains("Engine_LevelFx.SyncRecordVisibility(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(
+            registrySrc.Contains("Engine_LevelFx.SyncRecordStaticWorldState(", StringComparison.Ordinal) ||
+            registrySrc.Contains("Engine_LevelFx.SyncRecordVisibility(", StringComparison.Ordinal)).IsTrue();
         AssertThat(registrySrc.Contains("Engine_LevelFx.ClearLevelFx(", StringComparison.Ordinal)).IsTrue();
 
         foreach (string relPath in new[]
