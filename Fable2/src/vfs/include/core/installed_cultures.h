@@ -24,6 +24,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/bridge_path.h"
 #include "core/rex_payload_bridge.h"
 
 namespace refii::vfs {
@@ -161,12 +162,8 @@ inline std::vector<std::string> InstalledLanguageCultures() {
 
   std::lock_guard<std::mutex> lock(mutex);
   if (!resolved) {
-    const size_t len = refii_bridge_rex_game_data_root(nullptr, 0u);
-    if (len > 0u) {
-      std::string root_utf8(len, '\0');
-      refii_bridge_rex_game_data_root(root_utf8.data(), root_utf8.size() + 1u);
-      const std::filesystem::path root(
-          std::u8string_view(reinterpret_cast<const char8_t*>(root_utf8.data()), root_utf8.size()));
+    const auto root = BridgeRoot(refii_bridge_rex_game_data_root);
+    if (!root.empty()) {
       cultures = installed_cultures_detail::ReadInstalledCultures(root);
       resolved = true;
     }
