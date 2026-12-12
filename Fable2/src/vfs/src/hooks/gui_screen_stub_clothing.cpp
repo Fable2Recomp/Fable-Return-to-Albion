@@ -73,6 +73,7 @@ void FillPages(PPCContext& ctx, uint8_t* base, uint32_t frame, uint32_t h, uint3
   refii::vfs::OpenPageFill(16u, "row");
   Call(ctx, base, frame, 0x829B6310u, {h + 0x5Cu});
   Call(ctx, base, frame, 0x829B7368u, {h + 0xBCu});
+  refii::vfs::NotePageFillRecord("item", LoadU32(base, h + kCurrentItem));
   refii::vfs::ClosePageFill(key);
 }
 
@@ -303,6 +304,7 @@ REX_EXTERN(rex_lhGuiClothingScreen_OnMenuEvent) {
   // The page the dye restates (its own fills) as the highlighted row's statement.
   refii::vfs::OpenPageFill(16u, "row");
   Call(ctx, base, s.frame, 0x826D3108u, {h, 0u});
+  refii::vfs::NotePageFillRecord("item", LoadU32(base, h + kCurrentItem));
   refii::vfs::ClosePageFill(LoadU32(base, h + 0x124u));
   if (const uint32_t hero = refii_mod_player_hero(base, 1); hero != 0u) {
     refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
@@ -389,6 +391,7 @@ bool DispatchClothing(PPCContext& ctx, uint8_t* base, uint32_t player, const std
     // "SE_GUI_MENU_BOX_SELECT" (`sub_82371E80` with 0x83497E50, 0x826D52C0).
     refii::vfs::OpenPageFill(16u, "row");
     Call(ctx, base, s.frame, 0x826D3108u, {h, 1u});
+    refii::vfs::NotePageFillRecord("item", LoadU32(base, h + kCurrentItem));
     refii::vfs::ClosePageFill(LoadU32(base, h + 0x124u));
     refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
     REXLOG_INFO("Refii guest-tick pump: Clothing:{}:dye2 — the held dye on the second layer", player);

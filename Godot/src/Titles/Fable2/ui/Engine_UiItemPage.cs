@@ -156,7 +156,30 @@ public static class Engine_UiItemPage
 			values[path] = fill.Shown.TryGetValue(path, out bool shown) && !shown ? string.Empty : text;
 		}
 
+		if (screen == 16u && Fable2PageProviders.IsEquipmentDyeMode(fill))
+		{
+			paths.Add(Fable2PageProviders.EquipmentInfoPath);
+			values[Fable2PageProviders.EquipmentInfoPath] = string.Empty;
+		}
+
 		return values;
+	}
+
+	/// <summary>
+	/// The live guest item instance for <paramref name="row"/> on <paramref name="screen"/>: prefers
+	/// the instance noted on the row's latest page fill (<c>Records["item"]</c>, updated when dyeing splits
+	/// a stack), falling back to <see cref="Engine_UiExpandableMenu.Item.Instance"/>.
+	/// </summary>
+	public static uint StatedItemInstance(uint screen, Engine_UiExpandableMenu.Item? row)
+	{
+		if (Stated(screen, row) is { } fill &&
+			fill.Records.TryGetValue("item", out uint live) &&
+			live != 0u)
+		{
+			return live;
+		}
+
+		return row?.Instance ?? 0u;
 	}
 
 	/// <summary>The detail values for the highlighted row, or blanks.</summary>
@@ -505,19 +528,33 @@ public static class Engine_UiItemPage
 	/// REPLACED rather than appended, which leaves a `.tex` value untouched and still corrects
 	/// the handful authored against a source file.
 	/// </summary>
-	public static IReadOnlyDictionary<string, uint> Textures(Engine_UiExpandableMenu.Item? row)
+	private static bool TryResolveIconDetail(Engine_UiExpandableMenu.Item? row, out ItemDetail detail)
 	{
-		var textures = new Dictionary<string, uint>(2);
+		detail = null!;
 		if (row is null || string.IsNullOrEmpty(row.Name) ||
 			row.EventType == SubmenuEventType || row.EventType == SpellAssignEventType ||
 			Engine_GameGdb.Database is not { } multi)
 		{
-			return textures;
+			return false;
 		}
 
 		uint id = ((uint)row.IdHigh << 16) | ((uint)row.IdLow & 0xFFFFu);
-		ItemDetail? detail = Resolve(multi, row, id);
-		if (detail is null || detail.IconTex.Length == 0)
+		if (Resolve(multi, row, id) is not { IconTex.Length: > 0 } resolved)
+		{
+			return false;
+		}
+
+		detail = resolved;
+		return true;
+	}
+
+	/// <summary>True when <paramref name="row"/> resolves to a GDB item carrying a non-empty <c>IconGraphic</c>.</summary>
+	public static bool HasIcon(Engine_UiExpandableMenu.Item? row) => TryResolveIconDetail(row, out _);
+
+	public static IReadOnlyDictionary<string, uint> Textures(Engine_UiExpandableMenu.Item? row)
+	{
+		var textures = new Dictionary<string, uint>(2);
+		if (!TryResolveIconDetail(row, out ItemDetail detail))
 		{
 			return textures;
 		}
@@ -567,9 +604,9 @@ public static class Engine_UiItemPage
 			return null;
 		}
 
-		// The row's item INSTANCE, so the panel asks what dye the guest holds on this copy — the
-		// dye is the instance's own record, and a second copy of a dyed record is not dyed.
-		return FromDetail(screenId, detail, row.Name, row.Instance);
+		// The row's live item INSTANCE, so the panel asks what dye the guest holds on this copy —
+		// updated via Records["item"] when dyeing splits a stack, and a second copy keeps its own state.
+		return FromDetail(screenId, detail, row.Name, StatedItemInstance(screenId, row));
 	}
 
 	/// <summary>
@@ -577,7 +614,7 @@ public static class Engine_UiItemPage
 	/// (`sub_828C3B30`, Engine_UiPreviewItems), resolved the same way as a row's. Null when the
 	/// record names no mesh or is not in the database.
 	/// </summary>
-	public static Fable2Bridge.UiPreviewObject? PreviewOfRecord(uint screenId, uint record)
+	public static Fable2Bridge.UiPreviewObject? PreviewOfRecord(uint screenId, uint record, uint instance = 0u)
 	{
 		if (record == 0u || Engine_GameGdb.Database is not { } multi ||
 			Engine_ItemDetails.BuildOne(multi, record) is not { } detail)
@@ -586,7 +623,7 @@ public static class Engine_UiItemPage
 			return null;
 		}
 
-		return FromDetail(screenId, detail, $"stated {record:X8}", 0u);
+		return FromDetail(screenId, detail, $"stated {record:X8}", instance);
 	}
 
 	private static Fable2Bridge.UiPreviewObject? FromDetail(
