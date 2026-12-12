@@ -194,6 +194,7 @@ public readonly partial struct GameWindowSettings
 		int width = 0;
 		int height = 0;
 		string chosen = Engine_RefiiConfig.String(values, "display_resolution", string.Empty).Trim();
+		chosen = Refii.AndroidRuntime.AndroidGraphicsPresets.ReferenceResolution(values, chosen);
 		bool matchWindow = chosen.Equals("native", StringComparison.OrdinalIgnoreCase);
 		int cross = chosen.IndexOf('x');
 		if (!matchWindow && cross > 0 &&

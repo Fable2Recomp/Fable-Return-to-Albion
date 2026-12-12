@@ -102,6 +102,8 @@ public static partial class RuntimeCVarsGodot
             "Minutes with no input until play pauses and the screen may turn off (0 keeps the screen awake)."),
 
         // ==================== Android OS ====================
+        ..Refii.AndroidRuntime.AndroidGraphicsPresets.Settings(),
+
         new("android_render_thread", DisplayCategory, RuntimeCVarType.Bool, "true",
             "Android: run Godot's renderer on its own thread. Kept distinct from desktop render_thread for Android resume safety. "
             + "Takes effect at the next launch.",

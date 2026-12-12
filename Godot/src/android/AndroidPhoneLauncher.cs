@@ -622,7 +622,7 @@ public partial class AndroidPhoneLauncher : Control
         string config = Path.Combine(root, Engine_Title.Active.ConfigFileName);
         var values = RuntimeConfig.ReadValues(config);
         bool changed = SeedTextureUpscaling(values);
-        var before = new Dictionary<string, string>(values, StringComparer.Ordinal);
+        changed |= values.TryAdd("region_cache_budget_mb", InstallDefaults["region_cache_budget_mb"]);
         if (!values.TryGetValue("log_file", out string? log) || string.IsNullOrWhiteSpace(log))
         {
             values["log_file"] = Path.Combine(root, "logs", "refii.log");
@@ -630,6 +630,8 @@ public partial class AndroidPhoneLauncher : Control
         }
         changed |= ApplyPresetOnce(values);
         changed |= GraphicsPresets.Upgrade(values);
+        // ShareWithOtherTitles upgrades an existing sibling separately. Only a new file inherits this preset.
+        var before = new Dictionary<string, string>(values, StringComparer.Ordinal);
         if (gameRoot != null)
         {
             string game = AndroidRuntimeOptions.PhysicalPath(gameRoot, "game root");
@@ -648,13 +650,55 @@ public partial class AndroidPhoneLauncher : Control
         RuntimeConfig.ShareWithOtherTitles(config, before, values);
     }
 
+    /// <summary>Reserve memory for level changes on phones with up to 12 GiB of RAM.</summary>
+    /// <param name="bytes">Physical RAM in bytes, or zero if unknown.</param>
+    internal static string BakedAoForMemory(long bytes) => bytes > (12L << 30) ? "true" : "false";
+
+    private static readonly IReadOnlyDictionary<string, string> InstallDefaults = new Dictionary<string, string>
+    {
+        ["region_cache_budget_mb"] = "0",
+        ["sun_shadow_splits"] = "2",
+        ["shader_warmup_enabled"] = "false",
+        ["texture_orm_enabled"] = "false",
+        ["terrain_ao_resolution"] = "2048",
+        ["baked_ao_enabled"] = BakedAoForMemory(Engine_Platform.IsAndroid ? Engine_MemoryTier.ReadTotalMemoryBytes() : 0),
+    };
+
+    /// <summary>Get a phone installation default that is independent of the selected tier.</summary>
+    /// <param name="key">Setting to reset.</param>
+    internal static string? InstallDefault(string key) =>
+        AndroidGraphicsPresets.Supports(SettingMetadata.ActiveCapabilities) ? InstallDefaults.GetValueOrDefault(key) : null;
+
+    /// <summary>Old stock ground bakes can exhaust memory on travel. Preserve any edits to the pair.</summary>
+    /// <param name="values">Named preset being upgraded, independent of manual preset changes.</param>
+    /// <param name="capabilities">Profile receiving the upgrade.</param>
+    internal static void UpgradeLightingDefaults(IDictionary<string, string> values, SettingCapabilities capabilities)
+    {
+        if (!AndroidGraphicsPresets.Supports(capabilities)) return;
+        if (values.TryGetValue("baked_ao_enabled", out string? enabled) && GraphicsPresets.SameValue(enabled, "true") &&
+            values.TryGetValue("terrain_ao_resolution", out string? size) && GraphicsPresets.SameValue(size, "4096"))
+        {
+            values["baked_ao_enabled"] = InstallDefaults["baked_ao_enabled"];
+            values["terrain_ao_resolution"] = InstallDefaults["terrain_ao_resolution"];
+        }
+    }
+
+    /// <summary>Restore the same non-preset settings used by a fresh phone installation.</summary>
+    /// <param name="values">New or reset settings.</param>
+    internal static void ApplyInstallDefaults(IDictionary<string, string> values)
+    {
+        if (!AndroidGraphicsPresets.Supports(SettingMetadata.ActiveCapabilities)) return;
+        foreach ((string key, string value) in InstallDefaults) values[key] = value;
+    }
+
     /// <summary>Seeds a missing Android <c>refii.toml</c> with safe initial mobile defaults.</summary>
+    /// <param name="configPath">Path to the title's configuration.</param>
     internal static void EnsureConfigSeeded(string configPath)
     {
         if (!File.Exists(configPath))
         {
-            File.WriteAllText(configPath,
-                "max_fps = 0\nsun_shadow_map = 1024\nsun_shadow_splits = 2\nshader_warmup_enabled = false\ntexture_orm_enabled = false\n");
+            File.WriteAllLines(configPath, new[] { "max_fps = 0", "sun_shadow_map = 1024" }
+                .Concat(InstallDefaults.Select(pair => $"{pair.Key} = {pair.Value}")));
         }
     }
 
@@ -673,22 +717,37 @@ public partial class AndroidPhoneLauncher : Control
     public static bool ApplyPresetOnce(IDictionary<string, string> values, string? adapter = null)
     {
         if (values.ContainsKey(GraphicsPresets.Key) || values.ContainsKey(GraphicsPresets.LegacyDesktopKey)) return false;
-        (string preset, string cap) = FirstPreset(adapter ?? AdapterName());
-        if (Engine_Platform.IsAndroid && Engine_MemoryTier.IsLowRamHardware()) preset = GraphicsPresets.UltraLow;
-        if (!GraphicsPresets.Apply(preset, values)) return false;
-        values["max_fps"] = cap;
+        if (!GraphicsPresets.Apply(RecommendedPreset(adapter), values)) return false;
+        values["max_fps"] = GraphicsPresets.TouchFrameCap;
         values["placed_light_shadows_world"] = "false";
         return true;
     }
 
+    private static readonly Lazy<string> GpuName = new(AdapterName);
+
+    /// <summary>Limit the first-run GPU recommendation on low-memory hardware.</summary>
+    /// <param name="adapter">Optional adapter name for an offline launcher.</param>
+    internal static string RecommendedPreset(string? adapter = null) =>
+        Engine_Platform.IsAndroid && Engine_MemoryTier.IsLowRamHardware()
+            ? GraphicsPresets.UltraLow
+            : FirstPreset(adapter ?? GpuName.Value).Preset;
+
     /// <summary>Selects the initial mobile preset and frame cap from the GPU adapter name.</summary>
+    /// <param name="adapter">GPU name reported by the renderer.</param>
     public static (string Preset, string Cap) FirstPreset(string adapter)
     {
         Match adreno = Regex.Match(adapter, @"Adreno\D{0,8}(\d{3})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (adreno.Success && int.TryParse(adreno.Groups[1].Value, System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out int model) && model < 700)
+                System.Globalization.CultureInfo.InvariantCulture, out int model))
         {
-            return (GraphicsPresets.UltraLow, GraphicsPresets.TouchFrameCap);
+            string preset = model switch
+            {
+                < 650 => GraphicsPresets.UltraLow,
+                < 700 => GraphicsPresets.Low,
+                >= 830 => GraphicsPresets.High,
+                _ => GraphicsPresets.Balanced,
+            };
+            return (preset, GraphicsPresets.TouchFrameCap);
         }
         return (GraphicsPresets.Balanced, GraphicsPresets.TouchFrameCap);
     }
