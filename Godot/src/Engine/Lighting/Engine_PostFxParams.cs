@@ -128,7 +128,7 @@ public static class Engine_PostFxParams
     {
         get
         {
-            if (!Engine_LightingFrame.ModernModel)
+            if (!Engine_LightingFrame.ModernModel || Refii.Core.Engine_RendererMode.ClassicFallbackToModernFable)
             {
                 return false;
             }

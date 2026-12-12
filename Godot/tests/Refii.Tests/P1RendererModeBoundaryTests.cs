@@ -1,11 +1,14 @@
 namespace Refii.Tests;
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using GdUnit4;
 using Refii.Core;
+using Refii.Game;
 using Refii.Launcher.Core;
 using Refii.Level;
+using Refii.Lighting;
 using Refii.Models;
 using Refii.Textures;
 using static GdUnit4.Assertions;
@@ -22,6 +25,7 @@ public sealed class P1RendererModeBoundaryTests
     public void RestoreState()
     {
         Engine_RendererMode.ResetForTest();
+        Engine_Title.Active = Engine_Title.Fable2;
         Environment.SetEnvironmentVariable("REFII_LIGHTING_MODEL", null);
         Environment.SetEnvironmentVariable("REFII_DYNAMIC_SKY_AND_WEATHER", null);
         Engine_Switches.Invalidate();
@@ -97,5 +101,49 @@ public sealed class P1RendererModeBoundaryTests
         AssertThat(Engine_ShaderWarmup.ShouldWarmShader(dynamicSkyShader, dynamicWeatherEnabled: false, classicActive: false)).IsFalse();
         AssertThat(Engine_ShaderWarmup.ShouldWarmShader(dynamicSkyShader, dynamicWeatherEnabled: true, classicActive: false)).IsTrue();
         AssertThat(Engine_ShaderWarmup.ShouldWarmShader(dynamicSkyShader, dynamicWeatherEnabled: false, classicActive: true)).IsFalse();
+    }
+
+    [TestCase]
+    public void Fable3ClassicRequest_FallsBackToModernFable_AndKeepsDepthPrepass()
+    {
+        AssertThat(Engine_Title.Fable2.SupportsClassicShaders).IsTrue();
+        AssertThat(Engine_Title.Fable3.SupportsClassicShaders).IsFalse();
+
+        Engine_RendererMode.ComputeFor(
+            Engine_Title.Fable3,
+            requestedClassic: true,
+            classicShadersAvailable: true,
+            out bool f3Modern,
+            out bool f3Classic,
+            out bool f3Fallback);
+        AssertThat(f3Modern).IsTrue();
+        AssertThat(f3Classic).IsFalse();
+        AssertThat(f3Fallback).IsTrue();
+
+        Engine_RendererMode.ComputeFor(
+            Engine_Title.Fable2,
+            requestedClassic: true,
+            classicShadersAvailable: true,
+            out bool f2Modern,
+            out bool f2Classic,
+            out bool f2Fallback);
+        AssertThat(f2Modern).IsFalse();
+        AssertThat(f2Classic).IsTrue();
+        AssertThat(f2Fallback).IsFalse();
+
+        Engine_Title.Active = Engine_Title.Fable3;
+        Environment.SetEnvironmentVariable("REFII_LIGHTING_MODEL", "classic");
+        Engine_Switches.Invalidate();
+        AssertThat(Engine_RendererMode.ModernModel).IsTrue();
+        AssertThat(Engine_RendererMode.ClassicActive).IsFalse();
+        AssertThat(Engine_RendererMode.ClassicFallbackToModernFable).IsTrue();
+        AssertThat(Engine_PostFxParams.FilmicCurve).IsFalse();
+        AssertThat(Engine_PostFxParams.FableStyleTonemap).IsTrue();
+
+        var classicConfig = new Dictionary<string, string> { ["lighting_model"] = "classic" };
+        string f3RendererCfg = GameChildProcess.BuildRendererSettingsContent(classicConfig, title: Engine_Title.Fable3);
+        string f2RendererCfg = GameChildProcess.BuildRendererSettingsContent(classicConfig, title: Engine_Title.Fable2);
+        AssertThat(f3RendererCfg.Contains("driver/depth_prepass/enable=false", StringComparison.Ordinal)).IsFalse();
+        AssertThat(f2RendererCfg.Contains("driver/depth_prepass/enable=false", StringComparison.Ordinal)).IsTrue();
     }
 }

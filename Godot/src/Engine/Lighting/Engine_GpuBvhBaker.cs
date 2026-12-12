@@ -38,6 +38,15 @@ public static class Engine_GpuBvhBaker
 	/// <summary>Total number of GPU bakes that fell back to CPU ray-tracing.</summary>
 	public static int CpuFallbackCount => Volatile.Read(ref _cpuFallbackCount);
 
+	/// <summary>Texels traced on the very first load-cover AO probe submission to calibrate slice speed without risking a TDR.</summary>
+	public const int InitialLoadAoProbeTexels = 65536;
+
+	/// <summary>Texels traced on the first live-gameplay AO probe submission.</summary>
+	public const int InitialLiveAoProbeTexels = 16384;
+
+	/// <summary>Interval in bytes between staging flushes during large BVH buffer uploads.</summary>
+	private const int UploadFlushIntervalBytes = 32 * 1024 * 1024;
+
 	/// <summary>Bytes a BVH goes up to the GPU in at a time.</summary>
 	private const int BvhUploadChunkBytes = 4 * 1024 * 1024;
 
@@ -205,9 +214,44 @@ public static class Engine_GpuBvhBaker
 	}
 
 	/// <summary>
+	/// Computes a conservative initial Ground AO strip height for the first probe dispatch so slow/TDR-sensitive
+	/// GPUs can calibrate slice timing before ramping up to <paramref name="maxStripH"/>.
+	/// </summary>
+	public static int ComputeInitialAoStripRows(int terrainW, int maxStripH, bool paceLive)
+	{
+		int safeMax = Math.Max(1, maxStripH);
+		int probeTexels = paceLive ? InitialLiveAoProbeTexels : InitialLoadAoProbeTexels;
+		return Math.Clamp(probeTexels / Math.Max(1, terrainW), 1, safeMax);
+	}
+
+	/// <summary>
+	/// Computes a conservative initial shadow-atlas batch light count for the first probe dispatch.
+	/// </summary>
+	public static int ComputeInitialShadowBatchLights(int hardCapLights, bool paceLive)
+	{
+		int safeCap = Math.Max(1, hardCapLights);
+		return Math.Clamp(paceLive ? 1 : 2, 1, safeCap);
+	}
+
+	/// <summary>
+	/// Returns true when even minimal strip heights exceed twice the slice budget and whole-strip dispatches
+	/// should dynamically switch to column-piece chunking via <see cref="Engine_BakePolicy.TraceAoInPieces"/>.
+	/// </summary>
+	public static bool ShouldEngageDynamicAoColumnChunking(
+		int stripH,
+		double sliceElapsedMs,
+		double targetSliceMs,
+		int activeTraceColumns,
+		int terrainW) =>
+		activeTraceColumns >= terrainW &&
+		stripH <= 2 &&
+		sliceElapsedMs > Math.Max(1.0, targetSliceMs) * 2.0;
+
+	/// <summary>
 	/// Puts a tree's nodes and triangles on <paramref name="rd"/> a few megabytes at a time. Exporting each
 	/// whole buffer first held it twice more (the array and its native copy) next to the GPU's own: in a
 	/// 5.7-million-triangle area that was over 700 MB at the peak, and a phone stopped the bake for memory.
+	/// Flushes staging periodically and at completion so DMA transfers never stack into the first compute TDR budget.
 	/// </summary>
 	private static void UploadBvh(RenderingDevice rd, Engine_LevelShadowMaps.BvhTree bvh, out Rid nodeBuf, out Rid triBuf)
 	{
@@ -218,6 +262,8 @@ public static class Engine_GpuBvhBaker
 		byte[] chunk = new byte[Math.Min(BvhUploadChunkBytes, Math.Max(nodeBytes, triBytes))];
 		UploadInChunks(rd, nodeBuf, nodeBytes, 32, chunk, bvh.WriteGpuNodes);
 		UploadInChunks(rd, triBuf, triBytes, 64, chunk, bvh.WriteGpuTriangles);
+		rd.Submit();
+		rd.Sync();
 	}
 
 	private delegate void ChunkWriter(int first, Span<byte> dest);
@@ -226,6 +272,7 @@ public static class Engine_GpuBvhBaker
 	{
 		int perChunk = Math.Max(1, chunk.Length / stride);
 		int items = totalBytes / stride;
+		long bytesSinceFlush = 0;
 		for (int first = 0; first < items; first += perChunk)
 		{
 			int count = Math.Min(perChunk, items - first);
@@ -233,6 +280,13 @@ public static class Engine_GpuBvhBaker
 			byte[] block = bytes == chunk.Length ? chunk : new byte[bytes];
 			write(first, block);
 			rd.BufferUpdate(buffer, (uint)(first * stride), (uint)bytes, block);
+			bytesSinceFlush += bytes;
+			if (bytesSinceFlush >= UploadFlushIntervalBytes && (first + count) < items)
+			{
+				rd.Submit();
+				rd.Sync();
+				bytesSinceFlush = 0;
+			}
 		}
 	}
 
@@ -387,10 +441,8 @@ public static class Engine_GpuBvhBaker
 				Math.Min(Engine_BakePolicy.ShadowBatchLights(64), 32L * 1024L * 1024L / Math.Max(1L, bytesPerLight)),
 				1L,
 				lights.Count);
-			int currentBatchLights = Math.Clamp(
-				(liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive) ? Math.Min(4, hardCapLights) : hardCapLights,
-				1,
-				hardCapLights);
+			bool initialPaceLive = liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive;
+			int currentBatchLights = ComputeInitialShadowBatchLights(hardCapLights, initialPaceLive);
 
 			// 48 bytes per light (3 x vec4: origin+range, spotFwd+spotCos, startNode+pad).
 			const int strideBytes = 48;
@@ -580,7 +632,7 @@ public static class Engine_GpuBvhBaker
 					batchStart += batchCount;
 					bool paceLive = liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive;
 					double targetMs = paceLive ? LiveGameplayTargetSliceMs : LoadCoverTargetSliceMs;
-					int minBatchLights = paceLive ? 1 : Math.Clamp(8, 1, hardCapLights);
+					const int minBatchLights = 1;
 					currentBatchLights = ComputeNextSliceUnits(batchCount, sliceElapsedMs, targetMs, minBatchLights, hardCapLights);
 					if (paceLive && batchStart < lights.Count)
 					{
@@ -821,10 +873,7 @@ public static class Engine_GpuBvhBaker
 				1,
 				terrainH);
 			bool initialPaceLive = liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive;
-			int minStripH = initialPaceLive ? Math.Clamp(8, 1, maxStripH) : Math.Clamp(64, 1, maxStripH);
-			int currentStripH = initialPaceLive
-				? Math.Clamp(maxStripH / 4, minStripH, maxStripH)
-				: maxStripH;
+			int currentStripH = ComputeInitialAoStripRows(terrainW, maxStripH, initialPaceLive);
 
 			// 5x5 height-aware bilateral filter requires a 2-row halo above and below each strip (+4 rows).
 			int maxHaloH = maxStripH + 4;
@@ -934,7 +983,7 @@ public static class Engine_GpuBvhBaker
 				byte[] filterPush = new byte[32];
 				int traceGroupsX = (terrainW + 7) / 8;
 				int filterGroupsX = traceGroupsX;
-				int traceColumns = Engine_BakePolicy.AoTraceColumns(terrainW, maxStripH + 4);
+				int activeTraceColumns = Engine_BakePolicy.AoTraceColumns(terrainW, maxStripH + 4);
 				float minHCopy = terrainMinH;
 
 				int rowOffset = 0;
@@ -980,11 +1029,11 @@ public static class Engine_GpuBvhBaker
 					uint readBytes = (uint)(stripH * rowStrideBytes);
 					long sliceStartTick = Stopwatch.GetTimestamp();
 
-					if (traceColumns < terrainW)
+					if (activeTraceColumns < terrainW)
 					{
 						pendingSubmission = true;
 						if (!Engine_BakePolicy.TraceAoInPieces(rd, tracePipeline, traceSet, tracePush,
-							    traceColumns, terrainW, traceGroupsY, filterPipeline, filterSet, filterPush, filterGroupsX, filterGroupsY))
+							    activeTraceColumns, terrainW, traceGroupsY, filterPipeline, filterSet, filterPush, filterGroupsX, filterGroupsY))
 						{
 							pendingSubmission = false;
 							return false;
@@ -1025,7 +1074,11 @@ public static class Engine_GpuBvhBaker
 
 					bool paceLive = liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive;
 					double targetMs = paceLive ? LiveGameplayTargetSliceMs : LoadCoverTargetSliceMs;
-					int stepMinStrip = paceLive ? Math.Clamp(8, 1, maxStripH) : Math.Clamp(64, 1, maxStripH);
+					const int stepMinStrip = 1;
+					if (ShouldEngageDynamicAoColumnChunking(stripH, sliceElapsedMs, targetMs, activeTraceColumns, terrainW))
+					{
+						activeTraceColumns = Engine_BakePolicy.ConstrainedAoTraceColumns(terrainW, Math.Min(stripH + 4, maxStripH + 4));
+					}
 					currentStripH = ComputeNextSliceUnits(stripH, sliceElapsedMs, targetMs, stepMinStrip, maxStripH);
 					if (paceLive && rowOffset < terrainH)
 					{

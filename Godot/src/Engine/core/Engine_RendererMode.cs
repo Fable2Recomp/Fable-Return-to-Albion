@@ -21,10 +21,12 @@ public static class Engine_RendererMode
     private static bool _testForcedLatch;
     private static bool _latchedModernModel = true;
     private static bool _latchedClassicActive;
+    private static bool _latchedClassicFallbackToModernFable;
 
     private static int _switchesGen = -1;
     private static bool _cachedModernModel = true;
     private static bool _cachedClassicActive;
+    private static bool _cachedClassicFallbackToModernFable;
 
     /// <summary>True once <see cref="Latch"/> (or <see cref="ForceLatchForTest"/>) has locked the pipeline.</summary>
     public static bool IsLatched
@@ -93,6 +95,32 @@ public static class Engine_RendererMode
     }
 
     /// <summary>
+    /// True when the user requested Classic lighting on a title that does not support Classic shaders
+    /// (such as Fable 3), causing the session to fall back to Modern (Fable).
+    /// </summary>
+    public static bool ClassicFallbackToModernFable
+    {
+        get
+        {
+            if (Engine_AppRoot.IsTestHost)
+            {
+                if (_testForcedLatch)
+                {
+                    return _latchedClassicFallbackToModernFable;
+                }
+                Compute(out _, out _, out bool fallback);
+                return fallback;
+            }
+            if (_latched)
+            {
+                return _latchedClassicFallbackToModernFable;
+            }
+            RefreshUnlatched();
+            return _cachedClassicFallbackToModernFable;
+        }
+    }
+
+    /// <summary>
     /// Latches both <see cref="ModernModel"/> and <see cref="ClassicActive"/> once after
     /// <c>REFII_GAME_DATA</c> has been resolved. Safe to call repeatedly; only the first call latches.
     /// Skipped automatically in Launcher, Godot Editor, and headless test hosts.
@@ -111,12 +139,18 @@ public static class Engine_RendererMode
                 return;
             }
 
-            Compute(out bool modern, out bool classic);
+            Compute(out bool modern, out bool classic, out bool fallback);
             _latchedModernModel = modern;
             _latchedClassicActive = classic;
+            _latchedClassicFallbackToModernFable = fallback;
             _cachedModernModel = modern;
             _cachedClassicActive = classic;
+            _cachedClassicFallbackToModernFable = fallback;
             _latched = true;
+            if (fallback)
+            {
+                GD.Print($"[renderer-mode] classic shaders are not supported for {Engine_Title.Active.Name}; using Modern (Fable) instead");
+            }
             GD.Print($"[renderer-mode] latched at launch: modern={modern} classic={classic}");
         }
     }
@@ -136,9 +170,10 @@ public static class Engine_RendererMode
                 gen = Engine_Switches.Generation;
                 if (gen != _switchesGen)
                 {
-                    Compute(out bool modern, out bool classic);
+                    Compute(out bool modern, out bool classic, out bool fallback);
                     _cachedModernModel = modern;
                     _cachedClassicActive = classic;
+                    _cachedClassicFallbackToModernFable = fallback;
                     _switchesGen = gen;
                 }
             }
@@ -146,10 +181,38 @@ public static class Engine_RendererMode
     }
 
     /// <summary>
+    /// Pure helper evaluating renderer mode for <paramref name="title"/> given a classic request and
+    /// translated classic shader availability.
+    /// </summary>
+    public static void ComputeFor(
+        Engine_Title title,
+        bool requestedClassic,
+        bool classicShadersAvailable,
+        out bool modernModel,
+        out bool classicActive,
+        out bool classicFallbackToModernFable)
+    {
+        if (requestedClassic && !title.SupportsClassicShaders)
+        {
+            modernModel = true;
+            classicActive = false;
+            classicFallbackToModernFable = true;
+            return;
+        }
+
+        modernModel = !requestedClassic;
+        classicActive = requestedClassic && classicShadersAvailable;
+        classicFallbackToModernFable = false;
+    }
+
+    /// <summary>
     /// Evaluates the requested renderer pipeline from <c>REFII_LIGHTING_MODEL</c> / config and
     /// compiled classic shader availability.
     /// </summary>
-    public static void Compute(out bool modernModel, out bool classicActive)
+    public static void Compute(out bool modernModel, out bool classicActive) =>
+        Compute(out modernModel, out classicActive, out _);
+
+    private static void Compute(out bool modernModel, out bool classicActive, out bool classicFallbackToModernFable)
     {
         bool requestedClassic = false;
         try
@@ -173,16 +236,25 @@ public static class Engine_RendererMode
             requestedClassic = false;
         }
 
-        modernModel = !requestedClassic;
-        classicActive = requestedClassic && Refii.Models.Engine_ClassicShaders.Available;
+        ComputeFor(
+            Engine_Title.Active,
+            requestedClassic,
+            Refii.Models.Engine_ClassicShaders.Available,
+            out modernModel,
+            out classicActive,
+            out classicFallbackToModernFable);
     }
 
-    internal static void ForceLatchForTest(bool modernModel, bool classicActive)
+    internal static void ForceLatchForTest(
+        bool modernModel,
+        bool classicActive,
+        bool classicFallbackToModernFable = false)
     {
         lock (Gate)
         {
             _latchedModernModel = modernModel;
             _latchedClassicActive = classicActive;
+            _latchedClassicFallbackToModernFable = classicFallbackToModernFable;
             _testForcedLatch = true;
         }
     }
@@ -195,9 +267,11 @@ public static class Engine_RendererMode
             _testForcedLatch = false;
             _latchedModernModel = true;
             _latchedClassicActive = false;
+            _latchedClassicFallbackToModernFable = false;
             _switchesGen = -1;
             _cachedModernModel = true;
             _cachedClassicActive = false;
+            _cachedClassicFallbackToModernFable = false;
         }
     }
 }

@@ -16,6 +16,8 @@
 #include <thread>
 #include <vector>
 
+#include <rex/string/utf8.h>
+
 #include "anim_batch_cache.h"
 #include "core/audio_state.h"
 #include "core/entity_walk_common.h"
@@ -1612,6 +1614,41 @@ void TestRexPayloadBridgeNullSafe() {
   refii_bridge_rex_heap_release(0x40000000u);
 }
 
+void TestUtf8ConversionInvalidBytesNoThrow() {
+  // Valid UTF-8 round-trips cleanly.
+  const std::u16string valid_u16 = rex::string::to_utf16("Albion \xC3\xA9");
+  assert(valid_u16 == u"Albion \u00E9");
+  assert(rex::string::to_utf8(valid_u16) == "Albion \xC3\xA9");
+
+  // Malformed/truncated UTF-8 sequences must never throw utf8::invalid_utf8.
+  const std::u16string truncated = rex::string::to_utf16("\xC3");
+  assert(truncated == u"\uFFFD");
+  const std::u16string latin1 = rex::string::to_utf16("Caf\xE9");
+  assert(latin1 == u"Caf\uFFFD");
+  const std::u16string invalid_pair = rex::string::to_utf16("\xFF\xFE");
+  assert(invalid_pair == u"\uFFFD\uFFFD");
+
+  // Valid UTF-16 including surrogate pair vs unpaired surrogates.
+  const std::string emoji = rex::string::to_utf8(u"Hero\xD83D\xDE00");
+  assert(emoji == "Hero\xF0\x9F\x98\x80");
+  const char16_t unpaired_high[] = {'A', static_cast<char16_t>(0xD800u), 'B', 0};
+  assert(rex::string::to_utf8(unpaired_high) == "A\xEF\xBF\xBD" "B");
+  assert(rex::string::to_utf8(std::u16string(1, static_cast<char16_t>(0xDC00u))) == "\xEF\xBF\xBD");
+
+  // String helpers on malformed UTF-8 must not throw and split slices must stay inside the input.
+  const std::string dirty = "dir/Caf\xE9.sav";
+  assert(rex::string::utf8_count(dirty) == 12u);
+  assert(rex::string::utf8_lower_ascii(dirty) == "dir/caf\xEF\xBF\xBD.sav");
+  (void)rex::string::utf8_hash_fnv1a(dirty);
+  const auto parts = rex::string::utf8_split(dirty, "/", true);
+  assert(parts.size() == 2u);
+  assert(parts[0].data() >= dirty.data() &&
+         parts[0].data() + parts[0].size() <= dirty.data() + dirty.size());
+  assert(parts[1] == "Caf\xE9.sav");
+  assert(rex::string::utf8_find_first_of(dirty, "Caf") == 4u);
+  assert(rex::string::utf8_find_name_from_path(dirty, U'/') == "Caf\xEF\xBF\xBD.sav");
+}
+
 }  // namespace
 
 int main() {
@@ -1644,5 +1681,6 @@ int main() {
   TestFxSplinesMultiEmitter324AndReconcileZombies();
   TestFxHostRecordHashUpdateAndStaticTransformSuppress();
   TestRexPayloadBridgeNullSafe();
+  TestUtf8ConversionInvalidBytesNoThrow();
   return 0;
 }
