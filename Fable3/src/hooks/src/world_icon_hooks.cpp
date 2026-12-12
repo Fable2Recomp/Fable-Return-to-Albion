@@ -93,10 +93,8 @@
 
 #include <rex/logging.h>
 #include <rex/ppc.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
 #include "core/payload_bridge.h"
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
@@ -257,12 +255,6 @@ void StateChoice(const uint8_t* base, uint32_t record) {
   refii_bridge_emotion_choice_stated(record, words, values, text.data(), static_cast<uint32_t>(text.size()));
 }
 
-uint8_t* GuestBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
-}
-
 uint32_t ChoicesUp() { return refii_bridge_emotion_choices_read(nullptr, nullptr, nullptr, nullptr, 0u, kMaxChoices); }
 
 }  // namespace
@@ -351,7 +343,7 @@ REX_EXTERN(rex_EmotionChoice_Delete) {
 /// the camera r28, the frame r1. T is still the icon's +672; the projection is r1+0x60 (x, y, depth); the
 /// camera's viewport is +0x90 (top) .. +0x98 (bottom) high.
 void RefiiF3EmotionIconAnchor(PPCRegister& icon, PPCRegister& camera, PPCRegister& stack) {
-  const uint8_t* base = GuestBase();
+  const uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr || !Plausible(icon.u32) || !Plausible(camera.u32)) {
     return;
   }
@@ -366,7 +358,7 @@ void RefiiF3EmotionIconAnchor(PPCRegister& icon, PPCRegister& camera, PPCRegiste
 /// sub_829C2350 at its unproject `bl sub_822677F0` (TU3 0x829C2B80 / disc `bl sub_82269260` 0x82979FE8): icon
 /// r31, the screen point it unprojects at *r27 (x) and *r28 (y) (`lfs f0,0(r27)` / `lfs f13,0(r28)` into r5).
 void RefiiF3EmotionIconPlaced(PPCRegister& icon, PPCRegister& x, PPCRegister& y) {
-  const uint8_t* base = GuestBase();
+  const uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr || !Plausible(icon.u32)) {
     return;
   }

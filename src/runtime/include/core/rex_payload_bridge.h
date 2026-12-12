@@ -71,9 +71,34 @@ int32_t refii_bridge_rex_mmio_check_store(void* handler, uint32_t address, uint3
 
 void* refii_bridge_rex_runtime_instance(void);
 
+/// Runtime's `game_data_root()` UTF-8 path written into `out` (NUL-terminated when capacity > 0).
+/// Returns the required length (excluding NUL), or 0 when unavailable.
+size_t refii_bridge_rex_game_data_root(char* out, size_t capacity);
+
+/// Runtime's `update_data_root()` UTF-8 path written into `out` (NUL-terminated when capacity > 0).
+/// Returns the required length (excluding NUL), or 0 when unavailable.
+size_t refii_bridge_rex_update_data_root(char* out, size_t capacity);
+
+/// Returns 1 if the guest heap covering [address, address + round_up(size, page_size)) exists,
+/// has matching page size, and is completely unallocated/free; otherwise 0.
+int32_t refii_bridge_rex_is_heap_range_free(uint32_t address, uint32_t size, uint32_t page_size);
+
+/// Releases a reservation at `address` on its owning guest heap, if kernel memory and heap exist.
+void refii_bridge_rex_heap_release(uint32_t address);
+
 void* refii_bridge_rex_kernel_state(void);
 
+/// Guest virtual memory base pointer (`kernel_state()->memory()->virtual_membase()`), evaluated on
+/// the host side so payload code (compiled with a different C++ STL ABI) never dereferences
+/// `rex::memory::Memory` member offsets directly.
+uint8_t* refii_bridge_rex_virtual_membase(void);
+
 void* refii_bridge_rex_xthread_current(void);
+
+/// Current guest XThread's guest KTHREAD address (`XThread::GetCurrentThread()->guest_object()`),
+/// or 0 outside a guest thread. Evaluated on the host side so payload code never dereferences
+/// `rex::system::XObject` member offsets across C++ STL ABIs.
+uint32_t refii_bridge_rex_xthread_guest_object(void);
 int32_t refii_bridge_rex_xthread_is_in_thread(void);
 void refii_bridge_rex_xthread_set_last_error(uint32_t error_code);
 void refii_bridge_rex_xthread_enqueue_apc(void* thread, uint32_t normal_routine,

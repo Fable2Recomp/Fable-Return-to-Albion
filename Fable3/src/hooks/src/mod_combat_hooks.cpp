@@ -25,9 +25,7 @@
 #include <string_view>
 
 #include <rex/ppc.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
+#include "core/rex_payload_bridge.h"
 #include "mod_lua.h"
 #include "mod_seam.h"
 #include "../../vfs/include/fable3_guest_build.h"
@@ -1910,12 +1908,6 @@ bool g_charge_released = false;
 /// natural end (reason 0), any other stop an end from elsewhere (1).
 uint32_t g_spell_updating = 0u;
 
-uint8_t* KernelBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
-}
-
 }  // namespace
 
 namespace refii::fable3::modlua {
@@ -1986,7 +1978,7 @@ void RefiiF3SpellEnding(PPCRegister& spell) {
   const bool natural = at == g_spell_updating;
   g_spell_updating = 0u;
   ForgetSpell(at);
-  uint8_t* base = KernelBase();
+  uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr || !Plausible(at) || !modlua::Wants(kSpellEnded)) {
     return;
   }

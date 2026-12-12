@@ -648,12 +648,121 @@ extern "C" int32_t refii_bridge_rex_mmio_check_store(void* handler, uint32_t add
   return static_cast<::rex::runtime::MMIOHandler*>(handler)->CheckStore(address, value) ? 1 : 0;
 }
 
+namespace {
+
+size_t CopyPathUtf8(const std::filesystem::path& path, char* out, size_t capacity) {
+  if (path.empty()) {
+    if (out != nullptr && capacity > 0u) {
+      out[0] = '\0';
+    }
+    return 0u;
+  }
+  const auto u8 = path.u8string();
+  if (out != nullptr && capacity > 0u) {
+    const size_t n = std::min(u8.size(), capacity - 1u);
+    if (n > 0u) {
+      std::memcpy(out, u8.data(), n);
+    }
+    out[n] = '\0';
+  }
+  return u8.size();
+}
+
+}  // namespace
+
 extern "C" void* refii_bridge_rex_runtime_instance(void) { return ::rex::Runtime::instance(); }
+
+extern "C" size_t refii_bridge_rex_game_data_root(char* out, size_t capacity) {
+  const auto* runtime = ::rex::Runtime::instance();
+  return runtime != nullptr ? CopyPathUtf8(runtime->game_data_root(), out, capacity)
+                            : CopyPathUtf8(std::filesystem::path{}, out, capacity);
+}
+
+extern "C" size_t refii_bridge_rex_update_data_root(char* out, size_t capacity) {
+  const auto* runtime = ::rex::Runtime::instance();
+  return runtime != nullptr ? CopyPathUtf8(runtime->update_data_root(), out, capacity)
+                            : CopyPathUtf8(std::filesystem::path{}, out, capacity);
+}
+
+extern "C" int32_t refii_bridge_rex_is_heap_range_free(uint32_t address, uint32_t size,
+                                                       uint32_t page_size) {
+  auto* kernel = ::rex::system::kernel_state();
+  auto* memory = kernel != nullptr ? kernel->memory() : nullptr;
+  if (memory == nullptr || size == 0u || page_size == 0u) {
+    return 0;
+  }
+  auto* heap = memory->LookupHeap(address);
+  if (heap == nullptr || heap->page_size() != page_size) {
+    return 0;
+  }
+
+  const uint32_t remainder = size % page_size;
+  uint32_t rounded_size = size;
+  if (remainder != 0u) {
+    const uint32_t delta = page_size - remainder;
+    if (size > UINT32_MAX - delta) {
+      return 0;
+    }
+    rounded_size = size + delta;
+  }
+  if (address > UINT32_MAX - rounded_size) {
+    return 0;
+  }
+
+  const uint32_t heap_base = heap->heap_base();
+  const uint32_t heap_size = heap->heap_size();
+  if (address < heap_base || heap_base > UINT32_MAX - heap_size ||
+      address + rounded_size > heap_base + heap_size) {
+    return 0;
+  }
+
+  uint32_t cursor = address;
+  const uint32_t end = address + rounded_size;
+  while (cursor < end) {
+    ::rex::memory::HeapAllocationInfo info{};
+    if (!heap->QueryRegionInfo(cursor, &info) || info.state != 0u || info.region_size == 0u) {
+      return 0;
+    }
+    if (info.region_size >= end - cursor) {
+      return 1;
+    }
+    if (cursor > UINT32_MAX - info.region_size) {
+      return 0;
+    }
+    cursor += info.region_size;
+  }
+  return 1;
+}
+
+extern "C" void refii_bridge_rex_heap_release(uint32_t address) {
+  auto* kernel = ::rex::system::kernel_state();
+  auto* memory = kernel != nullptr ? kernel->memory() : nullptr;
+  if (memory == nullptr) {
+    return;
+  }
+  if (auto* heap = memory->LookupHeap(address)) {
+    heap->Release(address);
+  }
+}
 
 extern "C" void* refii_bridge_rex_kernel_state(void) { return ::rex::system::kernel_state(); }
 
+extern "C" uint8_t* refii_bridge_rex_virtual_membase(void) {
+  auto* state = ::rex::system::kernel_state();
+  auto* memory = state != nullptr ? state->memory() : nullptr;
+  return memory != nullptr ? memory->virtual_membase() : nullptr;
+}
+
 extern "C" void* refii_bridge_rex_xthread_current(void) {
   return ::rex::system::XThread::GetCurrentThread();
+}
+
+extern "C" uint32_t refii_bridge_rex_xthread_guest_object(void) {
+  if (!::rex::system::XThread::IsInThread()) {
+    return 0u;
+  }
+  auto* thread = ::rex::system::XThread::GetCurrentThread();
+  return thread != nullptr ? thread->guest_object() : 0u;
 }
 
 extern "C" int32_t refii_bridge_rex_xthread_is_in_thread(void) {

@@ -28,13 +28,11 @@
 #include <vector>
 
 #include <rex/ppc.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
 #include "core/refii_mod.h"
 #include "core/refii_mod_bus.h"
 #include "core/refii_mod_events.h"
 #include "core/refii_mod_requests.h"
+#include "core/rex_payload_bridge.h"
 #include "mod_lua.h"
 #include "mod_seam.h"
 
@@ -88,12 +86,6 @@ uint32_t World(const uint8_t* base) {
 /// Types 1..19 (sub_823E7688's switch: 1 AbilityHeavyWeaponsBase .. 16 AbilityHealthBase, 17..19
 /// WeaponLevelAbility).
 uint32_t AbilityCostFunction() { return Pick(0x823E7958u, 0x823C6370u); }
-
-uint8_t* KernelBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
-}
 
 /// An entity (or other guest object) as the handle Lua takes; nil for 0.
 LuaValue Handle(uint32_t address) {
@@ -1704,7 +1696,7 @@ extern "C" uint32_t refii_mod_spawn(PPCContext* ctx, uint8_t* base, uint32_t def
 extern "C" int32_t refii_mod_attack_mode(int32_t player) {
   Results r;
   double mode = 0.0;
-  return (player == 1 || player == 2) && Call(nullptr, KernelBase(), "attack_mode", {Num(player)}, r) && Number(r, 0, mode)
+  return (player == 1 || player == 2) && Call(nullptr, refii_bridge_rex_virtual_membase(), "attack_mode", {Num(player)}, r) && Number(r, 0, mode)
              ? Int(mode)
              : 0;
 }
@@ -1713,7 +1705,7 @@ extern "C" int32_t refii_mod_attack_mode(int32_t player) {
 extern "C" int32_t refii_mod_camera_mode(int32_t player) {
   Results r;
   double mode = -1.0;
-  return (player == 1 || player == 2) && Call(nullptr, KernelBase(), "camera_mode", {Num(player)}, r) && Number(r, 0, mode)
+  return (player == 1 || player == 2) && Call(nullptr, refii_bridge_rex_virtual_membase(), "camera_mode", {Num(player)}, r) && Number(r, 0, mode)
              ? Int(mode)
              : -1;
 }
@@ -1726,7 +1718,7 @@ extern "C" int32_t refii_mod_camera_override(int32_t player, int32_t mode, float
       !Finite(fov) || !Finite(pitch_limit) || !Finite(blend)) {
     return 0;
   }
-  return CallTrue(nullptr, KernelBase(), "_camera_override",
+  return CallTrue(nullptr, refii_bridge_rex_virtual_membase(), "_camera_override",
                   {Num(player), Num(mode), Num(fov), Num(pitch_limit), Num(blend), Num(flags & REFII_CAMERA_HOLD_AIM)});
 }
 
@@ -1968,7 +1960,7 @@ int32_t Run(const std::vector<TypedSubscription>& subs, const char* fields, size
             std::initializer_list<FieldSpec> specs) {
   E event{};
   event.ctx = modlua::CurrentContext();
-  event.base = KernelBase();
+  event.base = refii_bridge_rex_virtual_membase();
   event.cancel = false;
   if (event.ctx == nullptr || event.base == nullptr) {
     return 0;

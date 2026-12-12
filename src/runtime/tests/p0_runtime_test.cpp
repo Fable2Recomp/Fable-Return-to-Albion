@@ -23,6 +23,7 @@
 #include "core/mod_values.h"
 #include "core/mouse_look_state.h"
 #include "core/payload_bridge.h"
+#include "core/rex_payload_bridge.h"
 #include "core/refii_mod_bus.h"
 #include "core/stated_entities.h"
 #include "core/stated_fx_events.h"
@@ -1597,6 +1598,20 @@ void TestFxHostRecordHashUpdateAndStaticTransformSuppress() {
   refii_bridge_fx_ev_clear();
 }
 
+void TestRexPayloadBridgeNullSafe() {
+  assert(refii_bridge_rex_virtual_membase() == nullptr);
+  assert(refii_bridge_rex_xthread_guest_object() == 0u);
+
+  char buf[16] = "x";
+  assert(refii_bridge_rex_game_data_root(buf, sizeof(buf)) == 0u);
+  assert(buf[0] == '\0');
+  buf[0] = 'x';
+  assert(refii_bridge_rex_update_data_root(buf, sizeof(buf)) == 0u);
+  assert(buf[0] == '\0');
+  assert(refii_bridge_rex_is_heap_range_free(0x40000000u, 65536u, 65536u) == 0);
+  refii_bridge_rex_heap_release(0x40000000u);
+}
+
 }  // namespace
 
 int main() {
@@ -1628,5 +1643,6 @@ int main() {
   TestTextureLayersEmptyCommitSemantics();
   TestFxSplinesMultiEmitter324AndReconcileZombies();
   TestFxHostRecordHashUpdateAndStaticTransformSuppress();
+  TestRexPayloadBridgeNullSafe();
   return 0;
 }

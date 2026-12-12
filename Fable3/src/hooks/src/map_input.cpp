@@ -67,10 +67,8 @@
 
 #include <rex/logging.h>
 #include <rex/ppc.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
 #include "box_answers.h"
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 #include "mod_seam.h"
 #include "../../vfs/include/fable3_guest_build.h"
@@ -137,12 +135,6 @@ struct Stick {
 Stick g_sticks[2];
 uint32_t g_stick_runs = 0u;
 constexpr uint32_t kLoggedStickRuns = 8u;
-
-const uint8_t* GuestBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
-}
 
 /// `<p>:` at `at`; the text after it, or null.
 const char* TakePlayer(const char* at, uint32_t& player) {
@@ -298,7 +290,7 @@ void PumpWorldMapSticks(PPCContext& ctx, uint8_t* base) {
 
 /// The enter's chosen receiver, in r4 at 0x824EC064 / disc 0x824CC9C4.
 void RefiiF3WorldMapReceiver(PPCRegister& receiver) {
-  const uint8_t* base = GuestBase();
+  const uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base != nullptr && Plausible(receiver.u32)) {
     t_registered = LoadGuestU32(base, receiver.u32 + kReceiverPlayer);
   }

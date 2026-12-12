@@ -400,7 +400,7 @@ public class ModCameraTests
         int screen = f3Hooks.IndexOf("extern \"C\" void RefiiF3PartnerScreen(int32_t on) {", StringComparison.Ordinal);
         AssertThat(screen > 0).IsTrue();
         string f3Body = f3Hooks.Substring(screen, f3Hooks.IndexOf("\n}\n", screen, StringComparison.Ordinal) - screen);
-        AssertThat(f3Body.Contains("const bool enter = refii::fable3::coopcam::SplitInEffect(GuestBase());", StringComparison.Ordinal)).IsTrue();
+        AssertThat(f3Body.Contains("const bool enter = refii::fable3::coopcam::SplitInEffect(refii_bridge_rex_virtual_membase());", StringComparison.Ordinal)).IsTrue();
         AssertThat(f3Body.Contains("if (enter) {\n        ++t_partner_depth;", StringComparison.Ordinal)).IsTrue();
         string host = Read(root, "Godot", "src", "Engine", "mods", "Engine_RefiiHost.cs");
         AssertThat(host.Contains("public bool camera_shake(int player, Variant values) => CameraCall(\"camera_shake\", player, null, Plain(values));", StringComparison.Ordinal)).IsTrue();

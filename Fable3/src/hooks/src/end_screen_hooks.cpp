@@ -76,10 +76,8 @@
 
 #include <rex/logging.h>
 #include <rex/ppc.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
 #include "box_answers.h"
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 #include "mod_seam.h"
 #include "../../vfs/include/fable3_guest_build.h"
@@ -255,9 +253,7 @@ REX_EXTERN(rex_Epilogue_AddItem) { EpilogueWriter(ctx, base, __imp__rex_Epilogue
 /// `lwz r11,0(r26)` / `lwz r4,0(r11)` 0x827A27B4..0x827A27C0 / disc 0x8276B744..0x8276B750).
 /// A [[midasm_hook]] at 0x827A27FC: `@Epilogue.Image(name hash, texture hash, path)`.
 void RefiiF3EpilogueScreenshot(PPCRegister& stack, PPCRegister& image) {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  const uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+  const uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr) {
     return;
   }

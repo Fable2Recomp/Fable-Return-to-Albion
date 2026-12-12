@@ -30,9 +30,7 @@
 
 #include <rex/logging.h>
 #include <rex/ppc.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 #include "mod_seam.h"
 
@@ -45,12 +43,6 @@ using namespace refii::fable3;
 
 constexpr uint32_t kPromiseScreen = 0x0Du;
 constexpr uint32_t kPromiseGamerRecord = 0x20u;
-
-uint8_t* GuestBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
-}
 
 }  // namespace
 
@@ -74,7 +66,7 @@ REX_EXTERN(rex_PromiseBox_Show) {
 
 /// The quest summary's row writer before its `Pres`: box r29, slot r30, quest r28, the frame r1.
 void RefiiF3QuestRowTexts(PPCRegister& box, PPCRegister& slot, PPCRegister& quest, PPCRegister& stack) {
-  uint8_t* base = GuestBase();
+  uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr) {
     return;
   }

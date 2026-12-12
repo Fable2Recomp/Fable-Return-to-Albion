@@ -64,11 +64,9 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 #include <rex/ppc/context.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
 #include "coop_camera.h"
 #include "core/payload_bridge.h"
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
@@ -111,12 +109,6 @@ void Once(std::atomic<bool>& said, const char* what) {
   if (!said.exchange(true, std::memory_order_relaxed)) {
     REXLOG_INFO("Refii couch markers: {}", what);
   }
-}
-
-uint8_t* GuestBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
 }
 
 void StoreU32(uint8_t* base, uint32_t at, uint32_t value) {
@@ -214,7 +206,7 @@ void RefiiF3PlayerIconCamera(PPCRegister& record, PPCRegister& camera) {
   if (!g_live.load(std::memory_order_acquire)) {
     return;
   }
-  const uint8_t* base = GuestBase();
+  const uint8_t* base = refii_bridge_rex_virtual_membase();
   const uint32_t node = g_node.load(std::memory_order_acquire);
   if (base == nullptr || node == 0u || !Plausible(record.u32) || LoadGuestU32(base, record.u32 + 4u) != kHeroMarker) {
     return;
