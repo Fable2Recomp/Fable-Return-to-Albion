@@ -94,7 +94,7 @@ public class CouchCameraReadersTests
 		string readers = File.ReadAllText(Path.Combine(root, "Fable3", "src", "hooks", "src", "coop_camera_readers.cpp"));
 		foreach (string line in new[]
 		{
-			"if (!coopcam::SplitInEffect(GuestBase())) {\n    return false;\n  }",
+			"if (!coopcam::SplitInEffect(refii_bridge_rex_virtual_membase())) {\n    return false;\n  }",
 			"return coopcam::PartnerDepth() > 0u && coopcam::SplitInEffect(base) && r4.u32 != 0u &&\n         r4.u32 == coopcam::PartnerHolder(base);",
 			"const coopcam::PartnerScope scope(coopcam::PartnerDepth() == 0u && coopcam::SplitInEffect(base));",
 			"if (coopcam::PartnerDepth() > 0u && coopcam::SplitInEffect(base)) {\n    __imp__rex_Camera_OtherScreenBlock(ctx, base);\n    return;\n  }",

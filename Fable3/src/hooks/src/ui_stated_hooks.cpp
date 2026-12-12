@@ -81,11 +81,9 @@
 
 #include <rex/logging.h>
 #include <rex/ppc.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
 #include "box_answers.h"
 #include "core/headless_presentation.h"
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 #include "interaction_guiworld.h"
 #include "../../vfs/include/fable3_guest_build.h"
@@ -420,9 +418,7 @@ REX_EXTERN(rex_InteractionList_Write) {
 /// row is stated even when it is the label the row held before it was emptied.
 void RefiiF3InteractionRowEmptied(PPCRegister& title, PPCRegister& stack, PPCRegister& row,
                                   PPCRegister& presentation) {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  const uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+  const uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr || !Plausible(title.u32) || !Plausible(row.u32)) {
     return;
   }
@@ -590,9 +586,7 @@ REX_EXTERN(rex_InteractionMode_DyeBar) {
 /// 0x8295D9C8 passes the call by. Stated at the branch's first instruction ([[midasm_hook]] 0x8296C1E8 /
 /// 0x8295C9D8: r31 the mode, f29 f28 f31 the colour): `@Ui.Colour(pres, 0, path, r, g, b, 255, via)`.
 void RefiiF3DyeBarTint(PPCRegister& mode, PPCRegister& red, PPCRegister& green, PPCRegister& blue) {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  const uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+  const uint8_t* base = refii_bridge_rex_virtual_membase();
   const uint32_t presentation = base != nullptr ? ModePresentation(base, mode.u32) : 0u;
   if (presentation == 0u) {
     return;

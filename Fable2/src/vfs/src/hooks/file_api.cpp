@@ -1,5 +1,4 @@
 #include "vfs_hooks_private.h"
-#include <rex/system/xthread.h>
 
 REX_EXTERN(rex_lhFile_ResolveAndOpen) {
   REX_FUNC_PROLOGUE();

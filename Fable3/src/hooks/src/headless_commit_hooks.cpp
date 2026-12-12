@@ -65,9 +65,7 @@
 #include <string>
 
 #include <rex/ppc/context.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 
 namespace {
@@ -76,14 +74,8 @@ using namespace refii::fable3;
 
 constexpr const char* kVia = "82B45268";
 
-uint8_t* GuestBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
-}
-
 void StateCommit(uint32_t element, uint32_t text) {
-  uint8_t* base = GuestBase();
+  uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr || !Plausible(element) || !Plausible(text)) {
     return;
   }
@@ -124,7 +116,7 @@ REFII_F3_STACK_COMMIT(6C)
 /// slide 6 (`li r5,6` 0x82268DB8, SetState 0x82268DC8), reached at 0x82268DA8.
 /// hud.bgf `LookAt.LookAt.LookAt` (#510): 1 hidden, 2 shown, 4/5 blink, 6 to hidden, 8 in active.
 void RefiiF3LookAtSlide(PPCRegister& slide, PPCRegister& record) {
-  uint8_t* base = GuestBase();
+  uint8_t* base = refii_bridge_rex_virtual_membase();
   const uint32_t type = base != nullptr && Plausible(record.u32) ? LoadGuestU32(base, record.u32 + 4u) : 0u;
   Statement("@Hud.LookAt")
       .Add(Number(static_cast<float>(static_cast<int32_t>(slide.u32))))

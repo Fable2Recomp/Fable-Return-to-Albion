@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstring>
 #include "core/guest_build.h"
+#include "core/rex_payload_bridge.h"
 
 namespace refii::vfs {
 inline namespace detail {
@@ -235,65 +236,6 @@ uint32_t HighestPowerOfTwoAtMost(uint32_t value) {
 
 bool AddUint32WillOverflow(uint32_t left, uint32_t right) {
   return left > UINT32_MAX - right;
-}
-
-bool RoundUpUint32(uint32_t value, uint32_t alignment, uint32_t* out_value) {
-  if (out_value == nullptr || alignment == 0) {
-    return false;
-  }
-  const uint32_t remainder = value % alignment;
-  if (remainder == 0) {
-    *out_value = value;
-    return true;
-  }
-  const uint32_t delta = alignment - remainder;
-  if (AddUint32WillOverflow(value, delta)) {
-    return false;
-  }
-  *out_value = value + delta;
-  return true;
-}
-
-bool IsHeapRangeFree(rex::memory::BaseHeap* heap,
-                     uint32_t address,
-                     uint32_t size,
-                     uint32_t page_size) {
-  if (heap == nullptr || size == 0 || heap->page_size() != page_size) {
-    return false;
-  }
-
-  uint32_t rounded_size = 0;
-  if (!RoundUpUint32(size, page_size, &rounded_size) ||
-      AddUint32WillOverflow(address, rounded_size)) {
-    return false;
-  }
-
-  const uint32_t heap_base = heap->heap_base();
-  const uint32_t heap_size = heap->heap_size();
-  if (address < heap_base || AddUint32WillOverflow(heap_base, heap_size) ||
-      address + rounded_size > heap_base + heap_size) {
-    return false;
-  }
-
-  uint32_t cursor = address;
-  const uint32_t end = address + rounded_size;
-  while (cursor < end) {
-    rex::memory::HeapAllocationInfo info{};
-    if (!heap->QueryRegionInfo(cursor, &info) || info.state != 0 ||
-        info.region_size == 0) {
-      return false;
-    }
-
-    if (info.region_size >= end - cursor) {
-      return true;
-    }
-    if (AddUint32WillOverflow(cursor, info.region_size)) {
-      return false;
-    }
-    cursor += info.region_size;
-  }
-
-  return true;
 }
 
 uint32_t CallVirtualAlloc(PPCContext& source_ctx,
@@ -565,8 +507,7 @@ bool TrySilentLargePageReserve(PPCContext& ctx, uint8_t* base) {
     return false;
   }
 
-  auto* kernel = rex::system::kernel_state();
-  if (kernel == nullptr || kernel->memory() == nullptr) {
+  if (refii_bridge_rex_virtual_membase() == nullptr) {
     return false;
   }
 
@@ -576,10 +517,8 @@ bool TrySilentLargePageReserve(PPCContext& ctx, uint8_t* base) {
     return false;
   }
 
-  auto* memory = kernel->memory();
   for (uint32_t candidate = kLargePageScanBegin; candidate < kLargePageScanEnd;) {
-    rex::memory::BaseHeap* heap = memory->LookupHeap(candidate);
-    if (IsHeapRangeFree(heap, candidate, allocation_size, kLargePageSize)) {
+    if (refii_bridge_rex_is_heap_range_free(candidate, allocation_size, kLargePageSize) != 0) {
       const uint32_t reserved =
           CallVirtualAlloc(ctx,
                            base,
@@ -600,9 +539,7 @@ bool TrySilentLargePageReserve(PPCContext& ctx, uint8_t* base) {
           return true;
         }
 
-        if (auto* reserved_heap = memory->LookupHeap(reserved)) {
-          reserved_heap->Release(reserved);
-        }
+        refii_bridge_rex_heap_release(reserved);
         if (VfsTracingEnabled() &&
             ShouldLogRepeatedVfsTraceOperation("AllocFixedCommitFailed", 8)) {
           REXLOG_WARN("Refii AllocFixed large-page commit failed reserved=0x{:08X} "

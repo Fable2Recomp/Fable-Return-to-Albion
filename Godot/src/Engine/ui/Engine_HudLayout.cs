@@ -514,7 +514,7 @@ public sealed partial class Engine_HudLayout
     /// </param>
     public static Engine_HudLayout FromBindings(
         Engine_UiScreen screen, Engine_UiBindings bindings, Engine_UiWidescreen? wide = null,
-        IReadOnlyList<GroupSubtree>? groups = null)
+        IReadOnlyList<GroupSubtree>? groups = null, bool groupsOnly = false)
     {
         var layout = new Engine_HudLayout();
         Engine_HudTitleLayout? unstated = groups is null ? Unstated : null;
@@ -539,164 +539,167 @@ public sealed partial class Engine_HudLayout
 
         layout.Wide = _wide;
 
-        // Which bound elements are ANCESTORS of another bound element.
-        var bound = new HashSet<int>();
-        foreach (Engine_UiBindings.Binding b in bindings.All)
+        if (!groupsOnly)
         {
-            bound.Add(b.ElementOrdinal);
-        }
-
-        // Containment, and what each container holds. A piece's art is its element and everything
-        // under it, so a bound group holding another bound piece would draw that piece twice —
-        // once live, once as the authored placeholder inside the group's clone. The group is kept
-        // and the DUPLICATE removed: each container carries the names of the bound elements
-        // beneath it, and the clone drops exactly those subtrees.
-        var contains = new Dictionary<int, HashSet<string>>();
-        foreach (Engine_UiBindings.Binding b in bindings.All)
-        {
-            if (b.ElementOrdinal < 0 || b.ElementOrdinal >= screen.Nodes.Length)
+            // Which bound elements are ANCESTORS of another bound element.
+            var bound = new HashSet<int>();
+            foreach (Engine_UiBindings.Binding b in bindings.All)
             {
-                continue;
+                bound.Add(b.ElementOrdinal);
             }
 
-            string name = screen.Nodes[b.ElementOrdinal].Name;
-            for (UiNode? up = screen.Nodes[b.ElementOrdinal].Parent; up is not null; up = up.Parent)
+            // Containment, and what each container holds. A piece's art is its element and everything
+            // under it, so a bound group holding another bound piece would draw that piece twice —
+            // once live, once as the authored placeholder inside the group's clone. The group is kept
+            // and the DUPLICATE removed: each container carries the names of the bound elements
+            // beneath it, and the clone drops exactly those subtrees.
+            var contains = new Dictionary<int, HashSet<string>>();
+            foreach (Engine_UiBindings.Binding b in bindings.All)
             {
-                if (!bound.Contains(up.Ordinal))
+                if (b.ElementOrdinal < 0 || b.ElementOrdinal >= screen.Nodes.Length)
                 {
                     continue;
                 }
 
-                if (!contains.TryGetValue(up.Ordinal, out HashSet<string>? held))
+                string name = screen.Nodes[b.ElementOrdinal].Name;
+                for (UiNode? up = screen.Nodes[b.ElementOrdinal].Parent; up is not null; up = up.Parent)
                 {
-                    held = new HashSet<string>(StringComparer.Ordinal);
-                    contains[up.Ordinal] = held;
+                    if (!bound.Contains(up.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (!contains.TryGetValue(up.Ordinal, out HashSet<string>? held))
+                    {
+                        held = new HashSet<string>(StringComparer.Ordinal);
+                        contains[up.Ordinal] = held;
+                    }
+
+                    held.Add(name);
+                }
+            }
+
+            // One anchor per SIBLING GROUP, decided before any piece is made. Anchoring per piece
+            // splits any widget that straddles `Nearest`'s 0.25/0.75 thresholds — no threshold
+            // survives that — and the file states the grouping: siblings under one parent are one
+            // widget. Each member then keeps its own offset, which carries the authored arrangement.
+            //
+            // From the members' MEAN, not the parent's own position: a parent at the origin with all
+            // the placement on its children is ordinary here, and would anchor a corner widget to the
+            // middle of the screen.
+            var groupSum = new Dictionary<int, Vector2>();
+            var groupCount = new Dictionary<int, int>();
+            foreach (Engine_UiBindings.Binding binding in bindings.All)
+            {
+                if (binding.ElementOrdinal < 0 || binding.ElementOrdinal >= screen.Nodes.Length ||
+                    Owned(screen, binding.ElementOrdinal))
+                {
+                    continue;
                 }
 
-                held.Add(name);
-            }
-        }
+                UiNode at = screen.Nodes[binding.ElementOrdinal];
+                int group = at.Parent?.Ordinal ?? -1;
+                Vector2 where = CanvasPositionWide(at);
 
-        // One anchor per SIBLING GROUP, decided before any piece is made. Anchoring per piece
-        // splits any widget that straddles `Nearest`'s 0.25/0.75 thresholds — no threshold
-        // survives that — and the file states the grouping: siblings under one parent are one
-        // widget. Each member then keeps its own offset, which carries the authored arrangement.
-        //
-        // From the members' MEAN, not the parent's own position: a parent at the origin with all
-        // the placement on its children is ordinary here, and would anchor a corner widget to the
-        // middle of the screen.
-        var groupSum = new Dictionary<int, Vector2>();
-        var groupCount = new Dictionary<int, int>();
-        foreach (Engine_UiBindings.Binding binding in bindings.All)
-        {
-            if (binding.ElementOrdinal < 0 || binding.ElementOrdinal >= screen.Nodes.Length ||
-                Owned(screen, binding.ElementOrdinal))
-            {
-                continue;
+                groupSum[group] = groupSum.TryGetValue(group, out Vector2 sum) ? sum + where : where;
+                groupCount[group] = groupCount.TryGetValue(group, out int seen) ? seen + 1 : 1;
             }
 
-            UiNode at = screen.Nodes[binding.ElementOrdinal];
-            int group = at.Parent?.Ordinal ?? -1;
-            Vector2 where = CanvasPositionWide(at);
-
-            groupSum[group] = groupSum.TryGetValue(group, out Vector2 sum) ? sum + where : where;
-            groupCount[group] = groupCount.TryGetValue(group, out int seen) ? seen + 1 : 1;
-        }
-
-        var groupAnchor = new Dictionary<int, Anchor>();
-        foreach ((int group, Vector2 sum) in groupSum)
-        {
-            groupAnchor[group] = SnapAnchor(sum / groupCount[group]);
-        }
-
-        // Every meter-bound ordinal, gathered before anything is classified, because a fill
-        // belongs to the NEAREST meter binding above it rather than to any binding above it.
-        var meterBound = new HashSet<int>();
-        foreach (Engine_UiBindings.Binding binding in bindings.All)
-        {
-            if (binding.Kind == Engine_UiBindings.Kind.Meter)
+            var groupAnchor = new Dictionary<int, Anchor>();
+            foreach ((int group, Vector2 sum) in groupSum)
             {
-                meterBound.Add(binding.ElementOrdinal);
-            }
-        }
-
-        foreach (Engine_UiBindings.Binding binding in bindings.All)
-        {
-            Drive driven = binding.Kind switch
-            {
-                // NOT EVERY METER IS A BAR. `TopBoxY`, `CornerY` and `SubtitlesX` are LAYOUT
-                // meters: they move whole components rather than filling anything, and the
-                // rule for telling them apart is OWNERSHIP, not a name list —
-                // `Engine_UiLiveValues` has carried it for a while and records what ignoring
-                // it costs ("driving whatever quad happens to sit under them is how a meter at
-                // 50% drew the heart icon at half size"). This file never got the rule, which
-                // is a second implementation of one concern.
-                //
-                // It matters most now that the health readout is cut whole: `TopBoxY` is bound
-                // to `HealthAndMana`, the PARENT of the health bar, and its tracks move
-                // `Health`'s `position.y` 0 -> -136. Driven as a bar it drags the entire group
-                // — orb, heart, fill and cap — off the top-left of the screen.
-                Engine_UiBindings.Kind.Meter =>
-                    OwnsFill(screen, binding.ElementOrdinal, meterBound) ? Drive.Bar : Drive.None,
-                Engine_UiBindings.Kind.Text => Drive.Text,
-                Engine_UiBindings.Kind.Pulser => Drive.Pulse,
-
-                // Slide toggles drive an element's STATE rather than a value and a rebuilt piece
-                // has no slides, so they are carried as static art rather than dropped.
-                _ => Drive.None,
-            };
-
-            if (binding.ElementOrdinal < 0 || binding.ElementOrdinal >= screen.Nodes.Length)
-            {
-                continue;
+                groupAnchor[group] = SnapAnchor(sum / groupCount[group]);
             }
 
-            UiNode node = screen.Nodes[binding.ElementOrdinal];
-
-            // A binding inside a widget Godot already draws is not a HUD piece:
-            // Engine_UiSpellAssign draws the assignment carousel whole and only while the wheel
-            // is open.
-            if (Owned(screen, binding.ElementOrdinal))
+            // Every meter-bound ordinal, gathered before anything is classified, because a fill
+            // belongs to the NEAREST meter binding above it rather than to any binding above it.
+            var meterBound = new HashSet<int>();
+            foreach (Engine_UiBindings.Binding binding in bindings.All)
             {
-                continue;
+                if (binding.Kind == Engine_UiBindings.Kind.Meter)
+                {
+                    meterBound.Add(binding.ElementOrdinal);
+                }
             }
 
-            Vector2 canvas = CanvasPositionWide(node);
-            Anchor anchor = groupAnchor.TryGetValue(node.Parent?.Ordinal ?? -1, out Anchor shared)
-                ? shared
-                : SnapAnchor(canvas);
-            Vector2 offset = OffsetFrom(anchor, canvas);
-
-            string id =
-                $"{binding.Kind.ToString().ToLowerInvariant()}.{binding.Name}.{binding.ElementName}";
-
-            // Placed by default; the one exclusion is containment. Where a group and a child are
-            // both bound the CHILD wins — it is the part the guest drives — and the group's clone
-            // drops that subtree.
-            contains.TryGetValue(binding.ElementOrdinal, out HashSet<string>? strip);
-            const bool placed = true;
-            if (arrangement.TryGetValue(id, out (Anchor Anchor, Vector2 Offset) put))
+            foreach (Engine_UiBindings.Binding binding in bindings.All)
             {
-                anchor = put.Anchor;
-                offset = put.Offset;
+                Drive driven = binding.Kind switch
+                {
+                    // NOT EVERY METER IS A BAR. `TopBoxY`, `CornerY` and `SubtitlesX` are LAYOUT
+                    // meters: they move whole components rather than filling anything, and the
+                    // rule for telling them apart is OWNERSHIP, not a name list —
+                    // `Engine_UiLiveValues` has carried it for a while and records what ignoring
+                    // it costs ("driving whatever quad happens to sit under them is how a meter at
+                    // 50% drew the heart icon at half size"). This file never got the rule, which
+                    // is a second implementation of one concern.
+                    //
+                    // It matters most now that the health readout is cut whole: `TopBoxY` is bound
+                    // to `HealthAndMana`, the PARENT of the health bar, and its tracks move
+                    // `Health`'s `position.y` 0 -> -136. Driven as a bar it drags the entire group
+                    // — orb, heart, fill and cap — off the top-left of the screen.
+                    Engine_UiBindings.Kind.Meter =>
+                        OwnsFill(screen, binding.ElementOrdinal, meterBound) ? Drive.Bar : Drive.None,
+                    Engine_UiBindings.Kind.Text => Drive.Text,
+                    Engine_UiBindings.Kind.Pulser => Drive.Pulse,
+
+                    // Slide toggles drive an element's STATE rather than a value and a rebuilt piece
+                    // has no slides, so they are carried as static art rather than dropped.
+                    _ => Drive.None,
+                };
+
+                if (binding.ElementOrdinal < 0 || binding.ElementOrdinal >= screen.Nodes.Length)
+                {
+                    continue;
+                }
+
+                UiNode node = screen.Nodes[binding.ElementOrdinal];
+
+                // A binding inside a widget Godot already draws is not a HUD piece:
+                // Engine_UiSpellAssign draws the assignment carousel whole and only while the wheel
+                // is open.
+                if (Owned(screen, binding.ElementOrdinal))
+                {
+                    continue;
+                }
+
+                Vector2 canvas = CanvasPositionWide(node);
+                Anchor anchor = groupAnchor.TryGetValue(node.Parent?.Ordinal ?? -1, out Anchor shared)
+                    ? shared
+                    : SnapAnchor(canvas);
+                Vector2 offset = OffsetFrom(anchor, canvas);
+
+                string id =
+                    $"{binding.Kind.ToString().ToLowerInvariant()}.{binding.Name}.{binding.ElementName}";
+
+                // Placed by default; the one exclusion is containment. Where a group and a child are
+                // both bound the CHILD wins — it is the part the guest drives — and the group's clone
+                // drops that subtree.
+                contains.TryGetValue(binding.ElementOrdinal, out HashSet<string>? strip);
+                const bool placed = true;
+                if (arrangement.TryGetValue(id, out (Anchor Anchor, Vector2 Offset) put))
+                {
+                    anchor = put.Anchor;
+                    offset = put.Offset;
+                }
+
+                layout.Add(new Piece(
+                    Id: id,
+                    Art: binding.ElementName,
+                    Anchor: anchor,
+                    Offset: offset,
+                    Value: binding.Name,
+                    Driven: driven,
+                    ElementOrdinal: binding.ElementOrdinal,
+                    Strip: strip,
+                    Ancestor: AncestorBasisOf(screen, binding.ElementOrdinal),
+
+                    // A container sits BEHIND what it holds. Every piece is placed at z 0, and canvas
+                    // +Z faces the camera, so a container steps back by how much it holds — more
+                    // bound elements beneath it means higher in the tree and further back.
+                    Depth: strip is null ? 0f : -0.05f * strip.Count,
+                    Placed: placed));
             }
-
-            layout.Add(new Piece(
-                Id: id,
-                Art: binding.ElementName,
-                Anchor: anchor,
-                Offset: offset,
-                Value: binding.Name,
-                Driven: driven,
-                ElementOrdinal: binding.ElementOrdinal,
-                Strip: strip,
-                Ancestor: AncestorBasisOf(screen, binding.ElementOrdinal),
-
-                // A container sits BEHIND what it holds. Every piece is placed at z 0, and canvas
-                // +Z faces the camera, so a container steps back by how much it holds — more
-                // bound elements beneath it means higher in the tree and further back.
-                Depth: strip is null ? 0f : -0.05f * strip.Count,
-                Placed: placed));
         }
 
         // Group pieces — widgets cut WHOLE, with no binding of their own, following the guest's
@@ -924,7 +927,7 @@ public sealed partial class Engine_HudLayout
     /// Reports any two PLACED pieces where one element sits inside the other: nesting is invisible
     /// in the id and its symptom, a widget drawn twice slightly apart, reads as a layout problem.
     /// </summary>
-    private static void ReportNesting(Engine_UiScreen screen, List<Piece> pieces)
+    internal static List<string> FindNestingClashes(Engine_UiScreen screen, IReadOnlyList<Piece> pieces)
     {
         var clashes = new List<string>();
         foreach (Piece piece in pieces)
@@ -959,6 +962,12 @@ public sealed partial class Engine_HudLayout
             }
         }
 
+        return clashes;
+    }
+
+    private static void ReportNesting(Engine_UiScreen screen, List<Piece> pieces)
+    {
+        List<string> clashes = FindNestingClashes(screen, pieces);
         if (clashes.Count != 0)
         {
             GD.PushWarning($"[hud-layout] {clashes.Count} placed piece(s) NEST and will draw " +

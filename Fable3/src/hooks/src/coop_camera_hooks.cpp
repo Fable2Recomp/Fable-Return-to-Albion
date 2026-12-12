@@ -47,11 +47,9 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 #include <rex/ppc/context.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
 #include "coop_camera.h"
 #include "core/payload_bridge.h"
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
@@ -90,12 +88,6 @@ std::atomic<uint32_t> g_partner_generation{0u};
 /// The manager under player two's update (guest thread), and the selector's player-two brackets.
 std::atomic<uint32_t> g_partner_ticking{0u};
 thread_local uint32_t t_partner_depth = 0u;
-
-uint8_t* GuestBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
-}
 
 uint8_t LoadU8(const uint8_t* base, uint32_t at) { return base[at]; }
 void StoreU8(uint8_t* base, uint32_t at, uint8_t value) { base[at] = value; }
@@ -243,7 +235,7 @@ thread_local uint32_t t_screen_depth = 0u;
 /// holder inside (a player-two bracket); otherwise "the" camera stays the shared screen's, player one's.
 extern "C" void RefiiF3PartnerScreen(int32_t on) {
   if (on != 0) {
-    const bool enter = refii::fable3::coopcam::SplitInEffect(GuestBase());
+    const bool enter = refii::fable3::coopcam::SplitInEffect(refii_bridge_rex_virtual_membase());
     if (t_screen_depth < 64u) {
       const uint64_t bit = 1ull << t_screen_depth;
       t_screen_entered = enter ? (t_screen_entered | bit) : (t_screen_entered & ~bit);
@@ -262,14 +254,14 @@ extern "C" void RefiiF3PartnerScreen(int32_t on) {
 
 /// Refii.split_screen() on Fable 3 (mod_lua_hooks.cpp): each player has their own camera now.
 extern "C" int32_t RefiiF3CoopSplitScreen(void) {
-  return refii::fable3::coopcam::SplitInEffect(GuestBase()) ? 1 : 0;
+  return refii::fable3::coopcam::SplitInEffect(refii_bridge_rex_virtual_membase()) ? 1 : 0;
 }
 
 // The Player ctor's skip (TU3 0x8245AD9C / disc 0x8243B4E4): build for key 2 (to the build at 0x8245ADA0
 // / 0x8243B4E8). Any other key keeps the shipped test; where the mode is not the shared screen the
 // shipped test builds too.
 bool RefiiF3PartnerCamera(PPCRegister& r31) {
-  uint8_t* base = GuestBase();
+  uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr || KeyOf(base, r31.u32) != 2u) {
     return false;
   }
@@ -281,14 +273,14 @@ bool RefiiF3PartnerCamera(PPCRegister& r31) {
 // Player has a holder and a manager, the two loads the spawn makes with no test (to 0x8245B388 /
 // 0x8243BAFC).
 bool RefiiF3PartnerCameraEntities(PPCRegister& r28) {
-  uint8_t* base = GuestBase();
+  uint8_t* base = refii_bridge_rex_virtual_membase();
   return base != nullptr && KeyOf(base, r28.u32) == 2u && ManagerOf(base, HolderOf(base, r28.u32)) != 0u;
 }
 
 // The manager ctor's Debug.ReloadCameras (TU3 0x8256ABB8 / disc 0x8253AC00, r31 the manager): skipped (to
 // 0x8256ABBC / 0x8253AC04) for player two's manager in a couch game while player one's stands.
 bool RefiiF3PartnerCameraScripts(PPCRegister& r31) {
-  uint8_t* base = GuestBase();
+  uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr || !Couch(base)) {
     return false;
   }

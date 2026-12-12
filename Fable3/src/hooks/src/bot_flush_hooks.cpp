@@ -51,9 +51,7 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 #include <rex/ppc/context.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
@@ -87,12 +85,6 @@ const refii::guest::Addr kQueueCount{0x8359705Cu};
 /// -10000 x 100 ns); a lock held longer than this from the first try is a flush it skipped.
 constexpr double kRetryMs = 1.0;
 
-uint8_t* GuestBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
-}
-
 /// The forced flush this thread is inside, from the branch to the enter it waits in.
 struct ForcedFlush {
   const char* site = nullptr;
@@ -116,7 +108,7 @@ bool RefiiF3BotFlushBlocks(PPCRegister& r12) {
     t_forced = ForcedFlush{};
     t_forced.site = site.name;
     t_forced.began = Clock::now();
-    if (const uint8_t* base = GuestBase(); base != nullptr) {
+    if (const uint8_t* base = refii_bridge_rex_virtual_membase(); base != nullptr) {
       t_forced.bots = LoadGuestU32(base, kQueuedBots);
       t_forced.other = LoadGuestU32(base, kQueuedOther);
     }
@@ -146,7 +138,7 @@ void RefiiF3BotFlushLocked() {
 /// Disc 0x8238FB94, the worker about to call the entry's slot +0x90 (r3 the entry), the AI lock
 /// held; true goes past the call (0x8238FBA4).
 bool RefiiF3PathfinderUnqueued(PPCRegister& r3) {
-  const uint8_t* base = GuestBase();
+  const uint8_t* base = refii_bridge_rex_virtual_membase();
   if (base == nullptr) {
     return false;
   }

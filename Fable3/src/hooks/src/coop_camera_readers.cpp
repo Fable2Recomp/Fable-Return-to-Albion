@@ -67,10 +67,8 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 #include <rex/ppc/context.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
-
 #include "coop_camera.h"
+#include "core/rex_payload_bridge.h"
 #include "gui_statements.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
@@ -99,12 +97,6 @@ void Once(std::atomic<bool>& said, const char* what) {
   }
 }
 
-uint8_t* GuestBase() {
-  rex::system::KernelState* state = rex::system::kernel_state();
-  rex::memory::Memory* memory = state != nullptr ? state->memory() : nullptr;
-  return memory != nullptr ? memory->virtual_membase() : nullptr;
-}
-
 /// The entity a weak handle at `handle` names (lhSmartPtr_Deref TU3 0x82691588: +4 the cell, the cell's word).
 uint32_t Handle(const uint8_t* base, uint32_t handle) {
   const uint32_t cell = Plausible(handle) ? LoadGuestU32(base, handle + 4u) : 0u;
@@ -127,7 +119,7 @@ bool AssociatedWithPartner(const uint8_t* base, uint32_t component) {
 // A two-screen test (the mode's shared-screen compare, or Network.IsInLiveGame's): taken as two screens
 // while each couch player has their own camera.
 bool RefiiF3TwoScreens() {
-  if (!coopcam::SplitInEffect(GuestBase())) {
+  if (!coopcam::SplitInEffect(refii_bridge_rex_virtual_membase())) {
     return false;
   }
   Once(g_said_screens, "the sim's other screen is player two's camera (either view, the nearer)");
@@ -137,7 +129,7 @@ bool RefiiF3TwoScreens() {
 // The other screen's +0x46 test (r4 the selector's holder): the live read for player two's holder in a
 // split couch game, inside the player-two bracket the other screen's block runs in.
 bool RefiiF3OtherScreenIsHere(PPCRegister& r4) {
-  const uint8_t* base = GuestBase();
+  const uint8_t* base = refii_bridge_rex_virtual_membase();
   return coopcam::PartnerDepth() > 0u && coopcam::SplitInEffect(base) && r4.u32 != 0u &&
          r4.u32 == coopcam::PartnerHolder(base);
 }

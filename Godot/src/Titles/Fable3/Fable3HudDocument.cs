@@ -164,11 +164,7 @@ public sealed partial class Fable3HudDocument
 		_bindings = Engine_UiBindings.Read(_screen.Document);
 		StateBoxExtents();
 		_wide = Engine_UiWidescreen.Read(_screen.Document);
-		var layout = Engine_HudLayout.FromBindings(_screen, _bindings, _wide, Groups);
-		if (_groupsOnly)
-		{
-			layout.KeepOnly(piece => piece.Id.StartsWith("group.", System.StringComparison.Ordinal));
-		}
+		var layout = Engine_HudLayout.FromBindings(_screen, _bindings, _wide, Groups, groupsOnly: _groupsOnly);
 
 		View = new Engine_HudView
 		{

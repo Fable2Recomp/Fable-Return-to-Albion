@@ -77,7 +77,7 @@ public static class GameChildProcess
 		// line too. Direct3D 12 is Windows-only; macOS draws with Metal, and everywhere else the
 		// driver is Vulkan whatever refii.toml says. HDR output on Windows requires Direct3D 12 (Godot's Windows display
 		// server does not support HDR swapchains under Vulkan).
-		WriteRendererSettings(config);
+		WriteRendererSettings(config, title);
 
 		string driver = ResolveRenderingDriver(
 			config, System.OperatingSystem.IsWindows(), System.OperatingSystem.IsMacOS());
@@ -253,7 +253,8 @@ public static class GameChildProcess
 	public static string BuildRendererSettingsContent(
 		IReadOnlyDictionary<string, string> config,
 		string forcedLightingModel = "",
-		IReadOnlyDictionary<string, string?>? envOverrides = null)
+		IReadOnlyDictionary<string, string?>? envOverrides = null,
+		Refii.Core.Engine_Title? title = null)
 	{
 		string? GetEnv(string key) => envOverrides is not null
 			? (envOverrides.TryGetValue(key, out string? v) ? v : null)
@@ -264,7 +265,7 @@ public static class GameChildProcess
 				? System.Math.Clamp(parsed, min, max)
 				: fallback;
 
-		bool classic = Refii.Lighting.Engine_LightingFrame.IsClassic(
+		bool classic = (title?.SupportsClassicShaders ?? true) && Refii.Lighting.Engine_LightingFrame.IsClassic(
 			forcedLightingModel.Length != 0
 				? forcedLightingModel
 				: Refii.Core.Engine_RefiiConfig.String(config, "lighting_model", "modern"));
@@ -293,13 +294,21 @@ public static class GameChildProcess
 		return sb.ToString();
 	}
 
-	private static void WriteRendererSettings(IReadOnlyDictionary<string, string> config)
+	private static void WriteRendererSettings(IReadOnlyDictionary<string, string> config, Refii.Core.Engine_Title title)
 	{
 		string forced = OS.GetEnvironment("REFII_LIGHTING_MODEL");
+		bool requestedClassic = Refii.Lighting.Engine_LightingFrame.IsClassic(
+			forced.Length != 0
+				? forced
+				: Refii.Core.Engine_RefiiConfig.String(config, "lighting_model", "modern"));
+		if (requestedClassic && !title.SupportsClassicShaders)
+		{
+			GD.Print($"[launch] {title.Name} does not support Classic shaders; launching with Modern (Fable) instead");
+		}
 		string path = ProjectSettings.GlobalizePath(RendererSettingsPath);
 		try
 		{
-			string content = BuildRendererSettingsContent(config, forced);
+			string content = BuildRendererSettingsContent(config, forced, title: title);
 			System.IO.File.WriteAllText(path, content);
 		}
 		catch (System.Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)

@@ -75,6 +75,7 @@
 #include "gui/gui_told_statements.h"
 #include "core/gui_native_calls.h"
 #include "core/guest_build.h"
+#include "core/rex_payload_bridge.h"
 
 // The New Game commit, `sub_826E0D60`: hooked in hooks/gui_menu_hooks.cpp, so the host calls the
 // original (ppc_externs.h).
@@ -9330,7 +9331,10 @@ REX_EXTERN(rex_lhGui_FrontendRoot_PopulateMainMenu) {
 
 extern "C" {
 uint8_t* RefiiGuestBase(void) {
-  return refii::vfs::g_guest_base.load(std::memory_order_relaxed);
+  if (uint8_t* base = refii::vfs::g_guest_base.load(std::memory_order_relaxed); base != nullptr) {
+    return base;
+  }
+  return refii_bridge_rex_virtual_membase();
 }
 
 void RefiiCoopSetPartnerDog(uint32_t dog);

@@ -9,8 +9,6 @@
 #include "core/payload_bridge_fable2.h"
 #include "core/precise_sleep.h"
 #include "core/rex_payload_bridge.h"
-
-#include <rex/system/xthread.h>
 #include "core/guest_build.h"
 
 namespace {
@@ -42,10 +40,7 @@ bool ShouldLogNativeStartupPlaybackAudit(std::string_view key,
 }
 
 uint32_t CurrentFableGuestThreadObject() {
-  if (!rex::system::XThread::IsInThread()) {
-    return 0;
-  }
-  return rex::system::XThread::GetCurrentThread()->guest_object();
+  return refii_bridge_rex_xthread_guest_object();
 }
 
 uint32_t FableCriticalSectionRecursionDepthForCurrentThread(
