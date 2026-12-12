@@ -100,6 +100,13 @@ public abstract class Engine_TitleGame
 	public virtual bool HasWeaponAugmentHook => false;
 
 	/// <summary>
+	/// Merges host-computed worn clothing dye layers onto an entity's guest texture composites.
+	/// Invoked only when the entity's <c>TextureLayers</c> or <c>WornDyes</c> dirty flag is set.
+	/// </summary>
+	public virtual Refii.Host.HostBridge.GuestTextureComposite[] MergeHostWornDyes(
+		uint entityAddress, Refii.Host.HostBridge.GuestTextureComposite[] guestLayers) => guestLayers;
+
+	/// <summary>
 	/// The title's UI over the world, standing up beside the session before any guest runs (it
 	/// draws from the shipped assets); null when the title has none. The game window drives it
 	/// through <c>Refii.Game.IGameTitleUi</c> when the node implements it.

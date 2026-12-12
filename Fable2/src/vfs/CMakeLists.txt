@@ -38,8 +38,6 @@ set(REFII_VFS_RUNTIME_SOURCES
     # (Fable2/src/vfs/src/hooks/mod_events.cpp FinishDeath, Fable2/src/vfs/src/hooks/creature_corpse.cpp).
     ${REFII_VFS_ROOT}/src/core/creature_corpse_state.cpp
     ${REFII_VFS_ROOT}/src/core/loading_text_state.cpp
-    ${REFII_VFS_ROOT}/src/core/item_dye_layer_state.cpp
-    # Which of the hero's garments are dyed, sampled from the guest's own test.
     # The pub-game seam: the host posts Godot's fscommands, the pump replacement drains them.
     ${REFII_VFS_ROOT}/src/core/pubgame_state.cpp
     # The game loop's clock, the installed languages' codes and the environment (time, themes,

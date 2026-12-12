@@ -385,8 +385,16 @@ public static partial class Engine_LevelLights
 	/// </summary>
 	public static bool ApplyLightStateChange(in HostBridge.LightStateChangeEvent ev)
 	{
-		if (ev.RecordHash == 0u ||
-			!RuntimeLightsByRecord.TryGetValue(ev.RecordHash, out List<RuntimeLightTarget>? targets))
+		if (ev.RecordHash == 0u)
+		{
+			return false;
+		}
+
+		// Sync visible host-owned level FX (e.g. Bowerstone oil lamps / market stalls at dusk/dawn)
+		// alongside their Light3D state without touching zero-draw-distance suppressed fixtures.
+		Refii.Level.Engine_LevelFx.SetRecordLightActive(ev.RecordHash, ev.Active != 0);
+
+		if (!RuntimeLightsByRecord.TryGetValue(ev.RecordHash, out List<RuntimeLightTarget>? targets))
 		{
 			return false;
 		}

@@ -71,26 +71,21 @@ uint32_t HeldParent(const uint8_t* base, uint32_t emitter) {
 void StateOwner(const uint8_t* base, uint32_t emitter, uint32_t parent, bool created) {
   const uint32_t handle = LoadGuestU32(base, emitter + kEmitterHandle);
   const uint32_t entity = LoadGuestU32(base, emitter + kEmitterEntity);
-  const uint32_t record_hash = Plausible(entity) ? LoadGuestU32(base, entity + 0x20u) : 0u;
+  const uint32_t resolved_parent = Plausible(parent) ? parent : 0u;
+  const uint32_t host_entity = (resolved_parent != 0u) ? resolved_parent : entity;
+  const uint32_t host_record_hash =
+      Plausible(host_entity) ? LoadGuestU32(base, host_entity + 0x20u) : 0u;
   if (refii_bridge_is_classic_renderer() == 0) {
-    if (created && record_hash != 0u && Plausible(entity)) {
-      refii_bridge_fx_ev_entity_active(record_hash, entity, 1);
-    }
-    const uint32_t resolved_parent = Plausible(parent) ? parent : 0u;
-    if (resolved_parent == 0u && record_hash != 0u &&
-        refii_bridge_fx_ev_is_host_owned_record(record_hash) != 0) {
-      if (handle != 0u) {
-        refii_bridge_fx_ev_suppress_handle(handle);
-      }
-      return;
+    if (created && host_record_hash != 0u && Plausible(host_entity)) {
+      refii_bridge_fx_ev_entity_active(host_record_hash, host_entity, 1);
     }
     if (handle != 0u && Plausible(entity)) {
-      refii_bridge_fx_ev_attach(handle, entity, resolved_parent, record_hash);
+      refii_bridge_fx_ev_attach(handle, entity, resolved_parent, host_record_hash);
     }
     return;
   }
   if (handle != 0u && Plausible(entity)) {
-    refii_bridge_fx_owner(handle, entity, Plausible(parent) ? parent : 0u);
+    refii_bridge_fx_owner(handle, entity, resolved_parent);
   }
 }
 
@@ -127,8 +122,11 @@ REX_EXTERN(rex_ParticleEmitter_SetEnabled) {
     refii_bridge_fx_ev_kill(handle_before);
   }
   const uint32_t entity = LoadGuestU32(base, emitter + kEmitterEntity);
-  const uint32_t record_hash = Plausible(entity) ? LoadGuestU32(base, entity + 0x20u) : 0u;
-  if (record_hash != 0u && Plausible(entity)) {
-    refii_bridge_fx_ev_entity_active(record_hash, entity, enable != 0u ? 1 : 0);
+  const uint32_t attached = HeldParent(base, emitter);
+  const uint32_t host_entity = (attached != 0u) ? attached : entity;
+  const uint32_t host_record_hash =
+      Plausible(host_entity) ? LoadGuestU32(base, host_entity + 0x20u) : 0u;
+  if (host_record_hash != 0u && Plausible(host_entity)) {
+    refii_bridge_fx_ev_entity_active(host_record_hash, host_entity, enable != 0u ? 1 : 0);
   }
 }

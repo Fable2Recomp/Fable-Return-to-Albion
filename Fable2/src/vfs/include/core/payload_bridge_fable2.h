@@ -106,23 +106,6 @@ enum {
 // FX mesh particle descriptors & twin tint/alpha state are unified in
 // src/runtime/src/core/stated_world.cpp (core/payload_bridge.h).
 
-// The layers the guest's own dye builder states for ONE inventory item INSTANCE, keyed by the
-// item's guest address (the instance its type-2 dye record hangs off) and written as a
-// character's composites are (kTextureLayerWords per layer); the menu previews a dyed garment
-// through them. Built on the GUI tick for the one item the host asks for (the stated row's item,
-// refii_bridge_want_item_dye_layers; guest_tick_pump.cpp StateRowItemDyeLayers). Table in
-// src/core/item_dye_layer_state.cpp.
-enum {
-  kItemDyeLayerItems = 64,
-  kItemDyeLayerWords = 4 * (2 + kTextureLayersPerTexture * kTextureLayerWords),
-};
-void refii_bridge_set_item_dye_layers(const uint32_t* items, const uint32_t* offsets,
-                                      const uint32_t* counts, uint32_t item_count,
-                                      const uint32_t* words);
-// The item the host's preview asks the layers of (0 none), and the read of it on the guest's side.
-void refii_bridge_want_item_dye_layers(uint32_t item);
-uint32_t refii_bridge_wanted_item_dye_layers(void);
-
 // The pub-game seam. The host claims the guest's pub-game module and posts the fscommands
 // Godot's game issues; the pump replacement (Fable2/src/vfs/src/hooks/pubgame_pump.cpp, on the guest's render
 // thread) drains them into the guest's own handlers and reports back what the movie would have

@@ -5639,7 +5639,10 @@ public partial class GameUi : Node, IGameTitleUi
 		uint statedScreen = IsRevealed && HostBridge.GetPauseState() is { } pause ? pause.ScreenId : 0u;
 		uint statedRecord = Engine_UiPreviewItems.Record(statedScreen);
 		Fable2Bridge.UiPreviewObject? spinning = statedRecord != 0u
-			? Engine_UiItemPage.PreviewOfRecord(statedScreen, statedRecord)
+			? Engine_UiItemPage.PreviewOfRecord(
+				statedScreen,
+				statedRecord,
+				Engine_UiItemPage.StatedItemInstance(statedScreen, _screenMenu?.Script.Highlighted))
 			: null;
 		if (spinning is null && IsRevealed && _screenMenu is { } menu)
 		{

@@ -365,14 +365,17 @@ void refii_bridge_fx_ev_transform_xyz(uint32_t handle, const float* pos_xyz, con
     e.flags &= ~REFII_FX_EVENT_FLAG_IDENTITY_ROT;
   }
 
-  // Host-attached effects follow the entity/bone node in Godot at display refresh; once an initial
-  // transform component (POS / ORIENT) has been stated, suppress redundant per-tick updates.
+  // Host-attached or static-world-owned effects follow the host placement in Godot; once an
+  // initial transform component (POS / ORIENT) has been stated, suppress redundant per-tick updates.
   constexpr uint8_t kPosBit = 1u << 0;
   constexpr uint8_t kOrientBit = 1u << 1;
   uint8_t req_mask = 0u;
   if ((flags & REFII_FX_EVENT_FLAG_HAS_POS) != 0u) req_mask |= kPosBit;
   if ((flags & REFII_FX_EVENT_FLAG_HAS_ORIENT) != 0u) req_mask |= kOrientBit;
-  if (e.attached_entity != 0u && req_mask != 0u && (e.emitted_initial_mask & req_mask) == req_mask) {
+  const bool suppress_repeat =
+      e.attached_entity != 0u ||
+      (e.owner_record_hash != 0u && refii_bridge_static_world_is_owned(e.owner_record_hash) != 0);
+  if (suppress_repeat && req_mask != 0u && (e.emitted_initial_mask & req_mask) == req_mask) {
     return;
   }
   e.emitted_initial_mask |= req_mask;
@@ -419,10 +422,13 @@ void refii_bridge_fx_ev_attach(uint32_t handle, uint32_t owner_entity, uint32_t 
   if (e.suppressed) {
     return;
   }
-  if (owner_record_hash != 0u) {
+  const bool record_hash_changed =
+      (owner_record_hash != 0u && e.owner_record_hash != owner_record_hash);
+  if (record_hash_changed) {
     e.owner_record_hash = owner_record_hash;
   }
-  if (e.owner_entity == owner_entity && e.attached_entity == attached_entity) {
+  if (e.owner_entity == owner_entity && e.attached_entity == attached_entity &&
+      !record_hash_changed) {
     return;
   }
   e.owner_entity = owner_entity;
