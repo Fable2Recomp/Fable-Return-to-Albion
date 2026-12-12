@@ -20,11 +20,11 @@ public static partial class Fable2Bridge
 	private static readonly byte[] _properties = new byte[32768];
 
 	/// <summary>
-	/// The layers the guest's own dye builder states for ONE inventory item INSTANCE (worn or
-	/// not) — <paramref name="item"/> is its guest address, <see cref="InventoryRecord.Item"/> —
-	/// in the same words a character's composites use, so the menu shows a dyed garment through
-	/// the very compositor that dresses the hero. The dye is the instance's own record, so two
-	/// copies of one record answer apart. Empty for an undyed item.
+	/// The dye texture composites for ONE inventory item INSTANCE (worn or carried) —
+	/// <paramref name="item"/> is its guest address, <see cref="InventoryRecord.Item"/> —
+	/// built on the host from the item's <c>AppearanceModifierComponent</c> GDB spec and the
+	/// instance's lock-free <c>CInventoryInstanceDataDyed</c> state (zero PPC calls). Empty for an
+	/// undyed item.
 	/// </summary>
 	public static GuestTextureComposite[] GetItemDyeLayers(uint item, out uint generation)
 	{
@@ -34,19 +34,39 @@ public static partial class Fable2Bridge
 			return System.Array.Empty<GuestTextureComposite>();
 		}
 
-		uint[] words = _textureLayerWords;
-		uint written;
+		var words = new uint[6];
+		uint ok;
 		try
 		{
-			written = RefiiHostGetItemDyeLayers(item, words, (uint)words.Length, out generation);
+			ok = RefiiHostGetItemDyeState(item, words, (uint)words.Length);
 		}
 		catch (EntryPointNotFoundException)
 		{
 			return System.Array.Empty<GuestTextureComposite>();
 		}
 
-		return DecodeTextureLayers(words, written);
+		if (ok == 0u)
+		{
+			return System.Array.Empty<GuestTextureComposite>();
+		}
+
+		uint hash = 2166136261u;
+		for (int i = 0; i < 6; ++i)
+		{
+			hash = (hash * 16777619u) ^ words[i];
+		}
+		generation = hash == 0u ? 1u : hash;
+
+		uint flags = words[1];
+		bool isOpen = (flags & 4u) != 0u;
+		Refii.Hero.ClothingSlotDye? primary = (flags & 1u) != 0u ? ToClothingSlot(words[2], words[3]) : null;
+		Refii.Hero.ClothingSlotDye? secondary = (flags & 2u) != 0u ? ToClothingSlot(words[4], words[5]) : null;
+		return Refii.Hero.Engine_ClothingDyeLayers.BuildForItem(words[0], primary, secondary, isOpen);
 	}
+
+	private static Refii.Hero.ClothingSlotDye ToClothingSlot(uint colour, uint brightness) => new(
+		(byte)(colour >> 16), (byte)(colour >> 8), (byte)colour,
+		BitConverter.UInt32BitsToSingle(brightness));
 
 	/// <summary>A player's properties (1 or 2; 0 the player whose menus are open).</summary>
 	public static List<Property> GetProperties(int player)
@@ -445,8 +465,15 @@ public static partial class Fable2Bridge
 	public readonly record struct WornDye(uint Record, SlotDye? Primary, SlotDye? Secondary);
 
 	/// <summary>What the entity wears, with each item's dye, in its worn order. Empty when unreadable.</summary>
-	public static List<WornDye> GetEntityWornDyes(uint entity)
+	public static List<WornDye> GetEntityWornDyes(uint entity) => GetEntityWornDyes(entity, out _);
+
+	/// <summary>
+	/// What the entity wears, with each item's dye and the wearer's open-coat flag
+	/// (<c>comp15+61</c>), in worn order. Empty when unreadable.
+	/// </summary>
+	public static List<WornDye> GetEntityWornDyes(uint entity, out bool isOpen)
 	{
+		isOpen = false;
 		const int stride = 6;
 		var result = new List<WornDye>();
 		if (entity == 0u || TryGetAbiVersion() is null || !IsGuestUp)
@@ -474,6 +501,10 @@ public static partial class Fable2Bridge
 		{
 			int at = i * stride;
 			uint flags = words[at + 1];
+			if ((flags & 4u) != 0u)
+			{
+				isOpen = true;
+			}
 			result.Add(new WornDye(
 				words[at],
 				(flags & 1u) != 0u ? Slot(words[at + 2], words[at + 3]) : null,

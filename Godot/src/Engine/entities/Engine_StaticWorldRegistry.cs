@@ -355,6 +355,17 @@ public static class Engine_StaticWorldRegistry
     public static bool IsOwnedByStaticWorld(uint recordHash) =>
         recordHash != 0u && HandlesByRecord.ContainsKey(recordHash) && !PromotedDynamicSet.Contains(recordHash);
 
+    /// <summary>Returns true when the static-world record has been promoted to dynamic <c>GameEntities</c> ownership.</summary>
+    public static bool IsPromotedDynamic(uint recordHash) =>
+        recordHash != 0u && PromotedDynamicSet.Contains(recordHash);
+
+    /// <summary>Returns true when the static-world record is hidden by deactivated layer, destruction, or appearance flags.</summary>
+    public static bool IsHiddenByWorldState(uint recordHash) =>
+        recordHash != 0u &&
+        (HiddenByLayerSet.Contains(recordHash) ||
+         HiddenAsDestroyedSet.Contains(recordHash) ||
+         HiddenByAppearanceSet.Contains(recordHash));
+
     /// <summary>
     /// Returns <see langword="true"/> when a non-principal guest entity record is still owned
     /// by the static world registry and <c>GameEntities</c> must defer dynamic creation instead of
@@ -1311,10 +1322,15 @@ public static class Engine_StaticWorldRegistry
 
     private static void SyncRecordVisibility(uint recordHash)
     {
-        bool shouldHide = PromotedDynamicSet.Contains(recordHash) ||
-            HiddenByLayerSet.Contains(recordHash) ||
+        bool promotedToDynamic = PromotedDynamicSet.Contains(recordHash);
+        bool hiddenByWorldState = HiddenByLayerSet.Contains(recordHash) ||
             HiddenAsDestroyedSet.Contains(recordHash) ||
             HiddenByAppearanceSet.Contains(recordHash);
+        bool shouldHide = promotedToDynamic || hiddenByWorldState;
+
+        // Notify Engine_LevelFx before the CurrentlyHiddenSet early-out so transitions between
+        // hidden-by-world-state and promoted-dynamic (where shouldHide stays true) still flip FX ownership.
+        Engine_LevelFx.SyncRecordStaticWorldState(recordHash, promotedToDynamic, hiddenByWorldState);
 
         bool changed = shouldHide
             ? CurrentlyHiddenSet.Add(recordHash)
@@ -1325,8 +1341,6 @@ public static class Engine_StaticWorldRegistry
         }
 
         HiddenGeneration++;
-
-        Engine_LevelFx.SyncRecordVisibility(recordHash, shouldHide);
         if (!HandlesByRecord.TryGetValue(recordHash, out List<StaticPropHandle>? list))
         {
             return;

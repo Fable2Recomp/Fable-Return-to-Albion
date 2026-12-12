@@ -1263,6 +1263,39 @@ public static class Engine_HeroTextureMorph
         for (int i = 1; i < layers.Length; i++)
         {
             Refii.Host.HostBridge.GuestTextureLayer layer = layers[i];
+            if (layer.Mode == 4)
+            {
+                int maskIndex = i;
+                Refii.Host.HostBridge.GuestTextureLayer slot1 = layer;
+                Refii.Host.HostBridge.GuestTextureLayer slot2 = default;
+                if (i + 1 < layers.Length && layers[i + 1].Mode == 4 && layers[i + 1].Texture == layer.Texture)
+                {
+                    slot2 = layers[++i];
+                }
+
+                if (!slot1.HasTint && !slot2.HasTint)
+                {
+                    continue;
+                }
+
+                if (decoded[maskIndex] is { Ok: true } maskTex)
+                {
+                    maskTex = Fit(maskTex, width, height);
+                    (float r1, float g1, float b1) = UnpackRgb(slot1.Tint);
+                    (float r2, float g2, float b2) = UnpackRgb(slot2.Tint);
+                    Engine_HeroTextureKernels.ApplyColourMask(
+                        output, maskTex.Rgba, width * height,
+                        slot1.HasTint, r1, g1, b1, slot1.Brightness,
+                        slot2.HasTint, r2, g2, b2, slot2.Brightness,
+                        Colourise.NormalizedIntensityR, Colourise.NormalizedIntensityG, Colourise.NormalizedIntensityB);
+                }
+                else
+                {
+                    complete = false;
+                }
+                continue;
+            }
+
             if (decoded[i] is { Ok: true } over)
             {
                 over = Fit(over, width, height);
@@ -1487,6 +1520,21 @@ public static class Engine_HeroTextureMorph
             { 0x00, 0x80, 0xB4, 0xDC, 0xFF },
         };
 
+        internal static readonly float NormalizedIntensityR;
+        internal static readonly float NormalizedIntensityG;
+        internal static readonly float NormalizedIntensityB;
+
+        static Colourise()
+        {
+            float wr = MathF.Pow(0.212671f, 0.4545f);
+            float wg = MathF.Pow(0.71516f, 0.4545f);
+            float wb = MathF.Pow(0.072169f, 0.4545f);
+            float sum = wr + wg + wb;
+            NormalizedIntensityR = wr / sum;
+            NormalizedIntensityG = wg / sum;
+            NormalizedIntensityB = wb / sum;
+        }
+
         private readonly float[] _colour = new float[3];
         private readonly float _colourAlpha;
         private readonly float[] _toIntensity = new float[3];
@@ -1512,13 +1560,9 @@ public static class Engine_HeroTextureMorph
             _colour[2] = b / (float)max;
             _colourAlpha = a / 255.0f;
 
-            float wr = MathF.Pow(0.212671f, 0.4545f);
-            float wg = MathF.Pow(0.71516f, 0.4545f);
-            float wb = MathF.Pow(0.072169f, 0.4545f);
-            float sum = wr + wg + wb;
-            wr /= sum;
-            wg /= sum;
-            wb /= sum;
+            float wr = NormalizedIntensityR;
+            float wg = NormalizedIntensityG;
+            float wb = NormalizedIntensityB;
 
             float scale = max / 255.0f;
             _toIntensity[0] = wr * scale;
@@ -1541,6 +1585,11 @@ public static class Engine_HeroTextureMorph
         public void ApplyAll(byte[] from, byte[] to, int pixels) =>
             Engine_HeroTextureKernels.Colourise(from, to, pixels, _colour, _colourAlpha, _toIntensity, _pivot, _curve);
     }
+
+    private static (float R, float G, float B) UnpackRgb(uint tint) => (
+        ((tint >> 8) & 0xFF) / 255.0f,
+        ((tint >> 16) & 0xFF) / 255.0f,
+        ((tint >> 24) & 0xFF) / 255.0f);
 
     public static Dictionary<uint, List<TextureMorphEntry>> Active(Func<uint, float> weightOfType)
     {

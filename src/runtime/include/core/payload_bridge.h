@@ -694,7 +694,8 @@ uint32_t refii_bridge_scene_objects_read(uint32_t holder, uint32_t* out, uint32_
 #define REFII_APPEARANCE_DIRTY_PART_MORPHS (1u << 2)
 #define REFII_APPEARANCE_DIRTY_TEXTURE_LAYERS (1u << 3)
 #define REFII_APPEARANCE_DIRTY_MORPH_STATE (1u << 4)
-#define REFII_APPEARANCE_DIRTY_ALL 0x1Fu
+#define REFII_APPEARANCE_DIRTY_WORN_DYES (1u << 5)
+#define REFII_APPEARANCE_DIRTY_ALL 0x3Fu
 
 void refii_bridge_appearance_mark_dirty(uint32_t entity, uint32_t mask);
 

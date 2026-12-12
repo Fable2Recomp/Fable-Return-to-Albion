@@ -73,6 +73,7 @@ void FillPages(PPCContext& ctx, uint8_t* base, uint32_t frame, uint32_t h, uint3
   refii::vfs::OpenPageFill(16u, "row");
   Call(ctx, base, frame, 0x829B6310u, {h + 0x5Cu});
   Call(ctx, base, frame, 0x829B7368u, {h + 0xBCu});
+  refii::vfs::NotePageFillRecord("item", LoadU32(base, h + kCurrentItem));
   refii::vfs::ClosePageFill(key);
 }
 
@@ -294,13 +295,20 @@ REX_EXTERN(rex_lhGuiClothingScreen_OnMenuEvent) {
   const Scratch s = Claim(ctx);
   if (type == 90u) {
     Call(ctx, base, s.frame, 0x826D4118u, {h});
+    if (const uint32_t hero = refii_mod_player_hero(base, 1); hero != 0u) {
+      refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
+    }
     REXLOG_INFO("Refii screen stub: clothing (16) — the Outfits' None row: every garment taken off");
     return;
   }
   // The page the dye restates (its own fills) as the highlighted row's statement.
   refii::vfs::OpenPageFill(16u, "row");
   Call(ctx, base, s.frame, 0x826D3108u, {h, 0u});
+  refii::vfs::NotePageFillRecord("item", LoadU32(base, h + kCurrentItem));
   refii::vfs::ClosePageFill(LoadU32(base, h + 0x124u));
+  if (const uint32_t hero = refii_mod_player_hero(base, 1); hero != 0u) {
+    refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
+  }
   REXLOG_INFO("Refii screen stub: clothing (16) — dye target (event {}): the held dye on its first layer", type);
 }
 
@@ -383,7 +391,9 @@ bool DispatchClothing(PPCContext& ctx, uint8_t* base, uint32_t player, const std
     // "SE_GUI_MENU_BOX_SELECT" (`sub_82371E80` with 0x83497E50, 0x826D52C0).
     refii::vfs::OpenPageFill(16u, "row");
     Call(ctx, base, s.frame, 0x826D3108u, {h, 1u});
+    refii::vfs::NotePageFillRecord("item", LoadU32(base, h + kCurrentItem));
     refii::vfs::ClosePageFill(LoadU32(base, h + 0x124u));
+    refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
     REXLOG_INFO("Refii guest-tick pump: Clothing:{}:dye2 — the held dye on the second layer", player);
     return true;
   }
@@ -405,6 +415,7 @@ bool DispatchClothing(PPCContext& ctx, uint8_t* base, uint32_t player, const std
       // garment (item_rows_stated.cpp takes them onto the captured rows).
       Call(ctx, base, s.frame, 0x826D48F0u, {h});
       Call(ctx, base, s.frame, 0x826CC430u, {inv, value, hero});
+      refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
     }
     REXLOG_INFO("Refii guest-tick pump: Clothing:{}:remove:{} — category {} on hero 0x{:08X}: {}", player, value,
                 category, hero, wearing ? "taken off" : "nothing worn there");
@@ -435,6 +446,9 @@ bool DispatchClothing(PPCContext& ctx, uint8_t* base, uint32_t player, const std
     // &suit, hero)` (0x826D3F04; 0x826CBF10 / 0x825A7E98), each owned piece through `sub_826CB218`
     // (0x826CC2C0) on the body r5 names.
     const bool dressed = (Call(ctx, base, s.frame, 0x826CBF10u, {inv, handle, hero}) & 0xFFu) != 0u;
+    if (dressed) {
+      refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
+    }
     FillPages(ctx, base, s.frame, h, LoadU32(base, h + 0x124u));
     ReleaseOwned(ctx, base, s.frame, handle, owned);
     REXLOG_INFO("Refii guest-tick pump: Clothing:{}:outfit 0x{:08X} on hero 0x{:08X} — {}", player, value, hero,
@@ -483,11 +497,13 @@ bool DispatchClothing(PPCContext& ctx, uint8_t* base, uint32_t player, const std
     did = "worn with an open model, off the description page: nothing done";
     if (PageTop(base, h) == 0u) {
       Call(ctx, base, s.frame, 0x826CB4F0u, {inv, handle, hero});
+      refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
       did = "worn with an open model: hood toggled";
     }
   } else if (!worn) {
     Call(ctx, base, s.frame, 0x826D48F0u, {h});  // the row marks, `bl sub_826D48F0` 0x826D37EC / disc 0x82580388
     Call(ctx, base, s.frame, 0x826CB218u, {inv, handle, hero});
+    refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
     const uint32_t now = LoadU32(base, handle);
     if ((Load8(base, hero + 0x90u) & 0x40u) != 0u && now != 0u) {
       StoreU32(base, out, 0u);

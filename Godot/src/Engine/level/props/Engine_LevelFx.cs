@@ -60,6 +60,14 @@ public static class Engine_LevelFx
     private static StringName InitialActiveMetaName => _initialActiveMetaName ??= InitialActiveMeta;
     private static StringName SuppressGuestWhenInactiveMetaName => _suppressGuestWhenInactiveMetaName ??= SuppressGuestWhenInactiveMeta;
 
+    /// <summary>Single-authority FX ownership resolution between host <see cref="Engine_LevelFx"/> and guest <c>GameFx</c>.</summary>
+    public enum LevelFxOwnership : byte
+    {
+        GuestOwned = 0,
+        HostOwned = 1,
+        HandedOffToDynamic = 2,
+    }
+
     private sealed class LevelFxEntry
     {
         public FableFx? Node;
@@ -67,6 +75,7 @@ public static class Engine_LevelFx
         public bool InitialActive;
         public bool SuppressGuestWhenInactive;
         public bool? ScriptActiveOverride;
+        public bool? LightActiveOverride;
     }
 
     public readonly record struct PlacedLevelFx(uint RecordHash, Vector3 WorldPosition);
@@ -75,15 +84,35 @@ public static class Engine_LevelFx
     private static readonly Dictionary<uint, List<PlacedLevelFx>> PlacedByEffect = new();
     private static readonly HashSet<(uint RecordHash, uint EffectHash)> OwnedRecordEffects = new();
     private static readonly HashSet<uint> OwnedRecords = new();
-    private static readonly HashSet<uint> HiddenByStaticWorld = new();
+    private static readonly HashSet<uint> PromotedDynamicRecords = new();
+    private static readonly HashSet<uint> HiddenByWorldStateRecords = new();
 
     /// <summary>Pure visibility rule for host-owned <c>Engine_LevelFx</c> emitters.</summary>
     public static bool ComputeLevelFxVisible(
         bool initialActive,
         bool? scriptActiveOverride,
+        bool? lightActiveOverride,
+        bool hiddenByWorldState,
+        bool promotedToDynamic,
+        bool frozenHidden) =>
+        (scriptActiveOverride ?? lightActiveOverride ?? initialActive) &&
+        !hiddenByWorldState &&
+        !promotedToDynamic &&
+        !frozenHidden;
+
+    /// <summary>Compatibility overload for pure visibility callers without light override or promotion split.</summary>
+    public static bool ComputeLevelFxVisible(
+        bool initialActive,
+        bool? scriptActiveOverride,
         bool hiddenByStaticWorld,
         bool frozenHidden) =>
-        (scriptActiveOverride ?? initialActive) && !hiddenByStaticWorld && !frozenHidden;
+        ComputeLevelFxVisible(
+            initialActive,
+            scriptActiveOverride,
+            lightActiveOverride: null,
+            hiddenByWorldState: hiddenByStaticWorld,
+            promotedToDynamic: false,
+            frozenHidden: frozenHidden);
 
     public static bool OwnsRecordEffect(uint recordHash, uint effectHash) =>
         recordHash != 0u && effectHash != 0u && OwnedRecordEffects.Contains((recordHash, effectHash));
@@ -93,6 +122,9 @@ public static class Engine_LevelFx
 
     /// <summary>Monotonically incremented whenever host-owned level FX placements change.</summary>
     public static int MountGeneration { get; private set; }
+
+    /// <summary>Monotonically incremented whenever host-vs-guest FX ownership or active state changes.</summary>
+    public static int OwnershipGeneration { get; private set; }
 
     /// <summary>Indexes spawned level FX nodes under <paramref name="region"/> on the main thread and publishes host-owned record hashes.</summary>
     public static void MountRegion(Node3D region)
@@ -104,6 +136,7 @@ public static class Engine_LevelFx
         }
         CollectRegionFx(region, region);
         MountGeneration++;
+        OwnershipGeneration++;
         if (Refii.Host.HostBridge.IsGuestUp)
         {
             if (OwnedRecords.Count == 0)
@@ -162,9 +195,21 @@ public static class Engine_LevelFx
                     }
                     AddPlacedEffect(recordHash, effectHash, worldXform.Origin);
                 }
-                if (Refii.Entities.Engine_StaticWorldRegistry.IsRecordHidden(recordHash))
+                if (Refii.Entities.Engine_StaticWorldRegistry.IsPromotedDynamic(recordHash))
                 {
-                    HiddenByStaticWorld.Add(recordHash);
+                    PromotedDynamicRecords.Add(recordHash);
+                }
+                else
+                {
+                    PromotedDynamicRecords.Remove(recordHash);
+                }
+                if (Refii.Entities.Engine_StaticWorldRegistry.IsHiddenByWorldState(recordHash))
+                {
+                    HiddenByWorldStateRecords.Add(recordHash);
+                }
+                else
+                {
+                    HiddenByWorldStateRecords.Remove(recordHash);
                 }
                 ApplyRecordFxVisibility(recordHash);
             }
@@ -192,8 +237,93 @@ public static class Engine_LevelFx
     }
 
     /// <summary>
+    /// Single-authority FX ownership decision for a guest effect handle.
+    /// Uses exact <c>(hostRecordHash, effectHash)</c> identity when known, and falls back to spatial
+    /// matching only when <paramref name="hostRecordHash"/> is unknown (<c>0</c>) and
+    /// <paramref name="targetIsDynamic"/> is false.
+    /// </summary>
+    public static LevelFxOwnership ResolveOwnership(
+        uint hostRecordHash,
+        uint effectHash,
+        bool hasWorldOrigin,
+        Vector3 worldOrigin,
+        float maxDistanceMetres,
+        bool targetIsDynamic)
+    {
+        if (effectHash == 0u)
+        {
+            return LevelFxOwnership.GuestOwned;
+        }
+
+        if (hostRecordHash != 0u && OwnedRecords.Contains(hostRecordHash))
+        {
+            if (!OwnedRecordEffects.Contains((hostRecordHash, effectHash)) ||
+                !FxByRecord.TryGetValue(hostRecordHash, out List<LevelFxEntry>? entries))
+            {
+                return LevelFxOwnership.GuestOwned;
+            }
+
+            bool anySuppressZeroDraw = false;
+            bool anyHostActive = false;
+            bool anyHostExplicitlyOff = false;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                LevelFxEntry entry = entries[i];
+                if (entry.EffectHash != effectHash)
+                {
+                    continue;
+                }
+
+                if (entry.SuppressGuestWhenInactive && entry.ScriptActiveOverride != true)
+                {
+                    anySuppressZeroDraw = true;
+                }
+
+                if (entry.ScriptActiveOverride == false ||
+                    (entry.LightActiveOverride == false && entry.ScriptActiveOverride != true))
+                {
+                    anyHostExplicitlyOff = true;
+                }
+
+                if (ComputeLevelFxVisible(
+                        entry.InitialActive,
+                        entry.ScriptActiveOverride,
+                        entry.LightActiveOverride,
+                        hiddenByWorldState: false,
+                        promotedToDynamic: false,
+                        frozenHidden: false))
+                {
+                    anyHostActive = true;
+                }
+            }
+
+            if (anySuppressZeroDraw || HiddenByWorldStateRecords.Contains(hostRecordHash))
+            {
+                return LevelFxOwnership.HostOwned;
+            }
+
+            if (PromotedDynamicRecords.Contains(hostRecordHash))
+            {
+                return LevelFxOwnership.HandedOffToDynamic;
+            }
+
+            return (anyHostActive || anyHostExplicitlyOff)
+                ? LevelFxOwnership.HostOwned
+                : LevelFxOwnership.GuestOwned;
+        }
+
+        if (hasWorldOrigin && !targetIsDynamic &&
+            TryMatchActiveHostOwnedEffect(effectHash, worldOrigin, maxDistanceMetres, out _))
+        {
+            return LevelFxOwnership.HostOwned;
+        }
+
+        return LevelFxOwnership.GuestOwned;
+    }
+
+    /// <summary>
     /// Returns true when <paramref name="effectHash"/> at <paramref name="worldOrigin"/> matches an
-    /// active, non-hidden host-owned <c>Engine_LevelFx</c> placement within <paramref name="maxDistanceMetres"/>.
+    /// active, non-promoted, non-hidden host-owned <c>Engine_LevelFx</c> placement within <paramref name="maxDistanceMetres"/>.
     /// </summary>
     public static bool TryMatchActiveHostOwnedEffect(
         uint effectHash,
@@ -214,7 +344,8 @@ public static class Engine_LevelFx
         for (int i = 0; i < list.Count; i++)
         {
             PlacedLevelFx placed = list[i];
-            if (HiddenByStaticWorld.Contains(placed.RecordHash))
+            if (PromotedDynamicRecords.Contains(placed.RecordHash) ||
+                HiddenByWorldStateRecords.Contains(placed.RecordHash))
             {
                 continue;
             }
@@ -230,7 +361,9 @@ public static class Engine_LevelFx
                     (ComputeLevelFxVisible(
                         entry.InitialActive,
                         entry.ScriptActiveOverride,
-                        hiddenByStaticWorld: false,
+                        entry.LightActiveOverride,
+                        hiddenByWorldState: false,
+                        promotedToDynamic: false,
                         frozenHidden: false) ||
                      (entry.SuppressGuestWhenInactive && entry.ScriptActiveOverride != true)))
                 {
@@ -288,6 +421,7 @@ public static class Engine_LevelFx
         OwnedRecordEffects.Add((recordHash, effectHash));
         AddPlacedEffect(recordHash, effectHash, worldPosition);
         MountGeneration++;
+        OwnershipGeneration++;
     }
 
     public static void SetRecordFxActive(uint recordHash, bool active)
@@ -296,29 +430,81 @@ public static class Engine_LevelFx
         {
             return;
         }
+        bool changed = false;
         for (int i = 0; i < list.Count; i++)
         {
-            list[i].ScriptActiveOverride = active;
+            if (list[i].ScriptActiveOverride != active)
+            {
+                list[i].ScriptActiveOverride = active;
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            OwnershipGeneration++;
         }
         ApplyRecordFxVisibility(recordHash);
     }
 
-    public static void SyncRecordVisibility(uint recordHash, bool hiddenByStaticWorld)
+    /// <summary>
+    /// Synchronizes a static prop's host FX with <c>Light.SetAsActive</c> (day/night and scripted lamps).
+    /// Zero-draw-distance suppressed fixtures (<see cref="LevelFxEntry.SuppressGuestWhenInactive"/>) ignore
+    /// light state so invisible moonlight/spotlight fixtures cannot re-enable suppressed flames.
+    /// </summary>
+    public static void SetRecordLightActive(uint recordHash, bool active)
+    {
+        if (recordHash == 0u || !FxByRecord.TryGetValue(recordHash, out List<LevelFxEntry>? list))
+        {
+            return;
+        }
+        bool changed = false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            LevelFxEntry entry = list[i];
+            if (entry.SuppressGuestWhenInactive)
+            {
+                continue;
+            }
+            if (entry.LightActiveOverride != active)
+            {
+                entry.LightActiveOverride = active;
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            OwnershipGeneration++;
+            ApplyRecordFxVisibility(recordHash);
+        }
+    }
+
+    /// <summary>Splits promoted-to-dynamic handoff from hidden world states (layer off, destroyed, appearance hidden).</summary>
+    public static void SyncRecordStaticWorldState(
+        uint recordHash,
+        bool promotedToDynamic,
+        bool hiddenByWorldState)
     {
         if (recordHash == 0u)
         {
             return;
         }
-        if (hiddenByStaticWorld)
+        bool changed = promotedToDynamic
+            ? PromotedDynamicRecords.Add(recordHash)
+            : PromotedDynamicRecords.Remove(recordHash);
+        changed |= hiddenByWorldState
+            ? HiddenByWorldStateRecords.Add(recordHash)
+            : HiddenByWorldStateRecords.Remove(recordHash);
+        if (!changed)
         {
-            HiddenByStaticWorld.Add(recordHash);
+            return;
         }
-        else
-        {
-            HiddenByStaticWorld.Remove(recordHash);
-        }
+
+        OwnershipGeneration++;
         ApplyRecordFxVisibility(recordHash);
     }
+
+    public static void SyncRecordVisibility(uint recordHash, bool hiddenByStaticWorld) =>
+        SyncRecordStaticWorldState(recordHash, promotedToDynamic: false, hiddenByWorldState: hiddenByStaticWorld);
 
     public static void ClearLevelFx()
     {
@@ -326,8 +512,10 @@ public static class Engine_LevelFx
         PlacedByEffect.Clear();
         OwnedRecordEffects.Clear();
         OwnedRecords.Clear();
-        HiddenByStaticWorld.Clear();
+        PromotedDynamicRecords.Clear();
+        HiddenByWorldStateRecords.Clear();
         MountGeneration++;
+        OwnershipGeneration++;
     }
 
     private static void ApplyRecordFxVisibility(uint recordHash)
@@ -336,7 +524,8 @@ public static class Engine_LevelFx
         {
             return;
         }
-        bool hiddenByStaticWorld = HiddenByStaticWorld.Contains(recordHash);
+        bool hiddenByWorldState = HiddenByWorldStateRecords.Contains(recordHash);
+        bool promotedToDynamic = PromotedDynamicRecords.Contains(recordHash);
         for (int i = 0; i < list.Count; i++)
         {
             LevelFxEntry entry = list[i];
@@ -348,7 +537,9 @@ public static class Engine_LevelFx
             bool visible = ComputeLevelFxVisible(
                 entry.InitialActive,
                 entry.ScriptActiveOverride,
-                hiddenByStaticWorld,
+                entry.LightActiveOverride,
+                hiddenByWorldState,
+                promotedToDynamic,
                 frozenHidden);
             if (entry.Node.Visible != visible)
             {

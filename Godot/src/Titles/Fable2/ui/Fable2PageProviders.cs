@@ -859,22 +859,18 @@ public static class Fable2PageProviders
 		/// </list></summary>
 		private static void RowSwitches(Dictionary<string, bool> active, in Engine_UiPageContext page)
 		{
-			// Items, clothing and gift: what their own fills showed and hid for the row — the A prompt
-			// (`sub_829B4EB8` by `sub_827649C8`, 0x829B5084..0x829B5114), the dye swatch, the value lines, the dye
-			// footer's parts, the Gold row's.
-			if (Engine_UiItemPage.Stated(page.ScreenId, page.Row) is { } stated)
+			bool isGiftGold = page.ScreenId == GiftScreenId && page.Row?.EventType == GiftGoldEventType;
+			bool hasIcon = isGiftGold || Engine_UiItemPage.HasIcon(page.Row);
+			Engine_UiPageFills.Fill? stated = Engine_UiItemPage.Stated(page.ScreenId, page.Row);
+			ApplyItemBookRowSwitches(active, page.ScreenId, stated, hasIcon, isGiftGold);
+			if (stated is not null)
 			{
-				foreach ((string path, bool on) in stated.Shown)
-				{
-					active[path] = on;
-				}
-
 				return;
 			}
 
 			switch (page.ScreenId)
 			{
-				case GiftScreenId when page.Row?.EventType == GiftGoldEventType:
+				case GiftScreenId when isGiftGold:
 				case DecorationScreenId:
 				case Engine_UiFurniturePage.ScreenId:
 					active["Contents.ItemValue"] = false;
@@ -1192,6 +1188,65 @@ public static class Fable2PageProviders
 	private const int ShopBuyEventType = 30;
 	private const int ShopSellEventType = 31;
 	private const uint EquipmentScreenId = 16;
+
+	internal const string EquipmentInfoPath = "Foreground.Book.Pages.Page1.Contents.TypeSpecific.Info";
+	internal const string EquipmentItemImagePath = "Foreground.Book.Pages.Page1.Contents.TypeSpecific.ItemImage";
+	internal const string ItemImagePath = "Foreground.Book.Pages.Page1.Contents.ItemImage";
+	internal const string EquipmentFooterPath = "Foreground.Book.Pages.Page1.Contents.Footer";
+	internal const string EquipmentDyePromptPath = "Foreground.Book.Pages.Page1.Contents.Footer.Select.Dye";
+	internal const string EquipmentDyeButtonPath = "Foreground.Book.Pages.Page1.Contents.Footer.Select.icon_button_y";
+	private const int FooterDyeSlide = 3;
+
+	/// <summary>True when Screen 16's stated page fill is in dye mode (Footer slide 3 or dye prompt text).</summary>
+	internal static bool IsEquipmentDyeMode(Engine_UiPageFills.Fill fill) =>
+		(fill.Slides.TryGetValue(EquipmentFooterPath, out int footerSlide) && footerSlide == FooterDyeSlide) ||
+		(fill.Texts.TryGetValue(EquipmentDyePromptPath, out string? prompt) && !string.IsNullOrEmpty(prompt));
+
+	/// <summary>
+	/// Applies host-owned visibility rules over an item book row's stated switches:
+	/// - Screen 16 Dye Mode: hides <c>TypeSpecific.Info</c> so stats never overlap the secondary dye prompt.
+	/// - Screen 16 Normal Mode: hides <c>Footer.Select.Dye</c> and <c>icon_button_y</c> so no unlabeled `[R]` keycap floats.
+	/// - Any iconless item book row (excluding Gift Gold and Furniture): hides <c>ItemImage</c> so the previous icon cannot linger.
+	/// </summary>
+	internal static void ApplyItemBookRowSwitches(
+		Dictionary<string, bool> active,
+		uint screenId,
+		Engine_UiPageFills.Fill? stated,
+		bool hasIcon,
+		bool isGiftGold)
+	{
+		if (stated is not null)
+		{
+			foreach ((string path, bool on) in stated.Shown)
+			{
+				active[path] = on;
+			}
+
+			if (screenId == EquipmentScreenId)
+			{
+				if (IsEquipmentDyeMode(stated))
+				{
+					active[EquipmentInfoPath] = false;
+				}
+				else
+				{
+					active[EquipmentDyePromptPath] = false;
+					active[EquipmentDyeButtonPath] = false;
+				}
+			}
+		}
+		else if (screenId == EquipmentScreenId)
+		{
+			active[EquipmentDyePromptPath] = false;
+			active[EquipmentDyeButtonPath] = false;
+		}
+
+		if (!hasIcon && !isGiftGold && screenId != Engine_UiFurniturePage.ScreenId)
+		{
+			active[ItemImagePath] = false;
+			active[EquipmentItemImagePath] = false;
+		}
+	}
 
 	/// <summary>
 	/// Which right-hand page of the book that is up is showing — 0 Page1, 1 Page2. Reset with

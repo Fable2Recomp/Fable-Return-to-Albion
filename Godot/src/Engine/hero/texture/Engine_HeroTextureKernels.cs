@@ -203,4 +203,98 @@ internal static class Engine_HeroTextureKernels
         float value = texel + ((col - texel) * dyed);
         return (byte)Math.Clamp((value * 255.0f) + 0.5f, 0.0f, 255.0f);
     }
+
+    /// <summary>
+    /// Fable 3 two-slot <c>ColourMask</c> dyeing (<c>Mode == 4</c>): reads R = primary mask,
+    /// G = secondary mask from <paramref name="mask"/> and tints the linear base albedo in place
+    /// across both slots independently, preserving base albedo shading and alpha.
+    /// </summary>
+    public static void ApplyColourMask(
+        byte[] output,
+        byte[] mask,
+        int pixels,
+        bool has1,
+        float r1,
+        float g1,
+        float b1,
+        float bright1,
+        bool has2,
+        float r2,
+        float g2,
+        float b2,
+        float bright2,
+        float toIntR,
+        float toIntG,
+        float toIntB)
+    {
+        if (!has1 && !has2)
+        {
+            return;
+        }
+
+        int end = pixels * 4;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(end, output.Length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(end, mask.Length);
+
+        float target1 = bright1 < 0.0f ? 0.0f : 1.0f;
+        float amt1 = MathF.Abs(bright1);
+        float target2 = bright2 < 0.0f ? 0.0f : 1.0f;
+        float amt2 = MathF.Abs(bright2);
+
+        for (int at = 0; at < end; at += 4)
+        {
+            byte mr = mask[at];
+            byte mg = mask[at + 1];
+            if (mr == 0 && mg == 0)
+            {
+                continue;
+            }
+
+            float m1 = mr / 255.0f;
+            float m2 = mg / 255.0f;
+
+            float sr = output[at] / 255.0f;
+            float sg = output[at + 1] / 255.0f;
+            float sb = output[at + 2] / 255.0f;
+
+            float br = sr * sr;
+            float bg = sg * sg;
+            float bb = sb * sb;
+
+            float lum = (br * toIntR) + (bg * toIntG) + (bb * toIntB);
+
+            float d1r = br, d1g = bg, d1b = bb;
+            if (has1)
+            {
+                float lum1 = lum + ((target1 - lum) * amt1);
+                d1r = lum1 * r1;
+                d1g = lum1 * g1;
+                d1b = lum1 * b1;
+            }
+
+            float d2r = br, d2g = bg, d2b = bb;
+            if (has2)
+            {
+                float lum2 = lum + ((target2 - lum) * amt2);
+                d2r = lum2 * r2;
+                d2g = lum2 * g2;
+                d2b = lum2 * b2;
+            }
+
+            float t = ((m2 - m1) * 0.5f) + 0.5f;
+            float cov = MathF.Min(m1 + m2, 1.0f);
+
+            float mixR = d1r + ((d2r - d1r) * t);
+            float mixG = d1g + ((d2g - d1g) * t);
+            float mixB = d1b + ((d2b - d1b) * t);
+
+            float outR = br + ((mixR - br) * cov);
+            float outG = bg + ((mixG - bg) * cov);
+            float outB = bb + ((mixB - bb) * cov);
+
+            output[at] = (byte)Math.Clamp((MathF.Sqrt(MathF.Max(outR, 0.0f)) * 255.0f) + 0.5f, 0.0f, 255.0f);
+            output[at + 1] = (byte)Math.Clamp((MathF.Sqrt(MathF.Max(outG, 0.0f)) * 255.0f) + 0.5f, 0.0f, 255.0f);
+            output[at + 2] = (byte)Math.Clamp((MathF.Sqrt(MathF.Max(outB, 0.0f)) * 255.0f) + 0.5f, 0.0f, 255.0f);
+        }
+    }
 }

@@ -527,6 +527,7 @@ public partial class GameDebugServer
 				return Ok(new Dictionary<string, object?>
 				{
 					["drawn"] = feed?.DrawnCount ?? 0,
+					["mutedByHost"] = feed?.MutedByHostCount ?? 0,
 					["recipesActive"] = Refii.Fx.Engine_FxRecipes.ActiveCount,
 					["recipesLoaded"] = Refii.Fx.Engine_FxRecipes.All.Count,
 

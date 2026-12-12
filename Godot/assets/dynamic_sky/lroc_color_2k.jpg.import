@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://dyfao0gnd50dk"
 path.s3tc="res://.godot/imported/lroc_color_2k.jpg-f5b2b62e3dff4d06225e2b123abc2534.s3tc.ctex"
+path.etc2="res://.godot/imported/lroc_color_2k.jpg-f5b2b62e3dff4d06225e2b123abc2534.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/dynamic_sky/lroc_color_2k.jpg"
-dest_files=["res://.godot/imported/lroc_color_2k.jpg-f5b2b62e3dff4d06225e2b123abc2534.s3tc.ctex"]
+dest_files=["res://.godot/imported/lroc_color_2k.jpg-f5b2b62e3dff4d06225e2b123abc2534.s3tc.ctex", "res://.godot/imported/lroc_color_2k.jpg-f5b2b62e3dff4d06225e2b123abc2534.etc2.ctex"]
 
 [params]
 

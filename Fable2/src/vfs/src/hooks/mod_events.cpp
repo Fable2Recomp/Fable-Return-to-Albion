@@ -11312,6 +11312,7 @@ PPC_EXTERN_FUNC(__imp__rex_CECAppearanceModifiers_RemoveItem);
 PPC_EXTERN_FUNC(__imp__rex_CECAppearanceModifiers_RemoveWornByCategory);
 PPC_EXTERN_FUNC(__imp__rex_CECAppearanceModifiers_SetDyeColour);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiInventory_ApplyDyeToItem);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiInventory_ScrubDyeFromItem);
 PPC_EXTERN_FUNC(__imp__rex_lhPubGameManager_StartPubGame);
 PPC_EXTERN_FUNC(__imp__rex_lhPubGameManager_Settle);
 PPC_EXTERN_FUNC(__imp__rex_CECVillage_AdjustWealthIndex);
@@ -11673,6 +11674,11 @@ REX_EXTERN(rex_CECAppearanceModifiers_SetDyeColour) {
     ctx.f1.f64 = e.brightness;
   }
   __imp__rex_CECAppearanceModifiers_SetDyeColour(ctx, base);
+  if (appearance != 0u) {
+    if (const uint32_t owner = Owner(base, appearance); owner != 0u) {
+      refii_bridge_appearance_mark_dirty(owner, REFII_APPEARANCE_DIRTY_WORN_DYES);
+    }
+  }
 }
 
 // clothing_dyed, the inventory's dye. lhGuiInventory_ApplyDyeToItem (r4 the dye item's holder, its record at
@@ -11690,6 +11696,10 @@ REX_EXTERN(rex_lhGuiInventory_ApplyDyeToItem) {
   ++g_gui_dye_depth;
   __imp__rex_lhGuiInventory_ApplyDyeToItem(ctx, base);
   --g_gui_dye_depth;
+  const uint32_t wearer = GuiDyeWearer(ctx, base);
+  if (wearer != 0u) {
+    refii_bridge_appearance_mark_dirty(wearer, REFII_APPEARANCE_DIRTY_WORN_DYES);
+  }
   if (!wanted) {
     return;
   }
@@ -11702,7 +11712,7 @@ REX_EXTERN(rex_lhGuiInventory_ApplyDyeToItem) {
   PPCContext e_ctx = ctx;
   e.ctx = &e_ctx;
   e.base = base;
-  e.entity = GuiDyeWearer(ctx, base);
+  e.entity = wearer;
   e.player = PlayerOf(base, e.entity);
   e.definition = RecordOf(base, ItemOf(base, holder));
   e.dye = dye;
@@ -11712,6 +11722,17 @@ REX_EXTERN(rex_lhGuiInventory_ApplyDyeToItem) {
   e.brightness = LoadF(base, colour + 4u);
   e.secondary = secondary;
   Dispatch(e);
+}
+
+// Restores a clothing slot back to undyed (colour = 0x000000FF, brightness = 0.0) and refreshes
+// the GUI wearer's appearance. Notify the host's worn-dye layer cache on completion.
+// TU1 0x826CAE08 / disc 0x825A6D90.
+REX_EXTERN(rex_lhGuiInventory_ScrubDyeFromItem) {
+  REX_FUNC_PROLOGUE();
+  __imp__rex_lhGuiInventory_ScrubDyeFromItem(ctx, base);
+  if (const uint32_t wearer = GuiDyeWearer(ctx, base); wearer != 0u) {
+    refii_bridge_appearance_mark_dirty(wearer, REFII_APPEARANCE_DIRTY_WORN_DYES);
+  }
 }
 
 // pub_game_started. StartPubGame (r3 the game's name, a char* `mr r4,r3` into lhCharString_CtorFromCStr and

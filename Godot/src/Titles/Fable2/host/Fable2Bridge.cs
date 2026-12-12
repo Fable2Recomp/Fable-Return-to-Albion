@@ -349,6 +349,6 @@ public static partial class Fable2Bridge
 	private static extern uint RefiiHostTakePubGameEvents();
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetItemDyeLayers(
-		uint item, [Out] uint[] outWords, uint wordCapacity, out uint generation);
+	private static extern uint RefiiHostGetItemDyeState(
+		uint item, [Out] uint[] outWords, uint wordCapacity);
 }
