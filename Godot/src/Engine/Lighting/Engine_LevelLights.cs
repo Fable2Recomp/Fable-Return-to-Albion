@@ -266,29 +266,22 @@ public static partial class Engine_LevelLights
 
 	private static readonly HashSet<string> RelevantConfigKeys = new(StringComparer.OrdinalIgnoreCase)
 	{
-		"graphics_preset",
 		"placed_light_scale",
 		"placed_light_range",
-		"placed_light_reach_scale",
 		"placed_light_fade",
 		"placed_light_limit",
 		"placed_light_shadows",
 		"placed_shadow_limit",
 		"placed_shadow_range",
 		"building_interior_light_scale",
-		"building_interior_light_reach_scale",
 		"floating_light_softness",
 		"ambient_scale",
 		"interior_ambient_scale",
 		"building_interior_ambient_scale",
 		"screen_space_ao",
-		"baked_ao_enabled",
 		"baked_ao_strength",
 		"ao_light_affect",
 		"terrain_ao_strength",
-		"terrain_ao_resolution",
-		"static_shadow_resolution",
-		"android_baked_shadows",
 		"sun_shadow_distance",
 		"sun_shadow_splits",
 		"sun_shadow_map",
@@ -298,13 +291,36 @@ public static partial class Engine_LevelLights
 		Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey,
 	};
 
+	// Live presets publish each setting separately. Rechecking a missing atlas for
+	// every draw-distance or light-count change cancels and restarts the same bake.
+	private static readonly HashSet<string> BakeConfigKeys = new(StringComparer.OrdinalIgnoreCase)
+	{
+		"graphics_preset",
+		"placed_light_reach_scale",
+		"building_interior_reach_scale",
+		"baked_ao_enabled",
+		"terrain_ao_resolution",
+		"static_shadow_resolution",
+		Engine_BakePolicy.Key,
+	};
+
+	/// <summary>Distinguishes live light changes from changes to the static bake inputs.</summary>
+	/// <param name="key">Changed setting, or an empty key for a full reload.</param>
+	/// <param name="reloadBakes">Whether to recheck the active scenario's shadow and AO caches.</param>
+	/// <returns>Whether to refresh lighting settings.</returns>
+	internal static bool ShouldReloadConfig(string key, out bool reloadBakes)
+	{
+		reloadBakes = string.IsNullOrEmpty(key) || BakeConfigKeys.Contains(key);
+		return reloadBakes || RelevantConfigKeys.Contains(key);
+	}
+
 	static Engine_LevelLights()
 	{
 		Refii.Core.Engine_RefiiConfig.OnConfigChanged += (key, _) =>
 		{
-			if (string.IsNullOrEmpty(key) || RelevantConfigKeys.Contains(key))
+			if (ShouldReloadConfig(key, out bool reloadBakes))
 			{
-				ReloadConfig();
+				ReloadConfig(reloadBakes);
 			}
 		};
 	}
@@ -367,7 +383,10 @@ public static partial class Engine_LevelLights
 			out authoredRange);
 	}
 
-	public static void ReloadConfig()
+	/// <summary>Refreshes all lighting settings and rechecks the active scenario's bake caches.</summary>
+	public static void ReloadConfig() => ReloadConfig(reloadBakes: true);
+
+	private static void ReloadConfig(bool reloadBakes)
 	{
 		_placedScale = null;
 		_placedRange = null;
@@ -381,7 +400,11 @@ public static partial class Engine_LevelLights
 		Engine_LevelBakedLighting.ReloadConfig();
 		Engine_LevelLighting.ReloadConfig();
 		Engine_LevelShadowMaps.ReloadConfig();
-		Engine_LevelShadowPrebuild.OnLightingConfigReloaded();
+		if (reloadBakes)
+		{
+			Engine_LevelShadowPrebuild.OnLightingConfigReloaded();
+		}
+
 		RefreshAllLightScales();
 		Refii.Models.Engine_ShaderSpecialisation.SettingsChanged();
 	}
