@@ -817,11 +817,12 @@ void TestUnifiedAppearancePartHidesAndGenFastSkip() {
           "TextureLayers generation fast-skip avoids memcpy");
 
   refii_bridge_morph_touch(entity);
+  refii_bridge_appearance_mark_dirty(entity, REFII_APPEARANCE_DIRTY_WORN_DYES);
   RefiiAppearanceDirtyEvent dirty[8]{};
   const uint32_t dcount = refii_bridge_appearance_drain_dirty(dirty, 8u);
   Require(dcount == 1u && dirty[0].entity_addr == entity &&
               (dirty[0].dirty_mask & REFII_APPEARANCE_DIRTY_ALL) == REFII_APPEARANCE_DIRTY_ALL,
-          "dirty appearance queue coalesces all 5 dirty flags for entity");
+          "dirty appearance queue coalesces all 6 dirty flags for entity");
 
   uint32_t tracked[8]{};
   Require(refii_bridge_appearance_list_tracked_entities(tracked, 8u) == 1u && tracked[0] == entity,

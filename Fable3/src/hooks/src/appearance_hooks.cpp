@@ -68,6 +68,7 @@
 // WHOLE, ON RETURN. Statements are staged from the rebuild (sub_827AB7E8) and published when the
 // virtual returns, so the host never composes from half of a rebuild.
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 
@@ -188,9 +189,18 @@ REX_EXTERN(rex_ColourMaskCommand_Serialise) {
     const uint32_t original = LoadGuestU32(base, command + 4u);
     const uint32_t mask = LoadGuestU32(base, command + 8u);
     if (original != 0u && mask != 0u) {
+      const auto is_slot_dyed = [](uint32_t colour, uint32_t bright_bits) -> uint32_t {
+        float brightness = 0.0f;
+        std::memcpy(&brightness, &bright_bits, sizeof(brightness));
+        return (colour != 0x000000FFu || std::fabs(brightness) > 1e-4f) ? 1u : 0u;
+      };
+      const uint32_t col1 = LoadGuestU32(base, command + 12u);
+      const uint32_t bright1 = LoadGuestU32(base, command + 16u);
+      const uint32_t col2 = LoadGuestU32(base, command + 20u);
+      const uint32_t bright2 = LoadGuestU32(base, command + 24u);
       const uint32_t layers[2u * REFII_TEXTURE_LAYER_WORDS] = {
-          mask, 0u, kOne, 1u, LoadGuestU32(base, command + 12u), LoadGuestU32(base, command + 16u), 0u,
-          mask, 0u, kOne, 1u, LoadGuestU32(base, command + 20u), LoadGuestU32(base, command + 24u), 0u,
+          mask, 0u, kOne, is_slot_dyed(col1, bright1), col1, bright1, 0u,
+          mask, 0u, kOne, is_slot_dyed(col2, bright2), col2, bright2, 0u,
       };
       Begin();
       refii_bridge_texture_layers_stated(t_entity, original, REFII_TEXTURE_LAYER_KIND_COLOUR_MASK, layers, 2u);

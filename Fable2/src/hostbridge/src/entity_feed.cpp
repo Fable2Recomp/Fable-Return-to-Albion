@@ -5,18 +5,94 @@
 using namespace refii::hostcore;
 using namespace refii::fable2::bridge;
 
+namespace {
+
+/// Reads an inventory item instance's record hash + CInventoryInstanceDataDyed dye state lock-free.
+/// Writes 6 words into `out_words` (record_hash, flags [bit 0 = slot 1 dyed, bit 1 = slot 2 dyed,
+/// bit 2 = wearer comp15+61 open], colour1, bright1, colour2, bright2). Returns false when item
+/// record hash is 0.
+bool ReadItemDyeBlock(uint8_t* base, uint32_t item, uint32_t dyed_vtable, bool is_open,
+                      uint32_t out_words[6]) {
+    constexpr uint32_t kUndyed = 0xFF000000u;
+    constexpr uint32_t kMaxExtras = 16u;
+    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
+    const auto colour_of = [base](uint32_t at) {
+        return static_cast<uint32_t>(GuestByteAt(base, at)) |
+               (static_cast<uint32_t>(GuestByteAt(base, at + 1u)) << 8) |
+               (static_cast<uint32_t>(GuestByteAt(base, at + 2u)) << 16) |
+               (static_cast<uint32_t>(GuestByteAt(base, at + 3u)) << 24);
+    };
+
+    const uint32_t hash = GuestWordAt(base, item + 4u);
+    if (hash == 0u) {
+        return false;
+    }
+    uint32_t dye = 0u;
+    const uint32_t extras = GuestWordAt(base, item + 28u);
+    const uint32_t extras_end = GuestWordAt(base, item + 32u);
+    if (plausible(extras) && extras_end >= extras) {
+        const uint32_t count = std::min((extras_end - extras) >> 3, kMaxExtras);
+        for (uint32_t i = 0u; i < count && dye == 0u; ++i) {
+            const uint32_t record = GuestWordAt(base, extras + 8u * i);
+            if (plausible(record) && GuestWordAt(base, record) == dyed_vtable) {
+                dye = record;
+            }
+        }
+    }
+    uint32_t flags = is_open ? 4u : 0u;
+    uint32_t colour1 = kUndyed;
+    uint32_t colour2 = kUndyed;
+    uint32_t bright1 = 0u;
+    uint32_t bright2 = 0u;
+    if (dye != 0u) {
+        colour1 = colour_of(dye + 4u);
+        bright1 = GuestWordAt(base, dye + 8u);
+        colour2 = colour_of(dye + 12u);
+        bright2 = GuestWordAt(base, dye + 16u);
+        // The test is a float compare with 0.0: +0 and -0 both read as undyed.
+        if ((bright1 & 0x7FFFFFFFu) != 0u || colour1 != kUndyed) flags |= 1u;
+        if ((bright2 & 0x7FFFFFFFu) != 0u || colour2 != kUndyed) flags |= 2u;
+    }
+    out_words[0] = hash;
+    out_words[1] = flags;
+    out_words[2] = colour1;
+    out_words[3] = bright1;
+    out_words[4] = colour2;
+    out_words[5] = bright2;
+    return true;
+}
+
+}  // namespace
+
 extern "C" {
 
-/// One inventory item INSTANCE's dye composites, as the guest's own dye builder states them for
-/// the item's dye component — [original, count | kind << 16, count x 7 layer words] per texture,
-/// the words RefiiHostGetEntityTextureLayers uses. `item` is the instance's guest address, as
-/// RefiiHostGetHeroInventoryItems names it. Empty for an item that is
-/// not dyed. Returns the words written; `out_generation` moves when the layers changed.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetItemDyeLayers(uint32_t item, uint32_t* out_words,
-                                                        uint32_t word_capacity,
-                                                        uint32_t* out_generation) {
-    return refii::vfs::StatedItemDyeLayers(item, out_words, word_capacity, out_generation);
+#define REFII_WORN_DYE_WORDS 6u
+
+/// One inventory item INSTANCE's record hash and `CInventoryInstanceDataDyed` state, read lock-free
+/// from guest RAM (zero PPC calls): writes REFII_WORN_DYE_WORDS words (record_hash, flags [bit 0
+/// slot 1 dyed, bit 1 slot 2 dyed, bit 2 hero comp15+61 open], colour1, brightness1, colour2,
+/// brightness2). Returns 1 on a valid read, 0 otherwise.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetItemDyeState(uint32_t item, uint32_t* out_words,
+                                                        uint32_t word_capacity) {
+    if (out_words == nullptr || word_capacity < REFII_WORN_DYE_WORDS) {
+        return 0u;
+    }
+    auto* memory = SafeKernelMemory();
+    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+    if (base == nullptr) {
+        return 0u;
+    }
+    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
+    if (!plausible(item)) {
+        return 0u;
+    }
+    const uint32_t hero = ResolvePlayerHero(base);
+    const uint32_t appearance = plausible(hero) ? EntityComponent(base, hero, 15u) : 0u;
+    const bool is_open = plausible(appearance) && GuestByteAt(base, appearance + 61u) != 0u;
+    const uint32_t dyed_vtable = refii::guest::Address(0x820C7E58u);
+    return ReadItemDyeBlock(base, item, dyed_vtable, is_open, out_words) ? 1u : 0u;
 }
+
 
 /// WHAT THE WORLD MAP'S MINIMAP PAGE PLOTS FROM LIVE STATE — `sub_829ABFC0`'s inputs that are
 /// not GDB: the current level's key and bounds, the dog, the primary quest's trail target, and
@@ -290,24 +366,11 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityWornItems(uint32_t entity, uint
     return written / 2u;
 }
 
-/// THE DYE ON EACH WORN ITEM, per item instance. The dye is the item's type-2 instance record
-/// (`sub_823A1E18` = `sub_82764B30(item, 2)`: the extras vector at item+28..+32, stride 8,
-/// elem+0 the object, matched here by its vtable `CInventoryInstanceDataDyed` 0x820C7E58, whose
-/// slot 1 `sub_828EDC88` answers 2). Its words as `CInventoryInstanceDataDyed_vf5` saves them:
-/// +4 Colour1 (bytes +0 blue, +1 green, +2 red, +3 alpha), +8 Brightness1, +12 Colour2,
-/// +16 Brightness2. A slot is dyed by the guest's own test `sub_826CAFA8`: brightness != 0 or
-/// colour != `dword_8331B158` (0x000000FF, opaque black, what the scrub `sub_826CAE08` restores).
-/// Walks component 15's worn vector in the order RefiiHostGetEntityWornItems does. Writes
-/// REFII_WORN_DYE_WORDS words per worn item: record hash, flags (bit 0 slot 1 dyed, bit 1 slot 2
-/// dyed), colour 1, brightness 1 bits, colour 2, brightness 2 bits — a colour word packs the
-/// bytes from the low end in memory order (blue | green << 8 | red << 16 | alpha << 24).
-/// Returns the item count; 0 on a torn walk.
-#define REFII_WORN_DYE_WORDS 6u
+/// THE DYE ON EACH WORN ITEM, per item instance. Writes REFII_WORN_DYE_WORDS words per worn item:
+/// record hash, flags (bit 0 slot 1 dyed, bit 1 slot 2 dyed, bit 2 comp15+61 open), colour 1,
+/// brightness 1 bits, colour 2, brightness 2 bits. Returns the item count; 0 on a torn walk.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityWornDyes(uint32_t entity, uint32_t* out_words,
                                                           uint32_t word_capacity) {
-    // `dword_8331B158` = 0x000000FF, bytes 00 00 00 FF, packed below as 0xFF000000.
-    constexpr uint32_t kUndyed = 0xFF000000u;
-    constexpr uint32_t kMaxExtras = 16u;
     if (out_words == nullptr || word_capacity < REFII_WORN_DYE_WORDS) {
         return 0u;
     }
@@ -338,14 +401,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityWornDyes(uint32_t entity, uint3
     if ((span % kStride) != 0u || (span / kStride) > 256u) {
         return 0u;
     }
-    // A colour word packs the four bytes in memory order from the low byte up:
-    // blue | green << 8 | red << 16 | alpha << 24.
-    const auto colour_of = [base](uint32_t at) {
-        return static_cast<uint32_t>(GuestByteAt(base, at)) |
-               (static_cast<uint32_t>(GuestByteAt(base, at + 1u)) << 8) |
-               (static_cast<uint32_t>(GuestByteAt(base, at + 2u)) << 16) |
-               (static_cast<uint32_t>(GuestByteAt(base, at + 3u)) << 24);
-    };
+    const bool is_open = GuestByteAt(base, appearance + 61u) != 0u;
     uint32_t written = 0u;
     for (uint32_t at = begin; at < end && written + REFII_WORN_DYE_WORDS <= word_capacity;
          at += kStride) {
@@ -353,42 +409,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetEntityWornDyes(uint32_t entity, uint3
         if (!plausible(item)) {
             continue;
         }
-        const uint32_t hash = GuestWordAt(base, item + 4u);
-        if (hash == 0u) {
-            continue;
+        if (ReadItemDyeBlock(base, item, dyed_vtable, is_open, out_words + written)) {
+            written += REFII_WORN_DYE_WORDS;
         }
-        uint32_t dye = 0u;
-        const uint32_t extras = GuestWordAt(base, item + 28u);
-        const uint32_t extras_end = GuestWordAt(base, item + 32u);
-        if (plausible(extras) && extras_end >= extras) {
-            const uint32_t count = std::min((extras_end - extras) >> 3, kMaxExtras);
-            for (uint32_t i = 0u; i < count && dye == 0u; ++i) {
-                const uint32_t record = GuestWordAt(base, extras + 8u * i);
-                if (plausible(record) && GuestWordAt(base, record) == dyed_vtable) {
-                    dye = record;
-                }
-            }
-        }
-        uint32_t flags = 0u;
-        uint32_t colour1 = kUndyed;
-        uint32_t colour2 = kUndyed;
-        uint32_t bright1 = 0u;
-        uint32_t bright2 = 0u;
-        if (dye != 0u) {
-            colour1 = colour_of(dye + 4u);
-            bright1 = GuestWordAt(base, dye + 8u);
-            colour2 = colour_of(dye + 12u);
-            bright2 = GuestWordAt(base, dye + 16u);
-            // The test is a float compare with 0.0: +0 and -0 both read as undyed.
-            if ((bright1 & 0x7FFFFFFFu) != 0u || colour1 != kUndyed) flags |= 1u;
-            if ((bright2 & 0x7FFFFFFFu) != 0u || colour2 != kUndyed) flags |= 2u;
-        }
-        out_words[written++] = hash;
-        out_words[written++] = flags;
-        out_words[written++] = colour1;
-        out_words[written++] = bright1;
-        out_words[written++] = colour2;
-        out_words[written++] = bright2;
     }
     if (GuestWordAt(base, appearance + 16u) != begin || GuestWordAt(base, appearance + 20u) != end) {
         return 0u;  // a push reallocated mid-walk

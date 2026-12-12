@@ -709,6 +709,29 @@ public sealed class Fable2Title : Engine_TitleGame
 	public override int HighlightWidthTexels => Fable2Bridge.HighlightWidthTexels();
 
 	public override int TargetedBy(uint entity) => Fable2Bridge.TargetedBy(entity);
+
+	/// <summary>Merges Fable 2 host-computed worn clothing dye composites on dirty updates.</summary>
+	public override Refii.Host.HostBridge.GuestTextureComposite[] MergeHostWornDyes(
+		uint entityAddress, Refii.Host.HostBridge.GuestTextureComposite[] guestLayers)
+	{
+		var worn = Fable2Bridge.GetEntityWornDyes(entityAddress, out bool isOpen);
+		if (worn.Count == 0)
+		{
+			return guestLayers;
+		}
+
+		var states = new Refii.Hero.ClothingDyeState[worn.Count];
+		for (int i = 0; i < worn.Count; ++i)
+		{
+			Fable2Bridge.WornDye w = worn[i];
+			states[i] = new Refii.Hero.ClothingDyeState(
+				w.Record,
+				w.Primary is { } p ? new Refii.Hero.ClothingSlotDye(p.Red, p.Green, p.Blue, p.Brightness) : null,
+				w.Secondary is { } s ? new Refii.Hero.ClothingSlotDye(s.Red, s.Green, s.Blue, s.Brightness) : null);
+		}
+
+		return Refii.Hero.Engine_ClothingDyeLayers.MergeWornDyes(guestLayers, states, isOpen);
+	}
 	// The pub games' SWF assets: bitmaps, shapes and fonts under game://FlashGames/.
 
 	public override void IndexLooseData(Refii.Bnk.BnkFileSystem? filesystem, string gameDirectory) =>

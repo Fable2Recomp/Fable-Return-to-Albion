@@ -3586,6 +3586,7 @@ bool CoopDyePlayer(PPCContext& ctx, uint8_t* base, int player, uint32_t entity) 
   ctx = saved;
 
   if (dyed != 0u || scrubbed != 0u) {
+    refii_bridge_appearance_mark_dirty(entity, REFII_APPEARANCE_DIRTY_WORN_DYES);
     REXLOG_INFO("Refii guest-tick pump: CoopDye — player {} 0x{:08X}: {} slot(s) dyed, {} "
                 "restored undyed, across {} worn item(s)", player, entity, dyed, scrubbed,
                 worn.size());
@@ -6946,213 +6947,6 @@ uint32_t PlaceGuestString(uint8_t* base, uint32_t at, const char* text) {
   return at;
 }
 
-/// The texture layers the GUEST'S OWN dye builder states for one dyed item, worn or carried,
-/// written as a character's composites are ([original, count, count x kTextureLayerWords]).
-///
-/// What the draw virtual does for a worn dyed item (`sub_8220DE88` 0x8220f1a8..0x8220f2d4,
-/// read in the disassembly): the item's type-2 dye component (`sub_823A1E18`), the item's
-/// definition (`sub_821B24F8(item+4)`), its `AppearanceModifierComponent` (`sub_822A99E8`,
-/// a plain C-string field name), then `DyeTextures` — or `OverrideOpenDyeTextures` when the
-/// hero's worn items are open (comp15+0x3D), the garment covers body area 0x800
-/// (`sub_82A00580(app, "BodyAreasCovered")`) and that entry resolves an `OriginalTexture`
-/// (`sub_82783418`) — and the same name with `_2`, each handed to
-/// `sub_825B7470(vector, entry, dye)`, which pushes 32-byte records {+0 original, +4 texture,
-/// +8 mode, +12 weight, +16 tint B G R A, +20 brightness, +24 layer key, +28 replacement}.
-/// Only the vector is ours (a zeroed 0x14-byte header; `sub_825B9F60` frees it) — the guest
-/// allocates and fills it. The records then take the virtual's own order: grouped by original
-/// (stable sort on +0, 0x8220f5d8), a base layer {original, mode 0, weight 1} first, then each
-/// record by layer key and texture id (`sub_825BCBE8`, 0x8220f8a8); a layer is tinted when its
-/// tint is not {0,0,0,0xFF} or its brightness is beyond 1e-4 (the virtual's isDyed).
-uint32_t BuildItemDyeLayers(PPCContext& ctx, uint8_t* base, const PPCContext& saved,
-                            uint32_t frame, uint32_t item, uint32_t appearance, uint32_t* out,
-                            uint32_t capacity) {
-  PPCFunc* dye_of = FindGuestFunction(refii::guest::Address(0x823A1E18u));
-  PPCFunc* definition_of = FindGuestFunction(refii::guest::Address(0x821B24F8u));
-  PPCFunc* field = FindGuestFunction(refii::guest::Address(0x822A99E8u));
-  PPCFunc* areas_of = FindGuestFunction(refii::guest::Address(0x82A00580u));
-  PPCFunc* texture_of = FindGuestFunction(refii::guest::Address(0x82783418u));
-  PPCFunc* build = FindGuestFunction(refii::guest::Address(0x825B7470u));
-  PPCFunc* release = FindGuestFunction(refii::guest::Address(0x825B9F60u));
-  if (dye_of == nullptr || definition_of == nullptr || field == nullptr || areas_of == nullptr ||
-      texture_of == nullptr || build == nullptr || release == nullptr || out == nullptr) {
-    return 0u;
-  }
-
-  // Scratch above the frame the guest calls run on: the record vector, two out-params and the
-  // field names, as C strings — `sub_822A99E8` and its kin take a plain `char*` (the virtual
-  // passes string literals: 0x8220f178 `addi r21, r11, "AppearanceModifierComponent"`).
-  const uint32_t vec = frame + 0x40u;
-  const uint32_t dye_out = frame + 0x60u;
-  const uint32_t texture_out = frame + 0x64u;
-  const uint32_t s_component = PlaceGuestString(base, frame + 0x80u, "AppearanceModifierComponent");
-  const uint32_t s_dye = PlaceGuestString(base, frame + 0xA0u, "DyeTextures");
-  const uint32_t s_dye2 = PlaceGuestString(base, frame + 0xB0u, "DyeTextures_2");
-  const uint32_t s_open = PlaceGuestString(base, frame + 0xC0u, "OverrideOpenDyeTextures");
-  const uint32_t s_open2 = PlaceGuestString(base, frame + 0xE0u, "OverrideOpenDyeTextures_2");
-  const uint32_t s_areas = PlaceGuestString(base, frame + 0x100u, "BodyAreasCovered");
-  const uint32_t s_original = PlaceGuestString(base, frame + 0x120u, "OriginalTexture");
-  for (uint32_t i = 0u; i < 0x14u; i += 4u) {
-    StoreGuestU32(base, vec + i, 0u);
-  }
-
-  const auto call = [&](PPCFunc* fn, uint32_t r3, uint32_t r4, uint32_t r5) {
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = r3;
-    ctx.r4.u32 = r4;
-    ctx.r5.u32 = r5;
-    return SafeInvokeGuestCall(fn, ctx, base) ? ctx.r3.u32 : 0u;
-  };
-
-  uint32_t written = 0u;
-  StoreGuestU32(base, dye_out, 0u);
-  if ((call(dye_of, item, dye_out, 0u) & 0xFFu) != 0u) {
-    const uint32_t dye = LoadGuestU32(base, dye_out);
-    const uint32_t definition = LooksLikeGuestPointer(dye) ? call(definition_of, item + 4u, 0u, 0u) : 0u;
-    const uint32_t component =
-        LooksLikeGuestPointer(definition) ? call(field, definition, s_component, 0u) : 0u;
-    if (LooksLikeGuestPointer(component)) {
-      uint32_t name = s_dye;
-      uint32_t name2 = s_dye2;
-      const bool worn_open = appearance != 0u &&
-          ((LoadGuestU32(base, appearance + 0x3Cu) >> 16) & 0xFFu) != 0u;
-      if (worn_open && (call(areas_of, component, s_areas, 0u) & 0x800u) != 0u) {
-        const uint32_t open = call(field, component, s_open, 0u);
-        if (LooksLikeGuestPointer(open)) {
-          StoreGuestU32(base, texture_out, 0u);
-          call(texture_of, texture_out, open, s_original);
-          if (LoadGuestU32(base, texture_out) != 0u) {
-            name = s_open;
-            name2 = s_open2;
-          }
-        }
-      }
-
-      const uint32_t first = call(field, component, name, 0u);
-      if (LooksLikeGuestPointer(first)) {
-        call(build, vec, first, dye);
-      }
-      const uint32_t second = call(field, component, name2, 0u);
-      if (LooksLikeGuestPointer(second)) {
-        call(build, vec, second, dye);
-      }
-
-      struct Record {
-        uint32_t original, texture, mode, weight, tint, brightness, key;
-      };
-      Record records[16];
-      uint32_t count = 0u;
-      const uint32_t begin = LoadGuestU32(base, vec + 4u);
-      const uint32_t end = LoadGuestU32(base, vec + 8u);
-      if (LooksLikeGuestPointer(begin) && end >= begin && ((end - begin) & 31u) == 0u) {
-        for (uint32_t at = begin; at < end && count < 16u; at += 32u) {
-          records[count++] = Record{LoadGuestU32(base, at),       LoadGuestU32(base, at + 4u),
-                                    LoadGuestU32(base, at + 8u),  LoadGuestU32(base, at + 12u),
-                                    LoadGuestU32(base, at + 16u), LoadGuestU32(base, at + 20u),
-                                    LoadGuestU32(base, at + 24u)};
-        }
-      }
-      call(release, vec, 0u, 0u);
-
-      std::stable_sort(records, records + count,
-                       [](const Record& a, const Record& b) { return a.original < b.original; });
-      const auto tinted = [](const Record& r) {
-        float brightness;
-        std::memcpy(&brightness, &r.brightness, sizeof(brightness));
-        return r.tint != 0x000000FFu || std::fabs(brightness) > 1e-4f;
-      };
-      const float one = 1.0f;
-      uint32_t one_bits;
-      std::memcpy(&one_bits, &one, sizeof(one_bits));
-      for (uint32_t i = 0u; i < count;) {
-        uint32_t j = i;
-        while (j < count && records[j].original == records[i].original) {
-          ++j;
-        }
-        std::stable_sort(records + i, records + j, [](const Record& a, const Record& b) {
-          return a.key != b.key ? static_cast<int32_t>(a.key) < static_cast<int32_t>(b.key)
-                                : a.texture < b.texture;
-        });
-        // One texture's overflow costs that texture only: past kTextureLayersPerTexture its
-        // layers are clipped (the base and the first by key order kept), and a texture that does
-        // not fit what is left is skipped while the item's other textures still go out.
-        const uint32_t layers =
-            std::min(1u + (j - i), static_cast<uint32_t>(kTextureLayersPerTexture));
-        const uint32_t needed = 2u + layers * kTextureLayerWords;
-        if (written + needed > capacity) {
-          i = j;
-          continue;
-        }
-        out[written++] = records[i].original;
-        out[written++] = layers;  // kind 0: a composite
-        uint32_t* layer = out + written;
-        layer[0] = records[i].original;
-        layer[1] = 0u;
-        layer[2] = one_bits;
-        layer[3] = 0u;
-        layer[4] = 0xFFFFFFFFu;
-        layer[5] = 0u;
-        layer[6] = 0u;
-        layer += kTextureLayerWords;
-        for (uint32_t k = i; k < i + (layers - 1u); ++k, layer += kTextureLayerWords) {
-          layer[0] = records[k].texture;
-          layer[1] = records[k].mode;
-          layer[2] = records[k].weight;
-          layer[3] = tinted(records[k]) ? 1u : 0u;
-          layer[4] = records[k].tint;
-          layer[5] = records[k].brightness;
-          layer[6] = 0u;
-        }
-        written += layers * kTextureLayerWords;
-        i = j;
-      }
-    }
-  }
-
-  ctx = saved;
-  return written;
-}
-
-/// THE ONE DYE READ THE LIST KEEPS (the stated exception, user decision 2026-11-27): the guest states no
-/// colour for a garment in a list — only the mannequin entity wears it — so a dyed row's layers are read
-/// for ONE item, the item the stated row was built from (RefiiHostGetItemDyeLayers names it: the
-/// captured row's item, refii_bridge_menu_spawn_row_item), and only while the capture still holds a row of
-/// that item. `sub_826CAFA8(_, &ref, slot)` (disc `sub_825A6F30`) reads only `*ref` and the item's type-2
-/// record (`sub_823A1E18`); the layers are the guest's own builder's (BuildItemDyeLayers).
-void StateRowItemDyeLayers(PPCContext& ctx, uint8_t* base) {
-  const uint32_t item = refii_bridge_wanted_item_dye_layers();
-  PPCFunc* is_dyed = FindGuestFunction(refii::guest::Address(0x826CAFA8u));
-  if (item == 0u || is_dyed == nullptr || !LooksLikeGuestPointer(item) || !MenuRowsHoldItem(item)) {
-    refii_bridge_set_item_dye_layers(nullptr, nullptr, nullptr, 0u, nullptr);
-    return;
-  }
-  const uint32_t hero = HeroEntity(base);
-  const uint32_t appearance = hero != 0u ? HeroComponent(base, hero, 15u) : 0u;
-  const PPCContext saved = ctx;
-  const uint32_t frame = (ctx.r1.u32 - 0x200u) & ~0xFu;
-  const uint32_t ref = frame + 0x20u;
-  bool dyed = false;
-  for (uint32_t slot = 0u; slot < 2u && !dyed; ++slot) {
-    StoreGuestU32(base, ref, item);
-    StoreGuestU32(base, ref + 4u, 0u);
-    StoreGuestU32(base, ref + 8u, 0u);
-    StoreGuestU32(base, ref + 12u, 0u);
-    ctx = saved;
-    ctx.r1.u32 = frame;
-    ctx.r3.u32 = 0u;
-    ctx.r4.u32 = ref;
-    ctx.r5.u32 = slot;
-    dyed = SafeInvokeGuestCall(is_dyed, ctx, base) && (ctx.r3.u32 & 0xFFu) != 0u;
-  }
-  ctx = saved;
-  static uint32_t words[kItemDyeLayerWords];
-  const uint32_t wrote =
-      dyed ? BuildItemDyeLayers(ctx, base, saved, frame, item, appearance, words, static_cast<uint32_t>(kItemDyeLayerWords))
-           : 0u;
-  const uint32_t offset = 0u;
-  refii_bridge_set_item_dye_layers(&item, &offset, &wrote, wrote != 0u ? 1u : 0u, words);
-}
-
 /// Which pause tabs the guest would offer, by calling its own predicate for tabs 2..8.
 ///
 /// `sub_826B83D0(unused, tab)` is what the guest's tab navigation runs; there is no availability
@@ -9374,10 +9168,6 @@ REX_EXTERN(rex_lhGuiManager_TickUpdate) {
       refii::vfs::SamplePauseTabs(ctx, base);
       refii::vfs::SampleLogbookAttractiveness(ctx, base, screen_id == 17u);
       switch (screen_id) {
-        case 15u:
-        case 16u:
-          refii::vfs::StateRowItemDyeLayers(ctx, base);
-          break;
         case 24u:
           refii::vfs::SampleCoopScreen(ctx, base);
           break;
@@ -9885,5 +9675,87 @@ void RefiiCoopInventoryListPlayer(PPCRegister& r4) {
   uint8_t* base = refii::vfs::g_guest_base.load(std::memory_order_relaxed);
   if (base != nullptr && refii::vfs::MenusActForPlayerTwo(base)) {
     r4.u64 = 2u;
+  }
+}
+
+// Preserves OnGuestTick-staged appearance dirty bits across `lhEngine_FrameUpdate`'s early flush
+// (`sub_82231A28`, TU1 0x82231A28 / disc 0x82231A70): OnGuestTick (`lhTickDelegate_ForwardToInner`)
+// runs before `lhEngine_FrameUpdate` in `lhGameLoop_Tick`, so any dye/morph mutation performed in
+// OnGuestTick that still has `comp17+176` pending would otherwise have `comp3+144` zeroed and its
+// entry removed from `render_mgr+88` before `Render_GraphicAppearance_Update` runs later that tick.
+REX_EXTERN(rex_lhEngine_FrameUpdate) {
+  REX_FUNC_PROLOGUE();
+
+  struct PendingAppearanceDirty {
+    uint32_t entity;
+    uint32_t comp3;
+    uint32_t bits;
+  };
+  std::vector<PendingAppearanceDirty> preserved;
+  uint32_t render_mgr = 0u;
+
+  const uint32_t engine = ctx.r3.u32;
+  if (base != nullptr && refii::vfs::LooksLikeGuestPointer(engine)) {
+    const uint32_t slot88 = refii::vfs::LoadGuestU32(base, engine + 88u);
+    const uint32_t holder4 =
+        refii::vfs::LooksLikeGuestPointer(slot88) ? refii::vfs::LoadGuestU32(base, slot88 + 4u) : 0u;
+    render_mgr =
+        refii::vfs::LooksLikeGuestPointer(holder4) ? refii::vfs::LoadGuestU32(base, holder4) : 0u;
+    if (refii::vfs::LooksLikeGuestPointer(render_mgr)) {
+      const uint32_t begin = refii::vfs::LoadGuestU32(base, render_mgr + 92u);
+      const uint32_t end = refii::vfs::LoadGuestU32(base, render_mgr + 96u);
+      if (refii::vfs::LooksLikeGuestPointer(begin) && refii::vfs::LooksLikeGuestPointer(end) &&
+          end > begin && ((end - begin) % 8u) == 0u && (end - begin) <= 4096u * 8u) {
+        for (uint32_t at = begin; at < end; at += 8u) {
+          const uint32_t holder = refii::vfs::LoadGuestU32(base, at + 4u);
+          if (!refii::vfs::LooksLikeGuestPointer(holder)) {
+            continue;
+          }
+          const uint32_t entity = refii::vfs::LoadGuestU32(base, holder);
+          if (!refii::vfs::LooksLikeGuestPointer(entity) || (base[entity + 144u] & 0x40u) == 0u) {
+            continue;
+          }
+          const uint32_t comp3 = refii::vfs::HeroComponent(base, entity, 3u);
+          const uint32_t comp17 = refii::vfs::HeroComponent(base, entity, 17u);
+          if (!refii::vfs::LooksLikeGuestPointer(comp3) || !refii::vfs::LooksLikeGuestPointer(comp17)) {
+            continue;
+          }
+          const uint32_t bits = refii::vfs::LoadGuestU32(base, comp3 + 144u) & 0xC0u;
+          if (bits != 0u && base[comp17 + 176u] != 0u) {
+            preserved.push_back({entity, comp3, bits});
+          }
+        }
+      }
+    }
+  }
+
+  __imp__rex_lhEngine_FrameUpdate(ctx, base);
+
+  if (!preserved.empty() && base != nullptr && refii::vfs::LooksLikeGuestPointer(render_mgr)) {
+    PPCFunc* add_dirty = refii::vfs::FindGuestFunction(refii::guest::Address(0x82211018u));
+    const PPCContext saved = ctx;
+    bool called_add = false;
+    for (const PendingAppearanceDirty& entry : preserved) {
+      if (!refii::vfs::LooksLikeGuestPointer(entry.entity) ||
+          (base[entry.entity + 144u] & 0x40u) == 0u ||
+          refii::vfs::HeroComponent(base, entry.entity, 3u) != entry.comp3) {
+        continue;
+      }
+      const uint32_t cur = refii::vfs::LoadGuestU32(base, entry.comp3 + 144u);
+      if ((cur & entry.bits) != entry.bits) {
+        refii::vfs::StoreGuestU32(base, entry.comp3 + 144u, cur | entry.bits);
+        if (cur == 0u && add_dirty != nullptr) {
+          PPCContext work = saved;
+          work.r1.u32 = (saved.r1.u32 - 0x100u) & ~0xFu;
+          work.r3.u32 = render_mgr;
+          work.r4.u32 = entry.entity;
+          refii::vfs::SafeInvokeGuestCall(add_dirty, work, base);
+          called_add = true;
+        }
+      }
+    }
+    if (called_add) {
+      ctx = saved;
+    }
   }
 }

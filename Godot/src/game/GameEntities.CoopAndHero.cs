@@ -199,8 +199,9 @@ public partial class GameEntities
     private HostBridge.GuestTextureComposite[] TryTextureLayersOf(DynamicEntityRecord rec)
     {
         bool force = rec.Address == _morphPreviewHero;
-        if (!force &&
-            (rec.DirtyMask & HostBridge.AppearanceDirtyMask.TextureLayers) == 0 &&
+        bool texDirty = (rec.DirtyMask & HostBridge.AppearanceDirtyMask.TextureLayers) != 0;
+        bool dyeDirty = (rec.DirtyMask & HostBridge.AppearanceDirtyMask.WornDyes) != 0;
+        if (!force && !texDirty && !dyeDirty &&
             rec.TextureLayersGen != HostBridge.StatedUnchangedSentinel)
         {
             return rec.Composite?.TextureLayers ?? System.Array.Empty<HostBridge.GuestTextureComposite>();
@@ -208,18 +209,20 @@ public partial class GameEntities
 
         HostBridge.GuestTextureComposite[] composites =
             HostBridge.GetEntityTextureLayers(rec.Address, out uint generation);
-        rec.DirtyMask &= ~HostBridge.AppearanceDirtyMask.TextureLayers;
-        if (composites.Length == 0 && rec.Composite is null)
+        HostBridge.GuestTextureComposite[] merged =
+            Refii.Core.Engine_TitleGame.Active.MergeHostWornDyes(rec.Address, composites);
+        rec.DirtyMask &= ~(HostBridge.AppearanceDirtyMask.TextureLayers | HostBridge.AppearanceDirtyMask.WornDyes);
+        if (merged.Length == 0 && rec.Composite is null)
         {
             rec.TextureLayersGen = generation;
             return System.Array.Empty<HostBridge.GuestTextureComposite>();
         }
 
         DynamicEntityRecord.CompositeData comp = rec.GetOrCreateComposite();
-        if (rec.TextureLayersGen != generation || comp.TextureLayers.Length != composites.Length)
+        if (rec.TextureLayersGen != generation || dyeDirty || comp.TextureLayers.Length != merged.Length)
         {
             rec.TextureLayersGen = generation;
-            comp.TextureLayers = composites;
+            comp.TextureLayers = merged;
         }
         return comp.TextureLayers;
     }

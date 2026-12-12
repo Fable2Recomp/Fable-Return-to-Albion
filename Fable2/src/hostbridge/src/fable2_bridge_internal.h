@@ -101,9 +101,6 @@ uint32_t PauseMarkers(uint32_t* out_tokens, float* out_world, uint32_t capacity)
 uint32_t StatedHighlightFor(uint32_t component);
 // Fable2/src/vfs/src/core/entity_appearance_state.cpp — `out` takes kAppearanceWords words.
 bool StatedAppearanceFor(uint32_t component, uint32_t* out);
-// Fable2/src/vfs/src/core/item_dye_layer_state.cpp.
-uint32_t StatedItemDyeLayers(uint32_t item_address, uint32_t* out, uint32_t capacity,
-                             uint32_t* out_generation);
 
 // Defined in Fable2/src/vfs/src/core/pubgame_state.cpp — the pub-game seam. The host posts what
 // Godot's game said and the pump replacement in the payload drains it on the guest's render

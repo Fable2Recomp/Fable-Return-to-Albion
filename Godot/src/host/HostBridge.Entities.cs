@@ -1609,7 +1609,8 @@ public static partial class HostBridge
 		PartMorphs = 1u << 2,
 		TextureLayers = 1u << 3,
 		MorphState = 1u << 4,
-		All = 0x1Fu,
+		WornDyes = 1u << 5,
+		All = MorphParts | PartHides | PartMorphs | TextureLayers | MorphState | WornDyes,
 	}
 
 	[StructLayout(LayoutKind.Sequential)]

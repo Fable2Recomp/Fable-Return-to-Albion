@@ -70,66 +70,85 @@ public static class Engine_ClothPieces
     {
         var pieces = new List<ClothPiece>();
 
-        if (mesh.HasMeta(Engine_MdlMesh.SourceVertexMapMeta))
+        if (mesh.HasMeta(Engine_MdlComposite.PartPathsMeta) &&
+            mesh.HasMeta(Engine_MdlComposite.SurfacePartsMeta))
         {
-            foreach (string path in modelPaths)
+            string[] partPaths = mesh.GetMeta(Engine_MdlComposite.PartPathsMeta).AsStringArray();
+            int[] surfaceParts = mesh.GetMeta(Engine_MdlComposite.SurfacePartsMeta).AsInt32Array();
+            Dictionary<string, int>? unionBones = UnionBoneIndex(mesh);
+
+            for (int i = 0; i < partPaths.Length; i++)
             {
-                pieces.AddRange(For(path, mesh));
-            }
+                string path = partPaths[i];
 
-            return pieces;
-        }
-
-        if (!mesh.HasMeta(Engine_MdlComposite.PartPathsMeta) ||
-            !mesh.HasMeta(Engine_MdlComposite.SurfacePartsMeta))
-        {
-            return pieces;
-        }
-
-        string[] partPaths = mesh.GetMeta(Engine_MdlComposite.PartPathsMeta).AsStringArray();
-        int[] surfaceParts = mesh.GetMeta(Engine_MdlComposite.SurfacePartsMeta).AsInt32Array();
-        Dictionary<string, int>? unionBones = UnionBoneIndex(mesh);
-
-        for (int i = 0; i < partPaths.Length; i++)
-        {
-            string path = partPaths[i];
-
-            bool wanted = false;
-            foreach (string requested in modelPaths)
-            {
-                if (string.Equals(requested, path, StringComparison.OrdinalIgnoreCase))
+                bool wanted = false;
+                foreach (string requested in modelPaths)
                 {
-                    wanted = true;
-                    break;
+                    if (string.Equals(requested, path, StringComparison.OrdinalIgnoreCase))
+                    {
+                        wanted = true;
+                        break;
+                    }
                 }
-            }
 
-            if (!wanted || resolvePart(path) is not ArrayMesh part)
-            {
-                continue;
-            }
-
-            int[]? remap = RemapForPart(part, unionBones);
-
-            foreach (ClothPiece piece in For(path, part))
-            {
-                UInt128 lifted = LiftSurfaces(piece.HiddenSurfaces, i, surfaceParts);
-                if (lifted == UInt128.Zero)
+                if (!wanted || resolvePart(path) is not ArrayMesh part)
                 {
                     continue;
                 }
 
-                pieces.Add(new ClothPiece
+                int[]? remap = RemapForPart(part, unionBones);
+
+                foreach (ClothPiece piece in For(path, part))
                 {
-                    Asset = piece.Asset,
-                    HiddenSurfaces = lifted,
-                    Material = CompositeMaterial(piece, mesh, i, surfaceParts),
-                    MaterialSurface = piece.MaterialSurface,
-                    BoneRemap = remap is null ? piece.BoneRemap : Compose(piece.BoneRemap, remap),
-                    ModelPath = path,
-                    Record = piece.Record,
-                    RigidRecords = piece.RigidRecords,
-                });
+                    UInt128 lifted = LiftSurfaces(piece.HiddenSurfaces, i, surfaceParts);
+                    if (lifted == UInt128.Zero)
+                    {
+                        continue;
+                    }
+
+                    pieces.Add(new ClothPiece
+                    {
+                        Asset = piece.Asset,
+                        HiddenSurfaces = lifted,
+                        Material = CompositeMaterial(piece, mesh, i, surfaceParts),
+                        MaterialSurface = piece.MaterialSurface,
+                        BoneRemap = remap is null ? piece.BoneRemap : Compose(piece.BoneRemap, remap),
+                        ModelPath = path,
+                        Record = piece.Record,
+                        RigidRecords = piece.RigidRecords,
+                    });
+                }
+            }
+
+            return pieces;
+        }
+
+        if (!mesh.HasMeta(Engine_MdlMesh.SourceVertexMapMeta))
+        {
+            return pieces;
+        }
+
+        int surfaceCount = mesh.GetSurfaceCount();
+        foreach (string path in modelPaths)
+        {
+            foreach (ClothPiece piece in For(path, mesh))
+            {
+                Material? live = piece.MaterialSurface >= 0 && piece.MaterialSurface < surfaceCount
+                    ? mesh.SurfaceGetMaterial(piece.MaterialSurface) ?? piece.Material
+                    : piece.Material;
+                pieces.Add(ReferenceEquals(live, piece.Material)
+                    ? piece
+                    : new ClothPiece
+                    {
+                        Asset = piece.Asset,
+                        HiddenSurfaces = piece.HiddenSurfaces,
+                        Material = live,
+                        MaterialSurface = piece.MaterialSurface,
+                        BoneRemap = piece.BoneRemap,
+                        ModelPath = piece.ModelPath,
+                        Record = piece.Record,
+                        RigidRecords = piece.RigidRecords,
+                    });
             }
         }
 

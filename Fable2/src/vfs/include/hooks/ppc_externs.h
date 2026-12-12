@@ -385,6 +385,7 @@ PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreen_DrawText);
 PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreenManager_Render);
 PPC_EXTERN_FUNC(__imp__rex_lhLockedStateSingleton_GetInstance);
 PPC_EXTERN_FUNC(__imp__rex_lhPubGameManager_RenderFrameUpdate);
+PPC_EXTERN_FUNC(__imp__rex_lhEngine_FrameUpdate);
 PPC_EXTERN_FUNC(__imp__rex_lhScriptTimerSingleton_GetInstance);
 PPC_EXTERN_FUNC(rex_lhCutsceneMoviePlayer_StartMovie);
 PPC_EXTERN_FUNC(__imp__rex_lhCutsceneMoviePlayer_RenderUpdate);
