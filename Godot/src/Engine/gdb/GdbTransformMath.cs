@@ -73,9 +73,8 @@ public static class GdbTransformMath
     }
 
     /// <summary>
-    /// A guest quaternion (Fable 3's placement Rotation) through the same guest matrix and the same
-    /// mapping <see cref="RotationBasis"/> uses: the matrix D3DX builds for it, rows the rotated
-    /// axes, so a yaw-only quaternion gives exactly the Euler yaw's matrix.
+    /// Converts a Fable III placement quaternion to a region-space basis.
+    /// D3DX stores the rotated axes in rows. Godot applies them as columns.
     /// </summary>
     public static Basis QuaternionBasis(float x, float y, float z, float w, float scale = 1f)
     {
@@ -107,19 +106,26 @@ public static class GdbTransformMath
         {
             for (int col = 0; col < 3; col++)
             {
-                m[(row * 3) + col] = game[(map[row] * 3) + map[col]] * scale;
+                m[(row * 3) + col] = game[(map[col] * 3) + map[row]] * scale;
             }
         }
 
         return ToGodotBasis(m);
     }
 
-    /// <summary>The heading of a guest quaternion, in the Euler yaw's sense (row 0 = (cos, sin, ·)).</summary>
+    /// <summary>The heading in the sign convention used by <see cref="YawBasis"/>.</summary>
     public static float QuaternionYaw(float x, float y, float z, float w)
     {
-        float m00 = 1f - (2f * ((y * y) + (z * z)));
+        float lengthSquared = (x * x) + (y * y) + (z * z) + (w * w);
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-12f)
+        {
+            return 0f;
+        }
+
+        // Atan2 cancels the common scale of both components.
+        float m00 = lengthSquared - (2f * ((y * y) + (z * z)));
         float m01 = 2f * ((x * y) + (z * w));
-        float yaw = MathF.Atan2(m01, m00);
+        float yaw = MathF.Atan2(-m01, m00);
         return float.IsFinite(yaw) ? yaw : 0f;
     }
 

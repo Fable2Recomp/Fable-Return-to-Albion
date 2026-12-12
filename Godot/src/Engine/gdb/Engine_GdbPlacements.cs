@@ -38,6 +38,9 @@ public sealed class GdbPlacement
 
     public uint ModelPathHash { get; set; }
 
+    /// <summary>An empty ModelFile overrides the template even when it lives in a different database.</summary>
+    internal bool ClearsStaticMesh { get; set; }
+
     public uint SkeletonFileHash { get; set; }
 
     public uint RetargetSkeletonFileHash { get; set; }
@@ -70,6 +73,7 @@ public sealed class GdbPlacement
         RotW = RotW,
         Scale = Scale,
         ModelPathHash = ModelPathHash,
+        ClearsStaticMesh = ClearsStaticMesh,
         SkeletonFileHash = SkeletonFileHash,
         RetargetSkeletonFileHash = RetargetSkeletonFileHash,
         ModelPathHashes = new List<uint>(ModelPathHashes),
@@ -245,6 +249,12 @@ public static class Engine_GdbPlacements
         {
             // Only when there is nothing — this walks the parent chain a second time, and the
             // answer is only interesting for the placements that came back empty.
+            // Preserve an explicit empty slot when the template comes from another database.
+            result.ClearsStaticMesh =
+                view.TryFindLocalRaw(record, GdbHash.StaticMeshComponent, (int)GdbFieldType.Reference, out uint component, out _) &&
+                view.TryLookup(component, out int mesh) &&
+                view.TryFindLocalRaw(mesh, GdbHash.ModelFile, (int)GdbFieldType.String, out uint model, out _) &&
+                model == GdbHash.Null;
             result.StatesAppearance =
                 StatesAppearanceComponent(view, record) ||
                 (result.ParentHash != 0 &&
@@ -555,7 +565,12 @@ public static class Engine_GdbPlacements
     }
 
     public static bool TryLookupModelPathHashes(
-        GdbView view, uint recordHash, out List<uint> hashes, out uint parentHash)
+        GdbView view, uint recordHash, out List<uint> hashes, out uint parentHash) =>
+        TryLookupModelPathHashes(view, recordHash, false, out hashes, out parentHash);
+
+    /// <summary>Carry a level's static mesh override into the supplemental database.</summary>
+    internal static bool TryLookupModelPathHashes(
+        GdbView view, uint recordHash, bool skipStaticMesh, out List<uint> hashes, out uint parentHash)
     {
         hashes = new List<uint>();
         parentHash = 0;
@@ -570,21 +585,29 @@ public static class Engine_GdbPlacements
             parentHash = parent;
         }
 
-        hashes = CollectModelPathHashes(view, record);
+        hashes = CollectModelPathHashes(view, record, skipStaticMesh);
         if (hashes.Count == 0 && parentHash != 0 &&
             view.TryLookup(parentHash, out int parentRecord))
         {
-            hashes = CollectModelPathHashes(view, parentRecord);
+            hashes = CollectModelPathHashes(view, parentRecord, skipStaticMesh);
         }
 
         return hashes.Count != 0;
     }
 
-    public static List<uint> CollectModelPathHashes(GdbView view, int record)
+    public static List<uint> CollectModelPathHashes(GdbView view, int record) =>
+        CollectModelPathHashes(view, record, false);
+
+    private static List<uint> CollectModelPathHashes(GdbView view, int record, bool skipStaticMesh)
     {
         var hashes = new List<uint>();
         var seen = new HashSet<int>();
         var strippedSlots = new HashSet<uint>();
+        if (skipStaticMesh)
+        {
+            strippedSlots.Add(GdbHash.StaticMeshComponent);
+        }
+
         int current = record;
 
         for (int depth = 0; depth < 64; depth++)
