@@ -840,11 +840,39 @@ public partial class GameEntities
     }
 
     /// <summary>
+    /// Returns a mesh guaranteed to carry CPU surface arrays when used as a composite or morph
+    /// source: if <see cref="Refii.Core.Engine_MemoryHygiene.ForgetMeshCopies"/> evicted the cached
+    /// mesh's arrays on a low/medium-RAM tier, re-decodes an uncached CPU-backed copy on the worker
+    /// thread rather than stalling the render thread on a synchronous GPU readback.
+    /// </summary>
+    private static Mesh? LoadMeshWithCpuArrays(string path)
+    {
+        Mesh? part = LoadMesh(path);
+        if (part is ArrayMesh am && am.GetSurfaceCount() > 0 &&
+            !Refii.Models.Engine_MdlSurfaceArrays.HasRecorded(am))
+        {
+            byte[]? bytes = Refii.Models.Engine_BnkMeshLoader.ReadBytes(path);
+            if (bytes is not null)
+            {
+                ArrayMesh? fresh = Refii.Models.Engine_MdlMesh.TryCreateMesh(bytes, path, out _, out _);
+                if (fresh is not null)
+                {
+                    fresh.ResourceName = Refii.Level.Engine_LevelProps.LeafOf(path);
+                    fresh.SetMeta(Refii.Models.Engine_MdlComposite.PartPathsMeta, new[] { path });
+                    return fresh;
+                }
+            }
+        }
+
+        return part;
+    }
+
+    /// <summary>
     /// One part, blended with the targets the guest listed for it (<c>sub_82A48B90</c>).
     /// </summary>
     private static Mesh? LoadPart(string path, List<(string Path, float Weight)>? stated)
     {
-        Mesh? part = LoadMesh(path);
+        Mesh? part = LoadMeshWithCpuArrays(path);
 
         if (stated is null || part is not ArrayMesh own)
         {
@@ -854,7 +882,7 @@ public partial class GameEntities
         var listed = new List<(ArrayMesh Target, float Weight)>(stated.Count);
         foreach ((string target, float weight) in stated)
         {
-            if (LoadMesh(target) is ArrayMesh mesh)
+            if (LoadMeshWithCpuArrays(target) is ArrayMesh mesh)
             {
                 listed.Add((mesh, weight));
             }

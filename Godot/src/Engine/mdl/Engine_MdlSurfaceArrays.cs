@@ -263,7 +263,20 @@ public static class Engine_MdlSurfaceArrays
 		return packed;
 	}
 
-	/// <summary>
+	/// <summary>True when <paramref name="mesh"/> currently holds recorded CPU surface arrays.</summary>
+	public static bool HasRecorded(Mesh? mesh)
+	{
+		if (mesh is null || !GodotObject.IsInstanceValid(mesh))
+		{
+			return false;
+		}
+
+		lock (Gate)
+		{
+			return mesh.HasMeta(ArraysMeta);
+		}
+	}
+
 	/// <summary>A surface's arrays, if already recorded on the mesh, as a shallow copy. Never reads back from the GPU.</summary>
 	public static bool TryGetRecorded(Mesh mesh, int surface, out Godot.Collections.Array arrays)
 	{

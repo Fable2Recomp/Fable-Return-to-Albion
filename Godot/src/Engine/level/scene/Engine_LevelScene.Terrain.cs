@@ -148,6 +148,8 @@ public static partial class Engine_LevelScene
             is { } composed ? Refii.Textures.Engine_TextureUpload.CreateTexture(composed) : null;
     }
 
+    internal static bool TryRecordMissingLightmapKey(HashSet<ulong> seen, ulong key) => seen.Add(key);
+
     private static void BindTerrainLightmaps(
         LevelEntry level,
         List<(string Path, MeshInstance3D Node)> surfaces,
@@ -170,6 +172,7 @@ public static partial class Engine_LevelScene
         // Failed decodes are remembered too, and a later build gets a fresh cache for changed assets.
         var textures = new Dictionary<ulong, ImageTexture?>();
         var reported = new HashSet<ulong>();
+        var missingLightmapKeys = new HashSet<ulong>();
 
         foreach ((string surfacePath, MeshInstance3D node) in surfaces)
         {
@@ -211,9 +214,12 @@ public static partial class Engine_LevelScene
                 if (!Engine_LevelBakedLighting.TryGetTerrainLightmap(
                         lightmaps, heightfield.LightmapKey, out TerrainLightmap bake))
                 {
-                    GD.Print(
-                        $"[baked] {level}: heightfield states lightmap " +
-                        $"0x{heightfield.LightmapKey:X16} but the .lmp has no such entry");
+                    if (TryRecordMissingLightmapKey(missingLightmapKeys, heightfield.LightmapKey))
+                    {
+                        GD.Print(
+                            $"[baked] {level}: heightfield states lightmap " +
+                            $"0x{heightfield.LightmapKey:X16} but the .lmp has no such entry");
+                    }
                     break;
                 }
 

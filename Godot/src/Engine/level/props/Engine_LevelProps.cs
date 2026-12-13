@@ -422,6 +422,12 @@ public static partial class Engine_LevelProps
     /// <summary>Record hashes skipped from static mesh emission because <c>MaxDrawDistance &lt;= 0</c>.</summary>
     public const string ZeroDrawDistanceRecordsMeta = "zero_draw_distance_records";
 
+    /// <summary>Record hashes skipped from static mesh emission due to duplicate same-layer transforms.</summary>
+    public const string DuplicateTransformRecordsMeta = "duplicate_transform_records";
+
+    /// <summary>Guest-space (X, Y, Z) triples parallel to <see cref="DuplicateTransformRecordsMeta"/>.</summary>
+    public const string DuplicateTransformPositionsMeta = "duplicate_transform_positions";
+
     public static string NormalisePath(string path) =>
         path.Replace('\\', '/').ToLowerInvariant();
 
@@ -446,8 +452,8 @@ public static partial class Engine_LevelProps
             return false;
         }
 
-        if (p.X < -64f || p.X > 512f || p.Y < -64f || p.Y > 512f ||
-            p.Z < -64f || p.Z > 256f)
+        if (p.X < -2048f || p.X > 2048f || p.Y < -2048f || p.Y > 2048f ||
+            p.Z < -512f || p.Z > 1024f)
         {
             return false;
         }

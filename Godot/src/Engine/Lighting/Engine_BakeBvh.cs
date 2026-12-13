@@ -88,9 +88,12 @@ public static partial class Engine_LevelShadowMaps
 
 		private readonly record struct SubtreeSummary(uint Mask, bool HasProps, Vector3 PropMin, Vector3 PropMax);
 
-		private readonly BvhTriangle[] _triangles;
+		private readonly record struct TriBounds(Vector3 Min, Vector3 Max, Vector3 Centroid);
+
+		private BvhTriangle[] _triangles;
 		private Node[] _nodes;
 		private int _nodeCount;
+		private int _activeBuildTasks;
 
 		public int TriangleCount => _triangles.Length;
 		public int NodeCount => _nodeCount;
@@ -214,9 +217,48 @@ public static partial class Engine_LevelShadowMaps
 				return;
 			}
 
-			_nodes = new Node[Math.Max(1, _triangles.Length * 2)];
+			int count = _triangles.Length;
+			var indices = new int[count];
+			var bounds = new TriBounds[count];
+			if (count >= 8192)
+			{
+				Parallel.For(0, count, i =>
+				{
+					indices[i] = i;
+					ref readonly BvhTriangle tri = ref _triangles[i];
+					bounds[i] = new TriBounds(tri.Min, tri.Max, tri.Centroid);
+				});
+			}
+			else
+			{
+				for (int i = 0; i < count; i++)
+				{
+					indices[i] = i;
+					ref readonly BvhTriangle tri = ref _triangles[i];
+					bounds[i] = new TriBounds(tri.Min, tri.Max, tri.Centroid);
+				}
+			}
+
+			_nodes = new Node[Math.Max(1, count * 2)];
 			_nodeCount = 1;
-			SubtreeSummary rootSummary = BuildRecursive(0, 0, _triangles.Length, 0);
+			_activeBuildTasks = 0;
+			int maxParallelTasks = Math.Max(4, System.Environment.ProcessorCount * 2);
+			SubtreeSummary rootSummary = BuildRecursive(0, 0, count, 0, indices, bounds, maxParallelTasks);
+
+			var reordered = new BvhTriangle[count];
+			if (count >= 8192)
+			{
+				Parallel.For(0, count, i => reordered[i] = _triangles[indices[i]]);
+			}
+			else
+			{
+				for (int i = 0; i < count; i++)
+				{
+					reordered[i] = _triangles[indices[i]];
+				}
+			}
+			_triangles = reordered;
+
 			HasPropBounds = rootSummary.HasProps;
 			PropMin = rootSummary.HasProps ? rootSummary.PropMin : Vector3.Zero;
 			PropMax = rootSummary.HasProps ? rootSummary.PropMax : Vector3.Zero;
@@ -228,7 +270,7 @@ public static partial class Engine_LevelShadowMaps
 			}
 		}
 
-		private SubtreeSummary MakeLeaf(int nodeIdx, int start, int count)
+		private SubtreeSummary MakeLeaf(int nodeIdx, int start, int count, int[] indices, TriBounds[] bounds)
 		{
 			_nodes[nodeIdx].LeftOrFirst = start;
 			_nodes[nodeIdx].Count = count;
@@ -240,13 +282,15 @@ public static partial class Engine_LevelShadowMaps
 			int end = start + count;
 			for (int i = start; i < end; i++)
 			{
-				ref readonly BvhTriangle tri = ref _triangles[i];
+				int triIdx = indices[i];
+				ref readonly BvhTriangle tri = ref _triangles[triIdx];
 				mask |= SubtreeBitForTriangleFlags(tri.Flags);
 				if ((tri.Flags & BvhTriangle.FlagTerrain) == 0u)
 				{
 					hasProps = true;
-					pMin = pMin.Min(tri.Min);
-					pMax = pMax.Max(tri.Max);
+					ref readonly TriBounds tb = ref bounds[triIdx];
+					pMin = pMin.Min(tb.Min);
+					pMax = pMax.Max(tb.Max);
 				}
 			}
 
@@ -265,7 +309,9 @@ public static partial class Engine_LevelShadowMaps
 			return (d.X * d.Y) + (d.Y * d.Z) + (d.Z * d.X);
 		}
 
-		private SubtreeSummary BuildRecursive(int nodeIdx, int start, int count, int depth)
+		private SubtreeSummary BuildRecursive(
+			int nodeIdx, int start, int count, int depth, int[] indices, TriBounds[] bounds,
+			int maxParallelTasks)
 		{
 			Vector3 bMin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
 			Vector3 bMax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
@@ -275,11 +321,11 @@ public static partial class Engine_LevelShadowMaps
 			int end = start + count;
 			for (int i = start; i < end; i++)
 			{
-				ref readonly BvhTriangle tri = ref _triangles[i];
-				bMin = bMin.Min(tri.Min);
-				bMax = bMax.Max(tri.Max);
-				cMin = cMin.Min(tri.Centroid);
-				cMax = cMax.Max(tri.Centroid);
+				ref readonly TriBounds tb = ref bounds[indices[i]];
+				bMin = bMin.Min(tb.Min);
+				bMax = bMax.Max(tb.Max);
+				cMin = cMin.Min(tb.Centroid);
+				cMax = cMax.Max(tb.Centroid);
 			}
 
 			_nodes[nodeIdx].Min = bMin;
@@ -287,7 +333,7 @@ public static partial class Engine_LevelShadowMaps
 
 			if (count <= 4 || depth >= 30)
 			{
-				return MakeLeaf(nodeIdx, start, count);
+				return MakeLeaf(nodeIdx, start, count, indices, bounds);
 			}
 
 			Vector3 extent = cMax - cMin;
@@ -296,11 +342,11 @@ public static partial class Engine_LevelShadowMaps
 			{
 				if (count <= 8)
 				{
-					return MakeLeaf(nodeIdx, start, count);
+					return MakeLeaf(nodeIdx, start, count, indices, bounds);
 				}
 
 				int halfMid = start + (count >> 1);
-				return SplitAtMid(nodeIdx, start, end, count, depth, halfMid);
+				return SplitAtMid(nodeIdx, start, end, count, depth, halfMid, indices, bounds, maxParallelTasks);
 			}
 
 			int bestAxis = 0;
@@ -354,15 +400,15 @@ public static partial class Engine_LevelShadowMaps
 
 					for (int i = start; i < end; i++)
 					{
-						ref readonly BvhTriangle tri = ref _triangles[i];
-						float c = candAxis == 0 ? tri.Centroid.X : candAxis == 1 ? tri.Centroid.Y : tri.Centroid.Z;
+						ref readonly TriBounds tb = ref bounds[indices[i]];
+						float c = candAxis == 0 ? tb.Centroid.X : candAxis == 1 ? tb.Centroid.Y : tb.Centroid.Z;
 						int bin = (int)((c - axisMin) * scale);
 						if (bin < 0) bin = 0;
 						else if (bin >= Bins) bin = Bins - 1;
 
 						binCount[bin]++;
-						binMin[bin] = binMin[bin].Min(tri.Min);
-						binMax[bin] = binMax[bin].Max(tri.Max);
+						binMin[bin] = binMin[bin].Min(tb.Min);
+						binMax[bin] = binMax[bin].Max(tb.Max);
 					}
 
 					Vector3 curLMin = posInf;
@@ -415,7 +461,7 @@ public static partial class Engine_LevelShadowMaps
 					float leafCost = parentArea * count;
 					if (bestSahCost >= leafCost * 0.95f)
 					{
-						return MakeLeaf(nodeIdx, start, count);
+						return MakeLeaf(nodeIdx, start, count, indices, bounds);
 					}
 				}
 			}
@@ -423,14 +469,15 @@ public static partial class Engine_LevelShadowMaps
 			int mid = start;
 			for (int i = start; i < end; i++)
 			{
+				ref readonly TriBounds tb = ref bounds[indices[i]];
 				float c = bestAxis == 0
-					? _triangles[i].Centroid.X
+					? tb.Centroid.X
 					: bestAxis == 1
-						? _triangles[i].Centroid.Y
-						: _triangles[i].Centroid.Z;
+						? tb.Centroid.Y
+						: tb.Centroid.Z;
 				if (c < bestSplitPos)
 				{
-					(_triangles[i], _triangles[mid]) = (_triangles[mid], _triangles[i]);
+					(indices[i], indices[mid]) = (indices[mid], indices[i]);
 					mid++;
 				}
 			}
@@ -440,30 +487,53 @@ public static partial class Engine_LevelShadowMaps
 				mid = start + (count >> 1);
 			}
 
-			return SplitAtMid(nodeIdx, start, end, count, depth, mid);
+			return SplitAtMid(nodeIdx, start, end, count, depth, mid, indices, bounds, maxParallelTasks);
 		}
 
-		private SubtreeSummary SplitAtMid(int nodeIdx, int start, int end, int count, int depth, int mid)
+		private SubtreeSummary SplitAtMid(
+			int nodeIdx, int start, int end, int count, int depth, int mid, int[] indices, TriBounds[] bounds,
+			int maxParallelTasks)
 		{
 			int leftIdx = System.Threading.Interlocked.Add(ref _nodeCount, 2) - 2;
 			if (leftIdx + 2 > _nodes.Length)
 			{
 				System.Threading.Interlocked.Add(ref _nodeCount, -2);
-				return MakeLeaf(nodeIdx, start, count);
+				return MakeLeaf(nodeIdx, start, count, indices, bounds);
 			}
 
 			SubtreeSummary leftSummary = default;
 			SubtreeSummary rightSummary = default;
-			if (count >= 32768 && depth < 4 && System.Environment.ProcessorCount > 2)
+			bool runParallel = false;
+			if (count >= 32768 && System.Environment.ProcessorCount > 2)
 			{
-				Parallel.Invoke(
-					() => leftSummary = BuildRecursive(leftIdx, start, mid - start, depth + 1),
-					() => rightSummary = BuildRecursive(leftIdx + 1, mid, end - mid, depth + 1));
+				int claimed = System.Threading.Interlocked.Increment(ref _activeBuildTasks);
+				if (claimed <= maxParallelTasks)
+				{
+					runParallel = true;
+				}
+				else
+				{
+					System.Threading.Interlocked.Decrement(ref _activeBuildTasks);
+				}
+			}
+
+			if (runParallel)
+			{
+				try
+				{
+					Parallel.Invoke(
+						() => leftSummary = BuildRecursive(leftIdx, start, mid - start, depth + 1, indices, bounds, maxParallelTasks),
+						() => rightSummary = BuildRecursive(leftIdx + 1, mid, end - mid, depth + 1, indices, bounds, maxParallelTasks));
+				}
+				finally
+				{
+					System.Threading.Interlocked.Decrement(ref _activeBuildTasks);
+				}
 			}
 			else
 			{
-				leftSummary = BuildRecursive(leftIdx, start, mid - start, depth + 1);
-				rightSummary = BuildRecursive(leftIdx + 1, mid, end - mid, depth + 1);
+				leftSummary = BuildRecursive(leftIdx, start, mid - start, depth + 1, indices, bounds, maxParallelTasks);
+				rightSummary = BuildRecursive(leftIdx + 1, mid, end - mid, depth + 1, indices, bounds, maxParallelTasks);
 			}
 
 			uint combinedMask = leftSummary.Mask | rightSummary.Mask;

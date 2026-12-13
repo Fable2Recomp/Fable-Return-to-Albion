@@ -282,10 +282,10 @@ public static class Engine_GdbPlacements
         {
             result.StrippedComponents = localStripped is { Count: > 0 } ? localStripped : null;
             result.StatesAppearance =
-                StatesAppearanceComponent(view, record) ||
+                StatesAppearanceComponent(view, record, result.StrippedComponents) ||
                 (result.ParentHash != 0 &&
                     view.TryLookup(result.ParentHash, out int appearanceParent) &&
-                    StatesAppearanceComponent(view, appearanceParent));
+                    StatesAppearanceComponent(view, appearanceParent, result.StrippedComponents));
         }
 
         placement = result;
@@ -593,6 +593,351 @@ public static class Engine_GdbPlacements
         uint SkeletonFileHash,
         uint RetargetSkeletonFileHash);
 
+    /// <summary>
+    /// Resolves a record's model path hashes across an ordered list of GDB views (<c>[levelView, ...supplemental]</c>),
+    /// walking entity <c>Parent</c> and component <c>Parent</c> chains seamlessly across view boundaries while
+    /// honouring <c>RemoveComponent</c> stripping and explicit <c>ModelFile = Null</c> overrides.
+    /// </summary>
+    public static bool TryLookupModelPathHashes(
+        IReadOnlyList<GdbView> views, uint recordHash, out List<uint> hashes, out uint parentHash)
+    {
+        bool found = TryLookupModelPathHashes(
+            views, recordHash, null, out PlacementAppearanceInfo info, out parentHash);
+        hashes = info.ModelPathHashes;
+        return found;
+    }
+
+    /// <summary>Multi-view <see cref="TryLookupModelPathHashes(GdbView, uint, IReadOnlyCollection{uint}?, out PlacementAppearanceInfo, out uint)"/>.</summary>
+    internal static bool TryLookupModelPathHashes(
+        IReadOnlyList<GdbView> views,
+        uint recordHash,
+        IReadOnlyCollection<uint>? strippedComponents,
+        out PlacementAppearanceInfo info,
+        out uint parentHash)
+    {
+        info = new PlacementAppearanceInfo(new List<uint>(), false, 0, 0);
+        parentHash = 0;
+
+        if (views.Count == 0 || recordHash == 0)
+        {
+            return false;
+        }
+
+        var hashes = new List<uint>();
+        var strippedSlots = strippedComponents is { Count: > 0 }
+            ? new HashSet<uint>(strippedComponents)
+            : new HashSet<uint>();
+        bool hasAnimatedMesh = false;
+        uint skeletonHash = 0;
+        uint retargetHash = 0;
+        bool blockedStaticMesh = false;
+        bool blockedModelFile = false;
+
+        for (int startViewIdx = 0; startViewIdx < views.Count; startViewIdx++)
+        {
+            GdbView rootView = views[startViewIdx];
+            if (!rootView.TryLookup(recordHash, out int rootRecord))
+            {
+                continue;
+            }
+
+            var seen = new HashSet<uint>();
+            uint currentHash = recordHash;
+            for (int depth = 0; depth < 64; depth++)
+            {
+                GdbView view;
+                int current;
+                if (depth == 0)
+                {
+                    view = rootView;
+                    current = rootRecord;
+                    seen.Add(currentHash);
+                }
+                else if (!seen.Add(currentHash) || !TryFindRecordInViews(views, currentHash, out view, out current))
+                {
+                    break;
+                }
+
+                if (startViewIdx == 0 && depth == 0 &&
+                    view.TryFindLocalRaw(current, GdbView.HashParent, 6, out uint directParent, out _))
+                {
+                    parentHash = directParent;
+                }
+
+                foreach (GdbField field in view.Fields(current))
+                {
+                    if ((field.Hash == 0x9B41D00A || field.Hash == 0xAD0D6E07) && field.Raw != 0)
+                    {
+                        strippedSlots.Add(field.Raw);
+                    }
+                }
+
+                if (skeletonHash == 0 && TryReadModelPathHashOrRefLocal(view, current, GdbHash.SkeletonFile, out uint recSkel))
+                {
+                    skeletonHash = recSkel;
+                }
+
+                if (retargetHash == 0 && TryReadModelPathHashOrRefLocal(view, current, GdbHash.RetargetSkeletonFile, out uint recRetarget))
+                {
+                    retargetHash = recRetarget;
+                }
+
+                if (!strippedSlots.Contains(GdbHash.GraphicAppearanceAnimatedMeshComponent) &&
+                    view.TryFindLocalRaw(current, GdbHash.GraphicAppearanceAnimatedMeshComponent, 6, out uint animCompRaw, out _) &&
+                    animCompRaw != 0)
+                {
+                    int before = hashes.Count;
+                    CollectModelFileFieldsAndParentsMulti(views, animCompRaw, hashes, out _);
+                    uint compSkel = 0;
+                    uint compRetarget = 0;
+                    if (skeletonHash == 0 && TryReadInheritedHashMulti(views, animCompRaw, GdbHash.SkeletonFile, out compSkel))
+                    {
+                        skeletonHash = compSkel;
+                    }
+                    if (retargetHash == 0 && TryReadInheritedHashMulti(views, animCompRaw, GdbHash.RetargetSkeletonFile, out compRetarget))
+                    {
+                        retargetHash = compRetarget;
+                    }
+                    if (hashes.Count != before || compSkel != 0 || compRetarget != 0)
+                    {
+                        hasAnimatedMesh = true;
+                    }
+                }
+
+                if (hashes.Count == 0 && !blockedStaticMesh &&
+                    !strippedSlots.Contains(GdbHash.StaticMeshComponent) &&
+                    view.TryFindLocalRaw(current, GdbHash.StaticMeshComponent, 6, out uint staticCompRaw, out _) &&
+                    staticCompRaw != 0)
+                {
+                    CollectModelFileFieldsAndParentsMulti(views, staticCompRaw, hashes, out bool explicitNull);
+                    if (explicitNull)
+                    {
+                        blockedStaticMesh = true;
+                    }
+                }
+
+                if (hashes.Count == 0 &&
+                    !strippedSlots.Contains(GdbHash.StaticMultipleMeshComponent) &&
+                    view.TryFindLocalRaw(current, GdbHash.StaticMultipleMeshComponent, 6, out uint multiCompRaw, out _) &&
+                    multiCompRaw != 0)
+                {
+                    CollectStaticMultipleComponentModelPathHashesMulti(views, multiCompRaw, hashes);
+                }
+
+                if (hashes.Count == 0 && !blockedModelFile)
+                {
+                    int before = hashes.Count;
+                    bool hasDirectField = HasAnyModelFileField(view, current);
+                    CollectModelFileFields(view, current, hashes);
+                    if (hasDirectField && hashes.Count == before)
+                    {
+                        blockedModelFile = true;
+                    }
+                }
+
+                if (!strippedSlots.Contains(GdbHash.GraphicAppearancePortalComponent) &&
+                    view.TryFindLocalRaw(current, GdbHash.GraphicAppearancePortalComponent, 6, out uint portalCompRaw, out _) &&
+                    portalCompRaw != 0)
+                {
+                    CollectModelFileFieldsAndParentsMulti(views, portalCompRaw, hashes, out _);
+                }
+
+                if (hashes.Count > 0)
+                {
+                    break;
+                }
+
+                if (!view.TryFindLocalRaw(current, GdbView.HashParent, 6, out uint nextParent, out _) || nextParent == 0)
+                {
+                    break;
+                }
+
+                currentHash = nextParent;
+            }
+
+            if (hashes.Count > 0)
+            {
+                break;
+            }
+        }
+
+        info = new PlacementAppearanceInfo(hashes, hasAnimatedMesh, skeletonHash, retargetHash);
+        return hashes.Count != 0;
+    }
+
+    private static bool TryFindRecordInViews(
+        IReadOnlyList<GdbView> views, uint hash, out GdbView foundView, out int foundRecord)
+    {
+        if (hash != 0 && hash != GdbHash.Null)
+        {
+            for (int i = 0; i < views.Count; i++)
+            {
+                GdbView candidate = views[i];
+                if (candidate.TryLookup(hash, out foundRecord))
+                {
+                    foundView = candidate;
+                    return true;
+                }
+            }
+        }
+
+        foundView = null!;
+        foundRecord = -1;
+        return false;
+    }
+
+    private static bool TryReadModelPathHashOrRefLocal(
+        GdbView view, int record, uint fieldHash, out uint hash)
+    {
+        hash = 0;
+        if (!view.TryFindLocalRaw(record, fieldHash, -1, out uint raw, out GdbFieldType type))
+        {
+            return false;
+        }
+
+        if (type is not (GdbFieldType.Float or GdbFieldType.String or GdbFieldType.Reference))
+        {
+            return false;
+        }
+
+        hash = raw;
+        return hash != 0 && hash != GdbHash.Null;
+    }
+
+    private static bool HasAnyModelFileField(GdbView view, int record) =>
+        view.TryFindLocalRaw(record, GdbHash.ModelFile, -1, out _, out _) ||
+        view.TryFindLocalRaw(record, GdbHash.ModelFile1, -1, out _, out _) ||
+        view.TryFindLocalRaw(record, GdbHash.ModelFile2, -1, out _, out _);
+
+    private static bool TryFindFieldOwnerMulti(
+        IReadOnlyList<GdbView> views, uint startHash, uint fieldHash, int expectedType,
+        out uint raw, out GdbFieldType type)
+    {
+        var seen = new HashSet<uint>();
+        uint currentHash = startHash;
+        for (int depth = 0; depth < 64; depth++)
+        {
+            if (!seen.Add(currentHash) || !TryFindRecordInViews(views, currentHash, out GdbView v, out int rec))
+            {
+                break;
+            }
+
+            if (v.TryFindLocalRaw(rec, fieldHash, expectedType, out raw, out type))
+            {
+                return true;
+            }
+
+            if (!v.TryFindLocalRaw(rec, GdbView.HashParent, 6, out uint nextParent, out _) || nextParent == 0)
+            {
+                break;
+            }
+
+            currentHash = nextParent;
+        }
+
+        raw = 0;
+        type = default;
+        return false;
+    }
+
+    private static bool TryReadInheritedHashMulti(
+        IReadOnlyList<GdbView> views, uint startHash, uint fieldHash, out uint hash)
+    {
+        hash = 0;
+        if (!TryFindFieldOwnerMulti(views, startHash, fieldHash, -1, out uint raw, out GdbFieldType type))
+        {
+            return false;
+        }
+
+        if (type is not (GdbFieldType.Float or GdbFieldType.String or GdbFieldType.Reference))
+        {
+            return false;
+        }
+
+        hash = raw;
+        return hash != 0 && hash != GdbHash.Null;
+    }
+
+    private static void CollectModelFileFieldsAndParentsMulti(
+        IReadOnlyList<GdbView> views, uint startHash, List<uint> hashes, out bool explicitNull)
+    {
+        explicitNull = false;
+        var seen = new HashSet<uint>();
+        uint currentHash = startHash;
+
+        for (int depth = 0; depth < 64; depth++)
+        {
+            if (!seen.Add(currentHash) || !TryFindRecordInViews(views, currentHash, out GdbView v, out int rec))
+            {
+                return;
+            }
+
+            int before = hashes.Count;
+            bool hasModelFileField = HasAnyModelFileField(v, rec);
+            CollectModelFileFields(v, rec, hashes);
+            if (hasModelFileField || hashes.Count != before)
+            {
+                if (hashes.Count == before)
+                {
+                    explicitNull = true;
+                }
+                return;
+            }
+
+            if (!v.TryFindLocalRaw(rec, GdbView.HashParent, 6, out uint nextParent, out _) || nextParent == 0)
+            {
+                return;
+            }
+
+            currentHash = nextParent;
+        }
+    }
+
+    private static void CollectStaticMultipleComponentModelPathHashesMulti(
+        IReadOnlyList<GdbView> views, uint componentHash, List<uint> hashes)
+    {
+        if (!TryFindFieldOwnerMulti(
+                views, componentHash, GdbHash.StaticMultipleModelList, 6,
+                out uint listRaw, out _) ||
+            !TryFindRecordInViews(views, listRaw, out GdbView listView, out int listRecord))
+        {
+            return;
+        }
+
+        void CollectSlot(uint slotHash, bool fallback)
+        {
+            foreach (GdbField field in listView.Fields(listRecord))
+            {
+                bool match = fallback
+                    ? (field.Hash != GdbView.HashParent && field.Type == GdbFieldType.Reference && field.Raw != 0)
+                    : (field.Hash == slotHash && field.Type == GdbFieldType.Reference && field.Raw != 0);
+                if (!match)
+                {
+                    continue;
+                }
+
+                CollectModelFileFieldsAndParentsMulti(views, field.Raw, hashes, out _);
+                if (TryFindFieldOwnerMulti(views, field.Raw, GdbHash.StaticMultipleModelFile, -1, out uint meshRaw, out GdbFieldType meshType) &&
+                    meshRaw != 0)
+                {
+                    if (meshType == GdbFieldType.Reference)
+                    {
+                        CollectModelFileFieldsAndParentsMulti(views, meshRaw, hashes, out _);
+                        AppendUnique(hashes, meshRaw);
+                    }
+                    else if (meshType is GdbFieldType.Float or GdbFieldType.String)
+                    {
+                        AppendUnique(hashes, meshRaw);
+                    }
+                }
+            }
+        }
+
+        CollectSlot(GdbHash.StaticMultipleModelSlotA, fallback: false);
+        CollectSlot(GdbHash.StaticMultipleModelSlotD, fallback: false);
+        CollectSlot(0u, fallback: true);
+    }
+
     public static bool TryLookupModelPathHashes(
         GdbView view, uint recordHash, out List<uint> hashes, out uint parentHash)
     {
@@ -769,9 +1114,13 @@ public static class Engine_GdbPlacements
     /// gives them nothing to do and its empty result is the honest answer rather than a
     /// dead end. Run only when the collection came back empty, so the common path is unchanged.
     /// </summary>
-    public static bool StatesAppearanceComponent(GdbView view, int record)
+    public static bool StatesAppearanceComponent(
+        GdbView view, int record, IReadOnlyCollection<uint>? extraStrippedComponents = null)
     {
         var seen = new HashSet<int>();
+        var strippedSlots = extraStrippedComponents is { Count: > 0 }
+            ? new HashSet<uint>(extraStrippedComponents)
+            : new HashSet<uint>();
         int current = record;
 
         for (int depth = 0; depth < 64; depth++)
@@ -781,11 +1130,24 @@ public static class Engine_GdbPlacements
                 return false;
             }
 
-            if (view.TryFindLocalRaw(current, GdbHash.StaticMeshComponent, 6, out _, out _) ||
-                view.TryFindLocalRaw(current, GdbHash.GraphicAppearanceAnimatedMeshComponent, 6, out _, out _) ||
-                view.TryFindLocalRaw(current, GdbHash.StaticMultipleMeshComponent, 6, out _, out _) ||
-                view.TryFindLocalRaw(current, GdbHash.GraphicAppearancePortalComponent, 6, out _, out _) ||
-                view.TryFindLocalRaw(current, GdbHash.GraphicAppearanceComponent, 6, out _, out _))
+            foreach (GdbField field in view.Fields(current))
+            {
+                if ((field.Hash == 0x9B41D00A || field.Hash == 0xAD0D6E07) && field.Raw != 0)
+                {
+                    strippedSlots.Add(field.Raw);
+                }
+            }
+
+            if ((!strippedSlots.Contains(GdbHash.StaticMeshComponent) &&
+                    view.TryFindLocalRaw(current, GdbHash.StaticMeshComponent, 6, out _, out _)) ||
+                (!strippedSlots.Contains(GdbHash.GraphicAppearanceAnimatedMeshComponent) &&
+                    view.TryFindLocalRaw(current, GdbHash.GraphicAppearanceAnimatedMeshComponent, 6, out _, out _)) ||
+                (!strippedSlots.Contains(GdbHash.StaticMultipleMeshComponent) &&
+                    view.TryFindLocalRaw(current, GdbHash.StaticMultipleMeshComponent, 6, out _, out _)) ||
+                (!strippedSlots.Contains(GdbHash.GraphicAppearancePortalComponent) &&
+                    view.TryFindLocalRaw(current, GdbHash.GraphicAppearancePortalComponent, 6, out _, out _)) ||
+                (!strippedSlots.Contains(GdbHash.GraphicAppearanceComponent) &&
+                    view.TryFindLocalRaw(current, GdbHash.GraphicAppearanceComponent, 6, out _, out _)))
             {
                 return true;
             }
@@ -1185,9 +1547,9 @@ public static class Engine_GdbPlacements
 
     public static bool PlausiblePosition(float x, float y, float z) =>
         Finite3(x, y, z) &&
-        x >= -256f && x <= 768f &&
-        y >= -256f && y <= 768f &&
-        z >= -256f && z <= 512f &&
+        x >= -2048f && x <= 2048f &&
+        y >= -2048f && y <= 2048f &&
+        z >= -512f && z <= 1024f &&
         (MathF.Abs(x) + MathF.Abs(y) + MathF.Abs(z)) > 1f;
 
     public static bool LooksLikeRotationTriplet(float x, float y, float z)

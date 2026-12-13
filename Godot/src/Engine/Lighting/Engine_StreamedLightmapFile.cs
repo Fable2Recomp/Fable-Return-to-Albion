@@ -219,8 +219,14 @@ public static class Engine_StreamedLightmapFile
         }
 
         var untiledPages = new byte[]?[pageCount];
-        foreach (Entry entry in entries)
+        var thumbnailLock = new object();
+        var results = new (ulong Key, byte[]? Slot0, byte[]? Slot1, string? Error)[entries.Length];
+        System.Threading.Tasks.Parallel.For(0, entries.Length, i =>
         {
+            Entry entry = entries[i];
+            byte[]? s0 = null;
+            byte[]? s1 = null;
+            string? entryError = null;
             for (int slot = 0; slot < 2; slot++)
             {
                 // Slot 1 exists only when the entry states it: `*(entry + 44) > 0` at sub_82CE53E8,
@@ -230,16 +236,48 @@ public static class Engine_StreamedLightmapFile
                     continue;
                 }
 
-                byte[]? blob = entry.Size[slot] > 0
-                    ? TopLevel(bytes, blobBase, blobSize, entry, slot, out error)
-                    : Thumbnail(pages, untiledPages, entry, slot, out error);
-                if (blob is null)
+                byte[]? blob;
+                string err;
+                if (entry.Size[slot] > 0)
                 {
-                    error = $"entry {entry.Key:X16} slot {slot}: {error}";
-                    return false;
+                    blob = TopLevel(bytes, blobBase, blobSize, entry, slot, out err);
+                }
+                else
+                {
+                    lock (thumbnailLock)
+                    {
+                        blob = Thumbnail(pages, untiledPages, entry, slot, out err);
+                    }
                 }
 
-                (slot == 0 ? container.ObjectLightmapBlobs : container.ObjectSecondLightmapBlobs)[entry.Key] = blob;
+                if (blob is null)
+                {
+                    entryError = $"entry {entry.Key:X16} slot {slot}: {err}";
+                    break;
+                }
+
+                if (slot == 0) s0 = blob;
+                else s1 = blob;
+            }
+
+            results[i] = (entry.Key, s0, s1, entryError);
+        });
+
+        for (int i = 0; i < results.Length; i++)
+        {
+            if (results[i].Error is { } err)
+            {
+                error = err;
+                return false;
+            }
+
+            if (results[i].Slot0 is { } s0)
+            {
+                container.ObjectLightmapBlobs[results[i].Key] = s0;
+            }
+            if (results[i].Slot1 is { } s1)
+            {
+                container.ObjectSecondLightmapBlobs[results[i].Key] = s1;
             }
         }
 

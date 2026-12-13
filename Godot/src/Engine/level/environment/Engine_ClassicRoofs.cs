@@ -146,6 +146,37 @@ public static class Engine_ClassicRoofs
         }
     }
 
+    /// <summary>Captures VFS/GDB-registered static roof sets so a parked region can restore them on remount.</summary>
+    public static object? SnapshotStatic()
+    {
+        lock (Gate)
+        {
+            if (StaticBuildings.Count == 0)
+            {
+                return null;
+            }
+
+            return new Dictionary<uint, StaticBuilding>(StaticBuildings);
+        }
+    }
+
+    /// <summary>Restores previously snapshotted static roof sets when a parked region remounts.</summary>
+    public static void RestoreStatic(object? snapshot)
+    {
+        lock (Gate)
+        {
+            StaticBuildings.Clear();
+            if (snapshot is Dictionary<uint, StaticBuilding> saved)
+            {
+                foreach ((uint key, StaticBuilding sb) in saved)
+                {
+                    StaticBuildings[key] = sb;
+                }
+            }
+            ++Version;
+        }
+    }
+
     /// <summary>Clears all VFS/GDB-registered static roofs on region change.</summary>
     public static void ClearStatic()
     {

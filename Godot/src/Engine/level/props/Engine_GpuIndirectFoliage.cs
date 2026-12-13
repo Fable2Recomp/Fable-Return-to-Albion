@@ -45,7 +45,7 @@ public static class Engine_GpuIndirectFoliage
     public static int ActiveBatchCount { get; private set; }
     public static long TotalIndirectInstances { get; private set; }
 
-    private sealed class BatchEntry
+    internal sealed class BatchEntry
     {
         public required string Label;
         public Rid MultiMeshRid;
@@ -486,6 +486,97 @@ public static class Engine_GpuIndirectFoliage
         }
 
         return updated;
+    }
+
+    /// <summary>Opaque handle holding suspended indirect foliage batches for a parked region.</summary>
+    public sealed class ParkedBatches
+    {
+        internal readonly List<BatchEntry> Items;
+        internal ParkedBatches(List<BatchEntry> items) => Items = items;
+    }
+
+    /// <summary>Suspends active indirect batches for region parking without retiring their GPU RD buffers.</summary>
+    public static ParkedBatches? ParkActiveBatches()
+    {
+        lock (Sync)
+        {
+            if (Batches.Count == 0)
+            {
+                return null;
+            }
+
+            _snapshot = System.Array.Empty<BatchEntry>();
+            var items = new List<BatchEntry>(Batches.Count);
+            for (int i = 0; i < Batches.Count; i++)
+            {
+                BatchEntry b = Batches[i];
+                b.Detached = true;
+                items.Add(b);
+            }
+
+            Batches.Clear();
+            ActiveBatchCount = 0;
+            TotalIndirectInstances = 0;
+            return new ParkedBatches(items);
+        }
+    }
+
+    /// <summary>Resumes previously parked indirect batches when their region remounts.</summary>
+    public static void RestoreParkedBatches(ParkedBatches? parked)
+    {
+        if (parked is null || parked.Items.Count == 0)
+        {
+            return;
+        }
+
+        lock (Sync)
+        {
+            long totalInstances = 0;
+            for (int i = 0; i < parked.Items.Count; i++)
+            {
+                BatchEntry b = parked.Items[i];
+                b.Detached = false;
+                Batches.Add(b);
+            }
+
+            for (int i = 0; i < Batches.Count; i++)
+            {
+                totalInstances += Batches[i].InstanceCount;
+            }
+
+            _snapshot = Batches.ToArray();
+            ActiveBatchCount = Batches.Count;
+            TotalIndirectInstances = totalInstances;
+            parked.Items.Clear();
+        }
+    }
+
+    /// <summary>Retires GPU RD buffers of parked indirect batches when their region is evicted.</summary>
+    public static void DiscardParkedBatches(ParkedBatches? parked)
+    {
+        if (parked is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < parked.Items.Count; i++)
+        {
+            BatchEntry b = parked.Items[i];
+            b.Detached = true;
+            b.PendingSourceBytes = null;
+            if (b.SourceBuffer.IsValid)
+            {
+                Engine_RdRetire.RetireBuffer(b.SourceBuffer);
+                b.SourceBuffer = default;
+            }
+            if (b.ParamsBuffer.IsValid)
+            {
+                Engine_RdRetire.RetireBuffer(b.ParamsBuffer);
+                b.ParamsBuffer = default;
+            }
+        }
+
+        parked.Items.Clear();
     }
 
     /// <summary>

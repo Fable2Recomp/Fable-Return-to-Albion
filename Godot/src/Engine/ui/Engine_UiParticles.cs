@@ -336,6 +336,11 @@ void fragment() {
 
 	public override void _Process(double delta)
 	{
+		if (_waiting.Count == 0 && _alive.Count == 0 && _bursts.Count == 0 &&
+			GetParent() is Node3D parent3d && !parent3d.Visible)
+		{
+			return;
+		}
 		using var _framePhase = Engine_FramePhases.Measure("uiglints");
 		Step((float)delta);
 	}
