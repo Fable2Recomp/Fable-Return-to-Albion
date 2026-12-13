@@ -36,8 +36,10 @@ public static class Engine_LevelCaches
 		Refii.Level.Engine_LevelProps.ClearTranslucentModelCache();
 		Refii.Level.Engine_TranslucentSurfaceSplit.ClearCache();
 
+		bool fullTextureClear;
 		if (lowRamClear || Refii.Models.Engine_ClassicMaterial.Active)
 		{
+			fullTextureClear = true;
 			Refii.Textures.Engine_TexLibrary.Clear();
 		}
 		else
@@ -58,10 +60,12 @@ public static class Engine_LevelCaches
 
 			if (budgetMb <= 0)
 			{
+				fullTextureClear = true;
 				Refii.Textures.Engine_TexLibrary.Clear();
 			}
 			else
 			{
+				fullTextureClear = false;
 				Refii.Textures.Engine_TexLibrary.TrimToBudget((long)budgetMb * 1024L * 1024L);
 			}
 		}
@@ -87,7 +91,14 @@ public static class Engine_LevelCaches
 		Refii.Core.Engine_CullingAudit.Clear();
 		Refii.Core.Engine_VisibilityOracle.Clear();
 		Refii.Entities.Engine_EntityAttachments.ClearCaches();
-		Refii.Hero.Engine_HeroTextureMorph.ReleaseRegionTextures();
+		if (fullTextureClear)
+		{
+			Refii.Hero.Engine_HeroTextureMorph.ReleaseRegionTextures();
+		}
+		else
+		{
+			Refii.Hero.Engine_HeroTextureMorph.TrimRegionTextures(retainCap: 32);
+		}
 		Refii.Physics.Engine_ClothPieces.Invalidate();
 		Refii.Lighting.Engine_LevelBakedLighting.ReleaseRegionReferences();
 		Refii.Level.Engine_TreeCards.Forget();

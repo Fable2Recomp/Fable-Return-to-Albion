@@ -368,6 +368,23 @@ public partial class Engine_PropStreamer : Node3D
         }
     }
 
+    /// <summary>Re-enables worker publication when a parked region re-enters the scene tree.</summary>
+    public override void _EnterTree()
+    {
+        if (!IsNodeReady())
+        {
+            return;
+        }
+
+        _prefetchStop = false;
+        _retirementWorkers.Reactivate();
+        if (!Live.Contains(this))
+        {
+            Live.Add(this);
+        }
+        PublishProgress();
+    }
+
     /// <summary>Stops further prefetch and closes bake publication without disposing shared results.</summary>
     public override void _ExitTree()
     {

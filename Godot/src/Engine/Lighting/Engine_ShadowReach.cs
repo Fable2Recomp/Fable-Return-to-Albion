@@ -357,6 +357,21 @@ public partial class Engine_ShadowReach : Node
 		}
 	}
 
+	public override void _EnterTree()
+	{
+		if (!IsNodeReady())
+		{
+			return;
+		}
+
+		_activeInstance = this;
+		if (GetParent() is Node parent && !ReferenceEquals(_watchedRegion, parent))
+		{
+			_watchedRegion = parent;
+			parent.ChildEnteredTree += OnRegionChildEntered;
+		}
+	}
+
 	public override void _ExitTree()
 	{
 		if (ReferenceEquals(_activeInstance, this))

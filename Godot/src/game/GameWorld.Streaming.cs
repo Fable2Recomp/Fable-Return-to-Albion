@@ -371,7 +371,9 @@ public partial class GameWorld
 			_entities is { } feed && !feed.ReadyForRelease;
 		// THE CLASSIC SHADERS, last: every composition compiled and every light-group shape the
 		// placed fixtures can produce built, so play composes and compiles nothing.
-		string classicWait = Refii.Models.Engine_ClassicLoad.Pump(!propsPending && !entitiesPending);
+		string classicWait = _mountedFromPark
+			? string.Empty
+			: Refii.Models.Engine_ClassicLoad.Pump(!propsPending && !entitiesPending);
 		// THEN THE PIPELINES (`android_pipeline_warmup`, Forward+ clustered or Mobile light counts): every surface
 		// the level holds drawn beside the camera under each light count play can give it.
 		bool uploadsPending = Refii.Core.Engine_ServerSyncs.PendingUploadCount > 0;
@@ -392,12 +394,15 @@ public partial class GameWorld
 			ReadyForWarmupAndSettle = false;
 			System.Threading.Interlocked.Exchange(ref _settleFrames, 0);
 		}
-		string pipelineWait = Refii.Models.Engine_PipelineWarmup.Pump(this, worldReady);
+		string pipelineWait = _mountedFromPark
+			? string.Empty
+			: Refii.Models.Engine_PipelineWarmup.Pump(this, worldReady);
 		bool pending = !worldReady || pipelineWait.Length != 0;
 		Refii.Lighting.Engine_GiRefresh.HoldForWorldLoad = pending;
 		// A warm-up frame draws the whole world too, so it counts towards the settle.
+		int settleTarget = _mountedFromPark ? 2 : ReleaseSettleFrames;
 		_readyFrames = worldReady ? _readyFrames + 1 : 0;
-		if (!pending && _readyFrames < ReleaseSettleFrames)
+		if (!pending && _readyFrames < settleTarget)
 		{
 			pending = true;
 		}
@@ -468,12 +473,17 @@ public partial class GameWorld
 		Refii.Core.Engine_FramePhases.ArmDrawTrace("cover-release", 3);
 		// Wait to free build-time CPU mesh copies and compact LOH fragmentation WHILE the loading screen
 		// cover is still active so active gameplay never inherits uncompacted 300+ MB LOH gaps.
-		if (_region is not null && ShouldForgetRegionMeshCopies(ReferenceEquals(_meshCopiesForgottenForRegion, _region), _propHoldFrames >= PropHoldFrameLimit))
+		bool mountedFromPark = _mountedFromPark;
+		_mountedFromPark = false;
+		if (!mountedFromPark)
 		{
-			Refii.Core.Engine_MemoryHygiene.ForgetMeshCopies(_region);
-			_meshCopiesForgottenForRegion = _region;
+			if (_region is not null && ShouldForgetRegionMeshCopies(ReferenceEquals(_meshCopiesForgottenForRegion, _region), _propHoldFrames >= PropHoldFrameLimit))
+			{
+				Refii.Core.Engine_MemoryHygiene.ForgetMeshCopies(_region);
+				_meshCopiesForgottenForRegion = _region;
+			}
+			CompactBeforeLoadCoverRelease();
 		}
-		CompactBeforeLoadCoverRelease();
 
 		// The title clears its tone-map history for as long as a level streams
 		// (`sub_82181B68`), so the first frame after the load snaps the statistics; a cave
@@ -900,6 +910,7 @@ public partial class GameWorld
 		if (!HostBridge.IsInGame)
 		{
 			ReleaseRetiredFence();
+			_regionPark.DiscardAll(DisposeParkedRegion);
 			if (_loaded || _build is not null)
 			{
 				GD.Print($"[game-world] the guest has left the game — taking " +
@@ -952,6 +963,7 @@ public partial class GameWorld
 			{
 				GD.Print($"[game-world] the guest is changing level (state {change.State}, " +
 					$"travel {change.TravelType}) to {destination} — taking {_standing} down");
+				_regionPark.DiscardAll(DisposeParkedRegion);
 				TearDownRegion();
 				return;
 			}
@@ -961,6 +973,7 @@ public partial class GameWorld
 			{
 				GD.Print($"[game-world] the guest is changing scenario on {_standing} " +
 					$"({_standingScenario} -> {liveScenario}, state {change.State}, travel {change.TravelType}) — taking it down");
+				_regionPark.DiscardAll(DisposeParkedRegion);
 				TearDownRegion();
 				return;
 			}
@@ -1049,6 +1062,7 @@ public partial class GameWorld
 					{
 						GD.Print($"[game-world] the guest changed scenario on {_standing} " +
 							$"({_standingScenario} -> {liveScenario}) — taking it down");
+						_regionPark.DiscardAll(DisposeParkedRegion);
 						TearDownRegion();
 						return;
 					}
@@ -1062,11 +1076,31 @@ public partial class GameWorld
 				return;
 			}
 
-			GD.Print($"[game-world] the guest is in {here.World}/{here.Level} but {_standing} " +
-				$"is standing (key 0x{_standingKey:X8} -> 0x{here.Key:X8}) — taking it down");
-			TearDownRegion();
-			// Build the destination once the old region has retired (GameWorld.Retirement.cs).
-			return;
+			string destination = $"{here.World}/{here.Level}";
+			if (GameRegionPark.ShouldParkForSanctuarySwap(
+					Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable3,
+					Refii.Core.Engine_MemoryTier.EffectiveTier,
+					unloaded: false,
+					_holdingForProps,
+					_standing,
+					destination))
+			{
+				ParkStandingRegion(destination);
+				string parkScenario = ReadLiveScenario(allowStartFallback: false);
+				if (TryMountParkedRegion(here, parkScenario))
+				{
+					return;
+				}
+			}
+			else
+			{
+				GD.Print($"[game-world] the guest is in {destination} but {_standing} " +
+					$"is standing (key 0x{_standingKey:X8} -> 0x{here.Key:X8}) — taking it down");
+				_regionPark.DiscardAll(DisposeParkedRegion);
+				TearDownRegion();
+				// Build the destination once the old region has retired (GameWorld.Retirement.cs).
+				return;
+			}
 		}
 
 		HostBridge.CurrentLevel start = here;
@@ -1108,6 +1142,14 @@ public partial class GameWorld
 				--_retryDelay;
 				return;
 			}
+
+			if (TryMountParkedRegion(start, targetScenario))
+			{
+				return;
+			}
+
+			string buildDestination = $"{start.World}/{start.Level}";
+			_regionPark.DiscardSlot(GameRegionPark.SlotFor(buildDestination), DisposeParkedRegion);
 
 			StartBuild(assets, start, targetScenario);
 			return;

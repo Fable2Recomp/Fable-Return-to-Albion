@@ -75,6 +75,15 @@ public sealed class Engine_RegionWorkers
         }
     }
 
+    /// <summary>Re-opens publication after a parked region remounts into the scene tree.</summary>
+    public void Reactivate()
+    {
+        lock (_gate)
+        {
+            _retired = false;
+        }
+    }
+
     /// <summary>Releases a producer after all its publication attempts have finished.</summary>
     private void Finish()
     {

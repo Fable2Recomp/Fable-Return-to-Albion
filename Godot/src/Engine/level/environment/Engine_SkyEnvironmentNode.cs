@@ -201,6 +201,20 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         }
     }
 
+    /// <summary>
+    /// Rebinds this node as the active world environment after being remounted from the region park.
+    /// </summary>
+    public void RebindActiveEnvironment()
+    {
+        Current = this;
+        Engine_DynamicSkyLighting.Reset();
+        Refii.Fx.Engine_FxSystem.BindAmbientToScene();
+        Refii.Core.Engine_RefiiConfig.OnConfigChanged -= OnConfigChanged;
+        Refii.Core.Engine_RefiiConfig.OnConfigChanged += OnConfigChanged;
+        ApplyLightingDebugView(Refii.Core.Engine_RefiiConfig.Read(out _));
+        Reevaluate();
+    }
+
     public override void _ExitTree()
     {
         Refii.Core.Engine_RefiiConfig.OnConfigChanged -= OnConfigChanged;

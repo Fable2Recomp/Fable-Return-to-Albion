@@ -644,6 +644,39 @@ public static partial class Engine_LevelLights
 		}
 	}
 
+	/// <summary>Captures and clears active region lamp-host records for parking.</summary>
+	public static object? ParkHostRecords()
+	{
+		lock (HostRecords)
+		{
+			if (HostRecords.Count == 0)
+			{
+				return null;
+			}
+
+			var snap = new HashSet<uint>(HostRecords);
+			HostRecords.Clear();
+			return snap;
+		}
+	}
+
+	/// <summary>Restores previously parked lamp-host records.</summary>
+	public static void RestoreHostRecords(object? parked)
+	{
+		if (parked is not HashSet<uint> snap)
+		{
+			return;
+		}
+
+		lock (HostRecords)
+		{
+			foreach (uint r in snap)
+			{
+				HostRecords.Add(r);
+			}
+		}
+	}
+
 	/// <summary>Clears region lamp-host and FX-light registries on region unload.</summary>
 	public static void ClearHostRecords()
 	{
@@ -934,6 +967,51 @@ public static partial class Engine_LevelLights
 
 	/// <summary>Clears the runtime placed-light toggle index across region teardown.</summary>
 	public static void ResetRuntimeLightIndex() => RuntimeLightsByRecord.Clear();
+
+	/// <summary>Captures and clears the runtime placed-light index when parking a region.</summary>
+	public static object? ParkRuntimeLightIndex()
+	{
+		if (RuntimeLightsByRecord.Count == 0)
+		{
+			return null;
+		}
+
+		var snap = new Dictionary<uint, List<RuntimeLightTarget>>(RuntimeLightsByRecord.Count);
+		foreach ((uint key, List<RuntimeLightTarget> list) in RuntimeLightsByRecord)
+		{
+			snap[key] = new List<RuntimeLightTarget>(list);
+		}
+
+		RuntimeLightsByRecord.Clear();
+		return snap;
+	}
+
+	/// <summary>Restores a previously parked runtime placed-light index.</summary>
+	public static void RestoreRuntimeLightIndex(object? parked)
+	{
+		RuntimeLightsByRecord.Clear();
+		if (parked is Dictionary<uint, List<RuntimeLightTarget>> snap)
+		{
+			foreach ((uint key, List<RuntimeLightTarget> list) in snap)
+			{
+				var valid = new List<RuntimeLightTarget>(list.Count);
+				for (int i = 0; i < list.Count; i++)
+				{
+					if (GodotObject.IsInstanceValid(list[i].Node))
+					{
+						valid.Add(list[i]);
+					}
+				}
+
+				if (valid.Count > 0)
+				{
+					RuntimeLightsByRecord[key] = valid;
+				}
+			}
+		}
+
+		LightMetaGeneration++;
+	}
 
 	internal static void RegisterRuntimeLightForTest(
 		uint recordHash, Light3D node, bool initialActive, uint[]? clusterMembers = null)

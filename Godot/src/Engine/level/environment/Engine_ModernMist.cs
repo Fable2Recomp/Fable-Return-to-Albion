@@ -153,6 +153,25 @@ public partial class Engine_ModernMist : Node3D
         return mist;
     }
 
+    /// <summary>Captures converted region mist volumes so a parked region can restore them on remount.</summary>
+    public static List<Refii.Models.Engine_ClassicMist.Volume>? SnapshotLevelVolumes() =>
+        _levelVolumes.Count == 0 ? null : new List<Refii.Models.Engine_ClassicMist.Volume>(_levelVolumes);
+
+    /// <summary>Restores previously captured region mist volumes when a parked region remounts.</summary>
+    public static void SetLevelVolumesRaw(IReadOnlyList<Refii.Models.Engine_ClassicMist.Volume>? volumes)
+    {
+        _levelVolumes.Clear();
+        if (volumes is not null)
+        {
+            int limit = System.Math.Min(volumes.Count, MaxVolumes);
+            for (int i = 0; i < limit; i++)
+            {
+                _levelVolumes.Add(volumes[i]);
+            }
+        }
+        _levelVolumesVersion++;
+    }
+
     /// <summary>
     /// Replaces runtime VFS mist volumes for the loaded region (displacing Classic <c>GetClassicMists</c>).
     /// </summary>

@@ -166,4 +166,79 @@ public sealed class HeroTextureMorphOwnershipTests
             Engine_BnkMeshLoader.SetResolver(null);
         }
     }
+
+    /// <summary>Budget-managed region trim clears decoded RGBA sources while preserving catalogue and composed ORMs.</summary>
+    [TestCase]
+    public void TrimRegionTexturesDropsDecodedSourcesPreservesCatalogueAndComposedOrms()
+    {
+        const string path = "fixture/trimmed-morph.tex";
+        var catalogue = new System.Collections.Generic.List<TextureMorphPair>();
+        var pairsField = typeof(Engine_HeroTextureMorph).GetField("_pairs",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        Engine_HeroTextureMorph.SetResolver(_ => null);
+        pairsField.SetValue(null, catalogue);
+        Engine_TexPathIndex.SetPathSource(() => new[] { path });
+        Engine_BnkMeshLoader.SetResolver(_ => null);
+        Engine_TexLibrary.ForgetComposedOrms();
+        try
+        {
+            uint original = Engine_TexPathIndex.PathHash(path);
+            var layers = new[] { new Refii.Host.HostBridge.GuestTextureLayer
+                { Texture = original, HasTint = true, Weight = 1, Brightness = 1 } };
+            AssertThat(Engine_HeroTextureMorph.Composite(original, layers, null, Engine_HeroTextureMorph.OverlayMap.Diffuse)).IsNull();
+            AssertThat(Engine_HeroTextureMorph.CacheMetrics.DecodedEntries).IsEqual(1);
+
+            Engine_TexLibrary.SeedComposedOrmForTest("hero-orm", null, false);
+            AssertThat(Engine_TexLibrary.ComposedOrmStrongCountForTest).IsEqual(1);
+
+            Engine_HeroTextureMorph.TrimRegionTextures(retainCap: 32);
+            AssertThat(ReferenceEquals(Engine_HeroTextureMorph.Pairs(), catalogue)).IsTrue();
+            AssertThat(Engine_HeroTextureMorph.CacheMetrics.DecodedEntries).IsEqual(0);
+            AssertThat(Engine_HeroTextureMorph.CacheMetrics.DecodedRgbaBytes).IsEqual(0L);
+            AssertThat(Engine_TexLibrary.ComposedOrmStrongCountForTest).IsEqual(1);
+
+            Engine_HeroTextureMorph.ReleaseRegionTextures();
+            AssertThat(Engine_TexLibrary.ComposedOrmStrongCountForTest).IsEqual(0);
+        }
+        finally
+        {
+            Engine_TexLibrary.ForgetComposedOrms();
+            Engine_HeroTextureMorph.SetResolver(null);
+            Engine_TexPathIndex.SetPathSource(null);
+            Engine_BnkMeshLoader.SetResolver(null);
+        }
+    }
+
+    /// <summary>Composite trim promotes highest-recency alive weak keys up to cap and demotes oldest strong keys past cap.</summary>
+    [TestCase]
+    public void PlanRegionCompositeTrimPromotesMostRecentAliveWeakAndDemotesOldestStrong()
+    {
+        var stamps = new System.Collections.Generic.Dictionary<string, long>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["strong_old"] = 10,
+            ["strong_mid"] = 20,
+            ["strong_new"] = 30,
+            ["weak_old"] = 5,
+            ["weak_mid"] = 25,
+            ["weak_hot"] = 40,
+        };
+
+        // Under cap (1 strong, cap 3): promotes 2 most-recent alive weak keys in recency order.
+        (var promote, var demote) = Engine_HeroTextureMorph.PlanRegionCompositeTrim(
+            new[] { "strong_new" },
+            new[] { "weak_old", "weak_mid", "weak_hot" },
+            stamps,
+            retainCap: 3);
+        AssertThat(promote).IsEqual(new System.Collections.Generic.List<string> { "weak_hot", "weak_mid" });
+        AssertThat(demote.Count).IsEqual(0);
+
+        // Over cap (3 strong, cap 1): demotes 2 oldest strong keys, keeping the hottest entry.
+        (var promoteOver, var demoteOver) = Engine_HeroTextureMorph.PlanRegionCompositeTrim(
+            new[] { "strong_new", "strong_old", "strong_mid" },
+            Array.Empty<string>(),
+            stamps,
+            retainCap: 1);
+        AssertThat(promoteOver.Count).IsEqual(0);
+        AssertThat(demoteOver).IsEqual(new System.Collections.Generic.List<string> { "strong_old", "strong_mid" });
+    }
 }
