@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Refii.Launcher.Core;
 
 namespace Refii.AndroidRuntime;
 
@@ -49,6 +50,9 @@ public sealed record AndroidGraphicsOption(
 /// </remarks>
 public static class AndroidGraphicsOptions
 {
+    /// <summary>Resolution uses the same reference in the launcher and in play.</summary>
+    internal const string ResolutionHelp = "How sharp the world is drawn. The percentage uses 720p unless Scale from screen is on. Lower values are softer and faster.";
+
     /// <summary>The rows, top to bottom.</summary>
     /// <remarks>The impacts are from the phone measurements in GraphicsPresets: the render scale is
     /// most of the GPU's work (on the S25+, 60% saved about 6% against 67%, and 30% is the largest part
@@ -63,26 +67,26 @@ public static class AndroidGraphicsOptions
     public static readonly AndroidGraphicsOption[] All =
     {
         new("render_scale_percent", "Resolution", AndroidGraphicsImpact.High,
-            "How sharp the world is drawn, as a share of the screen's own resolution. Menus and text stay sharp either way. The biggest single cost: lower is softer and faster.",
+            ResolutionHelp,
             new[] { "30", "40", "45", "50", "60", "67", "75", "85", "100" },
             v => Number(v) + "%"),
         // Larger pixels is coarser: a model's simpler versions from nearer. The trees' and the ground's own
         // coarser levels move with it, as every preset sets them.
         new("mesh_lod_pixels", "Distant detail", AndroidGraphicsImpact.Medium,
             "How soon models, trees and the ground switch to their simpler versions as they get further away. Low switches early (plainer distance, faster); Ultra keeps full detail furthest.",
-            new[] { "4", "3", "2", "1", "0.5" },
-            v => v switch { 4 => "Low", 3 => "Medium", 2 => "High", 1 => "Ultra", 0.5 => "Max", _ => Number(v) })
+            new[] { "4", "3", "2", "1", "0.75", "0.5" },
+            v => v switch { 4 => "Low", 3 => "Medium", 2 => "High", 1 => "Very High", 0.75 => "Ultra", 0.5 => "Max", _ => Number(v) })
         {
             Linked = new[]
             {
-                ("tree_lod_bias", new[] { "0.5", "0.5", "0.75", "1", "1" }),
-                ("terrain_lod_bias", new[] { "0.5", "0.75", "1", "1", "1" }),
+                ("tree_lod_bias", new[] { "0.5", "0.5", "0.75", "1", "1", "1" }),
+                ("terrain_lod_bias", new[] { "0.5", "0.75", "1", "1", "1", "1" }),
             },
         },
         // 0 lifts the size culling altogether.
         new("prop_cull_distance_scale", "Object distance", AndroidGraphicsImpact.Medium,
             "How far away small objects (crates, barrels, produce, furniture, fences) are still drawn, as a share of the PC version's distances. All draws every object at any distance.",
-            new[] { "0.4", "0.5", "0.6", "0.8", "1", "1.5", "2", "0" },
+            new[] { "0.4", "0.5", "0.6", "0.8", "1", "1.25", "1.5", "2", "0" },
             v => v == 0 ? "All" : Number(v * 100) + "%"),
         // 0 keeps every tree's stated reach (up to about a kilometre).
         new("tree_far_reach", "Tree distance", AndroidGraphicsImpact.Medium,
@@ -204,4 +208,178 @@ public static class AndroidGraphicsOptions
     }
 
     private static string Number(double value) => Math.Round(value, 2).ToString("0.##", CultureInfo.InvariantCulture);
+}
+
+/// <summary>Quality choices for Android phones using the shared Mobile renderer.</summary>
+internal static class AndroidGraphicsPresets
+{
+    /// <summary>Scale the 3D world from the physical display instead of the 720p reference.</summary>
+    internal const string ScreenScaleKey = "android_scale_from_screen";
+
+    /// <summary>Register the phone controls. Desktop already accepts a manual region budget as an unlisted engine key.</summary>
+    /// <param name="android">Whether to expose the Android cache default on this host.</param>
+    internal static IEnumerable<RuntimeCVarDefinition> Settings(bool? android = null)
+    {
+        if (OperatingSystem.IsIOS()) yield break;
+        yield return new(ScreenScaleKey, RuntimeCVarsGodot.DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Use the phone's screen resolution as the base for 3D resolution scaling.",
+            Capabilities: SettingMetadata.MobilePhone);
+
+        if (android ?? Refii.Core.Engine_Platform.IsAndroid)
+        {
+            yield return new("region_cache_budget_mb", RuntimeCVarsGodot.DisplayCategory, RuntimeCVarType.Int, "0",
+                "Texture memory kept between regions in MiB. Zero releases the previous region's cached textures.",
+                Capabilities: SettingMetadata.MobilePhone, ApplyTiming: SettingApplyTiming.NextLevelLoad);
+        }
+    }
+
+    private static readonly Dictionary<string, string> UltraLow = new();
+    private static readonly Dictionary<string, string> Low = new();
+    private static readonly Dictionary<string, string> Balanced = new();
+    private static readonly Dictionary<string, string> High = new();
+    private static readonly Dictionary<string, string> Ultra = new();
+
+    static AndroidGraphicsPresets()
+    {
+        // Each row assigns Ultra Low, Low, Balanced, High and Ultra in menu order.
+        Set("render_scale_percent", "40", "45", "50", "67", "75");
+        Set(ScreenScaleKey, "false", "false", "false", "true", "true");
+        // Changing the canvas also changes the size used to compute the world's render scale.
+        All(Refii.Game.GameCanvasResolution.Key, "false");
+        All("hdr_2d", "false");
+        Set(Refii.Models.Engine_ShaderVariant.Key, "ultra_low", "lite", "lite", "lite", "lite");
+        Set("water_quality", "low", "low", "low", "balanced", "high");
+        Set("fur_quality", "low", "low", "low", "balanced", "high");
+        Set("glass_quality", "low", "low", "low", "balanced", "high");
+        Set("anisotropic_filtering", "2", "2", "4", "8", "16");
+
+        All("entity_draw_distance_scale", "1");
+        Set("corpse_lifetime_seconds", "10", "15", "25", "45", "120");
+        All("tree_shadow_reach", "stated");
+        Set("mesh_lod_pixels", "4", "3", "2", "1", "0.75");
+        Set("tree_lod_bias", "0.5", "0.5", "0.75", "1", "1");
+        Set("terrain_lod_bias", "0.5", "0.75", "1", "1", "1");
+        Set(Refii.Level.Engine_TreeSwayFar.Key, "150", "150", "150", "0", "0");
+        Set("prop_cull_distance_scale", "0.5", "0.6", "0.8", "1", "1");
+        Set(Refii.Level.Engine_LevelProps.FoliageDensityKey, "0.75", "0.75", "0.75", "1", "1");
+        Set(Refii.Level.Engine_LevelProps.FoliageCellKey, "16", "16", "0", "0", "0");
+        Set("terrain_normal_maps", "false", "false", "false", "true", "true");
+
+        Set("sun_shadows", "false", "false", "false", "false", "true");
+        Set("sun_shadow_distance", "0", "0", "50", "100", "100");
+        Set("sun_shadow_reach_scale", "0.5", "0.5", "0.5", "0.75", "0.75");
+        Set("sun_shadow_map", "1024", "1024", "1024", "2048", "2048");
+        Set("sun_shadow_filter", "0", "0", "1", "2", "2");
+        Set(Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey, "true", "true", "false", "false", "false");
+        Set("placed_light_limit", "4", "8", "24", "32", "32");
+        All("placed_light_shadows", "false");
+        Set("placed_light_range", "45.0", "45.0", "45.0", "65.0", "65.0");
+        All("placed_shadow_limit", "2");
+        All("placed_shadow_range", "30.0");
+
+        All("tree_card_lod", "true");
+        All(Refii.Models.Engine_TreeCardLods.ClusterKey, "true");
+        All(Refii.Models.Engine_TreeCardLods.TrunkKey, "true");
+        Set(Refii.Level.Engine_TreeReach.TreeHandoverKey, "0.5", "0.75", "1", "1", "1");
+        All(Refii.Level.Engine_TreeCards.Key, "true");
+        Set(Refii.Level.Engine_TreeCards.StartKey, "1", "1", "1", "1.5", "1.5");
+
+        Set(Refii.Models.Engine_ShaderVariant.WorldVertexKey, "true", "false", "false", "false", "false");
+        Set(Refii.Models.Engine_ShaderVariant.NormalMapsKey, "off", "fast", "full", "full", "full");
+        Set(Refii.Models.Engine_FlatLeaves.Key, "true", "true", "false", "false", "false");
+        Set(Refii.Models.Engine_VertexLitProps.Key, "true", "true", "false", "false", "false");
+        Set(Refii.Models.Engine_VertexLitProps.NoSpecularKey, "true", "false", "false", "false", "false");
+        Set(Refii.Models.Engine_FlatCutouts.Key, "true", "true", "false", "false", "false");
+        Set(Refii.Models.Engine_MobileCutoutPrepass.Key, "false", "true", "false", "false", "false");
+        All(Refii.Lighting.Engine_LeanModern.Key, "true");
+        Set(Refii.Fx.Engine_FxDepthReads.HardAllKey, "true", "false", "false", "false", "false");
+        Set(Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey, "2", "3", "0", "0", "0");
+        Set(Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey, "0.12", "0.06", "0", "0", "0");
+        Set(Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey, "0.25", "0", "0", "0", "0");
+        Set(Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey, "true", "false", "false", "false", "false");
+        Set(Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey, "true", "true", "false", "false", "false");
+        const string fog = Refii.Level.Engine_AtmosphereExtinctionLut.FogDefault;
+        Set(Refii.Level.Engine_AtmosphereExtinctionLut.FogKey, "table", fog, fog, fog, fog);
+        All(Refii.Models.Engine_GroundShading.Key, Refii.Models.Engine_GroundShading.Default);
+        Set(Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey, "true", "false", "false", "false", "false");
+        Set(Refii.Models.Engine_LeanVaryings.PackLightmapUvKey, "true", "false", "false", "false", "false");
+        Set(Refii.Models.Engine_ShaderVariant.FoldModernModelKey, "true", "false", "false", "false", "false");
+
+        Set(Refii.Entities.Engine_CharacterLevers.LodBiasKey, "0.5", "0.75", "1", "1", "1");
+        Set(Refii.Entities.Engine_CharacterLevers.FarShadingKey, "12", "18", "0", "0", "0");
+        Set(Refii.Entities.Engine_CharacterLevers.FarSinglePassKey, "15", "20", "25", "40", "0");
+    }
+
+    private static void All(string key, string value) => Set(key, value, value, value, value, value);
+
+    private static void Set(string key, string ultraLow, string low, string balanced, string high, string ultra)
+    {
+        UltraLow.Add(key, ultraLow);
+        Low.Add(key, low);
+        Balanced.Add(key, balanced);
+        High.Add(key, high);
+        Ultra.Add(key, ultra);
+    }
+
+    /// <summary>Check the OS as well as the renderer. Desktop can also run the Mobile renderer.</summary>
+    /// <param name="capabilities">Capabilities of the settings screen.</param>
+    internal static bool Supports(SettingCapabilities capabilities) =>
+        (capabilities & SettingMetadata.MobilePhone) == SettingMetadata.MobilePhone && !System.OperatingSystem.IsIOS();
+
+    /// <summary>Resolve the phone's scaling reference independently of imported desktop window settings.</summary>
+    /// <param name="values">Current game settings.</param>
+    /// <param name="configured">Existing window resolution for other platforms and older configurations.</param>
+    internal static string ReferenceResolution(IReadOnlyDictionary<string, string> values, string configured)
+    {
+        if (!values.ContainsKey(ScreenScaleKey) || !Supports(SettingMetadata.ActiveCapabilities)) return configured;
+        return Refii.Core.Engine_RefiiConfig.Bool(values, ScreenScaleKey, false) ? "native" : "1280x720";
+    }
+
+    /// <summary>Update stock revision 33 profiles once. Leave edits to newly managed settings alone.</summary>
+    /// <param name="values">Settings read from disk.</param>
+    /// <param name="capabilities">Target platform and renderer.</param>
+    internal static bool UpgradeSharedPreset(IDictionary<string, string> values, SettingCapabilities capabilities)
+    {
+        if (!Supports(capabilities)) return false;
+        string name = GraphicsPresets.Canonical(values[GraphicsPresets.Key]);
+        if (Values(name) is not { } target) return false;
+
+        var previous = capabilities & ~SettingCapabilities.AndroidOs;
+        var saved = values as IReadOnlyDictionary<string, string> ?? new Dictionary<string, string>(values);
+        if (GraphicsPresets.Current(saved, previous) != name) return false;
+
+        var old = GraphicsPresets.Values(name, previous)!;
+        foreach (string key in target.Keys)
+        {
+            if (!old.ContainsKey(key) && values.TryGetValue(key, out string? value) &&
+                !GraphicsPresets.SameValue(value, RuntimeCVarSet.DefaultOf(key))) return false;
+        }
+
+        AndroidPhoneLauncher.UpgradeLightingDefaults(values, capabilities);
+        return GraphicsPresets.Apply(name, values, capabilities);
+    }
+
+    /// <summary>Return the Android values or null for an unknown or custom selection.</summary>
+    /// <param name="preset">Canonical preset name.</param>
+    internal static IReadOnlyDictionary<string, string>? Values(string preset) => preset switch
+    {
+        GraphicsPresets.UltraLow => UltraLow,
+        GraphicsPresets.Low => Low,
+        GraphicsPresets.Balanced => Balanced,
+        GraphicsPresets.High => High,
+        GraphicsPresets.Ultra => Ultra,
+        _ => null,
+    };
+
+    /// <summary>Describe the visible differences in the phone launcher.</summary>
+    /// <param name="preset">Canonical preset name.</param>
+    internal static string? Summary(string preset) => preset switch
+    {
+        GraphicsPresets.UltraLow => "40% of 720p, simple surfaces and leaves, 4 lamps and no moving sun shadows.",
+        GraphicsPresets.Low => "45% of 720p, surface detail, 8 lamps and no moving sun shadows.",
+        GraphicsPresets.Balanced => "50% of 720p, 24 lamps and up to 50 m of sun shadows.",
+        GraphicsPresets.High => "67% of screen resolution, full foliage, detailed terrain, 32 lamps and up to 100 m of sun shadows.",
+        GraphicsPresets.Ultra => "75% of screen resolution, finer meshes, high-quality water, fur and glass, 16× filtering and 100 m of sun shadows.",
+        _ => null,
+    };
 }

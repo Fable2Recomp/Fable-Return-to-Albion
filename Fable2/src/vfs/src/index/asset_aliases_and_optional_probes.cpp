@@ -2,6 +2,7 @@
 
 #include "core/installed_cultures.h"
 
+#include "core/bridge_path.h"
 #include "core/rex_payload_bridge.h"
 
 #include <filesystem>
@@ -308,14 +309,10 @@ bool UpdateMountHasFile(std::string_view normalized) {
   if (relative.empty()) {
     return false;
   }
-  const size_t len = refii_bridge_rex_update_data_root(nullptr, 0u);
-  if (len == 0u) {
+  const auto root = BridgeRoot(refii_bridge_rex_update_data_root);
+  if (root.empty()) {
     return false;
   }
-  std::string root_utf8(len, '\0');
-  refii_bridge_rex_update_data_root(root_utf8.data(), root_utf8.size() + 1u);
-  const std::filesystem::path root(
-      std::u8string_view(reinterpret_cast<const char8_t*>(root_utf8.data()), root_utf8.size()));
   std::error_code ec;
   return std::filesystem::is_regular_file(root / relative, ec);
 }

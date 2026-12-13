@@ -303,13 +303,13 @@ public sealed class GraphicsPresetTests
         AssertThat(low["render_scale_percent"]).IsEqual("45");
         AssertThat(balanced["render_scale_percent"]).IsEqual("50");
         AssertThat(high["render_scale_percent"]).IsEqual("67");
-        AssertThat(ultra["render_scale_percent"]).IsEqual("85");
+        AssertThat(ultra["render_scale_percent"]).IsEqual("75");
 
         AssertThat(ultraLow["shader_variant"]).IsEqual("ultra_low");
         AssertThat(low["shader_variant"]).IsEqual("lite");
         AssertThat(balanced["shader_variant"]).IsEqual("lite");
         AssertThat(high["shader_variant"]).IsEqual("lite");
-        AssertThat(ultra["shader_variant"]).IsEqual("full");
+        AssertThat(ultra["shader_variant"]).IsEqual("lite");
 
         AssertThat(high["sun_shadows"]).IsEqual("false");
         AssertThat(ultra["sun_shadows"]).IsEqual("true");

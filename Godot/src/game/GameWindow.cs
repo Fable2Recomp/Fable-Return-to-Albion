@@ -897,6 +897,7 @@ public partial class GameWindow : Node
 			Refii.Ui.Engine_CanvasLean.Key,
 			GameIdlePower.ScreenMinutesKey,
 			GameCanvasResolution.Key,
+			Refii.AndroidRuntime.AndroidGraphicsPresets.ScreenScaleKey,
 			Refii.Models.Engine_MobileOpaqueOrder.FrontToBackKey,
 		};
 

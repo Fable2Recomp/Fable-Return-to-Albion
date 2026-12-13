@@ -137,12 +137,19 @@ public static class GdbTransformMath
             -ToGodotPosition(localY.X, localY.Y, localY.Z) * sy);
     }
 
-    /// <summary>The heading of a guest quaternion, in the Euler yaw's sense (row 0 = (cos, sin, ·)).</summary>
+    /// <summary>The heading in the sign convention used by <see cref="YawBasis"/>.</summary>
     public static float QuaternionYaw(float x, float y, float z, float w)
     {
-        float m00 = 1f - (2f * ((y * y) + (z * z)));
+        float lengthSquared = (x * x) + (y * y) + (z * z) + (w * w);
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-12f)
+        {
+            return 0f;
+        }
+
+        // Atan2 cancels the common scale of both components.
+        float m00 = lengthSquared - (2f * ((y * y) + (z * z)));
         float m01 = 2f * ((x * y) + (z * w));
-        float yaw = MathF.Atan2(m01, m00);
+        float yaw = MathF.Atan2(-m01, m00);
         return float.IsFinite(yaw) ? yaw : 0f;
     }
 

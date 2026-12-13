@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Refii.AndroidRuntime;
 
 namespace Refii.Launcher.Core;
 
@@ -573,6 +574,7 @@ public static class GraphicsPresets
     /// <summary>Concise one-line summary describing what <paramref name="preset"/> enables under <paramref name="capabilities"/>.</summary>
     public static string Summary(string? preset, SettingCapabilities capabilities)
     {
+        if (AndroidGraphicsPresets.Supports(capabilities) && AndroidGraphicsPresets.Summary(Canonical(preset)) is { } summary) return summary;
         bool mobile = IsMobileProfile(capabilities);
         return Canonical(preset) switch
         {
@@ -604,6 +606,7 @@ public static class GraphicsPresets
     public static IReadOnlyDictionary<string, string>? Values(string? preset, SettingCapabilities capabilities)
     {
         string canonical = Canonical(preset);
+        if (AndroidGraphicsPresets.Supports(capabilities)) return AndroidGraphicsPresets.Values(canonical);
         if (IsMobileProfile(capabilities))
         {
             bool touch = IsTouchProfile(capabilities);
@@ -709,7 +712,10 @@ public static class GraphicsPresets
         return true;
     }
 
-    /// <summary>Seeds <see cref="DefaultPreset"/> on a fresh configuration with no recorded preset key.</summary>
+    /// <summary>Use the same device recommendation for a new configuration and Reset All.</summary>
+    internal static string InitialPreset => AndroidGraphicsPresets.Supports(SettingMetadata.ActiveCapabilities) ? AndroidPhoneLauncher.RecommendedPreset() : DefaultPreset;
+
+    /// <summary>Seeds a fresh configuration with no recorded preset key.</summary>
     public static bool ApplyInitialPresetOnce(IDictionary<string, string> values)
     {
         if (values.ContainsKey(Key) || values.ContainsKey(LegacyDesktopKey))
@@ -717,7 +723,7 @@ public static class GraphicsPresets
             return false;
         }
 
-        if (!Apply(DefaultPreset, values))
+        if (!Apply(InitialPreset, values))
         {
             return false;
         }
@@ -727,6 +733,7 @@ public static class GraphicsPresets
             values["max_fps"] = TouchFrameCap;
         }
 
+        AndroidPhoneLauncher.ApplyInstallDefaults(values);
         values["placed_light_shadows_world"] = "false";
         return true;
     }
@@ -760,7 +767,7 @@ public static class GraphicsPresets
                 int.TryParse(storedRev, NumberStyles.Integer, CultureInfo.InvariantCulture, out revision);
             if (hasRevision && revision >= Revision)
             {
-                return false;
+                return revision == Revision && AndroidGraphicsPresets.UpgradeSharedPreset(values, capabilities);
             }
 
             preset = values[Key];
@@ -815,6 +822,7 @@ public static class GraphicsPresets
             }
         }
 
+        if (canonical != Custom) AndroidPhoneLauncher.UpgradeLightingDefaults(values, capabilities);
         if (canonical == Custom || !Apply(canonical, values, capabilities))
         {
             values[Key] = Custom;

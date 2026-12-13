@@ -881,6 +881,7 @@ public partial class GameVideo : Node
 	private int _allocatedHeight;
 	private bool _reportedInvalidTextures;
 
+	/// <summary>Validate each movie plane without forcing a render-thread sync on Vulkan.</summary>
 	private static bool IsTextureReady(ImageTexture? tex, string context = "GameVideo.IsTextureReady")
 	{
 		if (tex is null || Refii.Core.Engine_RdHealth.IsDeviceLost)
@@ -889,7 +890,8 @@ public partial class GameVideo : Node
 		}
 
 		Rid rid = tex.GetRid();
-		return Refii.Core.Engine_RdHealth.CheckTextureValid(rid, context, verifyRdBacking: true);
+		return Refii.Core.Engine_RdHealth.CheckTextureValid(rid, context,
+			verifyRdBacking: Refii.Textures.Engine_TextureUpload.VerifyRdBackingOnCallerThread);
 	}
 
 	private void Allocate(Engine_BinkDecoder decoder)

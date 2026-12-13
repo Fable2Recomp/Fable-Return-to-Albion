@@ -888,7 +888,7 @@ public partial class LightingSettingsDialog : Control
 
 		foreach (string cvar in advancedLightingCVars)
 		{
-			string defVal = GetCVarDefault(cvar);
+			string defVal = Refii.AndroidRuntime.AndroidPhoneLauncher.InstallDefault(cvar) ?? GetCVarDefault(cvar);
 			if (!string.IsNullOrEmpty(defVal))
 			{
 				_model.Values[cvar] = defVal;

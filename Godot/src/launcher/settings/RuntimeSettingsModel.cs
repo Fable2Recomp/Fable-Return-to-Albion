@@ -293,7 +293,8 @@ public sealed class RuntimeSettingsModel
 
     private void ApplyInitialPresetDefaults()
     {
-        GraphicsPresets.Apply(GraphicsPresets.DefaultPreset, Values);
+        GraphicsPresets.Apply(GraphicsPresets.InitialPreset, Values);
+        Refii.AndroidRuntime.AndroidPhoneLauncher.ApplyInstallDefaults(Values);
         if (SettingMetadata.IsTouchLayout)
         {
             Values["max_fps"] = GraphicsPresets.TouchFrameCap;
@@ -607,7 +608,7 @@ public sealed class RuntimeSettingsModel
         Save();
     }
 
-    /// <summary>Resets every setting belonging to <paramref name="tab"/> to its active preset default (or Balanced preset member default) and saves.</summary>
+    /// <summary>Resets every setting belonging to <paramref name="tab"/> to its active preset default (or the device default) and saves.</summary>
     public void ResetTabToDefaults(SettingsTab tab)
     {
         string currentPreset = CurrentGraphicsPreset();

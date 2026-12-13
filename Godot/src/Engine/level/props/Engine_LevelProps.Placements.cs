@@ -2168,7 +2168,7 @@ public static partial class Engine_LevelProps
             foreach (GdbView view in views)
             {
                 if (Engine_GdbPlacements.TryLookupModelPathHashes(
-                        view, p.Hash, out List<uint> byEntity, out uint parentHash))
+                        view, p.Hash, p.ClearsStaticMesh, out List<uint> byEntity, out uint parentHash))
                 {
                     found = byEntity;
                     foundParent = parentHash;
@@ -2177,7 +2177,7 @@ public static partial class Engine_LevelProps
 
                 if (p.ParentHash != 0 &&
                     Engine_GdbPlacements.TryLookupModelPathHashes(
-                        view, p.ParentHash, out List<uint> byParent, out _))
+                        view, p.ParentHash, p.ClearsStaticMesh, out List<uint> byParent, out _))
                 {
                     found = byParent;
                     break;
