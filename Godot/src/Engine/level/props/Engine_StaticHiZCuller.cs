@@ -68,6 +68,7 @@ public static class Engine_StaticHiZCuller
         public uint OriginalLayers;
         public bool HasOriginalLayers;
         public bool LayerMaskedForReflection;
+        public bool NeedsReapply;
         public bool LastShadowSuppressed;
         public StaticCullMode LastCullMode;
     }
@@ -90,6 +91,7 @@ public static class Engine_StaticHiZCuller
     private static bool[] _batchSunVisible = Array.Empty<bool>();
 
     private static bool _hasLastTick;
+    private static bool _forceReapplyAll;
     private static bool _lastTickDisabled;
     private static bool _lastTickMeshBypass;
     private static ulong _lastTickReadback;
@@ -376,6 +378,45 @@ public static class Engine_StaticHiZCuller
         }
     }
 
+    /// <summary>
+    /// Updates cached layer metadata for an already-registered static prop after an external system
+    /// modifies <see cref="VisualInstance3D.Layers"/>, and forces the next tick to re-apply Hi-Z layer masking.
+    /// </summary>
+    public static void NotifyLayersChanged(GeometryInstance3D? node, uint newLayers)
+    {
+        if (Engine_AppRoot.IsTestHost || node is null || !GodotObject.IsInstanceValid(node))
+        {
+            return;
+        }
+
+        ulong id = node.GetInstanceId();
+        lock (Sync)
+        {
+            if (!RegisteredInstanceIds.Contains(id))
+            {
+                return;
+            }
+
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                if (Entries[i].InstanceId != id)
+                {
+                    continue;
+                }
+
+                Entry e = Entries[i];
+                e.OriginalLayers = newLayers;
+                e.HasOriginalLayers = true;
+                e.LayerMaskedForReflection = false;
+                e.NeedsReapply = true;
+                Entries[i] = e;
+                _entriesStructureVersion++;
+                _hasLastTick = false;
+                break;
+            }
+        }
+    }
+
     /// <summary>Registers a single terrain or adjacent-vista chunk with large near-guard safety.</summary>
     public static void RegisterTerrainChunk(MeshInstance3D chunk, Aabb worldAabb, bool isAdjacentVista)
     {
@@ -586,6 +627,8 @@ public static class Engine_StaticHiZCuller
             }
 
             _hasLastTick = true;
+            bool forceReapplyAll = _forceReapplyAll;
+            _forceReapplyAll = false;
             _lastTickDisabled = cullerDisabled;
             _lastTickMeshBypass = hiZMeshBypass;
             _lastTickReadback = readbackFrame;
@@ -741,7 +784,9 @@ public static class Engine_StaticHiZCuller
                     e.HasOriginalLayers &&
                     ShouldPreserveReflectionLayer(e.IsInterior, e.OriginalLayers, followGuest, hasProxy, mode);
 
-                if (mode != e.LastCullMode || wantLayerMask != e.LayerMaskedForReflection)
+                if (ShouldReapplyCullMode(
+                        mode, e.LastCullMode, wantLayerMask, e.LayerMaskedForReflection,
+                        e.NeedsReapply, forceReapplyAll))
                 {
                     ApplyStaticCullMode(ref e, mode, followGuest);
                     if (shouldHideMesh)
@@ -755,6 +800,7 @@ public static class Engine_StaticHiZCuller
                     e.LastHiZHidden = shouldHideMesh;
                     e.LastShadowSuppressed = shouldSuppressShadow;
                     e.LastCullMode = mode;
+                    e.NeedsReapply = false;
                     if (e.Node is GeometryInstance3D gi)
                     {
                         Refii.Models.Engine_ClassicCasters.SetHiZSuppressed(gi, mode == StaticCullMode.ShadowOnly);
@@ -1148,6 +1194,25 @@ public static class Engine_StaticHiZCuller
                     break;
                 }
             }
+        }
+    }
+
+    internal static bool ShouldReapplyCullMode(
+        StaticCullMode mode,
+        StaticCullMode lastCullMode,
+        bool wantLayerMask,
+        bool layerMaskedForReflection,
+        bool needsReapply,
+        bool forceReapplyAll) =>
+        forceReapplyAll || needsReapply || mode != lastCullMode || wantLayerMask != layerMaskedForReflection;
+
+    /// <summary>Forces the next Hi-Z tick to re-apply visibility/layer states (used after freeze-cam restore).</summary>
+    public static void RefreshVisibilityState()
+    {
+        lock (Sync)
+        {
+            _forceReapplyAll = true;
+            _hasLastTick = false;
         }
     }
 

@@ -2767,3 +2767,12 @@ registers = ["r31", "r27"]
 name = "RefiiF3SpellTargetRecord"
 address = 0x826F38F0
 registers = ["r31"]
+
+# CECDoor snap-to-state (sub_82942640): skip pose sampling (Block 2) and jump to collision update
+# (0x8294287C) when *(door + 0x60) is null (door_pose_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF3DoorSnapSkipPose"
+address = 0x82942750
+registers = ["r11", "r26"]
+jump_address_on_true = 0x8294287C
+

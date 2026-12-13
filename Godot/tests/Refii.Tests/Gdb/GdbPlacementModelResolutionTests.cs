@@ -164,4 +164,85 @@ public class GdbPlacementModelResolutionTests
         AssertThat(questBaseModels.Count).IsEqual(1);
         AssertThat(questBaseModels[0]).IsEqual(Model1Hash);
     }
+
+    [TestCase]
+    public void TestPhysicsSimpleScaledAndPortalComponentExtraction()
+    {
+        var db = new GdbPatchDatabase();
+
+        const uint parentCompId = 0x51000001u;
+        const uint childCompId = 0x51000002u;
+        const uint posVecId = 0x51000003u;
+        const uint rotVecId = 0x51000004u;
+        const uint scaleVecId = 0x51000005u;
+        const uint meshCompId = 0x51000006u;
+        const uint portalCompId = 0x51000007u;
+        const uint entityId = 0x51000008u;
+        const uint portalOnlyEntityId = 0x51000009u;
+        const uint staticModelHash = 0x61000001u;
+        const uint portalModelHash = 0x61000002u;
+
+        // World position (149, 102, 126) & unit quaternion rotation (0, 0, 0, 1)
+        var posVec = new GdbPatchEntry(posVecId, 0x01);
+        posVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecX, GdbFieldType.Float, BitConverter.SingleToUInt32Bits(149f)));
+        posVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecY, GdbFieldType.Float, BitConverter.SingleToUInt32Bits(102f)));
+        posVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecZ, GdbFieldType.Float, BitConverter.SingleToUInt32Bits(126f)));
+        db.Entries.Add(posVec);
+
+        var rotVec = new GdbPatchEntry(rotVecId, 0x01);
+        rotVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecW, GdbFieldType.Float, BitConverter.SingleToUInt32Bits(1f)));
+        db.Entries.Add(rotVec);
+
+        // Vec3 Scale = (0.005, 0.005, 0.005) inherited from parent PhysicsSimpleScaledComponent
+        var scaleVec = new GdbPatchEntry(scaleVecId, 0x01);
+        uint scaleBits = BitConverter.SingleToUInt32Bits(0.005f);
+        scaleVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecX, GdbFieldType.Float, scaleBits));
+        scaleVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecY, GdbFieldType.Float, scaleBits));
+        scaleVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecZ, GdbFieldType.Float, scaleBits));
+        db.Entries.Add(scaleVec);
+
+        var parentScaleComp = new GdbPatchEntry(parentCompId, 0x01);
+        parentScaleComp.Properties.Add(new GdbPatchProperty(GdbHash.Scale, GdbFieldType.Reference, scaleVecId));
+        db.Entries.Add(parentScaleComp);
+
+        var childScaleComp = new GdbPatchEntry(childCompId, 0x01);
+        childScaleComp.Properties.Add(new GdbPatchProperty(HashParent, GdbFieldType.Reference, parentCompId));
+        childScaleComp.Properties.Add(new GdbPatchProperty(GdbHash.Position, GdbFieldType.Reference, posVecId));
+        childScaleComp.Properties.Add(new GdbPatchProperty(GdbHash.Rotation, GdbFieldType.Reference, rotVecId));
+        db.Entries.Add(childScaleComp);
+
+        var meshComp = new GdbPatchEntry(meshCompId, 0x01);
+        meshComp.Properties.Add(new GdbPatchProperty(HashModelFile, GdbFieldType.String, staticModelHash));
+        db.Entries.Add(meshComp);
+
+        var portalComp = new GdbPatchEntry(portalCompId, 0x01);
+        portalComp.Properties.Add(new GdbPatchProperty(HashModelFile, GdbFieldType.String, portalModelHash));
+        db.Entries.Add(portalComp);
+
+        var entity = new GdbPatchEntry(entityId, 0x01);
+        entity.Properties.Add(new GdbPatchProperty(GdbHash.PhysicsSimpleScaledComponent, GdbFieldType.Reference, childCompId));
+        entity.Properties.Add(new GdbPatchProperty(HashStaticMeshComponent, GdbFieldType.Reference, meshCompId));
+        entity.Properties.Add(new GdbPatchProperty(GdbHash.GraphicAppearancePortalComponent, GdbFieldType.Reference, portalCompId));
+        db.Entries.Add(entity);
+
+        var portalOnly = new GdbPatchEntry(portalOnlyEntityId, 0x01);
+        portalOnly.Properties.Add(new GdbPatchProperty(GdbHash.TransformComponent, GdbFieldType.Reference, childCompId));
+        portalOnly.Properties.Add(new GdbPatchProperty(GdbHash.GraphicAppearancePortalComponent, GdbFieldType.Reference, portalCompId));
+        db.Entries.Add(portalOnly);
+
+        byte[] bytes = GdbWriter.Serialize(db);
+        AssertThat(GdbView.TryParse(bytes, out GdbView view, out _)).IsTrue();
+
+        AssertThat(Engine_GdbPlacements.TryLookupPlacement(view, entityId, "ScaledWithPortal", lenient: true, out GdbPlacement p))
+            .IsTrue();
+        AssertThat(p.Scale).IsEqualApprox(0.005f, 1e-6f);
+        AssertThat(p.ModelPathHashes.Count).IsEqual(2);
+        AssertThat(p.ModelPathHashes.Contains(staticModelHash)).IsTrue();
+        AssertThat(p.ModelPathHashes.Contains(portalModelHash)).IsTrue();
+
+        AssertThat(Engine_GdbPlacements.TryLookupPlacement(view, portalOnlyEntityId, "PortalOnly", lenient: true, out GdbPlacement pOnly))
+            .IsTrue();
+        AssertThat(pOnly.ModelPathHashes.Count).IsEqual(1);
+        AssertThat(pOnly.ModelPathHashes[0]).IsEqual(portalModelHash);
+    }
 }

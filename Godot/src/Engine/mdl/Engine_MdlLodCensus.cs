@@ -161,7 +161,8 @@ public static partial class Engine_MdlLodCensus
 
 		if (node is GeometryInstance3D geometry && geometry.IsVisibleInTree() &&
 			geometry.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly &&
-			(geometry.Layers & view.CullMask) != 0)
+			(geometry.Layers & view.CullMask) != 0 &&
+			!Refii.Level.Engine_StaticHiZCuller.IsHiddenByHiZ(geometry.GetInstanceId()))
 		{
 			Count(geometry, owner, view, owners, meshes);
 		}

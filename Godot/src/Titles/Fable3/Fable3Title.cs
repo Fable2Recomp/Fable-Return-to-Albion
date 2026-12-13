@@ -518,83 +518,180 @@ public sealed class Fable3Title : Engine_TitleGame
 
 	public override Refii.Game.GameDevLuaTitleKit DevLuaKit() => DevKit;
 
-	private static readonly Refii.Game.GameDevLuaTitleKit DevKit = new(
-		Presets: new Refii.Game.GameDevLuaPreset[]
+	private static readonly Refii.Game.GameDevLuaTitleKit DevKit = BuildDevKit();
+
+	private const string UnlockIntroLocksBodyLua =
+		"local __h = (GetLocalHero and GetLocalHero()) or (QuestManager and QuestManager.HeroEntity)\n" +
+		"if Gameflow then\n" +
+		"\tif Gameflow.PauseMenuKey and Player and Player.ReEnableFullPauseMenu then pcall(Player.ReEnableFullPauseMenu, __h, Gameflow.PauseMenuKey); Gameflow.PauseMenuKey = nil end\n" +
+		"\tif Gameflow.TimeStoppedKey and Timing and Timing.SetTimeAsStopped then pcall(Timing.SetTimeAsStopped, false, Gameflow.TimeStoppedKey); Gameflow.TimeStoppedKey = nil end\n" +
+		"\tif Gameflow.OrbsDisabledKey and Player and Player.SetOrbsEnabled then pcall(Player.SetOrbsEnabled, __h, Gameflow.OrbsDisabledKey); Gameflow.OrbsDisabledKey = nil end\n" +
+		"\tGameflow.QC010_ExperienceOrbsDisabled = false\n" +
+		"\tGameflow.QC010_OptionalQuestsSuspended = false\n" +
+		"\tGameflow.OptionalRulingsLocked = false\n" +
+		"\tif Gameflow.SetOptionalQuestsSuspended then pcall(Gameflow.SetOptionalQuestsSuspended, Gameflow, false) else Gameflow.OptionalQuestsSuspended = false end\n" +
+		"end\n" +
+		"if __h and Player then\n" +
+		"\tif Player.SetInventoryScreenAsEnabled then pcall(Player.SetInventoryScreenAsEnabled, __h, true) end\n" +
+		"\tif Player.SetMapScreenAsEnabled then pcall(Player.SetMapScreenAsEnabled, __h, true) end\n" +
+		"\tif Player.SetExperienceBarAsEnabled then pcall(Player.SetExperienceBarAsEnabled, __h, true) end\n" +
+		"\tif Player.SetExperienceSpendingAsEnabled then pcall(Player.SetExperienceSpendingAsEnabled, __h, true) end\n" +
+		"\tif Player.SetSheathingUnsheathingEnabled then pcall(Player.SetSheathingUnsheathingEnabled, __h, true) end\n" +
+		"\tif Player.SetFastTravelStopActivationAsEnabled then pcall(Player.SetFastTravelStopActivationAsEnabled, __h, true) end\n" +
+		"\tif Player.SetSanctuaryEnabled then pcall(Player.SetSanctuaryEnabled, __h, true) end\n" +
+		"end\n" +
+		"if GUI and GUI.SetDPadEnabled then pcall(GUI.SetDPadEnabled, true) end\n" +
+		"if FastTravel then\n" +
+		"\tif FastTravel.SetAsEnabled then pcall(FastTravel.SetAsEnabled, true) end\n" +
+		"\tif FastTravel.SetAllStopsAsActive then pcall(FastTravel.SetAllStopsAsActive, true) end\n" +
+		"end\n" +
+		"if ScriptFunction and ScriptFunction.SetDefaultCamera then pcall(ScriptFunction.SetDefaultCamera) end\n" +
+		"if QuestManager and QuestManager.UnloadQuestModuleWithName then pcall(QuestManager.UnloadQuestModuleWithName, 'QC010_Opening') end";
+
+	private static readonly string TeleportIntroUnlockPreambleLua =
+		"if not string.find(string.lower(level), 'bowerstonecastle', 1, true) then\n" +
+		"\tlocal __needsUnlock = (Gameflow and (Gameflow.PauseMenuKey ~= nil or Gameflow.TimeStoppedKey ~= nil or Gameflow.QC010_OptionalQuestsSuspended or Gameflow.InitialQuestState == 'ACS_QC010_GAME_INTRO')) or\n" +
+		"\t\t(QuestManager and QuestManager.GetQuestInstanceWithName and QuestManager.GetQuestInstanceWithName('QC010_Opening') ~= nil)\n" +
+		"\tif __needsUnlock then\n" +
+		"\t\t" + UnlockIntroLocksBodyLua.Replace("\n", "\n\t\t") + "\n" +
+		"\tend\n" +
+		"end";
+
+	private static Refii.Game.GameDevLuaTitleKit BuildDevKit()
+	{
+		const string f3HeroEntityExpr = "(GetLocalHero and GetLocalHero()) or (QuestManager and QuestManager.HeroEntity)";
+
+		var presets = new System.Collections.Generic.List<Refii.Game.GameDevLuaPreset>
 		{
+			// Hero -> Combat & Vitals
 			new(
-				"god_mode", "Hero & Combat", "God Mode (Invulnerable)",
-				"Toggle invulnerability on the local hero (Refii.set_invulnerable).",
-				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.set_invulnerable(h, true); return 'God Mode ON'",
-				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.set_invulnerable(h, false); return 'God Mode OFF'",
+				"god_mode", "Combat & Vitals", "God Mode",
+				"Toggle invulnerability on the local hero (Debug.SetHeroGodMode + Refii.set_invulnerable).",
+				"if Debug and Debug.SetHeroGodMode then Debug.SetHeroGodMode(true) end; local h = Refii.local_hero(); if h then Refii.set_invulnerable(h, true) end; return 'God Mode ON'",
+				"if Debug and Debug.SetHeroGodMode then Debug.SetHeroGodMode(false) end; local h = Refii.local_hero(); if h then Refii.set_invulnerable(h, false) end; return 'God Mode OFF'",
 				Tab: "Hero"),
 			new(
-				"full_heal", "Hero & Combat", "Full Heal",
+				"full_heal", "Combat & Vitals", "Full Heal",
 				"Restore local hero health to maximum.",
 				"local h = Refii.local_hero(); assert(h, 'no local hero'); local _, max = Refii.health(h); Refii.set_health(h, max); return 'Healed to ' .. tostring(max)",
 				Tab: "Hero"),
 			new(
-				"give_gold", "Hero & Combat", "+10,000 Gold",
+				"max_abilities", "Combat & Vitals", "Max All Abilities",
+				"Set all hero combat and spell abilities to maximum level (Debug.SetHeroAbilityLevelsToMax).",
+				"Debug.SetHeroAbilityLevelsToMax(); return 'All hero abilities set to max'",
+				Tab: "Hero"),
+			new(
+				"give_gold", "Combat & Vitals", "+10,000 Gold",
 				"Add 10,000 gold to the local hero.",
 				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.give_gold(h, 10000); return 'Gold: ' .. tostring(Refii.gold(h))",
 				Tab: "Hero"),
 			new(
-				"give_seals", "Hero & Combat", "+100 Guild Seals",
+				"give_seals", "Combat & Vitals", "+100 Guild Seals",
 				"Add 100 Guild Seals to the local hero.",
 				"local h = Refii.local_hero(); assert(h, 'no local hero'); Refii.give_guild_seals(h, 100); return 'Guild Seals: ' .. tostring(Refii.guild_seals(h))",
 				Tab: "Hero"),
 			new(
-				"hero_pos", "Hero & Combat", "Print Hero Position",
-				"Print the local hero's world coordinates.",
-				"local h = Refii.local_hero(); assert(h, 'no local hero'); local x, y, z = Refii.position(h); print(string.format('hero=%s pos=(%.3f, %.3f, %.3f)', tostring(h), x, y, z))",
+				"give_all_gear", "Combat & Vitals", "Give All Weapons & Spells",
+				"Grant all melee, ranged, and spell gauntlet items (Debug.GiveAllWeapons + Debug.AddAllSpellGauntlets).",
+				"if Debug.GiveAllWeapons then Debug.GiveAllWeapons() end; if Debug.AddAllSpellGauntlets then Debug.AddAllSpellGauntlets() end; return 'Granted all weapons and spell gauntlets'",
 				Tab: "Hero"),
 			new(
-				"time_dawn", "World & Time", "Dawn (06:00)",
-				"Set time of day to 06:00.",
-				"Refii.set_time_of_day(6); return 'Time set to 06:00'",
-				Tab: "World"),
-			new(
-				"time_noon", "World & Time", "Noon (12:00)",
-				"Set time of day to 12:00.",
-				"Refii.set_time_of_day(12); return 'Time set to 12:00'",
-				Tab: "World"),
-			new(
-				"time_dusk", "World & Time", "Dusk (18:00)",
-				"Set time of day to 18:00.",
-				"Refii.set_time_of_day(18); return 'Time set to 18:00'",
-				Tab: "World"),
-			new(
-				"time_night", "World & Time", "Midnight (00:00)",
-				"Set time of day to 00:00.",
-				"Refii.set_time_of_day(0); return 'Time set to 00:00'",
-				Tab: "World"),
-		},
-		Spawns: new Refii.Game.GameDevLuaSpawnOption[]
+				"hero_pos", "Combat & Vitals", "Print Hero Position",
+				"Print the current world, level, scenario, hero handle, and coordinates.",
+				"local h = Refii.local_hero(); assert(h, 'no local hero'); local x, y, z = Refii.position(h)\n" +
+				"local world, lvl = GetLevelLoaded()\n" +
+				"local scen = (Layers and Layers.GetActiveScenarioForLevel and world and lvl and Layers.GetActiveScenarioForLevel(world, lvl)) or 'DefaultScenario'\n" +
+				"print(string.format('world=%s level=%s scenario=%s hero=%s pos=(%.3f, %.3f, %.3f)', tostring(world), tostring(lvl), tostring(scen), tostring(h), x, y, z))",
+				Tab: "Hero"),
+		};
+
+		presets.AddRange(Refii.Game.GameDevLuaShared.BuildAlignmentAndPhysiquePresets(
+			"Debug.SetHeroPrimal", "Primal", "Refii.local_hero()"));
+
+		// Hero -> Dog
+		presets.Add(new(
+			"dog_teleport", "Dog", "Teleport Dog to Hero",
+			"Teleport your dog near the hero.",
+			"if Debug and Debug.TeleportDogToHero then Debug.TeleportDogToHero(); return 'Teleported dog to hero' end\n" +
+			"local h = " + f3HeroEntityExpr + "; local d = GetDog and h and GetDog(h); assert(d and d:IsAlive(), 'no active dog'); Dog.TeleportNearMasterOffScreen(d); return 'Teleported dog near hero'",
+			Tab: "Hero"));
+
+		// World -> Camera & Time (shared Free Camera, Time of Day, Pause/Speed, AI/Physics/Quest toggles)
+		presets.AddRange(Refii.Game.GameDevLuaShared.BuildWorldCameraAndTimePresets(
+			twoArgWorldSpeed: true,
+			includeQuestScriptsToggle: true));
+
+		// World -> Story & Free Roam
+		presets.AddRange(new Refii.Game.GameDevLuaPreset[]
 		{
-			new("CreatureHobbe", "Hobbe"),
-			new("CreatureBalverine", "Balverine"),
-			new("CreatureHollowMan", "Hollow Man"),
-			new("CreatureMercenary", "Mercenary"),
-		},
-		BuildSpawnChunk: recordName =>
-		{
-			string literal = Refii.Mods.ModLuaLane.Literal(recordName.Trim());
-			return
-				"local h = Refii.local_hero(); assert(h, 'no local hero')\n" +
-				"local x, y, z = Refii.position(h)\n" +
-				"local rec = " + literal + "\n" +
-				"_G._RefiiDevSpawns = _G._RefiiDevSpawns or {}\n" +
-				"local idx = #_G._RefiiDevSpawns + 1\n" +
-				"local ent = Debug.CreateEntityAtPosition(rec, 'RefiiDevSpawn_' .. idx, CVector3(x + 3.0, y + 2.0, z))\n" +
-				"assert(ent, 'spawn failed for ' .. rec)\n" +
-				"_G._RefiiDevSpawns[idx] = ent\n" +
-				"return 'Spawned ' .. rec .. ' #' .. idx";
-		},
-		ClearSpawnsChunk:
-			"local list = _G._RefiiDevSpawns or {}\n" +
-			"local n = 0\n" +
-			"for _, ent in ipairs(list) do if ent and ent.Destroy then pcall(function() ent:Destroy() end) n = n + 1 end end\n" +
-			"_G._RefiiDevSpawns = {}\n" +
-			"return 'Despawned ' .. n .. ' dev entity(ies)'");
+			new(
+				"unlock_free_roam", "Story & Free Roam", "Unlock Free Roam (Bypass Intro Locks)",
+				"Release QC010_Opening pause, time-stop, orb, map, fast-travel, and camera locks for unrestricted testing.",
+				UnlockIntroLocksBodyLua + "\nreturn 'Unlocked free roam (QC010 intro locks cleared)'",
+				Tab: "World"),
+			new(
+				"story_escape_cave", "Story & Free Roam", "Jump Story: Escape Cave",
+				"Advance primary story to Escape Cave - Take The Seal.",
+				"assert(Gameflow and Gameflow.RestartPrimaryQuest, 'Gameflow unavailable'); Gameflow:RestartPrimaryQuest('ESCAPE_CAVE_TAKE_THE_SEAL'); return 'Jumped story to Escape Cave'",
+				Tab: "World"),
+			new(
+				"story_brightwall", "Story & Free Roam", "Jump Story: Brightwall (Hero Test)",
+				"Advance primary story to Brightwall / Hero Test.",
+				"assert(Gameflow and Gameflow.RestartPrimaryQuest, 'Gameflow unavailable'); Gameflow:RestartPrimaryQuest('HERO_TEST_MUSIC_BOX'); return 'Jumped story to Brightwall'",
+				Tab: "World"),
+			new(
+				"story_bowerstone", "Story & Free Roam", "Jump Story: Bowerstone",
+				"Advance primary story to Bowerstone - Page Intro.",
+				"assert(Gameflow and Gameflow.RestartPrimaryQuest, 'Gameflow unavailable'); Gameflow:RestartPrimaryQuest('BOWERSTONE_RENOWN_BREAK'); return 'Jumped story to Bowerstone'",
+				Tab: "World"),
+			new(
+				"story_aurora", "Story & Free Roam", "Jump Story: Aurora",
+				"Advance primary story to Aurora - Kalin Promise.",
+				"assert(Gameflow and Gameflow.RestartPrimaryQuest, 'Gameflow unavailable'); Gameflow:RestartPrimaryQuest('AURORA_KALIN_PROMISE'); return 'Jumped story to Aurora'",
+				Tab: "World"),
+			new(
+				"story_coronation", "Story & Free Roam", "Jump Story: Coronation",
+				"Advance primary story to Castle - Coronation.",
+				"assert(Gameflow and Gameflow.RestartPrimaryQuest, 'Gameflow unavailable'); Gameflow:RestartPrimaryQuest('CASTLE_CORONATION'); return 'Jumped story to Coronation'",
+				Tab: "World"),
+		});
+
+		return new Refii.Game.GameDevLuaTitleKit(
+			Presets: presets,
+			Spawns: System.Array.Empty<Refii.Game.GameDevLuaSpawnOption>(),
+			BuildSpawnChunk: recordName =>
+				Refii.Game.GameDevLuaShared.BuildEntitySpawnChunk(recordName, f3HeroEntityExpr, isFable3: true),
+			ClearSpawnsChunk: Refii.Game.GameDevLuaShared.ClearSpawnsChunk,
+			Items: System.Array.Empty<Refii.Game.GameDevLuaSpawnOption>(),
+			BuildGiveItemChunk: (recordName, count) =>
+				Refii.Game.GameDevLuaShared.BuildGiveItemChunk(recordName, count, f3HeroEntityExpr, isFable3: true),
+			Levels: new Refii.Game.GameDevLuaLevelOption[]
+			{
+				new("Albion\\BowerstoneCastle", "Bowerstone Castle", "Fable3", "Albion", new[] { "DefaultScenario", "Good", "Evil" }),
+				new("Albion\\EscapeCave", "Escape Cave", "Fable3", "Albion"),
+				new("Albion\\BrightwallVillage", "Brightwall Village", "Fable3", "Albion"),
+				new("Albion\\MistPeakValley", "Mistpeak Valley", "Fable3", "Albion", new[] { "DefaultScenario", "Logging_Judgement" }),
+				new("Albion\\MistPeak_GypsyCamp", "Dweller Camp (Mistpeak)", "Fable3", "Albion"),
+				new("Albion\\MistPeak_RenegadeCamp", "Mercenary Camp (Mistpeak)", "Fable3", "Albion"),
+				new("Albion\\BWSMarket", "Bowerstone Market", "Fable3", "Albion", new[] { "DefaultScenario", "EndBattleScenario" }),
+				new("Albion\\BowerstoneIndustrial", "Bowerstone Industrial", "Fable3", "Albion", new[] { "DefaultScenario", "PoshPoorhouseScenario", "PoshPoorhouseSewageScenario" }),
+				new("Albion\\NewMillFields", "Millfields", "Fable3", "Albion", new[] { "DefaultScenario", "Scenario_LakeDrainedPinesCut" }),
+				new("Albion\\Mangroves", "Mourningwood", "Fable3", "Albion", new[] { "DefaultScenario", "Flooded" }),
+				new("Albion\\ShadeLight", "Shadelight", "Fable3", "Albion"),
+				new("Aurora\\BloodWeShare", "City of Aurora", "Fable3", "Aurora", new[] { "DefaultScenario", "SlaveMine", "Wrecked" }),
+				new("Aurora\\TheDesert", "Shifting Sands", "Fable3", "Aurora", new[] { "DefaultScenario", "SettlementScenario" }),
+				new("Aurora\\AuroranCanyon", "Auroran Canyon", "Fable3", "Aurora"),
+				new("Optional\\Driftwood", "Driftwood", "Fable3", "Optional", new[] { "DefaultScenario", "PopulatedScenario" }),
+				new("Optional\\Sunset House", "Sunset House", "Fable3", "Optional"),
+				new("Optional\\Cursewood", "Silverpines", "Fable3", "Optional"),
+				new("DemonDoors\\RoadToRule", "Road to Rule", "Fable3", "Demon Doors"),
+			},
+			BuildTeleportLevelChunk: (world, levelKey, scenario) =>
+				Refii.Game.GameDevLuaShared.BuildLevelTeleportChunk(
+					"Fable3", world, levelKey, scenario, TeleportIntroUnlockPreambleLua),
+			ReloadLevelChunk: Refii.Game.GameDevLuaShared.ReloadLevelChunk,
+			DefaultWorld: "Fable3");
+	}
 
 	public override bool HandleBusLine(int kind, string fields)
 	{

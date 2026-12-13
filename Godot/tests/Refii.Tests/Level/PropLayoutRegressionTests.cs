@@ -75,6 +75,42 @@ public sealed class PropLayoutRegressionTests
     }
 
     [TestCase]
+    public void PropDrawRangeClassifyHeader_DistinguishesFable2V36AndFable3V46V47()
+    {
+        // Fable 2 v36: byte 77 = MeshType (2 == Tree), byte 78 = Repeated
+        byte[] v36Static = new byte[80];
+        AssertThat(Engine_PropDrawRange.ClassifyHeader(v36Static)).IsEqual(PropModelClass.Static);
+
+        byte[] v36Tree = new byte[80];
+        v36Tree[77] = 2;
+        AssertThat(Engine_PropDrawRange.ClassifyHeader(v36Tree)).IsEqual(PropModelClass.Tree);
+
+        byte[] v36Repeated = new byte[80];
+        v36Repeated[78] = 1;
+        AssertThat(Engine_PropDrawRange.ClassifyHeader(v36Repeated)).IsEqual(PropModelClass.Repeated);
+
+        // Fable 3 v46/v47: byte 77 lies inside LodSizes[1], while byte 89 = MeshType and byte 90 = Repeated.
+        // Simulates bc_corridorstraight.mdl where byte 77 happens to be 2 while byte 89 is 0.
+        static byte[] MakeV47(string magic, uint version, byte byte77, byte meshType89, byte repeated90)
+        {
+            byte[] h = new byte[91];
+            Encoding.ASCII.GetBytes(magic, h.AsSpan(0, 8));
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(h.AsSpan(8, 4), version);
+            h[77] = byte77;
+            h[89] = meshType89;
+            h[90] = repeated90;
+            return h;
+        }
+
+        AssertThat(Engine_PropDrawRange.ClassifyHeader(MakeV47("MeshFile", 47u, byte77: 2, meshType89: 0, repeated90: 0)))
+            .IsEqual(PropModelClass.Static);
+        AssertThat(Engine_PropDrawRange.ClassifyHeader(MakeV47("DefMeshF", 46u, byte77: 0, meshType89: 2, repeated90: 0)))
+            .IsEqual(PropModelClass.Tree);
+        AssertThat(Engine_PropDrawRange.ClassifyHeader(MakeV47("MeshFile", 47u, byte77: 0, meshType89: 0, repeated90: 1)))
+            .IsEqual(PropModelClass.Repeated);
+    }
+
+    [TestCase]
     public void ModelIndexEntityKeyAndExactHashLookupStayIntact()
     {
         AssertThat(Engine_PropModelIndex.EntityKey("NewObjectBuildingBloodstoneLargeShop_Tattoo"))

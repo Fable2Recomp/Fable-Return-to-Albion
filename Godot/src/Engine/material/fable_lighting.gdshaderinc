@@ -883,7 +883,7 @@ float fable_sample_static_shadow_tiered(vec3 light_to_world, float d, float atte
 	return fable_sample_static_shadow_bilinear_pcf(
 		dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
 #else
-	if (atten <= 0.04) {
+	if (atten <= 0.25 || d >= 10.0) {
 		return fable_sample_static_shadow_bilinear_pcf(
 			dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
 	}
@@ -1000,7 +1000,8 @@ float fable_attenuation_weighted_spec(
 		return atten;
 #else
 		if (row1.w > 0.0) {
-			float static_shadow = fable_sample_static_shadow_tiered(world - record.xyz, d, atten, row1.yzw, row2.x);
+			float static_shadow = fable_sample_static_shadow_tiered(
+				world - record.xyz, d, atten * surface_weight, row1.yzw, row2.x);
 			return atten * static_shadow;
 		}
 		return atten;

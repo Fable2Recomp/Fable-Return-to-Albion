@@ -29,6 +29,7 @@ public partial class GameWorld
 
 		AddChild(_camera);
 		Refii.Lighting.Engine_DepthPrepassMarker.Attach(_camera);
+		Refii.Level.Engine_ReflectionLayer.SyncMainCameraCullMask(_camera);
 
 		// After the add, and explicitly. Godot renders a viewport through exactly one
 		// current camera, and this is the window's — the front end renders into a viewport

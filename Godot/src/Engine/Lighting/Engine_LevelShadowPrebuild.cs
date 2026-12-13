@@ -722,6 +722,7 @@ public static class Engine_LevelShadowPrebuild
 					}
 
 					SetStatus("baking ground AO");
+					Engine_BakePolicy.Stage("in-game ground AO start");
 					GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
 					StaticAoContainer aoContainer = Engine_LevelAmbientOcclusion.BakeFromBvh(
 						worldBvh,
@@ -733,6 +734,7 @@ public static class Engine_LevelShadowPrebuild
 						IsCancelled,
 						liveGameplayPaced: true,
 						gpuSession);
+					Engine_BakePolicy.Stage("in-game ground AO done");
 
 					if (shadowDiskWriteTask is not null)
 					{

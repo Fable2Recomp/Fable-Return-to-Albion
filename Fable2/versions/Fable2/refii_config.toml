@@ -16698,3 +16698,12 @@ registers = ["r31", "f13", "f0"]
 name = "RefiiHudBoxMinStated"
 address = 0x8218C95C
 registers = ["r31", "f13", "f0"]
+
+# CECDoor snap-to-state (sub_82528B08): skip pose sampling (Block 2) and jump to collision update
+# (0x82528D60) when *(door + 0x40) is null/invalid instead of crashing in sub_8225FB20 (door_pose_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiF2DoorSnapSkipPose"
+address = 0x82528C54
+registers = ["r11", "r26"]
+jump_address_on_true = 0x82528D60
+

@@ -39,6 +39,16 @@ public static class Engine_MdlEngine47
     /// </summary>
     public const int GlobalLightingModeOffset = 88;
 
+    /// <summary>
+    /// Header byte: <c>MeshType</c> (<c>2 == Tree</c>); <c>sub_82D70950</c> stores it at header+4.
+    /// </summary>
+    public const int MeshTypeOffset = 89;
+
+    /// <summary>
+    /// Header byte: <c>Repeated</c> flag (non-zero = RepeatedMesh); <c>sub_82D70950</c> stores it at header+8.
+    /// </summary>
+    public const int RepeatedOffset = 90;
+
     private const uint MaxCount = 4_000_000u;
 
     /// <summary>
@@ -112,20 +122,27 @@ public static class Engine_MdlEngine47
     private static readonly Dictionary<uint, (string Name, FieldKind Kind, bool FresnelOnly)> Fields = BuildFields();
 
     /// <summary>A magic of <c>MeshFile</c> or <c>DefMeshF</c> and a version this reader takes.</summary>
-    public static bool IsMeshFile47(byte[] data)
+    public static bool IsMeshFile47(byte[] data) =>
+        data is not null && IsMeshFile47(data.AsSpan());
+
+    /// <summary>Span overload of <see cref="IsMeshFile47(byte[])"/>.</summary>
+    public static bool IsMeshFile47(ReadOnlySpan<byte> data)
     {
         if (data.Length < 12)
         {
             return false;
         }
 
-        string magic = System.Text.Encoding.ASCII.GetString(data, 0, 8);
-        if (magic is not "MeshFile" and not "DefMeshF")
+        bool isMeshFile = data[0] == 'M' && data[1] == 'e' && data[2] == 's' && data[3] == 'h' &&
+                          data[4] == 'F' && data[5] == 'i' && data[6] == 'l' && data[7] == 'e';
+        bool isDefMesh = data[0] == 'D' && data[1] == 'e' && data[2] == 'f' && data[3] == 'M' &&
+                         data[4] == 'e' && data[5] == 's' && data[6] == 'h' && data[7] == 'F';
+        if (!isMeshFile && !isDefMesh)
         {
             return false;
         }
 
-        uint version = MdlReader.ReadU32BE(data, 8);
+        uint version = ((uint)data[8] << 24) | ((uint)data[9] << 16) | ((uint)data[10] << 8) | data[11];
         return version is 46 or 47;
     }
 

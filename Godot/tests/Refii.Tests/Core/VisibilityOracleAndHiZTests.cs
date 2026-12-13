@@ -376,6 +376,20 @@ public class VisibilityOracleAndHiZTests
         AssertThat(npcHalf.X).IsGreaterEqual(0.37f);
         AssertThat(npcHalf.Y).IsGreaterEqual(0.64f);
         AssertThat(npcCenter.Y).IsGreater(4.5f);
+
+        // Offset live ACS bone cloud (e.g. QC010_HeroDuvet or Jasper anchored ~10 m from entity origin)
+        // must preserve its displaced bone-cloud bounds rather than trimming back toward pivotAt.Origin.
+        var offsetBoneCloud = new Aabb(new Vector3(9.0f, -1.2f, -4.8f), new Vector3(2.2f, 1.8f, 2.0f));
+        (Vector3 duvetCenter, Vector3 duvetHalf) = Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
+            pivotAt, offsetBoneCloud, isCharacterRig: false, isLiveExtent: true);
+        AssertThat(duvetCenter.X).IsGreater(19.5f);
+        AssertThat(duvetCenter.Z).IsLess(-8.5f);
+        AssertThat(duvetHalf.X).IsGreater(1.0f);
+
+        (Vector3 actorCenter, Vector3 actorHalf) = Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
+            pivotAt, offsetBoneCloud, isCharacterRig: true, isLiveExtent: true);
+        AssertThat(actorCenter.X).IsGreater(19.5f);
+        AssertThat(actorHalf.X).IsGreater(1.0f);
     }
 
     [TestCase]

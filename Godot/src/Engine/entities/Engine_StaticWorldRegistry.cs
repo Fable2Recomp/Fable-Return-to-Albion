@@ -24,7 +24,8 @@ public static class Engine_StaticWorldRegistry
         uint LayerHash,
         Transform3D Standing,
         bool HiddenByGuest,
-        bool BecameDynamic);
+        bool BecameDynamic,
+        float StandingScale = 1f);
 
     private readonly record struct RecordlessPlacement(
         Node3D Node,
@@ -49,6 +50,7 @@ public static class Engine_StaticWorldRegistry
     private const int MaxPooledStandaloneProxies = 32;
 
     private static readonly Dictionary<uint, List<StaticPropHandle>> HandlesByRecord = new();
+    private static readonly Dictionary<ulong, List<uint>> RecordsByMultiMeshId = new();
     private static readonly Dictionary<uint, uint> LayerOfRecord = new();
     private static readonly Dictionary<uint, List<uint>> RecordsByLayer = new();
     private static readonly HashSet<uint> AlwaysOnLayers = new();
@@ -319,7 +321,10 @@ public static class Engine_StaticWorldRegistry
         Transform3D xform = standing ?? (node is not null && GodotObject.IsInstanceValid(node)
             ? node.Transform
             : Transform3D.Identity);
-        AddHandle(recordHash, new StaticPropHandle(node, MultiMeshSlot: -1, layerHash, xform, false, false), layerHash);
+        AddHandle(
+            recordHash,
+            new StaticPropHandle(node, MultiMeshSlot: -1, layerHash, xform, false, false, ExtractStandingScale(xform)),
+            layerHash);
     }
 
     public static void RegisterStaticBatch(
@@ -331,6 +336,16 @@ public static class Engine_StaticWorldRegistry
         if (recordHashes is null)
         {
             return;
+        }
+
+        ulong batchId = batchNode is MultiMeshInstance3D mm && GodotObject.IsInstanceValid(mm)
+            ? mm.GetInstanceId()
+            : 0ul;
+        List<uint>? batchRecords = null;
+        if (batchId != 0ul && !RecordsByMultiMeshId.TryGetValue(batchId, out batchRecords))
+        {
+            batchRecords = new List<uint>();
+            RecordsByMultiMeshId[batchId] = batchRecords;
         }
 
         for (int i = 0; i < recordHashes.Length; i++)
@@ -348,8 +363,32 @@ public static class Engine_StaticWorldRegistry
             Transform3D xform = standingTransforms is not null && (uint)i < (uint)standingTransforms.Length
                 ? standingTransforms[i]
                 : Transform3D.Identity;
-            AddHandle(hash, new StaticPropHandle(batchNode, MultiMeshSlot: i, layer, xform, false, false), layer);
+            AddHandle(
+                hash,
+                new StaticPropHandle(batchNode, MultiMeshSlot: i, layer, xform, false, false, ExtractStandingScale(xform)),
+                layer);
+            batchRecords?.Add(hash);
         }
+    }
+
+    private static float ExtractStandingScale(in Transform3D standing)
+    {
+        float len = standing.Basis.Column0.Length();
+        return float.IsFinite(len) && len > 1e-4f ? len : 1f;
+    }
+
+    internal static Transform3D ComputeTargetTransform(in StaticPropHandle h, float scale)
+    {
+        float baseScale = h.StandingScale > 1e-4f ? h.StandingScale : 1f;
+        float relScale = scale / baseScale;
+        if (!float.IsFinite(relScale) || Math.Abs(relScale - 1f) <= 1e-4f)
+        {
+            return h.Standing;
+        }
+
+        return new Transform3D(
+            h.Standing.Basis.Scaled(new Vector3(relScale, relScale, relScale)),
+            h.Standing.Origin);
     }
 
     public static bool IsOwnedByStaticWorld(uint recordHash) =>
@@ -931,6 +970,7 @@ public static class Engine_StaticWorldRegistry
     {
         ReleaseAllStandaloneProxies();
         HandlesByRecord.Clear();
+        RecordsByMultiMeshId.Clear();
         LayerOfRecord.Clear();
         RecordsByLayer.Clear();
         AlwaysOnLayers.Clear();
@@ -1050,7 +1090,8 @@ public static class Engine_StaticWorldRegistry
             HiddenByAppearanceSet.Add(recordHash);
         }
 
-        if (look.Scale > 0f && Math.Abs(look.Scale - 1f) > 1e-4f)
+        if (look.Scale > 0f && float.IsFinite(look.Scale) &&
+            (Math.Abs(look.Scale - 1f) > 1e-4f || ActiveScales.ContainsKey(recordHash)))
         {
             ActiveScales[recordHash] = look.Scale;
         }
@@ -1059,7 +1100,7 @@ public static class Engine_StaticWorldRegistry
             ActiveScales.Remove(recordHash);
         }
 
-        if (look.IsConstructed)
+        if (look.HasDefaultShaderAppearance)
         {
             ActiveAppearances.Remove(recordHash);
         }
@@ -1098,8 +1139,7 @@ public static class Engine_StaticWorldRegistry
         uint highlightWord = ActiveHighlights.GetValueOrDefault(recordHash, 0x000000FFu);
         bool lit = !hidden && highlightWord != 0u && highlightWord != 0x000000FFu;
         Color colour = UnpackHighlightColor(highlightWord);
-        float scale = ActiveScales.GetValueOrDefault(recordHash, 1f);
-        Vector3 scaleVec = new(scale, scale, scale);
+        bool hasExplicitScale = ActiveScales.TryGetValue(recordHash, out float explicitScale);
 
         for (int i = 0; i < list.Count; i++)
         {
@@ -1109,9 +1149,9 @@ public static class Engine_StaticWorldRegistry
                 continue;
             }
 
-            Transform3D target = Math.Abs(scale - 1f) <= 1e-4f
-                ? h.Standing
-                : new Transform3D(h.Standing.Basis.Scaled(scaleVec), h.Standing.Origin);
+            Transform3D target = hasExplicitScale
+                ? ComputeTargetTransform(h, explicitScale)
+                : h.Standing;
 
             if (h.MultiMeshSlot < 0)
             {
@@ -1141,7 +1181,7 @@ public static class Engine_StaticWorldRegistry
                 h.MultiMeshSlot < mesh.InstanceCount)
             {
                 var proxyKey = new MultiMeshProxyKey(recordHash, batched.GetInstanceId(), h.MultiMeshSlot);
-                bool wantsStandalone = !hidden && (lit || !look.IsConstructed) && mesh.Mesh is not null;
+                bool wantsStandalone = !hidden && (lit || !look.HasDefaultShaderAppearance) && mesh.Mesh is not null;
                 if (wantsStandalone)
                 {
                     MeshInstance3D? proxy = AcquireOrUpdateStandaloneProxy(
@@ -1218,18 +1258,58 @@ public static class Engine_StaticWorldRegistry
         }
 
         proxy.Layers = batched.Layers;
-        proxy.CastShadow = batched.CastShadow;
+        proxy.CastShadow = Engine_PropShadow.HasShadowTwin(batched.Multimesh)
+            ? GeometryInstance3D.ShadowCastingSetting.On
+            : batched.CastShadow;
         proxy.MaterialOverride = batched.MaterialOverride;
         proxy.GIMode = batched.GIMode;
+        proxy.VisibilityRangeBegin = batched.VisibilityRangeBegin;
+        proxy.VisibilityRangeEnd = batched.VisibilityRangeEnd;
+        proxy.VisibilityRangeBeginMargin = batched.VisibilityRangeBeginMargin;
+        proxy.VisibilityRangeEndMargin = batched.VisibilityRangeEndMargin;
+        proxy.VisibilityRangeFadeMode = batched.VisibilityRangeFadeMode;
         Transform3D desiredTransform = batched.Transform * localTarget;
         if (!proxy.Transform.IsEqualApprox(desiredTransform))
         {
             proxy.Transform = desiredTransform;
         }
 
+        if (proxy.IsInsideTree())
+        {
+            Engine_StaticHiZCuller.UpdateNodeBounds(proxy, proxy.GlobalTransform * batchMesh.GetAabb());
+        }
+
+        Engine_LevelBakedLighting.CopyBatchSlotLightingToProxy(batched, key.MultiMeshSlot, proxy);
         Engine_EntityAppearance.Apply(proxy, look, principal: false);
         Engine_EntityHighlight.Apply(proxy, lit, colour, lit ? highlightWord : 0x000000FFu);
         return proxy;
+    }
+
+    /// <summary>
+    /// Called by <see cref="Engine_PropStreamer"/> right after assigning <c>MultiMesh.Mesh</c> so
+    /// static records whose highlight or shader-appearance events arrived before streaming finished
+    /// materialize their standalone swap proxies immediately.
+    /// </summary>
+    public static void OnMultiMeshLoaded(MultiMeshInstance3D batched)
+    {
+        if (batched is null || !GodotObject.IsInstanceValid(batched))
+        {
+            return;
+        }
+
+        if (!RecordsByMultiMeshId.TryGetValue(batched.GetInstanceId(), out List<uint>? records))
+        {
+            return;
+        }
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            uint rec = records[i];
+            if (ActiveHighlights.ContainsKey(rec) || ActiveAppearances.ContainsKey(rec))
+            {
+                SyncRecordAppearanceAndHighlight(rec);
+            }
+        }
     }
 
     private static MeshInstance3D PopPooledStandaloneProxy()
@@ -1346,8 +1426,7 @@ public static class Engine_StaticWorldRegistry
             return;
         }
 
-        float scale = ActiveScales.GetValueOrDefault(recordHash, 1f);
-        Vector3 scaleVec = new(scale, scale, scale);
+        bool hasExplicitScale = ActiveScales.TryGetValue(recordHash, out float explicitScale);
         for (int i = 0; i < list.Count; i++)
         {
             StaticPropHandle h = list[i];
@@ -1395,9 +1474,9 @@ public static class Engine_StaticWorldRegistry
                 }
                 else if (!ActiveStandaloneProxies.ContainsKey(proxyKey) && !Engine_CullingAudit.FreezeFreeCamActive)
                 {
-                    Transform3D restored = Math.Abs(scale - 1f) <= 1e-4f
-                        ? h.Standing
-                        : new Transform3D(h.Standing.Basis.Scaled(scaleVec), h.Standing.Origin);
+                    Transform3D restored = hasExplicitScale
+                        ? ComputeTargetTransform(h, explicitScale)
+                        : h.Standing;
                     Engine_InstanceUpdates.Note(Engine_InstanceUpdates.Source.StaticWorld);
                     Engine_PropShadow.SetInstanceTransform(mesh, h.MultiMeshSlot, restored);
                     Engine_LevelProps.CoverInstance(mesh, restored);

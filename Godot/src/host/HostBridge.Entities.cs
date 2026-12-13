@@ -610,6 +610,15 @@ public static partial class HostBridge
 		public bool IsConstructed =>
 			Alpha == 1f && CameraAlpha == 1f && Scale == 1f && (Flags & ~LivenessFlags) == DrawableFlag &&
 			TintLanes.X == 1f && TintLanes.Y == 1f && TintLanes.Z == 1f && TintLanes.W == 1f;
+
+		/// <summary>
+		/// True when all per-node shader appearance uniforms (alpha, camera alpha, drawable/mask
+		/// flags, tint) are at their default values, ignoring <see cref="Scale"/> (which MultiMesh
+		/// batches carry natively in their per-instance transform without a standalone proxy swap).
+		/// </summary>
+		public bool HasDefaultShaderAppearance =>
+			Alpha == 1f && CameraAlpha == 1f && (Flags & ~LivenessFlags) == DrawableFlag &&
+			TintLanes.X == 1f && TintLanes.Y == 1f && TintLanes.Z == 1f && TintLanes.W == 1f;
 	}
 
 	public enum EntityDeltaKind : byte

@@ -35,7 +35,8 @@ public static class Engine_DrawCensus
         foreach (Node found in root.FindChildren("*", nameof(GeometryInstance3D), true, false))
         {
             if (found is not GeometryInstance3D g || !g.IsVisibleInTree() || (g.Layers & 1u) == 0 ||
-                g.CastShadow == GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
+                g.CastShadow == GeometryInstance3D.ShadowCastingSetting.ShadowsOnly ||
+                Refii.Level.Engine_StaticHiZCuller.IsHiddenByHiZ(g.GetInstanceId()))
             {
                 continue;
             }

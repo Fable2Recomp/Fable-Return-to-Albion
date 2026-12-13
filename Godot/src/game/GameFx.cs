@@ -579,7 +579,7 @@ public partial class GameFx : Node3D
         while (pending.Count != 0)
         {
             Node walk = pending.Pop();
-            if (walk is FableFx candidate && !mine.Contains(candidate) && candidate.IsInsideTree())
+            if (walk is FableFx candidate && !mine.Contains(candidate) && candidate.IsInsideTree() && candidate.IsVisibleInTree())
             {
                 level.Add(candidate);
             }

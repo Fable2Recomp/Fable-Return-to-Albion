@@ -135,6 +135,7 @@ constexpr uint32_t kScriptSystemRan = 477u;
 constexpr int32_t kGlobalsIndex = -10002;
 constexpr uint32_t kTagNil = 0u;
 constexpr uint32_t kTagBoolean = 1u;
+constexpr uint32_t kTagLightUserdata = 2u;
 constexpr uint32_t kTagNumber = 3u;
 constexpr int32_t kTypeNumber = 3;
 constexpr int32_t kTypeString = 4;
@@ -796,6 +797,61 @@ REFII_F3_NATIVE(NativeHash) {
   char text[16];
   std::snprintf(text, sizeof(text), "0x%08x", Fnv1(lua.String(1, 256u)));
   lua.PushString(text);
+  g_results = 1;
+}
+
+/// Refii._record_id(hexOrNum) -> light userdata: converts a 32-bit GDB record ID ("0xXXXXXXXX" or
+/// exact uint32) into the tag-2 light userdata expected by GDB.GetRecord / AddItemOfType /
+/// CreateEntityFromIDAtPosition for unnamed retail GDB records; nil for invalid or 0.
+REFII_F3_NATIVE(NativeRecordId) {
+  uint32_t id = 0u;
+  const int32_t type = lua.Type(1);
+  if (type == kTypeString) {
+    const std::string text = lua.String(1, 64u);
+    size_t pos = 0u;
+    size_t end = text.size();
+    while (pos < end && (text[pos] == ' ' || text[pos] == '\t')) ++pos;
+    while (end > pos && (text[end - 1u] == ' ' || text[end - 1u] == '\t')) --end;
+    if (end - pos >= 3u && text[pos] == '0' && (text[pos + 1u] == 'x' || text[pos + 1u] == 'X') &&
+        end - pos <= 10u) {
+      uint64_t acc = 0u;
+      bool valid = true;
+      for (size_t i = pos + 2u; i < end; ++i) {
+        const char c = text[i];
+        uint32_t d = 0u;
+        if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') d = static_cast<uint32_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = static_cast<uint32_t>(c - 'A' + 10);
+        else { valid = false; break; }
+        acc = (acc << 4u) | d;
+      }
+      if (valid && acc > 0ull && acc <= 0xFFFFFFFFull) {
+        id = static_cast<uint32_t>(acc);
+      }
+    } else if (end > pos) {
+      uint64_t acc = 0u;
+      bool valid = true;
+      for (size_t i = pos; i < end; ++i) {
+        const char c = text[i];
+        if (c < '0' || c > '9') { valid = false; break; }
+        acc = acc * 10ull + static_cast<uint64_t>(c - '0');
+        if (acc > 0xFFFFFFFFull) { valid = false; break; }
+      }
+      if (valid && acc > 0ull) {
+        id = static_cast<uint32_t>(acc);
+      }
+    }
+  } else if (type == kTypeNumber) {
+    const double n = lua.Number(1);
+    if (std::isfinite(n) && n >= 1.0 && n <= 4294967295.0 && std::floor(n) == n) {
+      id = static_cast<uint32_t>(n);
+    }
+  }
+  if (id != 0u) {
+    lua.PushRaw(id, kTagLightUserdata);
+  } else {
+    lua.PushNil();
+  }
   g_results = 1;
 }
 
@@ -2047,8 +2103,7 @@ REFII_F3_NATIVE(NativeCameraMode) {
 REX_EXTERN(rex_LocomotionData_GetValue);
 
 /// A light userdata's tag (lua_type 2; the game's glue reads a record ID as tag 2, e.g.
-/// Lua_MessageEvents_PostMessage's "extra_data").
-constexpr uint32_t kTagLightUserdata = 2u;
+/// Lua_MessageEvents_PostMessage's "extra_data") is defined near the top alongside kTagNumber.
 /// lua_type's LUA_TBOOLEAN (the file has kTypeNumber 3, kTypeString 4, kTypeTable 5, kTypeUserdata 7).
 constexpr int32_t kTypeBoolean = 1;
 
@@ -2790,6 +2845,7 @@ Native g_natives[] = {
     {"publish", &NativePublish, 0u},
     {"value", &NativeValue, 0u},
     {"hash", &NativeHash, 0u},
+    {"_record_id", &NativeRecordId, 0u},
     {"player_hero", &NativePlayerHero, 0u},
     {"entity", &NativeEntity, 0u},
     {"handle", &NativeHandle, 0u},

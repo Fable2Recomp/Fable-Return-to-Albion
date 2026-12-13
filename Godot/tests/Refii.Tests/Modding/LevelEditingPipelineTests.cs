@@ -150,6 +150,71 @@ public class LevelEditingPipelineTests
     }
 
     [TestCase]
+    public void TestGdbTransformMath_Fable3QuaternionParityAndMicroScale()
+    {
+        Transform3D regionMirror = new(Basis.FromScale(new Vector3(-1f, 1f, 1f)), Vector3.Zero);
+        (float X, float Y, float Z) pos = (149.9825f, 102.4446f, 126.5312f);
+
+        // Real BowerstoneCastle vectors (Bedroom 9A988605, DoorSmall B0492C0B) + arbitrary 3D pitch/roll/yaw quaternions.
+        (float qx, float qy, float qz, float qw)[] samples =
+        {
+            (0f, 0f, 0.9807f, -0.1957f),
+            (0f, 0f, 0.2026f, 0.9793f),
+            (0.21f, -0.34f, 0.55f, 0.732f),
+            (-0.48f, 0.19f, -0.61f, 0.601f),
+        };
+
+        foreach ((float qx, float qy, float qz, float qw) in samples)
+        {
+            float len = MathF.Sqrt((qx * qx) + (qy * qy) + (qz * qz) + (qw * qw));
+            var normQ = new System.Numerics.Quaternion(qx / len, qy / len, qz / len, qw / len);
+
+            Transform3D gdbWorld = regionMirror * GdbTransformMath.BuildTransform(new GdbPlacement
+            {
+                X = pos.X,
+                Y = pos.Y,
+                Z = pos.Z,
+                RotX = normQ.X,
+                RotY = normQ.Y,
+                RotZ = normQ.Z,
+                RotW = normQ.W,
+                HasRotation = true,
+                RotationIsQuaternion = true,
+                Scale = 1f,
+            });
+
+            Transform3D entityWorld = Refii.Game.GameEntities.ToGodot(
+                new Vector3(pos.X, pos.Y, pos.Z),
+                new Godot.Quaternion(normQ.X, normQ.Y, normQ.Z, normQ.W));
+
+            var foliageValues = new float[12];
+            foliageValues[0] = pos.X;
+            foliageValues[1] = pos.Y;
+            foliageValues[2] = pos.Z;
+            foliageValues[9] = 1f;
+            foliageValues[10] = 1f;
+            foliageValues[11] = 1f;
+            Transform3D foliageWorld = regionMirror * Engine_LevelProps.BuildFoliageTransform(foliageValues, normQ);
+
+            AssertThat(GdbTransformMath.AreTransformsEquivalent(gdbWorld, entityWorld, 1e-4f, 1e-4f)).IsTrue();
+            AssertThat(GdbTransformMath.AreTransformsEquivalent(gdbWorld, foliageWorld, 1e-4f, 1e-4f)).IsTrue();
+        }
+
+        // Sub-0.01 scale (e.g., War Room gi_galleon = 0.005) must not snap back to 1.0.
+        Transform3D scaled = GdbTransformMath.BuildTransform(new GdbPlacement
+        {
+            X = 10f,
+            Y = 20f,
+            Z = 30f,
+            RotW = 1f,
+            HasRotation = true,
+            RotationIsQuaternion = true,
+            Scale = 0.005f,
+        });
+        AssertThat(scaled.Basis.Column0.Length()).IsEqualApprox(0.005f, 1e-5f);
+    }
+
+    [TestCase]
     public void TestSaveMapPatch_SerializationAndLayerMoveComposition()
     {
         byte[] baseSaveBytes = Encoding.UTF8.GetBytes(SampleSaveXml);

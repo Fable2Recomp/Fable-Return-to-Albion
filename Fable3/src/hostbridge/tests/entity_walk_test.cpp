@@ -397,16 +397,7 @@ bool LivePlacement(uint32_t entity, uint32_t* out_position, uint32_t* out_orient
 }
 
 uint32_t HighlightWord(uint32_t renderable) {
-    uint32_t bytes[3];
-    bool lit = false;
-    for (uint32_t lane = 0; lane < 3u; ++lane) {
-        const float value = Float(renderable + 0xD0u + (lane * 4u));
-        const float clamped = !(value > 0.0f) ? 0.0f : (value > 1.0f ? 1.0f : value);
-        bytes[lane] = static_cast<uint32_t>(clamped * 255.0f + 0.5f);
-        lit = lit || bytes[lane] != 0u;
-    }
-
-    return lit ? (bytes[2] << 24) | (bytes[1] << 16) | (bytes[0] << 8) | 0xFFu : 0x000000FFu;
+    return GuestWordAt(renderable + 0x60u);
 }
 
 template <typename NoteUnknown>
@@ -610,6 +601,7 @@ struct World {
         const uint32_t renderable = Alloc(0x150u);
         for (uint32_t at = 0x50u; at < 0x124u; at += 4u) memory.PutF(renderable + at, Lane());
         for (uint32_t at = 0xD0u; at < 0xDCu; at += 4u) memory.PutF(renderable + at, Unit() * 1.5f);
+        memory.Put32(renderable + 0x60u, Chance(60) ? 0x000000FFu : ((rng() & 0xFFFFFF00u) | 0xFFu));
         memory.Put8(renderable + 0xE5u, Chance(70) ? 1u : 0u);
         memory.Put8(renderable + 0xE9u, Chance(70) ? 1u : 0u);
         memory.Put32(renderable + 0x120u, Chance(80) ? 0u : rng());
@@ -1063,6 +1055,77 @@ void CheckPlausibleAddressAndMisalignedPointer() {
     }
 }
 
+void CheckHighlightReadsOffset60NotFresnel() {
+    World world(777u);
+    SyntheticMemory& m = world.memory;
+
+    const uint32_t renderable = world.Alloc(0x150u);
+    for (uint32_t at = 0x50u; at < 0x60u; at += 4u) m.PutF(renderable + at, 1.0f);
+    m.Put32(renderable + 0x60u, 0x000000FFu);  // Highlight OFF
+    m.PutF(renderable + 0x78u, 1.0f);          // Scale
+    m.PutF(renderable + 0x7Cu, 1.0f);          // Alpha
+    m.PutF(renderable + 0x80u, 1.0f);          // CameraAlpha
+    // Default FresnelMaterialColour [1, 1, 1, 1] at +0xD0..+0xDC must not count as highlight.
+    for (uint32_t at = 0xD0u; at < 0xE0u; at += 4u) m.PutF(renderable + at, 1.0f);
+    m.Put8(renderable + 0xE4u, 0u);
+    m.Put8(renderable + 0xE5u, 1u);
+    m.Put32(renderable + 0x120u, 0u);
+
+    const uint32_t entity = world.Alloc(0x98u);
+    m.Put8(entity + 0x94u, 0x40u);
+    m.Put32(entity + 0x1Cu, 0xCAFE0002u);
+    const uint32_t vec = world.Alloc(8u);
+    m.Put32(vec, 3u);
+    m.Put32(vec + 4u, renderable);
+    m.Put32(entity + 0x54u, vec);
+    m.Put32(entity + 0x58u, vec + 8u);
+    const uint32_t placement = world.Alloc(0x40u);
+    m.Put32(placement, walk::kPlacements[0].vtable);
+    m.PutF(placement + walk::kPlacements[0].position, 10.0f);
+    m.PutF(placement + walk::kPlacements[0].position + 4u, 20.0f);
+    m.PutF(placement + walk::kPlacements[0].position + 8u, 5.0f);
+    m.PutF(placement + walk::kPlacements[0].orientation, 0.0f);
+    m.PutF(placement + walk::kPlacements[0].orientation + 4u, 0.0f);
+    m.PutF(placement + walk::kPlacements[0].orientation + 8u, 0.0f);
+    m.PutF(placement + walk::kPlacements[0].orientation + 12u, 1.0f);
+    m.Put32(entity + 0x80u, placement);
+
+    const uint32_t em = world.Alloc(0x20u);
+    const uint32_t node = entity + 0xCu;
+    m.Put32(node, 0u);
+    m.Put32(node + 8u, entity);
+    m.Put32(em + 4u, node);
+
+    uint32_t row[walk::kEntityStride]{};
+    const uint32_t walked = walk::WalkEntities(m, em, row, 1u, [](uint32_t) {});
+    if (walked != 1u || row[20] != 0x000000FFu) {
+        Fail(777u, "Default Fresnel +0xD0 with Highlight OFF +0x60 must produce 0x000000FF");
+        return;
+    }
+
+    // Verify stationary static prop with default Fresnel at +0xD0 emits ZERO appearance events.
+    refii_bridge_static_world_clear();
+    const uint32_t owned[1] = {0xCAFE0002u};
+    refii_bridge_static_world_set_owned_records(owned, 1u);
+    const bool consumed = refii_bridge_static_world_try_consume_stationary(
+                              0xCAFE0002u, 1ull, entity, row, row + 3, 0, row[20], row[21], row[22],
+                              row[23], 0xFFFFFFFFu, 1u, 1u, 1u) != 0;
+    RefiiStaticWorldEvent ev[4]{};
+    const uint32_t count = refii_bridge_static_world_drain(ev, 4u);
+    if (!consumed || count != 1u ||
+        ev[0].kind != static_cast<uint8_t>(REFII_STATIC_WORLD_ZONE_RESOLVED)) {
+        Fail(777u, "Un-highlighted F3 entity with default Fresnel must emit no StaticAppearanceChanged");
+        return;
+    }
+
+    // Lit highlight at +0x60 is preserved verbatim.
+    m.Put32(renderable + 0x60u, 0x336699FFu);
+    if (walk::WalkEntities(m, em, row, 1u, [](uint32_t) {}) != 1u || row[20] != 0x336699FFu) {
+        Fail(777u, "Lit HighlightColour at +0x60 must be returned verbatim");
+    }
+    refii_bridge_static_world_clear();
+}
+
 }  // namespace
 
 int main() {
@@ -1070,6 +1133,7 @@ int main() {
     CheckDeadCreatureFlag();
     CheckStaticWorldState();
     CheckPlausibleAddressAndMisalignedPointer();
+    CheckHighlightReadsOffset60NotFresnel();
     uint32_t walked = 0u;
     for (uint32_t seed = 1u; seed <= 400u; ++seed) {
         World world(seed);

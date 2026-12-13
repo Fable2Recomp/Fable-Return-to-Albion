@@ -203,6 +203,7 @@ set(REFIII_HOOK_SOURCES
     # the sources so the staging ships it beside them: the player's build compiles the staged
     # copies, and a header only in the tree is not there.
     ${CMAKE_CURRENT_SOURCE_DIR}/src/gui_statements.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/door_pose_hooks.cpp
 )
 
 add_library(refiii_hooks OBJECT ${REFIII_HOOK_SOURCES})
