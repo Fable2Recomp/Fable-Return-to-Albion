@@ -69,6 +69,7 @@ set(REFII_PAYLOAD_CORE_SOURCES
     ${REFII_PAYLOAD_ROOT}/src/core/lua_gc_slice.cpp
     ${REFII_PAYLOAD_ROOT}/src/core/d3d_no_gpu.cpp
     ${REFII_PAYLOAD_ROOT}/src/core/cloth_hooks.cpp
+    ${REFII_PAYLOAD_ROOT}/src/core/door_pose_hooks.cpp
 )
 
 add_library(refii_payload_core OBJECT ${REFII_PAYLOAD_CORE_SOURCES})

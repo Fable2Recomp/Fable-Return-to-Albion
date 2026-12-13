@@ -20,6 +20,7 @@
 
 #include "anim_batch_cache.h"
 #include "core/audio_state.h"
+#include "core/door_pose_guard.h"
 #include "core/entity_walk_common.h"
 #include "core/gui_native_calls.h"
 #include "core/mod_values.h"
@@ -1649,6 +1650,52 @@ void TestUtf8ConversionInvalidBytesNoThrow() {
   assert(rex::string::utf8_find_name_from_path(dirty, U'/') == "Caf\xEF\xBF\xBD.sav");
 }
 
+void TestDoorPoseGuardNullAndInvalidHandles() {
+  std::vector<uint8_t> mem(0x30000u, 0u);
+  uint8_t* base = mem.data();
+  constexpr uint32_t kDoor = 0x18000u;
+  constexpr uint32_t kAnim = 0x19000u;
+  constexpr uint32_t kRefBlock = 0x1A000u;
+  constexpr uint32_t kEntity = 0x1B000u;
+
+  // 1. has_graphic == 0 lets the native beq skip Block 2 unchanged even when anim_ctrl is null.
+  assert(!refii::door_guard::ShouldSkipDoorPoseSample(base, 0u, kDoor, 0x40u, true));
+  assert(!refii::door_guard::ShouldSkipDoorPoseSample(base, 0xFF00u, kDoor, 0x40u, true));
+
+  // 2. has_graphic != 0 with null anim_ctrl (exact #169 crash) skips Block 2 for F2 and F3 Disc/TU3.
+  assert(refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x40u, true));
+  assert(refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x60u, false));
+  assert(refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x4Cu, false));
+
+  // 3. F2 valid anim_ctrl pointer with negative anim index (-1 at +0x04) skips Block 2.
+  refii::guestmem::StoreGuestU32(base, kDoor + 0x40u, kAnim);
+  refii::guestmem::StoreGuestU32(base, kAnim + 0x04u, 0xFFFFFFFFu);
+  refii::guestmem::StoreGuestU32(base, kAnim + 0x0Cu, kRefBlock);
+  refii::guestmem::StoreGuestU32(base, kRefBlock, kEntity);
+  assert(refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x40u, true));
+
+  // 4. F2 valid anim_ctrl with anim index >= 0 but null ref_block (+0x0C) skips Block 2.
+  refii::guestmem::StoreGuestU32(base, kAnim + 0x04u, 0u);
+  refii::guestmem::StoreGuestU32(base, kAnim + 0x0Cu, 0u);
+  assert(refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x40u, true));
+
+  // 5. F2 valid anim_ctrl with cleared weak-ref (*ref_block == 0) skips Block 2.
+  refii::guestmem::StoreGuestU32(base, kAnim + 0x0Cu, kRefBlock);
+  refii::guestmem::StoreGuestU32(base, kRefBlock, 0u);
+  assert(refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x40u, true));
+
+  // 6. F2 valid anim_ctrl with valid index and live weak-ref runs Block 2 normally.
+  refii::guestmem::StoreGuestU32(base, kAnim + 0x04u, 2u);
+  refii::guestmem::StoreGuestU32(base, kRefBlock, kEntity);
+  assert(!refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x40u, true));
+
+  // 7. F3 Disc (+0x60) and TU3 (+0x4C) with valid anim_ctrl run Block 2 normally.
+  refii::guestmem::StoreGuestU32(base, kDoor + 0x60u, kAnim);
+  refii::guestmem::StoreGuestU32(base, kDoor + 0x4Cu, kAnim);
+  assert(!refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x60u, false));
+  assert(!refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x4Cu, false));
+}
+
 }  // namespace
 
 int main() {
@@ -1682,5 +1729,6 @@ int main() {
   TestFxHostRecordHashUpdateAndStaticTransformSuppress();
   TestRexPayloadBridgeNullSafe();
   TestUtf8ConversionInvalidBytesNoThrow();
+  TestDoorPoseGuardNullAndInvalidHandles();
   return 0;
 }

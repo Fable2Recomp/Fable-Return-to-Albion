@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using GdUnit4;
+using Refii.Launcher.Core;
 using Refii.Lighting;
 using static GdUnit4.Assertions;
 
@@ -71,5 +73,40 @@ public sealed class GpuBakeTdrPacingTests
         // Slow/heavy GPU scales all the way down to 1 row or 1 light instead of stalling at 64 rows / 8 lights.
         int slow = Engine_GpuBvhBaker.ComputeNextSliceUnits(2, elapsedMs: 640.0, targetSliceMs: 160.0, minUnits: 1, maxUnits: 512);
         AssertThat(slow).IsEqual(1);
+    }
+
+    [TestCase]
+    public void GroundAoGpuBake_ReleasesUploadBuffersBeforeAllocatingResult()
+    {
+        string source = RepoSourceHelper.ReadGodotFile("src/Engine/Lighting/Engine_GpuBvhBaker.cs");
+        int methodIdx = source.IndexOf("internal static bool TryBakeGroundAoGpu(", System.StringComparison.Ordinal);
+        AssertThat(methodIdx).IsGreater(0);
+        string body = source.Substring(methodIdx);
+
+        int uploadIdx = body.IndexOf("UploadBvh(rd, aoBvh", System.StringComparison.Ordinal);
+        int clearIdx = body.IndexOf("aoBvh = null;", System.StringComparison.Ordinal);
+        int compactIdx = body.IndexOf("Engine_BakePolicy.BetweenSteps();", System.StringComparison.Ordinal);
+        int allocIdx = body.IndexOf("new byte[terrainW * terrainH * 4]", System.StringComparison.Ordinal);
+
+        AssertThat(uploadIdx).IsGreater(0);
+        AssertThat(clearIdx).IsGreater(uploadIdx);
+        AssertThat(compactIdx).IsGreater(clearIdx);
+        AssertThat(allocIdx).IsGreater(compactIdx);
+    }
+
+    [TestCase]
+    public void AndroidRev33StockBalanced_Upgrades4096TerrainAoTo2048()
+    {
+        const SettingCapabilities preAndroidTouch =
+            SettingMetadata.MobilePhone & ~SettingCapabilities.AndroidOs;
+        var values = new Dictionary<string, string>(
+            GraphicsPresets.Values(GraphicsPresets.Balanced, preAndroidTouch)!);
+        values[GraphicsPresets.Key] = GraphicsPresets.Balanced;
+        values[GraphicsPresets.RevisionKey] = "33";
+        values["baked_ao_enabled"] = "true";
+        values["terrain_ao_resolution"] = "4096";
+
+        AssertThat(GraphicsPresets.Upgrade(values, SettingMetadata.MobilePhone)).IsTrue();
+        AssertThat(values["terrain_ao_resolution"]).IsEqual("2048");
     }
 }

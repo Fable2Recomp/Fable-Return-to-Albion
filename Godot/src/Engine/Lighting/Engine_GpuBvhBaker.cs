@@ -804,7 +804,7 @@ public static class Engine_GpuBvhBaker
 				return false;
 			}
 
-			Engine_LevelShadowMaps.BvhTree aoBvh = worldBvh.BuildCroppedAoBvh(
+			Engine_LevelShadowMaps.BvhTree? aoBvh = worldBvh.BuildCroppedAoBvh(
 				cropOriginX,
 				cropOriginZ,
 				cropSpanX,
@@ -846,7 +846,7 @@ public static class Engine_GpuBvhBaker
 
 			float invHeightSpan = (terrainMaxH - terrainMinH) > 1e-4f ? 1.0f / (terrainMaxH - terrainMinH) : 0.0f;
 
-			byte[] ghfBytes;
+			byte[]? ghfBytes;
 			if (hasGhf)
 			{
 				ghfBytes = new byte[ghf.Values.Length * sizeof(float)];
@@ -857,15 +857,16 @@ public static class Engine_GpuBvhBaker
 				ghfBytes = new byte[4];
 			}
 
-			int[] xzGridInts = aoBvh.BuildXzSubtreeGrid(
+			int[]? xzGridInts = aoBvh.BuildXzSubtreeGrid(
 				cropOriginX,
 				cropOriginZ,
 				cropSpanX,
 				cropSpanZ,
 				maxRadius,
 				XzGridResolution);
-			byte[] xzGridBytes = new byte[xzGridInts.Length * sizeof(int)];
+			byte[]? xzGridBytes = new byte[xzGridInts.Length * sizeof(int)];
 			Buffer.BlockCopy(xzGridInts, 0, xzGridBytes, 0, xzGridBytes.Length);
+			xzGridInts = null;
 
 			int desktopMaxRows = terrainW >= 7168 ? 256 : 512;
 			int maxStripH = Math.Clamp(
@@ -949,11 +950,17 @@ public static class Engine_GpuBvhBaker
 
 				if (ownsAoBvhBuffers)
 				{
-					UploadBvh(rd, aoBvh, out nodeBuf, out triBuf);
+					UploadBvh(rd, aoBvh!, out nodeBuf, out triBuf);
 				}
 
-				ghfBuf = rd.StorageBufferCreate((uint)ghfBytes.Length, ghfBytes);
-				xzGridBuf = rd.StorageBufferCreate((uint)xzGridBytes.Length, xzGridBytes);
+				ghfBuf = rd.StorageBufferCreate((uint)ghfBytes!.Length, ghfBytes);
+				xzGridBuf = rd.StorageBufferCreate((uint)xzGridBytes!.Length, xzGridBytes);
+				// Release temporary cropped BVH + uploaded staging copies before allocating the output buffer.
+				aoBvh = null;
+				ghfBytes = null;
+				xzGridInts = null;
+				xzGridBytes = null;
+				Engine_BakePolicy.BetweenSteps();
 				midBuf = rd.StorageBufferCreate((uint)midBufferBytes);
 				outBuf = rd.StorageBufferCreate((uint)outBufferBytes);
 
