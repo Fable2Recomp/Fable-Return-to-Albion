@@ -19,6 +19,11 @@ public partial class GameCharacterMorphs : Node
     public const string SlotKeyPrefix = "refii.character_morphs.slot";
 
     private static readonly Engine_MorphLookPreview[] Previews = { new(), new() };
+    private static readonly Engine_MorphLookPreview[] DogPreviews = { new(), new() };
+    private static readonly Dictionary<string, float>?[] DogPublished = new Dictionary<string, float>?[2];
+    private static readonly bool[] DogPublishedOnce = new bool[2];
+    private static readonly Dictionary<string, float>?[] DogStored = new Dictionary<string, float>?[2];
+    private static int _dogPublished;
     private static readonly Dictionary<string, float>?[] Published = new Dictionary<string, float>?[2];
     private static readonly bool[] PublishedOnce = new bool[2];
     private static readonly float[] Tans = { 0.5f, 0.5f };
@@ -65,6 +70,30 @@ public partial class GameCharacterMorphs : Node
     public static Dictionary<string, float>? StoredLookOf(int player) =>
         player is 1 or 2 ? Engine_CharacterMorphs.StoredLook(StoreReaders[player - 1]) : null;
 
+    public static Dictionary<string, float>? StoredDogLookOf(int player) =>
+        player is 1 or 2 ? Engine_DogMorphs.StoredLook(StoreReaders[player - 1]) : null;
+
+    public static void PreviewDog(int player, IReadOnlyDictionary<string, float>? look)
+    {
+        if (player is not (1 or 2)) return;
+        DogPreviews[player - 1].Show(look);
+        _previewMoved = true;
+        Step();
+    }
+
+    public static void ApplyDog(int player, IReadOnlyDictionary<string, float> look)
+    {
+        if (player is not (1 or 2)) return;
+        if (Engine_DogMorphs.States(StoredDogLookOf(player), look))
+        {
+            foreach (string command in Engine_DogMorphs.StateCommands(player, look)) HostBridge.PostModCommand(command);
+            DogPreviews[player - 1].Applied(look, Now);
+        }
+        else DogPreviews[player - 1].Show(null);
+        _previewMoved = true;
+        Step();
+    }
+
     /// <summary>The Mirror's preview of player <paramref name="player"/>'s look, drawn over the store's; null ends it.</summary>
     public static void Preview(int player, IReadOnlyDictionary<string, float>? look)
     {
@@ -99,7 +128,7 @@ public partial class GameCharacterMorphs : Node
     private static void Step()
     {
         bool morphRegistryMoved = _morphRegistry != Engine_ModMorphs.Generation;
-        bool pending = Previews[0].Pending || Previews[1].Pending;
+        bool pending = Previews[0].Pending || Previews[1].Pending || DogPreviews[0].Pending || DogPreviews[1].Pending;
         if (!morphRegistryMoved && !_previewMoved && !pending && _hasStoreSnapshot && _lastStoreGen != 0u &&
             !Refii.Core.Engine_GuestFrame.Changed)
         {
@@ -130,6 +159,7 @@ public partial class GameCharacterMorphs : Node
             {
                 Dictionary<string, float> kept = StoredKept[player - 1];
                 stored[player - 1] = Engine_CharacterMorphs.StoredLook(StoreReaders[player - 1], kept) ? kept : null;
+                DogStored[player - 1] = Engine_DogMorphs.StoredLook(StoreReaders[player - 1]);
             }
         }
         _hasStoreSnapshot = true;
@@ -146,6 +176,15 @@ public partial class GameCharacterMorphs : Node
             Engine_CharacterMorphs.Publish(look, HostBridge.SetModSetting, player, ++_published);
             PreviewPlayer = player;
             ++PreviewGeneration;
+        }
+
+        for (int player = 1; player <= 2; player++)
+        {
+            var look = DogPreviews[player - 1].Drawn(DogStored[player - 1], now);
+            if (DogPublishedOnce[player - 1] && Engine_CharacterMorphs.SameLook(look, DogPublished[player - 1])) continue;
+            DogPublishedOnce[player - 1] = true;
+            DogPublished[player - 1] = look is null ? null : new Dictionary<string, float>(look);
+            Engine_DogMorphs.Publish(look, HostBridge.SetModSetting, player, ++_dogPublished);
         }
     }
 

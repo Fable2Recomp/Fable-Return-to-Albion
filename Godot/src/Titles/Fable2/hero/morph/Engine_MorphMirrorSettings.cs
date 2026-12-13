@@ -13,7 +13,7 @@ using Refii.Hero;
 /// both modes — and is written as it moves (<c>write</c>), not on Apply; Cancel and Reset put the
 /// weights the Mirror opened with back.
 /// </summary>
-public sealed class Engine_MorphMirrorSettings
+public sealed class Engine_MorphMirrorSettings : IEngine_MorphMirrorPage
 {
     private readonly Engine_UiCharacterOptions _page;
     private readonly Dictionary<string, float> _opened;
@@ -29,6 +29,8 @@ public sealed class Engine_MorphMirrorSettings
     /// <summary>The look's own rows: 1 (the switch) while automatic.</summary>
     public int LookRows => _page.Count;
     public bool Automatic => _page.Count == 1;
+    public string Subtitle => Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_SUBTITLE");
+    public string Status => Automatic && Selected < LookRows ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_AUTOMATIC_ON") : "";
     public float Rotation { get; private set; }
     public float Zoom { get; private set; }
 
@@ -111,23 +113,27 @@ public sealed class Engine_MorphMirrorSettings
         Zoom = 0;
     }
 
-    public void Rotate(float stick, float drag, float seconds)
+    public void Rotate(float stick, float drag, float seconds) => Rotation = Turned(Rotation, stick, drag, seconds);
+
+    public static float Turned(float rotation, float stick, float drag, float seconds)
     {
         if (!float.IsFinite(stick)) stick = 0;
         if (!float.IsFinite(drag)) drag = 0;
         if (!float.IsFinite(seconds)) seconds = 0;
         float axis = Math.Clamp((Math.Abs(stick) - 0.18f) / 0.82f, 0, 1) * Math.Sign(stick);
         float turn = axis * Math.Clamp(seconds, 0, 0.1f) * 2.2f + drag * 0.008f;
-        Rotation = MathF.IEEERemainder(Rotation + turn, MathF.Tau);
+        return MathF.IEEERemainder(rotation + turn, MathF.Tau);
     }
 
-    public void ZoomBy(float stick, float wheel, float seconds)
+    public void ZoomBy(float stick, float wheel, float seconds) => Zoom = Zoomed(Zoom, stick, wheel, seconds);
+
+    public static float Zoomed(float zoom, float stick, float wheel, float seconds)
     {
         if (!float.IsFinite(stick)) stick = 0;
         if (!float.IsFinite(wheel)) wheel = 0;
         if (!float.IsFinite(seconds)) seconds = 0;
         float axis = Math.Clamp((Math.Abs(stick) - 0.18f) / 0.82f, 0, 1) * Math.Sign(stick);
-        Zoom = Math.Clamp(Zoom + axis * Math.Clamp(seconds, 0, 0.1f) * 0.65f +
+        return Math.Clamp(zoom + axis * Math.Clamp(seconds, 0, 0.1f) * 0.65f +
             Math.Clamp(wheel, -20, 20) * 0.12f, 0, 1);
     }
 

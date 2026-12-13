@@ -21,6 +21,11 @@ public static class Engine_MorphMirrorRuntime
     public const string RotationKey = "refii.morph_mirror.rotation";
     /// <summary>The guest player (1 or 2) whose hero is at the Mirror, stated when it is used.</summary>
     public const string PlayerKey = "refii.morph_mirror.player";
+    public const string DogRotationKey = "refii.morph_mirror.dog_rotation";
+    public const string DogBreedKey = "refii.morph_mirror.dog_breed";
+    public const int NoDog = -2;
+    public const float DogOffset = 1.6f;
+    public const string DogPlaceKey = "refii.morph_mirror.dog_place";
     public const string ModelPath = "art/refii/morph_mirror/refii_morph_mirror.mdl";
     public const string TargetMarker = "Prop.Focal.CharacterLookat";
     public const string QuestSpotName = "RefiiMorphMirrorSpot";
@@ -42,7 +47,7 @@ public static class Engine_MorphMirrorRuntime
     private static string Vector(Vector3 v) => FormattableString.Invariant($"CVector3({v.X:R},{v.Z:R},{v.Y:R})");
 
     public static string ScriptFor(string level, string position, string stand, string facing,
-        string mirrorFacing = "CVector3(0,1,0)", float mirrorScale = 1f, bool quest = true)
+        string mirrorFacing = "CVector3(0,1,0)", float mirrorScale = 1f, bool quest = true, bool dog = true)
     {
         level = level.Replace('/', '\\');
         if (level.Split('\\').Any(part => part.Length == 0 || part.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')))
@@ -52,6 +57,9 @@ public static class Engine_MorphMirrorRuntime
             throw new InvalidOperationException("The MorphMirror scale is invalid.");
         string scale = FormattableString.Invariant($"{mirrorScale:R}");
         string questOn = quest ? "true" : "false";
+        string dogOn = dog ? "true" : "false";
+        string dogOffset = FormattableString.Invariant($"{DogOffset:R}");
+        string breeds = string.Join(", ", Engine_MorphMirrorDogSettings.Breeds.Select(breed => "\"" + breed + "\""));
         const string questName = Engine_MorphMirrorQuest.QuestName;
         const string questDefinition = Engine_MorphMirrorQuest.DefinitionName;
         const string questObjective = Engine_MorphMirrorQuest.ObjectiveTag;
@@ -74,6 +82,27 @@ public static class Engine_MorphMirrorRuntime
             local entered = false
             local active = false
             local questOn = {{questOn}}
+            local dogOn = {{dogOn}}
+            local heroPlayer = 1
+            local dog
+            local dogHandle
+            local dogIdle
+            local dogRotation = 0
+            local dogFacing = defaultFacing
+            local dogFailed = false
+            local dogBreeds = { {{breeds}} }
+            local dogStand
+            local dogPlace
+            local function placeDog(offset)
+                dogPlace = offset
+                local fx, fy = defaultFacing:GetX(), defaultFacing:GetY()
+                local length = math.sqrt(fx * fx + fy * fy)
+                if length > 0.0001 then
+                    local at = {{stand}}
+                    dogStand = CVector3(at:GetX() - fy / length * offset, at:GetY() + fx / length * offset, at:GetZ())
+                end
+            end
+            placeDog({{dogOffset}})
             local questFailed = false
             local questUsed = false
             local questMarked
@@ -82,7 +111,117 @@ public static class Engine_MorphMirrorRuntime
             local questTidy = false
             local questCheck = 0
             Refii.publish("{{ActiveKey}}", 0)
+            local function dogOf(player)
+                local handle = Refii.player_dog and Refii.player_dog(player) or nil
+                if type(handle) ~= "number" or handle == 0 then return nil, nil end
+                local found = Refii.entity(handle)
+                if found and found:IsAlive() then return found, handle end
+                return nil, nil
+            end
+            local function dogBreed(d)
+                local record = d and d:GetRecord()
+                if not record or record:IsNull() then return -1 end
+                local id = record:GetID()
+                for index, name in ipairs(dogBreeds) do
+                    local breed = GDB.GetRecord(name)
+                    if breed and not breed:IsNull() and breed:GetID() == id then return index - 1 end
+                end
+                return -1
+            end
+            local function dogRelease()
+                if dog and dog:IsAlive() then
+                    if dogIdle and Action.IsActionPluggedIn(dog, dogIdle) then Action.FinishAllActions(dog) end
+                    if AIManager and AIManager.ResetMustStay then AIManager:ResetMustStay(dog) end
+                end
+                dog = nil
+                dogHandle = nil
+                dogIdle = nil
+            end
+            local function dogHold()
+                if not dogOn then return end
+                local place = Refii.value("{{DogPlaceKey}}")
+                if type(place) == "number" and place == place and math.abs(place) >= 0.5 and math.abs(place) <= 3 and place ~= dogPlace then
+                    placeDog(place)
+                    if dog and dog:IsAlive() and Physics.TeleportToPosition then Physics.TeleportToPosition(dog, dogStand) end
+                end
+                if not dogStand then return end
+                local now, handle = dogOf(heroPlayer)
+                if handle ~= dogHandle or (dog and not dog:IsAlive()) then
+                    dogRelease()
+                    dog = now
+                    dogHandle = handle
+                    if dog then
+                        if Physics.TeleportToPosition then Physics.TeleportToPosition(dog, dogStand) else dog:SetPosition(dogStand) end
+                        Physics.SetFacingVector(dog, dogFacing)
+                        if AIManager and AIManager.SetMustStay and EDogStayType then
+                            AIManager:SetMustStay(dog, EDogStayType.DOG_STAY_TYPE_STAND)
+                        end
+                    end
+                    Refii.publish("{{DogBreedKey}}", dog and dogBreed(dog) or {{NoDog}})
+                end
+                if not dog then return end
+                local yaw = Refii.value("{{DogRotationKey}}") or 0
+                if type(yaw) ~= "number" or yaw ~= yaw or yaw == math.huge or yaw == -math.huge then yaw = 0 end
+                if yaw ~= dogRotation then
+                    dogRotation = yaw
+                    local c, s = math.cos(yaw), math.sin(yaw)
+                    local x, y = defaultFacing:GetX(), defaultFacing:GetY()
+                    dogFacing = CVector3(x * c - y * s, x * s + y * c, 0)
+                end
+                if not (dogIdle and Action.IsActionPluggedIn(dog, dogIdle)) then
+                    dogIdle = Action.SetCurrentAction(dog, {
+                        Type = EScriptableAction.LOOP,
+                        Priority = EActionPriority.PRIORITY_INTERACTION,
+                        CanBeOverridenBySamePriority = false,
+                        OverrideLooking = true,
+                        LoopAction = { Type = EScriptableAction.DOG_ANIMATION, Anim = "StandIdle", HasMovement = false, OverrideLooking = true },
+                        NumLoops = 0
+                    })
+                end
+                dog:SetPosition(dogStand)
+                Physics.SetFacingVector(dog, dogFacing)
+            end
+            local function dogStep(what, ...)
+                if dogFailed then return end
+                local ok, err = pcall(what, ...)
+                if not ok then
+                    dogFailed = true
+                    pcall(dogRelease)
+                    print("[refii-morph-mirror] dog: " .. tostring(err))
+                end
+            end
+            function RefiiMorphMirror.SetBreed(index)
+                dogStep(function()
+                    local old, oldHandle = dog, dogHandle
+                    if not old then old, oldHandle = dogOf(heroPlayer) end
+                    if not old or not old:IsAlive() then return end
+                    local name = dogBreeds[(index or -1) + 1]
+                    if not name or dogBreed(old) == index then return end
+                    local record = GDB.GetRecord(name)
+                    if not record or record:IsNull() or not OnCarriedActionUseBase or not OnCarriedActionUseBase.ApplyDogChange then return end
+                    local owner = Refii.player_hero and Refii.player_hero(heroPlayer)
+                    owner = owner and Refii.entity(owner) or hero
+                    dogRelease()
+                    local combat = Refii._dog_combat and oldHandle and Refii._dog_combat(oldHandle) or nil
+                    local raiseCombat = Dog and Dog.RaiseCombatLevelTo
+                    if raiseCombat then Dog.RaiseCombatLevelTo = function() end end
+                    local function change() OnCarriedActionUseBase:ApplyDogChange(old, record) end
+                    local ok, err = pcall(function()
+                        if RefiiCoop and RefiiCoop.WithDogOf and owner then RefiiCoop.WithDogOf(owner, change) else change() end
+                    end)
+                    if raiseCombat then Dog.RaiseCombatLevelTo = raiseCombat end
+                    if not ok then error(err, 0) end
+                    local _, newHandle = dogOf(heroPlayer)
+                    if combat and newHandle and Refii._dog_combat then Refii._dog_combat(newHandle, combat) end
+                    if active then dogHold() end
+                end)
+            end
             function RefiiMorphMirror.End()
+                dogStep(dogRelease)
+                dogRotation = 0
+                dogFacing = defaultFacing
+                Refii.publish("{{DogRotationKey}}", 0)
+                Refii.publish("{{DogBreedKey}}", {{NoDog}})
                 if hero and hero:IsAlive() then
                     if idleAction and Action.IsActionPluggedIn(hero, idleAction) then Action.FinishAllActions(hero) end
                     if IsLevelLoaded("{{level}}") then
@@ -132,6 +271,8 @@ public static class Engine_MorphMirrorRuntime
                 if not hero:IsAlive() then return end
                 questUsed = true
                 Refii.publish("{{PlayerKey}}", player)
+                heroPlayer = player
+                dogFailed = false
                 originalPosition = hero:GetPosition()
                 originalFacing = Physics.GetFacingVector(hero)
                 rotation = 0
@@ -140,6 +281,7 @@ public static class Engine_MorphMirrorRuntime
                 hero:SetPosition({{stand}})
                 Physics.SetFacingVector(hero, previewFacing)
                 if not RefiiMorphMirror.HoldIdle() then RefiiMorphMirror.End(); return end
+                dogStep(dogHold)
                 active = true
                 RefiiMorphMirror.Touch()
                 Refii.publish("{{ActiveKey}}", 1)
@@ -352,6 +494,7 @@ public static class Engine_MorphMirrorRuntime
                         end
                         hero:SetPosition({{stand}})
                         Physics.SetFacingVector(hero, previewFacing)
+                        dogStep(dogHold)
                     end
                 end
             end

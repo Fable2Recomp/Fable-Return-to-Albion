@@ -1890,6 +1890,23 @@ REFII_LUA_NATIVE(NativeDogName) {
   RESULTS(1);
 }
 
+REFII_LUA_NATIVE(NativeDogCombat) {
+  const uint32_t dog = lua.Type(1) == kTypeNumber ? lua.Entity(1) : 0u;
+  const uint32_t stats = dog != 0u && refii_mod_entity_alive(lua.base, dog) != 0 ? refii_mod_component(lua.base, dog, 97u) : 0u;
+  if (stats == 0u) {
+    lua.PushNil();
+  } else {
+    if (lua.Type(2) == kTypeNumber) {
+      const int32_t level = lua.Int(2);
+      if (level >= 0 && level <= 5) {
+        refii::mods::StoreU32(lua.base, stats + 0xBCu, static_cast<uint32_t>(level));
+      }
+    }
+    lua.PushNumber(static_cast<double>(static_cast<int32_t>(refii::mods::LoadU32(lua.base, stats + 0xBCu))));
+  }
+  RESULTS(1);
+}
+
 namespace {
 /// A creature's scars: its morph component's (comp116) vector of 12-byte entries at +24..+28, which
 /// `Morph.RemoveRandomScar` (TU1 0x825F32B0 / disc 0x8248B3E8) picks from and erases.
@@ -3752,6 +3769,7 @@ Native g_natives[] = {
     {"_use_target_state", &NativeUseTargetState, 0},
     {"_received_item", &NativeReceivedItem, 0},
     {"_dog_name", &NativeDogName, 0},
+    {"_dog_combat", &NativeDogCombat, 0},
     {"_scars", &NativeScars, 0},
     {"_scar_remove", &NativeScarRemove, 0},
     {"_household", &NativeHousehold, 0},

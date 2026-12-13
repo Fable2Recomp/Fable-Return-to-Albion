@@ -3132,6 +3132,31 @@ public static class Engine_OwnWords
 			"Pro úpravy vypni automatický vzhled", "A testreszabáshoz kapcsold ki az automatikus külsőt",
 			"カスタマイズするには外見の自動変化をオフにしてください", "사용자 지정하려면 자동 외형 변화를 끄십시오",
 			"請關閉自動外貌變化以進行自訂")
+		.Add("REFII_F2_MIRROR_DOG_SUBTITLE", "Shape your dog's appearance", "Façonnez l'apparence de votre chien",
+			"Gestalte das Aussehen deines Hundes", "Modella l'aspetto del tuo cane", "Moldea el aspecto de tu perro",
+			"Измените внешность своей собаки", "Kształtuj wygląd swojego psa", "Uprav vzhled svého psa",
+			"Formáld a kutyád külsejét", "犬の外見を整える", "개의 외모를 다듬으십시오", "塑造您的狗的外貌")
+		.Add("REFII_F2_MIRROR_DOG", "Dog", "Chien", "Hund", "Cane", "Perro", "Собака", "Pies", "Pes", "Kutya", "犬", "개", "狗")
+		.Add("REFII_F2_MIRROR_HERO", "Hero", "Héros", "Held", "Eroe", "Héroe", "Герой", "Bohater", "Hrdina", "Hős",
+			"ヒーロー", "영웅", "英雄")
+		.Add("REFII_F2_DOG_BREED", "Breed", "Race", "Rasse", "Razza", "Raza", "Порода", "Rasa", "Plemeno", "Fajta", "犬種",
+			"품종", "品種")
+		.Add("REFII_F2_DOG_BREED_DEFAULT", "Default", "Par défaut", "Standard", "Predefinita", "Predeterminada",
+			"Обычная", "Domyślna", "Výchozí", "Alapértelmezett", "デフォルト", "기본", "預設")
+		.Add("REFII_F2_DOG_BREED_HUSKY", "Husky", "Husky", "Husky", "Husky", "Husky", "Хаски", "Husky", "Husky", "Husky",
+			"ハスキー", "허스키", "哈士奇")
+		.Add("REFII_F2_DOG_BREED_BLOODHOUND", "Bloodhound", "Saint-Hubert", "Bluthund", "Segugio di Sant'Uberto",
+			"Sabueso", "Бладхаунд", "Posokowiec", "Bloodhound", "Véreb", "ブラッドハウンド", "블러드하운드", "尋血獵犬")
+		.Add("REFII_F2_DOG_BREED_DALMATIAN", "Dalmatian", "Dalmatien", "Dalmatiner", "Dalmata", "Dálmata", "Далматинец",
+			"Dalmatyńczyk", "Dalmatin", "Dalmata", "ダルメシアン", "달마티안", "大麥町")
+		.Add("REFII_F2_DOG_BREED_OTHER", "Other", "Autre", "Andere", "Altro", "Otra", "Другая", "Inna", "Jiné", "Egyéb",
+			"その他", "기타", "其他")
+		.Add("REFII_F2_DOG_ALIGNMENT", "Alignment", "Alignement", "Gesinnung", "Allineamento", "Alineamiento",
+			"Мировоззрение", "Charakter", "Přesvědčení", "Jellem", "善悪", "성향", "善惡傾向")
+		.Add("REFII_F2_DOG_FOLLOW_HERO", "Follow hero", "Comme le héros", "Wie der Held", "Come l'eroe", "Como el héroe",
+			"Как у героя", "Jak bohater", "Podle hrdiny", "Mint a hős", "ヒーローに従う", "영웅을 따름", "跟隨英雄")
+		.Add("REFII_F2_DOG_CUSTOM", "Custom", "Personnalisé", "Eigene", "Personalizzato", "Personalizado", "Своё",
+			"Własny", "Vlastní", "Egyéni", "カスタム", "사용자 지정", "自訂")
 		.Add("REFII_F2_MIRROR_QUEST_DESCRIPTION", "A mirror stands in the Guild Cave. They say it shows you as you could be.",
 			"Un miroir se dresse dans la Grotte de la Guilde. On dit qu'il vous montre tel que vous pourriez être.",
 			"In der Gildenhöhle steht ein Spiegel. Man sagt, er zeigt dich so, wie du sein könntest.",

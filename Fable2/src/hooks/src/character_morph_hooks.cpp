@@ -65,6 +65,10 @@ struct Look {
   std::array<std::atomic<float>, 19> weights{};
   std::array<std::atomic<float>, kJudgedCount> judged{};
   float generation = -1;
+  std::atomic<bool> dog_manual{false};
+  std::atomic<float> dog_good{0};
+  std::atomic<float> dog_evil{0};
+  float dog_generation = -1;
 };
 
 Look g_looks[2];
@@ -113,11 +117,12 @@ Look* LookOf(uint32_t entity) {
   return nullptr;
 }
 
-/// The look applied to a Hero Dog `entity`, or null: either player's dog while that player is manual.
 Look* LookOfDog(uint32_t entity) {
   if (entity == 0u) return nullptr;
   for (Look& look : g_looks) {
-    if (look.dog.load(std::memory_order_acquire) == entity && look.manual.load(std::memory_order_acquire)) return &look;
+    if (look.dog.load(std::memory_order_acquire) == entity &&
+        (look.manual.load(std::memory_order_acquire) || look.dog_manual.load(std::memory_order_acquire)))
+      return &look;
   }
   return nullptr;
 }
@@ -235,6 +240,29 @@ bool Load(Look& look, int32_t player) {
   return manual != was_manual || (manual && moved);
 }
 
+bool LoadDog(Look& look, int32_t player) {
+  char key[64];
+  Key(key, sizeof(key), player, "dog.generation");
+  const float generation = refii::mods::Setting(key, 0);
+  if (generation == look.dog_generation) return false;
+  look.dog_generation = generation;
+  auto weight = [&](const char* name) {
+    Key(key, sizeof(key), player, name);
+    const float value = refii::mods::Setting(key, 0);
+    return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+  };
+  const float good = weight("dog.9");
+  const float evil = weight("dog.12");
+  Key(key, sizeof(key), player, "dog.automatic");
+  const bool manual = refii::mods::Setting(key, 1) == 0;
+  const bool was_manual = look.dog_manual.exchange(manual, std::memory_order_acq_rel);
+  const float good_before = look.dog_good.exchange(good, std::memory_order_relaxed);
+  const float evil_before = look.dog_evil.exchange(evil, std::memory_order_relaxed);
+  Key(key, sizeof(key), player, "held.dog.manual");
+  refii::mods::Publish(key, manual ? 1.0f : 0.0f);
+  return manual != was_manual || (manual && (good != good_before || evil != evil_before));
+}
+
 // MODS' OWN MORPHS (refii_mod_morph_*): a weight that moved for a player — the store's `morph.<id>`,
 // or the registry — redraws that player's hero and raises MorphChanged. An id seen for the first
 // time is taken silently unless it already weighs something.
@@ -278,16 +306,19 @@ void Tick(PPCContext* ctx, uint8_t* base, float) {
   for (int32_t player = 1; player <= 2; ++player) {
     Look& look = g_looks[player - 1];
     const bool changed = Load(look, player);
+    const bool dog_changed = LoadDog(look, player);
     const bool manual = look.manual.load(std::memory_order_acquire);
+    const bool dog_manual = look.dog_manual.load(std::memory_order_acquire);
     const uint32_t hero = manual ? refii_mod_player_hero(base, player) : 0;
-    const uint32_t dog = manual ? RefiiCoopPlayerDog(base, player) : 0u;
-    look.adult.store(hero != 0 && Adult(ctx, base, hero), std::memory_order_release);
+    const uint32_t master = manual ? hero : (dog_manual ? refii_mod_player_hero(base, player) : 0u);
+    const uint32_t dog = manual || dog_manual ? RefiiCoopPlayerDog(base, player) : 0u;
+    look.adult.store(master != 0 && Adult(ctx, base, master), std::memory_order_release);
     const uint32_t previous = look.hero.exchange(hero, std::memory_order_acq_rel);
     const uint32_t previous_dog = look.dog.exchange(dog, std::memory_order_acq_rel);
     if (previous != hero) QueueRefresh(previous);
     if (previous_dog != dog) QueueRefresh(previous_dog);
     if (manual && (changed || previous != hero)) QueueRefresh(hero);
-    if (manual && (changed || previous_dog != dog)) QueueRefresh(dog);
+    if ((manual || dog_manual) && (changed || dog_changed || previous_dog != dog)) QueueRefresh(dog);
     if (changed) {
       refii::mods::AppearanceChangedEvent e{};
       PPCContext e_ctx = *ctx;
@@ -362,7 +393,9 @@ extern "C" REX_FUNC(rex_CECMorph_GetWeight) {
         ctx.f1.f64 = 0.0;
         return;
       }
-      if (type == 9u) {
+      if (dog_look->dog_manual.load(std::memory_order_acquire)) {
+        ctx.f1.f64 = (type == 9u ? dog_look->dog_good : dog_look->dog_evil).load(std::memory_order_relaxed);
+      } else if (type == 9u) {
         ctx.f1.f64 = dog_look->weights[9].load(std::memory_order_relaxed);
       } else {
         ctx.f1.f64 = DogEvilWeight(dog_look->weights[12].load(std::memory_order_relaxed),

@@ -15,10 +15,16 @@ public partial class Engine_UiMorphMirror : Node3D
     private readonly MeshInstance3D[] _names = new MeshInstance3D[10];
     private readonly MeshInstance3D[] _values = new MeshInstance3D[10];
     private readonly Node3D[] _rows = new Node3D[10];
-    private readonly Rect2[] _hits = new Rect2[23];
+    private readonly Rect2[] _hits = new Rect2[24];
+    public const int SwitchAction = 23;
     private Engine_UiTheme _theme = null!;
     private MeshInstance3D _status = null!;
     private MeshInstance3D _band = null!;
+    private MeshInstance3D _subtitle = null!;
+    private MeshInstance3D _switchLabel = null!;
+    private Node3D _switch = null!;
+    private bool _switchShown;
+    private string _switchText = "", _subtitleText = "";
     private int _count;
     private int _first;
 
@@ -41,7 +47,7 @@ public partial class Engine_UiMorphMirror : Node3D
         _band = Engine_UiTheme.SelectionBand(new Vector2(446, 30));
         AddChild(_band);
         Label(this, Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_NAME"), 28, new Vector2(0, 259), 400, 1, SelectedInk);
-        Label(this, Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_SUBTITLE"), 17, new Vector2(0, 224), 400, 1);
+        _subtitle = Label(this, _subtitleText = Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_SUBTITLE"), 17, new Vector2(0, 224), 400, 1);
         for (int i = 0; i < _rows.Length; i++)
         {
             float y = FirstRowY - i * RowStep;
@@ -57,7 +63,25 @@ public partial class Engine_UiMorphMirror : Node3D
         _status = Label(this, "", 15, new Vector2(0, -160), 405, 1);
         Action(20, "a_img", Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_APPLY"), new Vector2(-185, -215));
         Action(21, "b_img", Refii.Text.Engine_OwnWords.Say("REFII_CANCEL"), new Vector2(20, -215));
-        Action(22, "x_img", Refii.Text.Engine_OwnWords.Say("REFII_PHOTO_RESET"), new Vector2(-82, -262));
+        Action(22, "x_img", Refii.Text.Engine_OwnWords.Say("REFII_PHOTO_RESET"), new Vector2(-185, -262));
+        _switch = new Node3D();
+        AddChild(_switch);
+        Vector2 at = new(20, -262);
+        Icon(_switch, "leftbutton.img", at, 30);
+        Icon(_switch, "rightbutton.img", at + new Vector2(32, 0), 30);
+        _switchLabel = Label(_switch, _switchText = Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_DOG"), 18, at + new Vector2(75, 0), 110);
+        _hits[SwitchAction] = new Rect2(at.X - 3, at.Y - 19, 175, 38);
+    }
+
+    private void Icon(Node3D parent, string tag, Vector2 at, float size)
+    {
+        if (Engine_UiTextMarkup.Find(tag) is not { } markup || _theme.Textures?.Invoke(markup.Texture + ".tex") is not { } texture)
+            throw new InvalidOperationException("The native mirror button artwork is unavailable.");
+        parent.AddChild(new MeshInstance3D
+        {
+            Mesh = new QuadMesh { Size = new Vector2(size, size) }, MaterialOverride = Engine_UiTheme.IconMaterial(texture, 1),
+            Position = new Vector3(at.X + size / 2, at.Y, 10), CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+        });
     }
 
     private MeshInstance3D Label(Node3D parent, string text, int size, Vector2 at, float width, int align = 0, Color? color = null)
@@ -81,8 +105,13 @@ public partial class Engine_UiMorphMirror : Node3D
         _hits[action] = new Rect2(at.X - 3, at.Y - 19, 175, 38);
     }
 
-    public void ShowSettings(Engine_MorphMirrorSettings settings)
+    public void ShowSettings(IEngine_MorphMirrorPage settings, string? other = null)
     {
+        _switchShown = other is not null;
+        _switch.Visible = _switchShown;
+        if (other is not null && other != _switchText) _theme.Paint(_switchLabel, _switchText = other, 18, Ink, boxWidth: 110);
+        if (settings.Subtitle != _subtitleText)
+            _theme.Paint(_subtitle, _subtitleText = settings.Subtitle, 17, Ink, horizontalAlign: 1, boxWidth: 400);
         _first = Math.Clamp(_first, Math.Max(0, settings.Selected - _rows.Length + 1), Math.Max(0, settings.Selected));
         _first = Math.Clamp(_first, 0, Math.Max(0, settings.Count - _rows.Length));
         _count = Math.Min(_rows.Length, settings.Count - _first);
@@ -99,7 +128,7 @@ public partial class Engine_UiMorphMirror : Node3D
         int shown = settings.Selected - _first;
         _band.Visible = shown >= 0 && shown < _count;
         _band.Position = new Vector3(10, FirstRowY - shown * RowStep, 5);
-        SetStatus(settings.Automatic && settings.Selected < settings.LookRows ? Refii.Text.Engine_OwnWords.Say("REFII_F2_MIRROR_AUTOMATIC_ON") : "");
+        SetStatus(settings.Status);
     }
 
     public void Layout(float width) => Position = new Vector3(-width / 2 + 20 + Width / 2, 0, 0);
@@ -107,7 +136,7 @@ public partial class Engine_UiMorphMirror : Node3D
     public int ActionAt(Vector2 point)
     {
         for (int i = 0; i < _hits.Length; i++)
-            if ((i >= 20 || i < _count * 2) && _hits[i].HasPoint(point)) return i;
+            if ((i >= 20 && (i != SwitchAction || _switchShown) || i < _count * 2) && _hits[i].HasPoint(point)) return i;
         return -1;
     }
 }
