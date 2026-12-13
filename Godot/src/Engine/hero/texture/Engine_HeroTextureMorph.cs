@@ -51,6 +51,11 @@ public static class Engine_HeroTextureMorph
     private static readonly Dictionary<string, ImageTexture> Composited =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private static long _compositeAccessClock;
+
+    private static readonly Dictionary<string, long> CompositedLastUsed =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private static readonly Dictionary<string, DecodedTexture> DecodedCache =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -108,6 +113,7 @@ public static class Engine_HeroTextureMorph
             _pairs = null;
             ++_textureEpoch;
             Composited.Clear();
+            CompositedLastUsed.Clear();
             OverLimit.Clear();
             DecodedCache.Clear();
             _decodedBytes = 0;
@@ -122,6 +128,7 @@ public static class Engine_HeroTextureMorph
             _pairs = null;
             ++_textureEpoch;
             Composited.Clear();
+            CompositedLastUsed.Clear();
             OverLimit.Clear();
             DecodedCache.Clear();
             _decodedBytes = 0;
@@ -137,6 +144,7 @@ public static class Engine_HeroTextureMorph
         {
             ++_textureEpoch;
             Composited.Clear();
+            CompositedLastUsed.Clear();
             OverLimit.Clear();
             DecodedCache.Clear();
             _decodedBytes = 0;
@@ -144,6 +152,151 @@ public static class Engine_HeroTextureMorph
 
         // The ORMs packed from those composites go with them, so a release frees what it did before.
         Engine_TexLibrary.ForgetComposedOrms();
+    }
+
+    /// <summary>
+    /// Plans bounded composite cache retention across non-parked region swaps: promotes the most recently
+    /// used still-alive weak composites up to <paramref name="retainCap"/> and demotes the oldest strong entries.
+    /// </summary>
+    internal static (List<string> Promote, List<string> Demote) PlanRegionCompositeTrim(
+        IReadOnlyCollection<string> strongKeys,
+        IReadOnlyCollection<string> aliveWeakKeys,
+        IReadOnlyDictionary<string, long> lastUsed,
+        int retainCap)
+    {
+        var promote = new List<string>();
+        var demote = new List<string>();
+        if (retainCap <= 0)
+        {
+            return (promote, demote);
+        }
+
+        if (strongKeys.Count < retainCap && aliveWeakKeys.Count > 0)
+        {
+            int slots = retainCap - strongKeys.Count;
+            var strongSet = new HashSet<string>(strongKeys, StringComparer.OrdinalIgnoreCase);
+            var candidates = new List<(string Key, long Stamp)>(aliveWeakKeys.Count);
+            foreach (string key in aliveWeakKeys)
+            {
+                if (!strongSet.Contains(key))
+                {
+                    candidates.Add((key, lastUsed.TryGetValue(key, out long stamp) ? stamp : 0L));
+                }
+            }
+
+            candidates.Sort((a, b) =>
+            {
+                int cmp = b.Stamp.CompareTo(a.Stamp);
+                return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key);
+            });
+
+            int take = Math.Min(slots, candidates.Count);
+            for (int i = 0; i < take; i++)
+            {
+                promote.Add(candidates[i].Key);
+            }
+        }
+        else if (strongKeys.Count > retainCap)
+        {
+            int excess = strongKeys.Count - retainCap;
+            var candidates = new List<(string Key, long Stamp)>(strongKeys.Count);
+            foreach (string key in strongKeys)
+            {
+                candidates.Add((key, lastUsed.TryGetValue(key, out long stamp) ? stamp : 0L));
+            }
+
+            candidates.Sort((a, b) =>
+            {
+                int cmp = a.Stamp.CompareTo(b.Stamp);
+                return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key);
+            });
+
+            for (int i = 0; i < excess; i++)
+            {
+                demote.Add(candidates[i].Key);
+            }
+        }
+
+        return (promote, demote);
+    }
+
+    /// <summary>
+    /// Releases raw decoded RGBA layer buffers and trims strong composite caches to <paramref name="retainCap"/>
+    /// on budget-managed region transitions while preserving hot composites and their composed ORMs.
+    /// </summary>
+    public static void TrimRegionTextures(int retainCap = 32)
+    {
+        if (retainCap <= 0)
+        {
+            ReleaseRegionTextures();
+            return;
+        }
+
+        lock (MorphLock)
+        {
+            DecodedCache.Clear();
+            DecodedCache.TrimExcess();
+            _decodedBytes = 0;
+
+            var gone = new List<string>();
+            var aliveWeakKeys = new List<string>();
+            foreach ((string key, WeakReference<ImageTexture> held) in OverLimit)
+            {
+                if (!held.TryGetTarget(out ImageTexture? tex) || !GodotObject.IsInstanceValid(tex))
+                {
+                    gone.Add(key);
+                }
+                else
+                {
+                    aliveWeakKeys.Add(key);
+                }
+            }
+
+            foreach (string key in gone)
+            {
+                OverLimit.Remove(key);
+            }
+
+            (List<string> promote, List<string> demote) = PlanRegionCompositeTrim(
+                Composited.Keys, aliveWeakKeys, CompositedLastUsed, retainCap);
+
+            foreach (string key in promote)
+            {
+                if (OverLimit.TryGetValue(key, out WeakReference<ImageTexture>? held) &&
+                    held.TryGetTarget(out ImageTexture? tex) &&
+                    GodotObject.IsInstanceValid(tex))
+                {
+                    OverLimit.Remove(key);
+                    Composited[key] = tex;
+                }
+            }
+
+            foreach (string key in demote)
+            {
+                if (Composited.Remove(key, out ImageTexture? tex) &&
+                    GodotObject.IsInstanceValid(tex))
+                {
+                    OverLimit[key] = new WeakReference<ImageTexture>(tex);
+                }
+            }
+
+            if (CompositedLastUsed.Count > Composited.Count + OverLimit.Count)
+            {
+                var staleStamps = new List<string>();
+                foreach (string key in CompositedLastUsed.Keys)
+                {
+                    if (!Composited.ContainsKey(key) && !OverLimit.ContainsKey(key))
+                    {
+                        staleStamps.Add(key);
+                    }
+                }
+
+                foreach (string key in staleStamps)
+                {
+                    CompositedLastUsed.Remove(key);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -295,6 +448,7 @@ public static class Engine_HeroTextureMorph
         }
 
         System.Threading.Interlocked.Increment(ref _compositesRevived);
+        CompositedLastUsed[key] = ++_compositeAccessClock;
         if (Composited.Count < CompositedLimit)
         {
             OverLimit.Remove(key);
@@ -324,6 +478,7 @@ public static class Engine_HeroTextureMorph
         foreach (string key in gone)
         {
             OverLimit.Remove(key);
+            CompositedLastUsed.Remove(key);
         }
 
         foreach ((string key, ImageTexture texture) in Composited)
@@ -898,6 +1053,7 @@ public static class Engine_HeroTextureMorph
                 {
                     if (Composited.TryGetValue(_cacheKey, out ImageTexture? cached))
                     {
+                        CompositedLastUsed[_cacheKey] = ++_compositeAccessClock;
                         Ready = cached;
                         CpuImage.Dispose();
                         CpuImage = null;
@@ -989,6 +1145,7 @@ public static class Engine_HeroTextureMorph
             epoch = _textureEpoch;
             if (Composited.TryGetValue(cacheKey, out ImageTexture? cached))
             {
+                CompositedLastUsed[cacheKey] = ++_compositeAccessClock;
                 return new PreparedComposite(cached);
             }
 
@@ -1061,6 +1218,7 @@ public static class Engine_HeroTextureMorph
             epoch = _textureEpoch;
             if (Composited.TryGetValue(cacheKey, out ImageTexture? cached))
             {
+                CompositedLastUsed[cacheKey] = ++_compositeAccessClock;
                 return cached;
             }
 
@@ -1386,6 +1544,7 @@ public static class Engine_HeroTextureMorph
                 return texture;
             MakeRoomForComposite();
             Composited[cacheKey] = texture;
+            CompositedLastUsed[cacheKey] = ++_compositeAccessClock;
         }
 
         return texture;
@@ -1698,6 +1857,7 @@ public static class Engine_HeroTextureMorph
             epoch = _textureEpoch;
             if (Composited.TryGetValue(cacheKey, out ImageTexture? cached))
             {
+                CompositedLastUsed[cacheKey] = ++_compositeAccessClock;
                 return cached;
             }
         }

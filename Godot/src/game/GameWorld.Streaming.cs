@@ -1148,6 +1148,9 @@ public partial class GameWorld
 				return;
 			}
 
+			string buildDestination = $"{start.World}/{start.Level}";
+			_regionPark.DiscardSlot(GameRegionPark.SlotFor(buildDestination), DisposeParkedRegion);
+
 			StartBuild(assets, start, targetScenario);
 			return;
 		}

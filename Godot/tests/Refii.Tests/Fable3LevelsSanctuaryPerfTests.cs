@@ -352,4 +352,51 @@ public sealed class Fable3LevelsSanctuaryPerfTests
         AssertThat(disposed).IsEqual(2);
         AssertThat(park.ParkedCount).IsEqual(0);
     }
+
+    [TestCase]
+    public void GameRegionPark_FastTravelFromSanctuaryDiscardsStaleGameplayWithoutEvictingSanctuary()
+    {
+        var park = new GameRegionPark();
+        var levelA = new GameRegionPark.GameParkedRegion
+        {
+            Key = 0x1111u,
+            Scenario = "defaultscenario",
+            Standing = "Fable3/Albion\\BrightwallVillage",
+            LevelName = "BrightwallVillage",
+            Region = null,
+            MeshCopiesForgotten = true,
+            SawNotReadyWhileLoaded = false,
+        };
+        var sanctuary = new GameRegionPark.GameParkedRegion
+        {
+            Key = 0x2222u,
+            Scenario = "defaultscenario",
+            Standing = "Fable3/pvp_gui\\gui",
+            LevelName = "gui",
+            Region = null,
+            MeshCopiesForgotten = false,
+            SawNotReadyWhileLoaded = false,
+        };
+
+        park.Store(levelA, out _);
+        park.Store(sanctuary, out _);
+        AssertThat(park.ParkedCount).IsEqual(2);
+
+        // Fast-travel out of Sanctuary to Level B (different gameplay key):
+        // TryTake misses, then discarding only the destination's slot frees Level A while Sanctuary stays parked.
+        const uint levelBKey = 0x3333u;
+        const string levelBDest = "Fable3/Albion\\BWSMarket";
+        AssertThat(park.TryTake(levelBKey, "defaultscenario", out _)).IsFalse();
+
+        var disposed = new System.Collections.Generic.List<GameRegionPark.GameParkedRegion>();
+        park.DiscardSlot(GameRegionPark.SlotFor(levelBDest), disposed.Add);
+
+        AssertThat(disposed.Count).IsEqual(1);
+        AssertThat(disposed[0]).IsSame(levelA);
+        AssertThat(park.ParkedCount).IsEqual(1);
+
+        AssertThat(park.TryTake(sanctuary.Key, "defaultscenario", out var takenSanctuary)).IsTrue();
+        AssertThat(takenSanctuary).IsSame(sanctuary);
+        AssertThat(park.ParkedCount).IsEqual(0);
+    }
 }

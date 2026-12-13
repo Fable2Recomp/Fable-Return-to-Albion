@@ -91,6 +91,29 @@ public sealed class TerrainLightmapDedupTests
         AssertThat(changed.Disposed).IsFalse();
     }
 
+    /// <summary>Repeated missing terrain lightmap IDs across multiple surfaces report once per build.</summary>
+    [TestCase]
+    public void MissingLightmapKeyReportsOnceAcrossSurfaces()
+    {
+        var firstBuildMissing = new HashSet<ulong>();
+        const ulong sharedMissing = 0xDEADBEEFCAFEBABEul;
+        const ulong secondMissing = 0x0000000100000002ul;
+
+        AssertThat(Engine_LevelScene.TryRecordMissingLightmapKey(firstBuildMissing, sharedMissing)).IsTrue();
+        for (int i = 0; i < 12; i++)
+        {
+            AssertThat(Engine_LevelScene.TryRecordMissingLightmapKey(firstBuildMissing, sharedMissing)).IsFalse();
+        }
+
+        AssertThat(Engine_LevelScene.TryRecordMissingLightmapKey(firstBuildMissing, secondMissing)).IsTrue();
+        AssertThat(Engine_LevelScene.TryRecordMissingLightmapKey(firstBuildMissing, secondMissing)).IsFalse();
+        AssertThat(firstBuildMissing.Count).IsEqual(2);
+
+        // Fresh build gets a fresh dedup set so diagnostics still appear cleanly on rebuild.
+        var nextBuildMissing = new HashSet<ulong>();
+        AssertThat(Engine_LevelScene.TryRecordMissingLightmapKey(nextBuildMissing, sharedMissing)).IsTrue();
+    }
+
     /// <summary>Models a decoded value with observable disposal, without native interop.</summary>
     private sealed class DecodedFixture : IDisposable
     {
