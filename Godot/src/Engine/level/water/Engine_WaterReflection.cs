@@ -843,29 +843,9 @@ public sealed partial class Engine_WaterReflection : Node
 
     private void SyncMainCameraCullMask()
     {
-        static void ApplyCameraMask(Camera3D? cam)
-        {
-            if (cam is null || !GodotObject.IsInstanceValid(cam))
-            {
-                return;
-            }
-
-            if (Engine_ReflectionLayer.FollowGuest)
-            {
-                if ((cam.CullMask & Engine_ReflectionLayer.Mask) != 0u)
-                {
-                    cam.CullMask &= ~Engine_ReflectionLayer.Mask;
-                }
-            }
-            else if ((cam.CullMask & Engine_ReflectionLayer.Mask) == 0u)
-            {
-                cam.CullMask |= Engine_ReflectionLayer.Mask;
-            }
-        }
-
-        ApplyCameraMask(_view);
-        ApplyCameraMask(Refii.Core.Engine_Views.FirstViewport?.GetCamera3D());
-        ApplyCameraMask(Refii.Core.Engine_Views.Second);
+        Engine_ReflectionLayer.SyncMainCameraCullMask(_view);
+        Engine_ReflectionLayer.SyncMainCameraCullMask(Refii.Core.Engine_Views.FirstViewport?.GetCamera3D());
+        Engine_ReflectionLayer.SyncMainCameraCullMask(Refii.Core.Engine_Views.Second);
     }
 
     /// <summary>Re-applies the mirror cameras' cull mask after the lever moved.</summary>

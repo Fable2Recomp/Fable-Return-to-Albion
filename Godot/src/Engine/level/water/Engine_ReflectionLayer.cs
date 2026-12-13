@@ -46,4 +46,26 @@ public static class Engine_ReflectionLayer
 	/// main layer again and the cascades return through it.
 	/// </summary>
 	public static uint CasterMask(uint mask) => mask & ~Mask;
+
+	/// <summary>
+	/// Returns <paramref name="cullMask"/> with <see cref="Mask"/> stripped while <see cref="FollowGuest"/>
+	/// is enabled, or restored when disabled.
+	/// </summary>
+	public static uint ResolveMainCameraCullMask(uint cullMask) =>
+		FollowGuest ? (cullMask & ~Mask) : (cullMask | Mask);
+
+	/// <summary>Synchronizes a camera's cull mask with <see cref="FollowGuest"/> reflection visibility.</summary>
+	public static void SyncMainCameraCullMask(Camera3D? cam)
+	{
+		if (cam is null || !GodotObject.IsInstanceValid(cam))
+		{
+			return;
+		}
+
+		uint resolved = ResolveMainCameraCullMask(cam.CullMask);
+		if (cam.CullMask != resolved)
+		{
+			cam.CullMask = resolved;
+		}
+	}
 }

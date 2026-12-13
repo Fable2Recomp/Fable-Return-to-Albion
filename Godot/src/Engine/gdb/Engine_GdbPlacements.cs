@@ -38,8 +38,10 @@ public sealed class GdbPlacement
 
     public uint ModelPathHash { get; set; }
 
-    /// <summary>An empty ModelFile overrides the template even when it lives in a different database.</summary>
-    internal bool ClearsStaticMesh { get; set; }
+    /// <summary>Component hashes stripped on this placement (0x9B41D00A/0xAD0D6E07 or an empty StaticMeshComponent.ModelFile), preserved when consulting supplemental GDBs.</summary>
+    internal HashSet<uint>? StrippedComponents { get; set; }
+
+    public bool HasAnimatedMeshComponent { get; set; }
 
     public uint SkeletonFileHash { get; set; }
 
@@ -73,7 +75,10 @@ public sealed class GdbPlacement
         RotW = RotW,
         Scale = Scale,
         ModelPathHash = ModelPathHash,
-        ClearsStaticMesh = ClearsStaticMesh,
+        StrippedComponents = StrippedComponents is { Count: > 0 }
+            ? new HashSet<uint>(StrippedComponents)
+            : null,
+        HasAnimatedMeshComponent = HasAnimatedMeshComponent,
         SkeletonFileHash = SkeletonFileHash,
         RetargetSkeletonFileHash = RetargetSkeletonFileHash,
         ModelPathHashes = new List<uint>(ModelPathHashes),
@@ -243,12 +248,31 @@ public static class Engine_GdbPlacements
             result.ParentHash = parent;
         }
 
-        result.ModelPathHashes = CollectModelPathHashes(view, record);
-        if (result.ModelPathHashes.Count == 0 && result.ParentHash != 0 &&
+        PlacementAppearanceInfo appearance = CollectPlacementAppearance(
+            view, record, extraStrippedComponents: null, out HashSet<uint>? localStripped);
+
+        if (appearance.ModelPathHashes.Count == 0 &&
+            view.TryFindLocalRaw(record, GdbHash.StaticMeshComponent, (int)GdbFieldType.Reference, out uint component, out _) &&
+            view.TryLookup(component, out int mesh) &&
+            view.TryFindLocalRaw(mesh, GdbHash.ModelFile, (int)GdbFieldType.String, out uint model, out _) &&
+            model == GdbHash.Null)
+        {
+            localStripped ??= new HashSet<uint>();
+            localStripped.Add(GdbHash.StaticMeshComponent);
+        }
+
+        if (appearance.ModelPathHashes.Count == 0 && result.ParentHash != 0 &&
             view.TryLookup(result.ParentHash, out int parentRecord))
         {
-            result.ModelPathHashes = CollectModelPathHashes(view, parentRecord);
+            PlacementAppearanceInfo parentAppearance = CollectPlacementAppearance(
+                view, parentRecord, localStripped, out localStripped);
+            appearance = MergeAppearance(appearance, parentAppearance);
         }
+
+        result.ModelPathHashes = appearance.ModelPathHashes;
+        result.HasAnimatedMeshComponent = appearance.HasAnimatedMeshComponent;
+        result.SkeletonFileHash = appearance.SkeletonFileHash;
+        result.RetargetSkeletonFileHash = appearance.RetargetSkeletonFileHash;
 
         if (result.ModelPathHashes.Count != 0)
         {
@@ -256,30 +280,12 @@ public static class Engine_GdbPlacements
         }
         else
         {
-            // Only when there is nothing — this walks the parent chain a second time, and the
-            // answer is only interesting for the placements that came back empty.
-            // Preserve an explicit empty slot when the template comes from another database.
-            result.ClearsStaticMesh =
-                view.TryFindLocalRaw(record, GdbHash.StaticMeshComponent, (int)GdbFieldType.Reference, out uint component, out _) &&
-                view.TryLookup(component, out int mesh) &&
-                view.TryFindLocalRaw(mesh, GdbHash.ModelFile, (int)GdbFieldType.String, out uint model, out _) &&
-                model == GdbHash.Null;
+            result.StrippedComponents = localStripped is { Count: > 0 } ? localStripped : null;
             result.StatesAppearance =
                 StatesAppearanceComponent(view, record) ||
                 (result.ParentHash != 0 &&
                     view.TryLookup(result.ParentHash, out int appearanceParent) &&
                     StatesAppearanceComponent(view, appearanceParent));
-        }
-
-        if (TryReadInheritedHash(view, record, GdbHash.SkeletonFile, out uint skeleton))
-        {
-            result.SkeletonFileHash = skeleton;
-        }
-
-        if (TryReadInheritedHash(
-                view, record, GdbHash.RetargetSkeletonFile, out uint retarget))
-        {
-            result.RetargetSkeletonFileHash = retarget;
         }
 
         placement = result;
@@ -581,15 +587,29 @@ public static class Engine_GdbPlacements
         return Finite3(x, y, z);
     }
 
-    public static bool TryLookupModelPathHashes(
-        GdbView view, uint recordHash, out List<uint> hashes, out uint parentHash) =>
-        TryLookupModelPathHashes(view, recordHash, false, out hashes, out parentHash);
+    internal readonly record struct PlacementAppearanceInfo(
+        List<uint> ModelPathHashes,
+        bool HasAnimatedMeshComponent,
+        uint SkeletonFileHash,
+        uint RetargetSkeletonFileHash);
 
-    /// <summary>Carry a level's static mesh override into the supplemental database.</summary>
-    internal static bool TryLookupModelPathHashes(
-        GdbView view, uint recordHash, bool skipStaticMesh, out List<uint> hashes, out uint parentHash)
+    public static bool TryLookupModelPathHashes(
+        GdbView view, uint recordHash, out List<uint> hashes, out uint parentHash)
     {
-        hashes = new List<uint>();
+        bool found = TryLookupModelPathHashes(view, recordHash, null, out PlacementAppearanceInfo info, out parentHash);
+        hashes = info.ModelPathHashes;
+        return found;
+    }
+
+    /// <summary>Carry a level's stripped components and animated/skeletal metadata into a supplemental database.</summary>
+    internal static bool TryLookupModelPathHashes(
+        GdbView view,
+        uint recordHash,
+        IReadOnlyCollection<uint>? strippedComponents,
+        out PlacementAppearanceInfo info,
+        out uint parentHash)
+    {
+        info = new PlacementAppearanceInfo(new List<uint>(), false, 0, 0);
         parentHash = 0;
 
         if (recordHash == 0 || !view.TryLookup(recordHash, out int record))
@@ -602,28 +622,64 @@ public static class Engine_GdbPlacements
             parentHash = parent;
         }
 
-        hashes = CollectModelPathHashes(view, record, skipStaticMesh);
-        if (hashes.Count == 0 && parentHash != 0 &&
+        info = CollectPlacementAppearance(view, record, strippedComponents, out HashSet<uint>? recordStripped);
+        if (info.ModelPathHashes.Count == 0 && parentHash != 0 &&
             view.TryLookup(parentHash, out int parentRecord))
         {
-            hashes = CollectModelPathHashes(view, parentRecord, skipStaticMesh);
+            PlacementAppearanceInfo parentInfo = CollectPlacementAppearance(
+                view, parentRecord, recordStripped ?? strippedComponents, out _);
+            info = MergeAppearance(info, parentInfo);
         }
 
-        return hashes.Count != 0;
+        return info.ModelPathHashes.Count != 0;
     }
 
     public static List<uint> CollectModelPathHashes(GdbView view, int record) =>
-        CollectModelPathHashes(view, record, false);
+        CollectModelPathHashes(view, record, null, out _, out _, out _, out _);
 
-    private static List<uint> CollectModelPathHashes(GdbView view, int record, bool skipStaticMesh)
+    private static PlacementAppearanceInfo CollectPlacementAppearance(
+        GdbView view,
+        int record,
+        IReadOnlyCollection<uint>? extraStrippedComponents,
+        out HashSet<uint>? encounteredStripped)
+    {
+        List<uint> hashes = CollectModelPathHashes(
+            view, record, extraStrippedComponents,
+            out encounteredStripped, out bool hasAnimatedMesh, out uint compSkeleton, out uint compRetarget);
+        uint skeleton = TryReadInheritedHash(view, record, GdbHash.SkeletonFile, out uint recSkeleton)
+            ? recSkeleton
+            : compSkeleton;
+        uint retarget = TryReadInheritedHash(view, record, GdbHash.RetargetSkeletonFile, out uint recRetarget)
+            ? recRetarget
+            : compRetarget;
+        return new PlacementAppearanceInfo(hashes, hasAnimatedMesh, skeleton, retarget);
+    }
+
+    private static PlacementAppearanceInfo MergeAppearance(
+        PlacementAppearanceInfo primary, PlacementAppearanceInfo fallback) =>
+        new(
+            primary.ModelPathHashes.Count != 0 ? primary.ModelPathHashes : fallback.ModelPathHashes,
+            primary.HasAnimatedMeshComponent || fallback.HasAnimatedMeshComponent,
+            primary.SkeletonFileHash != 0 ? primary.SkeletonFileHash : fallback.SkeletonFileHash,
+            primary.RetargetSkeletonFileHash != 0 ? primary.RetargetSkeletonFileHash : fallback.RetargetSkeletonFileHash);
+
+    private static List<uint> CollectModelPathHashes(
+        GdbView view,
+        int record,
+        IReadOnlyCollection<uint>? extraStrippedComponents,
+        out HashSet<uint>? encounteredStripped,
+        out bool hasAnimatedMeshComponent,
+        out uint animatedSkeletonHash,
+        out uint animatedRetargetHash)
     {
         var hashes = new List<uint>();
         var seen = new HashSet<int>();
-        var strippedSlots = new HashSet<uint>();
-        if (skipStaticMesh)
-        {
-            strippedSlots.Add(GdbHash.StaticMeshComponent);
-        }
+        var strippedSlots = extraStrippedComponents is { Count: > 0 }
+            ? new HashSet<uint>(extraStrippedComponents)
+            : new HashSet<uint>();
+        hasAnimatedMeshComponent = false;
+        animatedSkeletonHash = 0;
+        animatedRetargetHash = 0;
 
         int current = record;
 
@@ -645,9 +701,13 @@ public static class Engine_GdbPlacements
 
             // Check if current record declares an appearance component directly:
             // 1. Animated mesh component
-            if (!strippedSlots.Contains(GdbHash.GraphicAppearanceAnimatedMeshComponent))
+            if (!strippedSlots.Contains(GdbHash.GraphicAppearanceAnimatedMeshComponent) &&
+                CollectAnimatedMeshModelPathHashes(
+                    view, current, hashes, out uint compSkel, out uint compRetarget))
             {
-                CollectAnimatedMeshModelPathHashes(view, current, hashes);
+                hasAnimatedMeshComponent = true;
+                if (animatedSkeletonHash == 0) animatedSkeletonHash = compSkel;
+                if (animatedRetargetHash == 0) animatedRetargetHash = compRetarget;
             }
 
             // 2. Static mesh component
@@ -690,6 +750,7 @@ public static class Engine_GdbPlacements
             current = parentRecord;
         }
 
+        encounteredStripped = strippedSlots.Count > 0 ? strippedSlots : null;
         return hashes;
     }
 
@@ -1067,18 +1128,24 @@ public static class Engine_GdbPlacements
         }
     }
 
-    private static void CollectAnimatedMeshModelPathHashes(
-        GdbView view, int record, List<uint> hashes)
+    private static bool CollectAnimatedMeshModelPathHashes(
+        GdbView view, int record, List<uint> hashes, out uint skeletonHash, out uint retargetHash)
     {
+        skeletonHash = 0;
+        retargetHash = 0;
         if (!view.TryFindLocalRaw(
                 record, GdbHash.GraphicAppearanceAnimatedMeshComponent, 6,
                 out uint modelRaw, out _) ||
             !view.TryLookup(modelRaw, out int modelRecord))
         {
-            return;
+            return false;
         }
 
+        int before = hashes.Count;
         CollectModelFileFieldsAndParents(view, modelRecord, hashes);
+        TryReadInheritedHash(view, modelRecord, GdbHash.SkeletonFile, out skeletonHash);
+        TryReadInheritedHash(view, modelRecord, GdbHash.RetargetSkeletonFile, out retargetHash);
+        return hashes.Count != before || skeletonHash != 0 || retargetHash != 0;
     }
 
     private static void CollectStaticMultipleComponentModelPathHashes(

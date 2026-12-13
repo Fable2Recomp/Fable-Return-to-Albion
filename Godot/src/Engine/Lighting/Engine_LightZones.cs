@@ -451,6 +451,7 @@ public static class Engine_LightZones
         if (node.Layers != layers)
         {
             node.Layers = layers;
+            Refii.Level.Engine_StaticHiZCuller.NotifyLayersChanged(node, layers);
             bool isStrictlyIndoor = (layers & 1u) == 0u && (layers & (IndoorMask | IndoorLampHostMask)) != 0u;
             Refii.Level.Engine_StaticHiZCuller.MarkInterior(node, isStrictlyIndoor && (layers & IndoorMask) != 0u);
             float instanceAmbient = isStrictlyIndoor ? Engine_LevelBakedLighting.BuildingInteriorAmbientScale : 1.0f;

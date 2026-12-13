@@ -369,7 +369,7 @@ public static partial class Engine_CullingAudit
                 Fov = camera.Fov,
                 Near = camera.Near,
                 Far = camera.Far,
-                CullMask = camera.CullMask,
+                CullMask = Engine_ReflectionLayer.ResolveMainCameraCullMask(camera.CullMask),
                 Environment = camera.Environment,
                 Attributes = camera.Attributes,
                 Compositor = camera.Compositor,
@@ -383,6 +383,7 @@ public static partial class Engine_CullingAudit
         }
         else
         {
+            Engine_ReflectionLayer.SyncMainCameraCullMask(_freezeFreeCam);
             if (!_freezeFreeCam.Current)
             {
                 _freezeFreeCam.Current = true;
@@ -879,18 +880,10 @@ public static partial class Engine_CullingAudit
         {
             if (mmi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
             {
-                ulong id = mmi.GetInstanceId();
-                if (!mmi.Visible || Engine_StaticHiZCuller.IsHiddenByHiZ(id))
-                {
-                    _frozenHiddenIds.Add(id);
-                }
-                else
-                {
-                    Aabb local = mm.CustomAabb.Size.LengthSquared() > 1e-4f
-                        ? mm.CustomAabb
-                        : (mm.Mesh?.GetAabb() ?? new Aabb(Vector3.Zero, Vector3.One));
-                    ApplyNodeFrozenSnapshot(mmi, mmi.GlobalTransform * local, in frozenEye, frozenPlanes);
-                }
+                Aabb local = mm.CustomAabb.Size.LengthSquared() > 1e-4f
+                    ? mm.CustomAabb
+                    : (mm.Mesh?.GetAabb() ?? new Aabb(Vector3.Zero, Vector3.One));
+                SnapshotGeometryNode(mmi, mmi.GlobalTransform * local, in frozenEye, frozenPlanes);
             }
             return;
         }
@@ -899,15 +892,7 @@ public static partial class Engine_CullingAudit
         {
             if (mi.CastShadow != GeometryInstance3D.ShadowCastingSetting.ShadowsOnly)
             {
-                ulong id = mi.GetInstanceId();
-                if (!mi.Visible || Engine_StaticHiZCuller.IsHiddenByHiZ(id))
-                {
-                    _frozenHiddenIds.Add(id);
-                }
-                else
-                {
-                    ApplyNodeFrozenSnapshot(mi, mi.GlobalTransform * mesh.GetAabb(), in frozenEye, frozenPlanes);
-                }
+                SnapshotGeometryNode(mi, mi.GlobalTransform * mesh.GetAabb(), in frozenEye, frozenPlanes);
             }
         }
 
@@ -915,6 +900,28 @@ public static partial class Engine_CullingAudit
         for (int i = 0; i < childCount; i++)
         {
             SnapshotSubtree(root.GetChild(i), in frozenEye, frozenPlanes);
+        }
+    }
+
+    private static void SnapshotGeometryNode(
+        GeometryInstance3D node,
+        Aabb worldBounds,
+        in Vector3 frozenEye,
+        Plane[]? frozenPlanes)
+    {
+        ulong id = node.GetInstanceId();
+        if (!node.Visible || Engine_StaticHiZCuller.IsHiddenByHiZ(id))
+        {
+            _frozenHiddenIds.Add(id);
+            if (node.Visible)
+            {
+                _frozenSnapshots.Add(new FrozenNodeSnapshot(node, node.Visible, node.CastShadow, node.VisibilityRangeEnd, node.VisibilityRangeEndMargin));
+                node.Visible = false;
+            }
+        }
+        else
+        {
+            ApplyNodeFrozenSnapshot(node, worldBounds, in frozenEye, frozenPlanes);
         }
     }
 
@@ -956,6 +963,7 @@ public static partial class Engine_CullingAudit
         }
         _frozenSnapshots.Clear();
         _frozenHiddenIds.Clear();
+        Engine_StaticHiZCuller.RefreshVisibilityState();
     }
 
     private static void DrawAabbLines(ImmediateMesh mesh, Aabb box, Color col)

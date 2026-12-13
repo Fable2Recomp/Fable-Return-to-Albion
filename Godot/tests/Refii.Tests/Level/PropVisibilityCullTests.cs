@@ -133,4 +133,56 @@ public class PropVisibilityCullTests
         AssertThat(Engine_StaticHiZCuller.ShouldPreserveReflectionLayer(
             isInterior: false, reflected, followGuestContract: true, hasShadowProxy: true, Engine_StaticHiZCuller.StaticCullMode.VisibleWithShadow)).IsFalse();
     }
+
+    [TestCase]
+    public void TestReflectionLayerResolveMainCameraCullMaskStripsWhenFollowingGuest()
+    {
+        bool previous = Engine_ReflectionLayer.FollowGuest;
+        try
+        {
+            uint baseMask = 0xFFFFFu;
+            Engine_ReflectionLayer.FollowGuest = true;
+            uint stripped = Engine_ReflectionLayer.ResolveMainCameraCullMask(baseMask);
+            AssertThat((stripped & Engine_ReflectionLayer.Mask) == 0u).IsTrue();
+            AssertThat((stripped & 1u) != 0u).IsTrue();
+
+            Engine_ReflectionLayer.FollowGuest = false;
+            uint restored = Engine_ReflectionLayer.ResolveMainCameraCullMask(stripped);
+            AssertThat((restored & Engine_ReflectionLayer.Mask) == Engine_ReflectionLayer.Mask).IsTrue();
+        }
+        finally
+        {
+            Engine_ReflectionLayer.FollowGuest = previous;
+        }
+    }
+
+    [TestCase]
+    public void TestStaticHiZShouldReapplyCullModeWhenLayerChangesOnSameCullMode()
+    {
+        // Re-zoning a preserveReflection FullyCulled entry to indoor sets wantLayerMask = false
+        // while mode stays FullyCulled and LayerMaskedForReflection may already be cleared by NotifyLayersChanged.
+        AssertThat(Engine_StaticHiZCuller.ShouldReapplyCullMode(
+            Engine_StaticHiZCuller.StaticCullMode.FullyCulled,
+            Engine_StaticHiZCuller.StaticCullMode.FullyCulled,
+            wantLayerMask: false,
+            layerMaskedForReflection: false,
+            needsReapply: true,
+            forceReapplyAll: false)).IsTrue();
+
+        AssertThat(Engine_StaticHiZCuller.ShouldReapplyCullMode(
+            Engine_StaticHiZCuller.StaticCullMode.FullyCulled,
+            Engine_StaticHiZCuller.StaticCullMode.FullyCulled,
+            wantLayerMask: false,
+            layerMaskedForReflection: false,
+            needsReapply: false,
+            forceReapplyAll: true)).IsTrue();
+
+        AssertThat(Engine_StaticHiZCuller.ShouldReapplyCullMode(
+            Engine_StaticHiZCuller.StaticCullMode.FullyCulled,
+            Engine_StaticHiZCuller.StaticCullMode.FullyCulled,
+            wantLayerMask: false,
+            layerMaskedForReflection: false,
+            needsReapply: false,
+            forceReapplyAll: false)).IsFalse();
+    }
 }

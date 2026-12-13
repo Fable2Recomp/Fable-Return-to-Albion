@@ -1474,6 +1474,10 @@ public partial class GameWorld
 	/// </summary>
 	private void MountWaterReflections(Node3D region)
 	{
+		// Keep the main camera reflection bit synchronized even on waterless levels so Hi-Z
+		// preserveReflection masking still hides occluded props from the main pass.
+		Refii.Level.Engine_ReflectionLayer.SyncMainCameraCullMask(_camera);
+
 		if (region.GetNodeOrNull<Node3D>(Refii.Level.Engine_LevelScene.WaterNodeName)
 			is not Node3D water)
 		{

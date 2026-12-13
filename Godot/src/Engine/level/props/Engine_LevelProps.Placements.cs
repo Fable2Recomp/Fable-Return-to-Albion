@@ -286,7 +286,9 @@ public static partial class Engine_LevelProps
         {
             string entityName = placement.EntityName ?? string.Empty;
 
-            if (placement.SkeletonFileHash != 0 || placement.RetargetSkeletonFileHash != 0)
+            if (placement.SkeletonFileHash != 0 ||
+                placement.RetargetSkeletonFileHash != 0 ||
+                (!isEditor && placement.HasAnimatedMeshComponent))
             {
                 stats.Skeletal++;
                 continue;
@@ -2162,35 +2164,61 @@ public static partial class Engine_LevelProps
                 continue;
             }
 
-            List<uint>? found = null;
+            Engine_GdbPlacements.PlacementAppearanceInfo? found = null;
             uint foundParent = 0;
+
+            void MergePlacementMetadata(Engine_GdbPlacements.PlacementAppearanceInfo info)
+            {
+                if (info.HasAnimatedMeshComponent)
+                {
+                    p.HasAnimatedMeshComponent = true;
+                }
+
+                if (p.SkeletonFileHash == 0 && info.SkeletonFileHash != 0)
+                {
+                    p.SkeletonFileHash = info.SkeletonFileHash;
+                }
+
+                if (p.RetargetSkeletonFileHash == 0 && info.RetargetSkeletonFileHash != 0)
+                {
+                    p.RetargetSkeletonFileHash = info.RetargetSkeletonFileHash;
+                }
+            }
 
             foreach (GdbView view in views)
             {
                 if (Engine_GdbPlacements.TryLookupModelPathHashes(
-                        view, p.Hash, p.ClearsStaticMesh, out List<uint> byEntity, out uint parentHash))
+                        view, p.Hash, p.StrippedComponents,
+                        out Engine_GdbPlacements.PlacementAppearanceInfo byEntity, out uint parentHash))
                 {
                     found = byEntity;
                     foundParent = parentHash;
+                    MergePlacementMetadata(byEntity);
                     break;
                 }
+                MergePlacementMetadata(byEntity);
 
-                if (p.ParentHash != 0 &&
-                    Engine_GdbPlacements.TryLookupModelPathHashes(
-                        view, p.ParentHash, p.ClearsStaticMesh, out List<uint> byParent, out _))
+                if (p.ParentHash != 0)
                 {
-                    found = byParent;
-                    break;
+                    if (Engine_GdbPlacements.TryLookupModelPathHashes(
+                            view, p.ParentHash, p.StrippedComponents,
+                            out Engine_GdbPlacements.PlacementAppearanceInfo byParent, out _))
+                    {
+                        found = byParent;
+                        MergePlacementMetadata(byParent);
+                        break;
+                    }
+                    MergePlacementMetadata(byParent);
                 }
             }
 
-            if (found is null)
+            if (found is not { } resolved)
             {
                 continue;
             }
 
-            p.ModelPathHashes = found;
-            p.ModelPathHash = found[0];
+            p.ModelPathHashes = resolved.ModelPathHashes;
+            p.ModelPathHash = resolved.ModelPathHashes[0];
             stats.SupplementalModelFills++;
 
             if (p.ParentHash == 0 && foundParent != 0)
