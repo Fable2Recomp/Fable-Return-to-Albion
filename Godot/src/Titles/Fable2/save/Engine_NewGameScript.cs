@@ -44,9 +44,9 @@ public static class Engine_NewGameScript
                 if (instance?.Augmentations is { } augments)
                 {
                     var initial = initialAugments?.Invoke(item.Record) ?? throw new InvalidOperationException("The installed augmentation definitions are unavailable.");
-                    if (augments.Count > 32 || initial.Count > augments.Count || !initial.SequenceEqual(augments.Take(initial.Count)))
-                        throw new InvalidOperationException($"Item {item.Record:X8} has augmentations that differ from the installed game definitions.");
-                    foreach (var augment in augments.Skip(initial.Count))
+                    if (augments.Count > 32)
+                        throw new InvalidOperationException($"Item {item.Record:X8} has more saved augmentations than an item can hold.");
+                    foreach (var augment in AddedAugments(augments, initial))
                     {
                         string augmentItem = augmentationName?.Invoke(augment) ?? throw new InvalidOperationException($"The installed game is missing augmentation {augment.Primary:X8}/{augment.Secondary:X8}.");
                         extra.Add(augmentItem);
@@ -212,6 +212,35 @@ public static class Engine_NewGameScript
                 end
             end
             """;
+    }
+
+    /// <summary>
+    /// The saved augmentations the carryover must add to a freshly created item. A new entity is
+    /// already seeded with its definition's <c>InitialAugmentations</c>, so only what the save holds
+    /// beyond those is added. Each default is matched once against the save, IN ANY ORDER: the
+    /// defaults are read in GDB field order, which need not be the slot order the guest saved them
+    /// in, and a strict prefix match failed NG+ with "augmentations that differ from the installed
+    /// game definitions". A default the save no longer has (removed, or the installed data differs
+    /// from the game that wrote the save) cannot be taken off the new entity, so the item keeps it
+    /// and the extras are capped at the saved slot count to never overfill the item.
+    /// </summary>
+    /// <param name="saved">The item's augmentations as saved, in slot order.</param>
+    /// <param name="initial">The installed definition's initial augmentations.</param>
+    /// <returns>The saved augmentations to add, in their saved order.</returns>
+    internal static IReadOnlyList<Engine_SaveHero.Augmentation> AddedAugments(
+        IReadOnlyList<Engine_SaveHero.Augmentation> saved, IReadOnlyList<Engine_SaveHero.Augmentation> initial)
+    {
+        var unmatched = new List<Engine_SaveHero.Augmentation>(initial);
+        var added = new List<Engine_SaveHero.Augmentation>();
+        foreach (var augment in saved)
+        {
+            int at = unmatched.IndexOf(augment);
+            if (at >= 0) unmatched.RemoveAt(at);
+            else added.Add(augment);
+        }
+
+        int room = Math.Max(0, saved.Count - initial.Count);
+        return added.Count > room ? added.GetRange(0, room) : added;
     }
 
     private static string Number(float value)
