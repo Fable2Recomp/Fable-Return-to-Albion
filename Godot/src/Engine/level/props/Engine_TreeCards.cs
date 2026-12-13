@@ -448,6 +448,14 @@ public partial class Engine_TreeCards : Node
         return new Vector4(c.X, -c.Z, c.Y, box.Size.Length() * 0.5f);
     }
 
+    public override void _EnterTree()
+    {
+        if (IsNodeReady())
+        {
+            _instance = this;
+        }
+    }
+
     public override void _Ready()
     {
         _atlas = new Engine_TreeCardAtlas();

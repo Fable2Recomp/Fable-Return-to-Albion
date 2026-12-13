@@ -701,8 +701,7 @@ public static class Engine_TexLibrary
 			lock (Gate)
 			{
 				FailedUntil.Clear();
-				ComposedOrms.Clear();
-				ComposedOrmsOverLimit.Clear();
+				TrimComposedOrmsLocked(retainCap: Math.Min(ComposedOrmLimit, 32));
 
 				var items = new List<(string Key, long Bytes, long LastAccess)>(Live.Count + LiveOrm.Count);
 				var deadWeakKeys = new List<string>();
@@ -2675,24 +2674,83 @@ public static class Engine_TexLibrary
 		}
 	}
 
+	internal static int ComposedOrmStrongCountForTest
+	{
+		get
+		{
+			lock (Gate)
+			{
+				return ComposedOrms.Count;
+			}
+		}
+	}
+
+	internal static void SeedComposedOrmForTest(string key, ImageTexture? texture, bool hasHeight)
+	{
+		lock (Gate)
+		{
+			ComposedOrms[key] = (texture, hasHeight);
+		}
+	}
+
+	private static void PruneDeadWeakComposedOrmsLocked()
+	{
+		if (ComposedOrmsOverLimit.Count == 0)
+		{
+			return;
+		}
+
+		var gone = new List<string>();
+		foreach ((string listed, (WeakReference<ImageTexture> Texture, bool HasHeight) held) in ComposedOrmsOverLimit)
+		{
+			if (!held.Texture.TryGetTarget(out ImageTexture? alive) || !GodotObject.IsInstanceValid(alive))
+			{
+				gone.Add(listed);
+			}
+		}
+
+		foreach (string listed in gone)
+		{
+			ComposedOrmsOverLimit.Remove(listed);
+		}
+	}
+
+	private static void TrimComposedOrmsLocked(int retainCap)
+	{
+		PruneDeadWeakComposedOrmsLocked();
+		if (ComposedOrms.Count <= retainCap)
+		{
+			return;
+		}
+
+		int excess = ComposedOrms.Count - retainCap;
+		var toDemote = new List<string>(excess);
+		foreach (string listed in ComposedOrms.Keys)
+		{
+			toDemote.Add(listed);
+			if (toDemote.Count >= excess)
+			{
+				break;
+			}
+		}
+
+		for (int i = 0; i < toDemote.Count; i++)
+		{
+			string listed = toDemote[i];
+			if (ComposedOrms.Remove(listed, out (ImageTexture? Texture, bool HasHeight) kept) &&
+				kept.Texture is not null && GodotObject.IsInstanceValid(kept.Texture))
+			{
+				ComposedOrmsOverLimit[listed] = (new WeakReference<ImageTexture>(kept.Texture), kept.HasHeight);
+			}
+		}
+	}
+
 	/// <summary>Under <see cref="Gate"/>: at the limit the strong list starts again, and what it held stays findable while alive.</summary>
 	private static void KeepLocked(string key, ImageTexture? texture, bool hasHeight)
 	{
 		if (ComposedOrms.Count >= ComposedOrmLimit && !ComposedOrms.ContainsKey(key))
 		{
-			var gone = new List<string>();
-			foreach ((string listed, (WeakReference<ImageTexture> Texture, bool HasHeight) held) in ComposedOrmsOverLimit)
-			{
-				if (!held.Texture.TryGetTarget(out _))
-				{
-					gone.Add(listed);
-				}
-			}
-
-			foreach (string listed in gone)
-			{
-				ComposedOrmsOverLimit.Remove(listed);
-			}
+			PruneDeadWeakComposedOrmsLocked();
 
 			foreach ((string listed, (ImageTexture? Texture, bool HasHeight) kept) in ComposedOrms)
 			{

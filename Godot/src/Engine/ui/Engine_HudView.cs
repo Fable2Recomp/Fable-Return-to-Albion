@@ -3754,6 +3754,15 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             Current = this;
         }
 
+        if (Enabled && Suppressed && _refreshed && _placedSuppressed && !Visible && !ReadsValues &&
+            _modPieces is null && !_lifting && !Values.Seeking &&
+            ExpressionPip == _placedPip && ExpressionPlayers == _placedExpression &&
+            NoticeSeat == _placedNotice && JobPlayer == _placedJob &&
+            Window == _placedWindow && Seat == _placedSeat && SeatFrame == _placedFrame)
+        {
+            return;
+        }
+
     	using var _framePhase = Refii.Core.Engine_FramePhases.Measure("hudview");
         using Engine_UiKeyGlyphs.SurfaceScope glyphs = Engine_UiKeyGlyphs.Surface(GlyphSurface);
 

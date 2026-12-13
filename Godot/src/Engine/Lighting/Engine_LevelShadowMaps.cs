@@ -868,6 +868,115 @@ public static partial class Engine_LevelShadowMaps
 	}
 
 	/// <summary>
+	/// Detaches the active static shadow map container for region parking without releasing its GPU texture array.
+	/// </summary>
+	public static (StaticShadowMapContainer? Container, string ScenarioKey) DetachCurrentForPark()
+	{
+		string scenarioKey;
+		lock (ActiveScenarioGate)
+		{
+			scenarioKey = _activeScenarioKey;
+			_activeScenarioKey = string.Empty;
+		}
+
+		StaticShadowMapContainer? detached = Current;
+		Current = null;
+		Engine_LightTable.RebindShadowMap(null);
+		if (!Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			BindFallbackAtlasForPark(disposePrevious: false);
+		}
+
+		return (detached, scenarioKey);
+	}
+
+	/// <summary>Restores a previously parked <see cref="StaticShadowMapContainer"/> without re-uploading texels.</summary>
+	public static void RestoreParked(StaticShadowMapContainer? container, string scenarioKey)
+	{
+		lock (ActiveScenarioGate)
+		{
+			_activeScenarioKey = scenarioKey ?? string.Empty;
+		}
+
+		Current = container;
+		Engine_LightTable.RebindShadowMap(container);
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		if (container?.RuntimeTextureArray is { } existing && GodotObject.IsInstanceValid(existing))
+		{
+			RenderingServer.GlobalShaderParameterSet(Engine_LightTable.ShadowAtlasGlobalName, existing);
+			ReleasePreviousBoundAtlas(existing, existing.GetRid(), Math.Max(1, container.AtlasSize), disposePrevious: false);
+		}
+		else
+		{
+			BindFallbackAtlasForPark(disposePrevious: false);
+		}
+	}
+
+	/// <summary>Frees a parked shadow container whose region was discarded rather than remounted.</summary>
+	public static void ReleaseParkedContainer(StaticShadowMapContainer? container)
+	{
+		if (container is null)
+		{
+			return;
+		}
+
+		container.Texels = Array.Empty<ushort>();
+		Texture2DArray? tex = container.RuntimeTextureArray;
+		container.RuntimeTextureArray = null;
+		if (tex is null || Refii.Core.Engine_AppRoot.IsTestHost ||
+			ReferenceEquals(tex, _boundAtlasTextureArray) || ReferenceEquals(tex, _fallbackTextureArray))
+		{
+			return;
+		}
+
+		RenderingServer.CallOnRenderThread(Callable.From(() =>
+		{
+			Callable.From(() =>
+			{
+				if (GodotObject.IsInstanceValid(tex))
+				{
+					tex.Dispose();
+				}
+			}).CallDeferred();
+		}));
+	}
+
+	private static void BindFallbackAtlasForPark(bool disposePrevious)
+	{
+		Refii.Core.Engine_ServerSyncs.RunGpuUpload(4096L, () =>
+		{
+			Texture2DArray fallback = EnsureFallbackAtlasTextureArray();
+			RenderingServer.GlobalShaderParameterSet(Engine_LightTable.ShadowAtlasGlobalName, fallback);
+			ReleasePreviousBoundAtlas(null, fallback.GetRid(), 4, disposePrevious);
+		});
+	}
+
+	private static Texture2DArray EnsureFallbackAtlasTextureArray()
+	{
+		if (_fallbackTextureArray is { } existing && GodotObject.IsInstanceValid(existing))
+		{
+			return existing;
+		}
+
+		ushort[] fill = new ushort[16];
+		Array.Fill(fill, MaxHalfDepthBits);
+		byte[] bytes = new byte[32];
+		MemoryMarshal.AsBytes(fill.AsSpan()).CopyTo(bytes);
+		var img = Image.CreateFromData(4, 4, false, Image.Format.Rh, bytes);
+		var array = new Texture2DArray();
+		var images = new Godot.Collections.Array<Image> { img };
+		Refii.Textures.Engine_TextureUpload.CreateLayered(array, images);
+		Refii.Textures.Engine_TextureUpload.RetireTransientImage(img);
+		images.Clear();
+		_fallbackTextureArray = array;
+		return array;
+	}
+
+	/// <summary>
 	/// Releases the active static shadow map container, unbinds its GPU texture array in favour of
 	/// the 4x4 fallback atlas, and clears cached model triangles.
 	/// </summary>
@@ -924,7 +1033,7 @@ public static partial class Engine_LevelShadowMaps
 
 	private static Texture2DArray? _boundAtlasTextureArray;
 
-	private static void ReleasePreviousBoundAtlas(Texture2DArray? replacement, Rid texRid, int atlasSize)
+	private static void ReleasePreviousBoundAtlas(Texture2DArray? replacement, Rid texRid, int atlasSize, bool disposePrevious = true)
 	{
 		Texture2DArray? previous = _boundAtlasTextureArray;
 		_boundAtlasTextureArray = replacement;
@@ -933,7 +1042,8 @@ public static partial class Engine_LevelShadowMaps
 		RenderingServer.CallOnRenderThread(Callable.From(() =>
 		{
 			ActiveAtlasRdRid = texRid.IsValid ? RenderingServer.TextureGetRdTexture(texRid) : default;
-			if (previous is not null &&
+			if (disposePrevious &&
+			    previous is not null &&
 			    !ReferenceEquals(previous, replacement) &&
 			    !ReferenceEquals(previous, _fallbackTextureArray))
 			{
@@ -995,24 +1105,10 @@ public static partial class Engine_LevelShadowMaps
 	{
 		if (container is null || preparedSlices is null || preparedSlices.Length == 0)
 		{
-			if (_fallbackTextureArray is null || !GodotObject.IsInstanceValid(_fallbackTextureArray))
-			{
-				ushort[] fill = new ushort[16];
-				Array.Fill(fill, MaxHalfDepthBits);
-				byte[] bytes = new byte[32];
-				MemoryMarshal.AsBytes(fill.AsSpan()).CopyTo(bytes);
-				var img = Image.CreateFromData(4, 4, false, Image.Format.Rh, bytes);
-				var array = new Texture2DArray();
-				var images = new Godot.Collections.Array<Image> { img };
-				Refii.Textures.Engine_TextureUpload.CreateLayered(array, images);
-				Refii.Textures.Engine_TextureUpload.RetireTransientImage(img);
-				images.Clear();
-				_fallbackTextureArray = array;
-			}
-
+			Texture2DArray fallback = EnsureFallbackAtlasTextureArray();
 			RenderingServer.GlobalShaderParameterSet(
-				Engine_LightTable.ShadowAtlasGlobalName, _fallbackTextureArray);
-			ReleasePreviousBoundAtlas(null, _fallbackTextureArray.GetRid(), 4);
+				Engine_LightTable.ShadowAtlasGlobalName, fallback);
+			ReleasePreviousBoundAtlas(null, fallback.GetRid(), 4);
 			return;
 		}
 

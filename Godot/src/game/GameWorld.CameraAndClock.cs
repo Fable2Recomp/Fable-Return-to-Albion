@@ -9,6 +9,7 @@ public partial class GameWorld
 
 	public override void _ExitTree()
 	{
+		_regionPark.DiscardAll(DisposeParkedRegion);
 		EndHostAim(forwardResidualDelta: false);
 		_cameraDirty = true;
 		_cachedRootViewport = null;

@@ -245,7 +245,7 @@ public static class Engine_TranslucentSurfaceSplit
                 continue;
             }
 
-            Godot.Collections.Array arrays = Engine_ServerSyncs.SurfaceArrays(sourceMesh, s);
+            Godot.Collections.Array arrays = Engine_MdlSurfaceArrays.Of(sourceMesh, s);
             if (arrays.Count <= (int)Mesh.ArrayType.Vertex ||
                 arrays[(int)Mesh.ArrayType.Vertex].VariantType != Variant.Type.PackedVector3Array)
             {
@@ -303,7 +303,7 @@ public static class Engine_TranslucentSurfaceSplit
                 continue;
             }
 
-            Godot.Collections.Array arrays = Engine_ServerSyncs.SurfaceArrays(sourceMesh, s);
+            Godot.Collections.Array arrays = Engine_MdlSurfaceArrays.Of(sourceMesh, s);
             Mesh.ArrayFormat format = Engine_MdlTransfer.FormatOf(arrays);
             int dstIndex = opaqueMesh.GetSurfaceCount();
             Engine_ArrayMeshes.AddSurface(

@@ -95,7 +95,7 @@ public static partial class Engine_LevelProps
             level, read, null, null, createSilverKeyNodes: false, preloadedSupplemental: null,
             out gdbPath, out GdbView view, out _, out _,
             out List<GdbPlacement> placements, out List<GdbView> supplementalViews,
-            out lightHosts, out HashSet<uint> zeroDrawDistanceRecords, out Dictionary<string, PropBlockBuild> blocks,
+            out lightHosts, out HashSet<uint> zeroDrawDistanceRecords, out _, out Dictionary<string, PropBlockBuild> blocks,
             out List<string> order, out _, out Dictionary<uint, string> fxModelPaths,
             out _, out _))
         {
@@ -150,6 +150,7 @@ public static partial class Engine_LevelProps
         out List<GdbView> supplementalViews,
         out HashSet<uint> lightHosts,
         out HashSet<uint> zeroDrawDistanceRecords,
+        out Dictionary<uint, Vector3> duplicateTransformRecords,
         out Dictionary<string, PropBlockBuild> blocks,
         out List<string> order,
         out List<SilverKeyNode> silverKeys,
@@ -165,6 +166,7 @@ public static partial class Engine_LevelProps
         supplementalViews = new List<GdbView>();
         lightHosts = new HashSet<uint>();
         zeroDrawDistanceRecords = new HashSet<uint>();
+        duplicateTransformRecords = new Dictionary<uint, Vector3>();
         blocks = new Dictionary<string, PropBlockBuild>();
         order = new List<string>();
         silverKeys = new List<SilverKeyNode>();
@@ -214,8 +216,18 @@ public static partial class Engine_LevelProps
         }
 
         var saveMap = new List<KeyValuePair<uint, string>>(saveEntities.Count);
+        var layerByRecord = new Dictionary<uint, uint>(saveEntities.Count);
+        var alwaysOnLayers = new HashSet<uint>();
         foreach (SaveEntity entity in saveEntities)
         {
+            if (entity.LayerHash != 0u && entity.LayerAlwaysOn)
+            {
+                alwaysOnLayers.Add(entity.LayerHash);
+            }
+            if (entity.Record != 0u)
+            {
+                layerByRecord.TryAdd(entity.Record, entity.LayerHash);
+            }
             if (Refii.Core.Engine_TitleGame.Active.IsTitleRecord(entity.Record)) continue;
             saveMap.Add(new KeyValuePair<uint, string>(entity.Record, entity.Name));
         }
@@ -231,7 +243,9 @@ public static partial class Engine_LevelProps
         supplementalViews = preloadedSupplemental is { Count: > 0 }
             ? new List<GdbView>(preloadedSupplemental)
             : LoadSupplementalViews(read);
-        AugmentPlacementModelHashes(placements, supplementalViews, stats);
+        var allViews = new List<GdbView>(supplementalViews.Count + 1) { view };
+        allViews.AddRange(supplementalViews);
+        AugmentPlacementModelHashes(placements, allViews, stats);
         AppendSupplementalPlacements(supplementalViews, saveMap, placements, stats, editorHierarchy);
         editorHierarchy?.IndexPlacements(placements);
         stats.Placements = placements.Count;
@@ -279,9 +293,7 @@ public static partial class Engine_LevelProps
             buildStats.Instances++;
         }
 
-        var allViews = new List<GdbView>(supplementalViews.Count + 1) { view };
-        allViews.AddRange(supplementalViews);
-
+        var emittedHashes = new HashSet<uint>();
         foreach (GdbPlacement placement in placements)
         {
             string entityName = placement.EntityName ?? string.Empty;
@@ -377,10 +389,25 @@ public static partial class Engine_LevelProps
             }
 
             Transform3D transform = BuildTransform(placement);
-            if (!transformKeys.Add(TransformKey(transform, modelPath)))
+            string baseTransformKey = TransformKey(transform, modelPath);
+            uint placementLayer = layerByRecord.GetValueOrDefault(placement.Hash);
+            string scopedTransformKey = (placementLayer == 0u || alwaysOnLayers.Contains(placementLayer))
+                ? baseTransformKey
+                : $"{placementLayer:X8}|{baseTransformKey}";
+            if (!transformKeys.Add(scopedTransformKey))
             {
+                if (placement.Hash != 0u && !isEditor)
+                {
+                    duplicateTransformRecords.TryAdd(
+                        placement.Hash,
+                        new Vector3(placement.X, placement.Y, placement.Z));
+                }
                 stats.DuplicateTransform++;
                 continue;
+            }
+            if (placement.Hash != 0u)
+            {
+                emittedHashes.Add(placement.Hash);
             }
 
             if (Engine_LevelFx.IsSilverKeyPlacement(placement))
@@ -488,6 +515,13 @@ public static partial class Engine_LevelProps
         }
 
         AppendCompanionBlocks(blocks, order, transformKeys, stats);
+        if (emittedHashes.Count > 0 && duplicateTransformRecords.Count > 0)
+        {
+            foreach (uint emitted in emittedHashes)
+            {
+                duplicateTransformRecords.Remove(emitted);
+            }
+        }
 
         return stats.Instances != 0;
     }
@@ -516,7 +550,7 @@ public static partial class Engine_LevelProps
             out string gdbPath, out GdbView view, out List<SaveEntity> saveEntities,
             out EditorPropHierarchy? editorHierarchy, out List<GdbPlacement> placements,
             out List<GdbView> supplementalViews, out HashSet<uint> lightHosts,
-            out HashSet<uint> zeroDrawDistanceRecords,
+            out HashSet<uint> zeroDrawDistanceRecords, out Dictionary<uint, Vector3> duplicateTransformRecords,
             out Dictionary<string, PropBlockBuild> blocks, out List<string> order,
             out List<SilverKeyNode> silverKeys, out Dictionary<uint, string> fxModelPaths,
             out Dictionary<uint, Node3D> fxAttachTo, out stats))
@@ -1260,6 +1294,22 @@ public static partial class Engine_LevelProps
                 zeroDrawArray[zIdx++] = h;
             }
             container.SetMeta(ZeroDrawDistanceRecordsMeta, zeroDrawArray);
+        }
+        if (duplicateTransformRecords.Count > 0)
+        {
+            var dupArray = new long[duplicateTransformRecords.Count];
+            var dupPos = new float[duplicateTransformRecords.Count * 3];
+            int dIdx = 0;
+            foreach ((uint h, Vector3 guestPos) in duplicateTransformRecords)
+            {
+                dupArray[dIdx] = h;
+                dupPos[(dIdx * 3) + 0] = guestPos.X;
+                dupPos[(dIdx * 3) + 1] = guestPos.Y;
+                dupPos[(dIdx * 3) + 2] = guestPos.Z;
+                dIdx++;
+            }
+            container.SetMeta(DuplicateTransformRecordsMeta, dupArray);
+            container.SetMeta(DuplicateTransformPositionsMeta, dupPos);
         }
 
         if (OS.GetThreadCallerId() != OS.GetMainThreadId())
@@ -2185,28 +2235,24 @@ public static partial class Engine_LevelProps
                 }
             }
 
-            foreach (GdbView view in views)
+            if (Engine_GdbPlacements.TryLookupModelPathHashes(
+                    views, p.Hash, p.StrippedComponents,
+                    out Engine_GdbPlacements.PlacementAppearanceInfo byEntity, out uint parentHash))
             {
-                if (Engine_GdbPlacements.TryLookupModelPathHashes(
-                        view, p.Hash, p.StrippedComponents,
-                        out Engine_GdbPlacements.PlacementAppearanceInfo byEntity, out uint parentHash))
-                {
-                    found = byEntity;
-                    foundParent = parentHash;
-                    MergePlacementMetadata(byEntity);
-                    break;
-                }
+                found = byEntity;
+                foundParent = parentHash;
                 MergePlacementMetadata(byEntity);
-
+            }
+            else
+            {
+                MergePlacementMetadata(byEntity);
                 if (p.ParentHash != 0)
                 {
                     if (Engine_GdbPlacements.TryLookupModelPathHashes(
-                            view, p.ParentHash, p.StrippedComponents,
+                            views, p.ParentHash, p.StrippedComponents,
                             out Engine_GdbPlacements.PlacementAppearanceInfo byParent, out _))
                     {
                         found = byParent;
-                        MergePlacementMetadata(byParent);
-                        break;
                     }
                     MergePlacementMetadata(byParent);
                 }
@@ -2265,6 +2311,7 @@ public static partial class Engine_LevelProps
 
         var placed = new HashSet<uint>();
 
+        var emittedHashes = new HashSet<uint>();
         foreach (GdbPlacement placement in placements)
         {
             if (placement.Hash != 0)

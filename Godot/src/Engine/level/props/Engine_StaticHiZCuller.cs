@@ -71,6 +71,31 @@ public static class Engine_StaticHiZCuller
         public bool NeedsReapply;
         public bool LastShadowSuppressed;
         public StaticCullMode LastCullMode;
+        public Aabb WorldAabb;
+        public float PadMetres;
+        public float NearGuardMetres;
+        public Engine_VisibilityOracle.VisibilityCategory Category;
+    }
+
+    internal readonly record struct ParkedEntryData(
+        Node3D Node,
+        Aabb WorldAabb,
+        float PadMetres,
+        float NearGuardMetres,
+        uint StaticRecordHash,
+        Engine_VisibilityOracle.VisibilityCategory Category,
+        bool IsBatch,
+        bool IsTerrain,
+        bool IsInterior,
+        bool IsShadowsOnly,
+        float ItemLongestExtent,
+        float BaseShadowReach);
+
+    /// <summary>Opaque handle storing static Hi-Z registrations for a parked region.</summary>
+    public sealed class ParkedEntries
+    {
+        internal readonly List<ParkedEntryData> Items;
+        internal ParkedEntries(List<ParkedEntryData> items) => Items = items;
     }
 
     private static readonly object Sync = new();
@@ -555,6 +580,10 @@ public static class Engine_StaticHiZCuller
                 BaseShadowReach = baseShadowReach,
                 LastHiZHidden = false,
                 LastCullMode = StaticCullMode.VisibleWithShadow,
+                WorldAabb = worldAabb,
+                PadMetres = padMetres,
+                NearGuardMetres = nearGuardMetres,
+                Category = category,
             });
 
             if (isTerrain)
@@ -1228,6 +1257,76 @@ public static class Engine_StaticHiZCuller
                 _hiddenCount,
                 Enabled);
         }
+    }
+
+    /// <summary>Captures active static Hi-Z registrations and restores node visibility before parking a region.</summary>
+    public static ParkedEntries? ParkEntries()
+    {
+        List<ParkedEntryData>? captured = null;
+        lock (Sync)
+        {
+            if (Entries.Count > 0)
+            {
+                captured = new List<ParkedEntryData>(Entries.Count);
+                for (int i = 0; i < Entries.Count; i++)
+                {
+                    Entry e = Entries[i];
+                    if (GodotObject.IsInstanceValid(e.Node))
+                    {
+                        captured.Add(new ParkedEntryData(
+                            e.Node,
+                            e.WorldAabb,
+                            e.PadMetres,
+                            e.NearGuardMetres,
+                            e.StaticRecordHash,
+                            e.Category,
+                            e.IsBatch,
+                            e.IsTerrain,
+                            e.IsInterior,
+                            e.IsShadowsOnly,
+                            e.ItemLongestExtent,
+                            e.BaseShadowReach));
+                    }
+                }
+            }
+        }
+
+        Clear();
+        return captured is { Count: > 0 } ? new ParkedEntries(captured) : null;
+    }
+
+    /// <summary>Re-registers previously parked static Hi-Z entries when their region remounts.</summary>
+    public static void RestoreParkedEntries(ParkedEntries? parked)
+    {
+        if (Engine_AppRoot.IsTestHost || parked is null || parked.Items.Count == 0)
+        {
+            return;
+        }
+
+        for (int i = 0; i < parked.Items.Count; i++)
+        {
+            ParkedEntryData item = parked.Items[i];
+            if (!GodotObject.IsInstanceValid(item.Node))
+            {
+                continue;
+            }
+
+            RegisterCore(
+                item.Node,
+                item.WorldAabb,
+                item.PadMetres,
+                item.NearGuardMetres,
+                item.StaticRecordHash,
+                item.Category,
+                item.IsBatch,
+                item.IsTerrain,
+                item.IsInterior,
+                item.IsShadowsOnly,
+                item.ItemLongestExtent,
+                item.BaseShadowReach);
+        }
+
+        RefreshVisibilityState();
     }
 
     public static void Clear()

@@ -1736,13 +1736,58 @@ public static class Engine_LevelBakedLighting
 		}
 	}
 
+	/// <summary>Currently bound global prop lightmap atlas texture (for region parking/restoration).</summary>
+	public static ImageTexture? BoundObjectAtlas => _boundObjectAtlas;
+
+	/// <summary>Binds <paramref name="atlas"/> to the global <c>fable_prop_lightmaps</c> shader parameter.</summary>
+	public static void BindObjectAtlas(ImageTexture? atlas)
+	{
+		if (atlas is null || !GodotObject.IsInstanceValid(atlas))
+		{
+			return;
+		}
+
+		if (!ReferenceEquals(_boundObjectAtlas, atlas))
+		{
+			_boundObjectAtlas = atlas;
+			if (!Refii.Core.Engine_AppRoot.IsTestHost)
+			{
+				RenderingServer.GlobalShaderParameterSet(GlobalPropLightmapsName, atlas);
+			}
+		}
+	}
+
 	private static void ComposeObjectAtlas(LightmapContainer container)
 	{
 		container.ObjectAtlasComposed = true;
 
 		// Each blob decodes on its own, so they decode in parallel (300-odd a region; one after
 		// another they were most of a second).
-		KeyValuePair<ulong, byte[]>[] blobs = container.ObjectLightmapBlobs.ToArray();
+		// When SharedKeyTable is true (Fable 3 .cflmp), skip terrain heightfield keys (high32 == 0,
+		// bound via heightfield shader params) and fold unlit entries lacking a colour blob into a
+		// single shared 4x4 zero tile so oversized empty tiles never inflate the atlas.
+		var blobsList = new List<KeyValuePair<ulong, byte[]>>(container.ObjectLightmapBlobs.Count);
+		var unlitKeys = container.SharedKeyTable ? new List<ulong>() : null;
+		foreach (KeyValuePair<ulong, byte[]> kv in container.ObjectLightmapBlobs)
+		{
+			if (container.SharedKeyTable)
+			{
+				if ((kv.Key >> 32) == 0UL)
+				{
+					continue;
+				}
+
+				if (!container.ObjectSecondLightmapBlobs.ContainsKey(kv.Key))
+				{
+					unlitKeys!.Add(kv.Key);
+					continue;
+				}
+			}
+
+			blobsList.Add(kv);
+		}
+
+		KeyValuePair<ulong, byte[]>[] blobs = blobsList.ToArray();
 		var images = new Image?[blobs.Length];
 		Image.Format atlasFormat = container.SharedKeyTable ? Image.Format.Rgbe9995 : Image.Format.Rgba8;
 		System.Threading.Tasks.Parallel.For(0, blobs.Length, i =>
@@ -1785,6 +1830,14 @@ public static class Engine_LevelBakedLighting
 			decoded.Add((blobs[i].Key, image));
 		}
 
+		bool hasSharedUnlitTile = unlitKeys is { Count: > 0 };
+		if (hasSharedUnlitTile)
+		{
+			decoded.Add((0UL, Image.CreateEmpty(4, 4, false, atlasFormat)));
+			area += 16;
+			widest = Math.Max(widest, 4);
+		}
+
 		if (decoded.Count == 0)
 		{
 			return;
@@ -1792,8 +1845,11 @@ public static class Engine_LevelBakedLighting
 
 		// ROWS OF THE TALLEST FIRST, a row as wide as the square the lightmaps would fill. Fable 2's
 		// are all one size, where this is the plain grid (ceil(sqrt(n)) columns, in key order);
-		// Fable 3's run 32..1024, and a grid of 1024 cells for 337 of them is 1.5 GB.
-		int rowWidth = (int)Math.Ceiling(Math.Sqrt(area) / widest) * widest;
+		// Fable 3's run 32..1024, so aligning rowWidth to 64px instead of multiples of `widest` (1024)
+		// avoids huge horizontal overhang and wastes far less atlas VRAM.
+		int rowWidth = container.SharedKeyTable
+			? Math.Max(widest, (((int)Math.Ceiling(Math.Sqrt(Math.Max(area, 16))) + 63) & ~63))
+			: Math.Max(widest, (int)Math.Ceiling(Math.Sqrt(area) / widest) * widest);
 		List<(ulong Key, Image Image)> order =
 			decoded.OrderByDescending(d => d.Image.GetHeight()).ToList();
 
@@ -1821,6 +1877,7 @@ public static class Engine_LevelBakedLighting
 
 		float atlasW = rowWidth;
 		float atlasH = atlasHeight;
+		Rect2 sharedUnlitRect = default;
 		for (int i = 0; i < order.Count; i++)
 		{
 			Image source = order[i].Image;
@@ -1832,13 +1889,29 @@ public static class Engine_LevelBakedLighting
 					new Rect2I(0, 0, source.GetWidth(), source.GetHeight()),
 					new Vector2I(x, y));
 
-				container.ObjectAtlasRects[order[i].Key] = new Rect2(
+				var rect = new Rect2(
 					x / atlasW, y / atlasH,
 					source.GetWidth() / atlasW, source.GetHeight() / atlasH);
+				if (order[i].Key == 0UL && hasSharedUnlitTile)
+				{
+					sharedUnlitRect = rect;
+				}
+				else
+				{
+					container.ObjectAtlasRects[order[i].Key] = rect;
+				}
 			}
 			finally
 			{
 				source.Dispose();
+			}
+		}
+
+		if (hasSharedUnlitTile)
+		{
+			for (int i = 0; i < unlitKeys!.Count; i++)
+			{
+				container.ObjectAtlasRects[unlitKeys[i]] = sharedUnlitRect;
 			}
 		}
 
@@ -1849,8 +1922,9 @@ public static class Engine_LevelBakedLighting
 		}
 
 		container.ObjectAtlasImage = ready;
-		GD.Print($"[bake] object lightmap atlas: {decoded.Count} texture(s), " +
-			$"{rowWidth}x{atlasHeight}");
+		GD.Print($"[bake] object lightmap atlas: {decoded.Count} texture(s)" +
+			(hasSharedUnlitTile ? $" ({unlitKeys!.Count} unlit shared 4x4)" : string.Empty) +
+			$", {rowWidth}x{atlasHeight}");
 	}
 
 	/// <summary>
@@ -1920,67 +1994,167 @@ public static class Engine_LevelBakedLighting
 	/// (sub_82182B70), black for slot 1 (sub_821FABA0). Stored as RGB9E5: the light is HDR
 	/// (blue carries whole units of intensity) and four bytes a texel.
 	/// </remarks>
-	public static Image? ComposeFable3Bake(byte[]? intensityBlob, byte[]? colourBlob, int width, int height)
+	private static readonly float[] ByteToNormLut = CreateByteToNormLut();
+
+	private static float[] CreateByteToNormLut()
 	{
-		Image? Load(byte[]? blob)
+		var lut = new float[256];
+		for (int i = 0; i < 256; i++)
 		{
-			if (blob is null || blob.Length == 0 || DecodeImage(blob) is not { } image)
-			{
-				return null;
-			}
-
-			if (image.IsCompressed())
-			{
-				image.Decompress();
-			}
-
-			image.Convert(Image.Format.Rgbaf);
-			if (image.GetWidth() != width || image.GetHeight() != height)
-			{
-				image.Resize(width, height, Image.Interpolation.Bilinear);
-			}
-
-			return image;
+			lut[i] = i / 255f;
 		}
 
+		return lut;
+	}
+
+	/// <summary>Encodes linear RGB into IEEE/OpenGL <c>GL_RGB9_E5</c> shared-exponent 32-bit word (Godot <c>Image.Format.Rgbe9995</c>).</summary>
+	internal static uint PackRgb9E5(float r, float g, float b)
+	{
+		const float MaxRgb9E5 = 65408f; // (511 / 512) * 2^16
+		const int MantissaBits = 9;
+		const int ExpBias = 15;
+		const int MaxExp = 31;
+
+		float rc = float.IsFinite(r) ? Math.Clamp(r, 0f, MaxRgb9E5) : 0f;
+		float gc = float.IsFinite(g) ? Math.Clamp(g, 0f, MaxRgb9E5) : 0f;
+		float bc = float.IsFinite(b) ? Math.Clamp(b, 0f, MaxRgb9E5) : 0f;
+		float maxC = MathF.Max(rc, MathF.Max(gc, bc));
+		if (maxC <= 0f)
+		{
+			return 0u;
+		}
+
+		int expShared = Math.Max(-ExpBias - 1, (int)MathF.Floor(MathF.Log2(maxC))) + 1 + ExpBias;
+		if (expShared > MaxExp)
+		{
+			expShared = MaxExp;
+		}
+
+		float denom = MathF.ScaleB(1f, expShared - ExpBias - MantissaBits);
+		int maxM = (int)MathF.Floor((maxC / denom) + 0.5f);
+		if (maxM == (1 << MantissaBits))
+		{
+			if (expShared < MaxExp)
+			{
+				expShared++;
+				denom *= 2f;
+			}
+			else
+			{
+				maxM = (1 << MantissaBits) - 1;
+			}
+		}
+
+		uint rm = (uint)Math.Clamp((int)MathF.Floor((rc / denom) + 0.5f), 0, (1 << MantissaBits) - 1);
+		uint gm = (uint)Math.Clamp((int)MathF.Floor((gc / denom) + 0.5f), 0, (1 << MantissaBits) - 1);
+		uint bm = (uint)Math.Clamp((int)MathF.Floor((bc / denom) + 0.5f), 0, (1 << MantissaBits) - 1);
+		return rm | (gm << 9) | (bm << 18) | ((uint)expShared << 27);
+	}
+
+	private static Image? PrepareByteImage(Image? raw, int width, int height, out int stride)
+	{
+		stride = 4;
+		if (raw is null)
+		{
+			return null;
+		}
+
+		if (raw.IsCompressed())
+		{
+			raw.Decompress();
+		}
+
+		Image.Format fmt = raw.GetFormat();
+		if (fmt != Image.Format.Rgba8 && fmt != Image.Format.Rgb8)
+		{
+			raw.Convert(Image.Format.Rgba8);
+			fmt = Image.Format.Rgba8;
+		}
+
+		if (raw.GetWidth() != width || raw.GetHeight() != height)
+		{
+			raw.Resize(width, height, Image.Interpolation.Bilinear);
+		}
+
+		stride = fmt == Image.Format.Rgb8 ? 3 : 4;
+		return raw;
+	}
+
+	public static Image? ComposeFable3Bake(byte[]? intensityBlob, byte[]? colourBlob, int width, int height)
+	{
 		if (width <= 0 || height <= 0)
 		{
 			return null;
 		}
 
-		Image? colour = Load(colourBlob);
+		using Image? decodedIntensity = intensityBlob is { Length: > 0 } ? DecodeImage(intensityBlob) : null;
+		return ComposeFable3BakeFromDecoded(decodedIntensity, colourBlob, width, height);
+	}
+
+	private static Image? ComposeFable3BakeFromDecoded(
+		Image? intensityImage, byte[]? colourBlob, int width, int height)
+	{
+		if (width <= 0 || height <= 0)
+		{
+			return null;
+		}
+
+		using Image? colour = colourBlob is { Length: > 0 }
+			? PrepareByteImage(DecodeImage(colourBlob), width, height, out int colourStride)
+			: null;
 		if (colour is null)
 		{
-			Image unlit = Image.CreateEmpty(width, height, false, Image.Format.Rgbe9995);
-			return unlit;
+			return Image.CreateEmpty(width, height, false, Image.Format.Rgbe9995);
 		}
 
-		Image? intensity = Load(intensityBlob);
-		byte[] l = colour.GetData();
-		byte[]? a = intensity?.GetData();
-		var light = new byte[(long)width * height * 12];
-		float inverseGamma = 1f / FableBakeGamma;
-		for (long t = 0; t < (long)width * height; t++)
+		int lStride = colour.GetFormat() == Image.Format.Rgb8 ? 3 : 4;
+		int aStride = 0;
+		Image? preparedIntensity = PrepareByteImage(intensityImage, width, height, out int intensityStride);
+		if (preparedIntensity is not null)
 		{
-			float ar = 1f, ag = 1f, ab = 1f;
-			if (a is not null)
-			{
-				ar = BitConverter.ToSingle(a, (int)(t * 16));
-				ag = BitConverter.ToSingle(a, (int)(t * 16) + 4);
-				ab = BitConverter.ToSingle(a, (int)(t * 16) + 8);
-			}
-
-			float scale = 2f * ((ab * 31f) + ar) * Math.Clamp(ag, 0f, 1f);
-			for (int c = 0; c < 3; c++)
-			{
-				float value = Math.Max(BitConverter.ToSingle(l, (int)(t * 16) + (c * 4)), 0f) * scale;
-				BitConverter.TryWriteBytes(light.AsSpan((int)(t * 12) + (c * 4), 4), MathF.Pow(value, inverseGamma));
-			}
+			aStride = intensityStride;
 		}
 
-		Image composed = Image.CreateFromData(width, height, false, Image.Format.Rgbf, light);
-		composed.Convert(Image.Format.Rgbe9995);
-		return composed;
+		byte[] lBytes = colour.GetData();
+		byte[]? aBytes = preparedIntensity?.GetData();
+		int texelCount = width * height;
+		var outBytes = new byte[texelCount * 4];
+		Span<uint> outWords = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(outBytes.AsSpan());
+		float[] lut = ByteToNormLut;
+		float inverseGamma = 1f / FableBakeGamma;
+
+		for (int t = 0; t < texelCount; t++)
+		{
+			int lIdx = t * lStride;
+			byte lrByte = lBytes[lIdx];
+			byte lgByte = lBytes[lIdx + 1];
+			byte lbByte = lBytes[lIdx + 2];
+			if ((lrByte | lgByte | lbByte) == 0)
+			{
+				continue;
+			}
+
+			float scale = 64f; // 2 * ((1 * 31) + 1) * 1
+			if (aBytes is not null)
+			{
+				int aIdx = t * aStride;
+				float ar = lut[aBytes[aIdx]];
+				float ag = lut[aBytes[aIdx + 1]];
+				float ab = lut[aBytes[aIdx + 2]];
+				scale = 2f * ((ab * 31f) + ar) * ag;
+				if (scale <= 0f)
+				{
+					continue;
+				}
+			}
+
+			float r = MathF.Pow(lut[lrByte] * scale, inverseGamma);
+			float g = MathF.Pow(lut[lgByte] * scale, inverseGamma);
+			float b = MathF.Pow(lut[lbByte] * scale, inverseGamma);
+			outWords[t] = PackRgb9E5(r, g, b);
+		}
+
+		return Image.CreateFromData(width, height, false, Image.Format.Rgbe9995, outBytes);
 	}
 
 	/// <summary>The 1.3 decode `fable_bake` and the terrain splat apply to an authored bake.</summary>
@@ -2001,21 +2175,16 @@ public static class Engine_LevelBakedLighting
 	/// <summary>A Fable 3 entry's composed bake at its slot-0 size (<see cref="ComposeFable3Bake"/>).</summary>
 	private static Image? ComposeObjectBake(LightmapContainer container, ulong key, byte[] intensityBlob)
 	{
-		int width;
-		int height;
-		using (Image? size = DecodeImage(intensityBlob))
+		using Image? decodedIntensity = DecodeImage(intensityBlob);
+		if (decodedIntensity is null)
 		{
-			if (size is null)
-			{
-				return null;
-			}
-
-			width = size.GetWidth();
-			height = size.GetHeight();
+			return null;
 		}
 
+		int width = decodedIntensity.GetWidth();
+		int height = decodedIntensity.GetHeight();
 		container.ObjectSecondLightmapBlobs.TryGetValue(key, out byte[]? colour);
-		return ComposeFable3Bake(intensityBlob, colour, width, height);
+		return ComposeFable3BakeFromDecoded(decodedIntensity, colour, width, height);
 	}
 
 	/// <summary>The object lightmap for a placement key as its own texture, or null when none.</summary>

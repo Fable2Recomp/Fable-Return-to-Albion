@@ -40,6 +40,43 @@ public static class Engine_BuildingVolumes
     /// <summary>Monotonically incremented whenever volumes are cleared or registered.</summary>
     public static int Version { get; private set; }
 
+    /// <summary>Captures registered interior volumes so a parked region can restore them on remount.</summary>
+    public static Entry[] Snapshot()
+    {
+        lock (Gate)
+        {
+            return AllEntries.Count == 0 ? Array.Empty<Entry>() : AllEntries.ToArray();
+        }
+    }
+
+    /// <summary>Restores previously snapshotted interior volumes when a parked region remounts.</summary>
+    public static void Restore(Entry[]? entries)
+    {
+        lock (Gate)
+        {
+            AllEntries.Clear();
+            IndicesByZone.Clear();
+            MergedBoxByZone.Clear();
+
+            if (entries is { Length: > 0 })
+            {
+                for (int i = 0; i < entries.Length; i++)
+                {
+                    Entry e = entries[i];
+                    AllEntries.Add(e);
+                    if (!IndicesByZone.TryGetValue(e.ZoneId, out List<int>? list))
+                    {
+                        list = new List<int>(2);
+                        IndicesByZone[e.ZoneId] = list;
+                    }
+                    list.Add(i);
+                }
+            }
+
+            ++Version;
+        }
+    }
+
     /// <summary>Clears all static building volumes on region build or teardown.</summary>
     public static void Clear()
     {

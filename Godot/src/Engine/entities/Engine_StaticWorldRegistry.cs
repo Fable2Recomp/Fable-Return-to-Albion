@@ -25,7 +25,8 @@ public static class Engine_StaticWorldRegistry
         Transform3D Standing,
         bool HiddenByGuest,
         bool BecameDynamic,
-        float StandingScale = 1f);
+        float StandingScale = 1f,
+        bool HasGuestPositionOverride = false);
 
     private readonly record struct RecordlessPlacement(
         Node3D Node,
@@ -228,6 +229,39 @@ public static class Engine_StaticWorldRegistry
             }
         }
 
+        if (props.HasMeta(Engine_LevelProps.DuplicateTransformRecordsMeta))
+        {
+            long[] dupRecords = props.GetMeta(Engine_LevelProps.DuplicateTransformRecordsMeta).AsInt64Array();
+            float[]? dupPositions = props.HasMeta(Engine_LevelProps.DuplicateTransformPositionsMeta)
+                ? props.GetMeta(Engine_LevelProps.DuplicateTransformPositionsMeta).AsFloat32Array()
+                : null;
+            for (int i = 0; i < dupRecords.Length; i++)
+            {
+                long rawRecord = dupRecords[i];
+                if (rawRecord <= 0L)
+                {
+                    continue;
+                }
+
+                uint hash = (uint)rawRecord;
+                if (HandlesByRecord.ContainsKey(hash))
+                {
+                    continue;
+                }
+
+                bool hasPos = dupPositions is not null && (i * 3) + 2 < dupPositions.Length;
+                Transform3D standing = hasPos
+                    ? new Transform3D(Basis.Identity, new Vector3(dupPositions![(i * 3) + 0], dupPositions[(i * 3) + 1], dupPositions[(i * 3) + 2]))
+                    : Transform3D.Identity;
+                RegisterStaticSingle(
+                    hash,
+                    node: null,
+                    layerHash: LayerOfRecord.GetValueOrDefault(hash),
+                    standing: standing,
+                    hasGuestPositionOverride: hasPos);
+            }
+        }
+
         PublishStaticRecordsToHost();
         Engine_LevelFx.MountRegion(region);
         if (HandlesByRecord.Count == 0)
@@ -238,7 +272,19 @@ public static class Engine_StaticWorldRegistry
 
     internal static bool TryComputeHandleGuestPosition(StaticPropHandle handle, out Vector3 guestPos)
     {
-        if (handle.Node is null || !GodotObject.IsInstanceValid(handle.Node) || !handle.Node.IsInsideTree())
+        if (handle.Node is null)
+        {
+            if (handle.HasGuestPositionOverride && handle.Standing.Origin.IsFinite())
+            {
+                guestPos = handle.Standing.Origin;
+                return true;
+            }
+
+            guestPos = default;
+            return false;
+        }
+
+        if (!GodotObject.IsInstanceValid(handle.Node) || !handle.Node.IsInsideTree())
         {
             guestPos = default;
             return false;
@@ -311,7 +357,8 @@ public static class Engine_StaticWorldRegistry
         uint recordHash,
         Node3D? node,
         uint layerHash = 0u,
-        Transform3D? standing = null)
+        Transform3D? standing = null,
+        bool hasGuestPositionOverride = false)
     {
         if (recordHash == 0u)
         {
@@ -323,7 +370,7 @@ public static class Engine_StaticWorldRegistry
             : Transform3D.Identity);
         AddHandle(
             recordHash,
-            new StaticPropHandle(node, MultiMeshSlot: -1, layerHash, xform, false, false, ExtractStandingScale(xform)),
+            new StaticPropHandle(node, MultiMeshSlot: -1, layerHash, xform, false, false, ExtractStandingScale(xform), hasGuestPositionOverride),
             layerHash);
     }
 
@@ -1350,6 +1397,73 @@ public static class Engine_StaticWorldRegistry
         {
             proxy.QueueFree();
         }
+    }
+
+    /// <summary>
+    /// Restores every record/slot hidden during active play back to its standing visibility/transform
+    /// and resets native static-world state before parking a region for instant remount.
+    /// </summary>
+    public static void RestoreAllForPark()
+    {
+        ReleaseAllStandaloneProxies();
+
+        foreach (uint hiddenRec in CurrentlyHiddenSet)
+        {
+            if (!HandlesByRecord.TryGetValue(hiddenRec, out List<StaticPropHandle>? list))
+            {
+                continue;
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                StaticPropHandle h = list[i];
+                if (h.Node is null || !GodotObject.IsInstanceValid(h.Node))
+                {
+                    continue;
+                }
+
+                if (h.MultiMeshSlot < 0)
+                {
+                    if (!RecordlessHiddenSingleIds.Contains(h.Node.GetInstanceId()))
+                    {
+                        h.Node.Visible = true;
+                    }
+                }
+                else if (h.Node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
+                         h.MultiMeshSlot < mesh.InstanceCount)
+                {
+                    Engine_PropShadow.SetInstanceTransform(mesh, h.MultiMeshSlot, h.Standing);
+                }
+            }
+        }
+
+        if (RecordlessHiddenSlots.Count > 0)
+        {
+            foreach (List<RecordlessPlacement> list in RecordlessByModel.Values)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    RecordlessPlacement p = list[i];
+                    if (!GodotObject.IsInstanceValid(p.Node) ||
+                        !RecordlessHiddenSlots.Contains((p.Node.GetInstanceId(), p.MultiMeshSlot)))
+                    {
+                        continue;
+                    }
+
+                    if (p.MultiMeshSlot < 0)
+                    {
+                        p.Node.Visible = true;
+                    }
+                    else if (p.Node is MultiMeshInstance3D batched && batched.Multimesh is { } mesh &&
+                             p.MultiMeshSlot < mesh.InstanceCount)
+                    {
+                        Engine_PropShadow.SetInstanceTransform(mesh, p.MultiMeshSlot, p.Standing);
+                    }
+                }
+            }
+        }
+
+        Clear(clearNativeState: true);
     }
 
     private static void ReleaseAllStandaloneProxies()

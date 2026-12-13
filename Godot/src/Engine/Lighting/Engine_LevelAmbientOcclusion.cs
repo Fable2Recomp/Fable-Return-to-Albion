@@ -1012,6 +1012,72 @@ public static class Engine_LevelAmbientOcclusion
 	}
 
 	/// <summary>
+	/// Detaches the active AO container for region parking while keeping its runtime GPU terrain texture alive.
+	/// </summary>
+	public static (StaticAoContainer? Container, string ScenarioKey) DetachCurrentForPark()
+	{
+		string scenarioKey;
+		lock (ActiveScenarioGate)
+		{
+			scenarioKey = _activeScenarioKey;
+			_activeScenarioKey = string.Empty;
+		}
+
+		StaticAoContainer? detached = Current;
+		Current = null;
+		if (!Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			BindAoTextures(null);
+		}
+
+		return (detached, scenarioKey);
+	}
+
+	/// <summary>Restores a previously parked <see cref="StaticAoContainer"/> and rebinds its existing GPU terrain texture.</summary>
+	public static void RestoreParked(StaticAoContainer? container, string scenarioKey)
+	{
+		lock (ActiveScenarioGate)
+		{
+			_activeScenarioKey = scenarioKey ?? string.Empty;
+		}
+
+		Current = container;
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		PublishAoParametersOnMainThread();
+		if (container?.RuntimeTerrainTexture is { } existing && GodotObject.IsInstanceValid(existing))
+		{
+			float spanH = MathF.Max(0.01f, container.TerrainMaxHeight - container.TerrainMinHeight);
+			RenderingServer.GlobalShaderParameterSet(ParamTerrainContactAo, existing);
+			RenderingServer.GlobalShaderParameterSet(ParamTerrainAoRect, container.TerrainWorldRect);
+			RenderingServer.GlobalShaderParameterSet(
+				ParamTerrainAoHeight,
+				new Vector4(container.TerrainMinHeight, spanH, container.TerrainWidth, container.TerrainHeight));
+			ReleasePreviousBoundTerrainTexture(existing);
+		}
+		else
+		{
+			BindAoTextures(null);
+		}
+	}
+
+	/// <summary>Releases a parked AO container whose region was discarded rather than remounted.</summary>
+	public static void ReleaseParkedContainer(StaticAoContainer? container)
+	{
+		if (container is null)
+		{
+			return;
+		}
+
+		container.PropAoBytes = Array.Empty<byte>();
+		container.TerrainAoBytes = Array.Empty<byte>();
+		container.RuntimeTerrainTexture = null;
+	}
+
+	/// <summary>
 	/// Clears the active baked AO container, frees bake caches, and binds fallback white 4x4 textures.
 	/// </summary>
 	public static void Clear() => Clear(preserveActiveScenario: false);

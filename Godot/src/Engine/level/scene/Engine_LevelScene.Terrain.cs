@@ -200,6 +200,7 @@ public static partial class Engine_LevelScene
             }
 
             ShaderMaterial splat = targets[0];
+            var missingLightmapKeys = new HashSet<ulong>();
 
             foreach (EngineLevelHeightfield heightfield in engineLevel.Heightfields)
             {
@@ -211,9 +212,12 @@ public static partial class Engine_LevelScene
                 if (!Engine_LevelBakedLighting.TryGetTerrainLightmap(
                         lightmaps, heightfield.LightmapKey, out TerrainLightmap bake))
                 {
-                    GD.Print(
-                        $"[baked] {level}: heightfield states lightmap " +
-                        $"0x{heightfield.LightmapKey:X16} but the .lmp has no such entry");
+                    if (missingLightmapKeys.Add(heightfield.LightmapKey))
+                    {
+                        GD.Print(
+                            $"[baked] {level}: heightfield states lightmap " +
+                            $"0x{heightfield.LightmapKey:X16} but the .lmp has no such entry");
+                    }
                     break;
                 }
 
