@@ -126,7 +126,7 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		MouseFilter = MouseFilterEnum.Ignore;
 		Stretch = true;
 
-		_viewport = Engine_UiSceneBuilder.CreateCanvasViewport("Canvas", SubViewport.UpdateMode.Disabled);
+		_viewport = Engine_UiSceneBuilder.CreateCanvasViewport("Canvas", SubViewport.UpdateMode.Once);
 		AddChild(_viewport);
 
 		var root = new Node3D { Name = "Root" };
@@ -454,7 +454,11 @@ public partial class Fable3WorldIcons : SubViewportContainer
 		// The list and the aims are already empty under a hidden HUD root (above), so the root is no
 		// term here: the viewport must still render that emptiness once.
 		Engine_UiSceneBuilder.SetViewportActive(
-			_viewport, _idle.Renders(Refii.Game.GameWorld.CoverHeld, _list.Count != 0 || _listTwo.Count != 0 || reticuleActive));
+			_viewport,
+			_idle.Renders(
+				Refii.Game.GameWorld.CoverHeld || Refii.Core.Engine_RdHealth.IsDeviceLost,
+				_list.Count != 0 || _listTwo.Count != 0 || reticuleActive,
+				_viewport.Size));
 
 		// Ground truth once a sprite was placed on screen (last frame's placement): the log's
 		// `1 on screen` is the drawer's count, not pixels (r8 shows none of them).
