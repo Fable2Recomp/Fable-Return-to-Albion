@@ -104,7 +104,10 @@ public static class Fable3SaveRoomPaging
 	/// </summary>
 	public static byte[]? Build(byte[] globals, byte[]? update, out string outcome)
 	{
-		var multi = GdbMulti.Build(new[] { globals, update });
+		byte[]? effectiveUpdate = update is not null && GdbMagic.ShouldApplyOverlay(globals, update)
+			? update
+			: null;
+		var multi = GdbMulti.Build(new[] { globals, effectiveUpdate });
 		if (!multi.TryLookup(Engine_GameHash.Fnv1(RoomName), out GdbCursor room))
 			return Refuse("the game has no " + RoomName, out outcome);
 
@@ -141,11 +144,16 @@ public static class Fable3SaveRoomPaging
 			!AppendAll(patch, Redeclare(patch, results), EntryResults))
 			return Refuse("a record already declares a field this layer adds", out outcome);
 
-		byte[] layer = GdbPatchBuilder.ApplyOverlayToBaseGdb(
-			update ?? GdbWriter.Serialize(new GdbPatchDatabase()), GdbWriter.Serialize(patch));
+		uint outputMagic = GdbMagic.SelectOutputMagic(
+			GdbMagic.ReadVersionWordOrDefault(globals),
+			effectiveUpdate is not null ? GdbMagic.ReadVersionWordOrDefault(effectiveUpdate) : 0u);
+		byte[] patchBytes = GdbWriter.Serialize(patch, outputMagic);
+		byte[] layer = effectiveUpdate is null
+			? patchBytes
+			: GdbPatchBuilder.ApplyOverlayToBaseGdb(effectiveUpdate, patchBytes);
 		outcome = $"paged: group #{group.View.RecordHash(group.Record):x8} (GroupIndex {groupIndex}), " +
 			$"actions #{actions.View.RecordHash(actions.Record):x8}, entry results #{results.View.RecordHash(results.Record):x8}" +
-			(update is null ? string.Empty : ", over the mounted " + LayerPath);
+			(effectiveUpdate is null ? string.Empty : ", over the mounted " + LayerPath);
 		return layer;
 	}
 

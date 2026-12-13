@@ -97,6 +97,15 @@ public static class GdbPatchBuilder
             return baseGdbBytes ?? Array.Empty<byte>();
         }
 
+        if (!GdbMagic.ShouldApplyOverlay(baseGdbBytes, tuGdbBytes))
+        {
+            return baseGdbBytes;
+        }
+
+        uint outputMagic = GdbMagic.SelectOutputMagic(
+            GdbMagic.ReadVersionWordOrDefault(baseGdbBytes),
+            GdbMagic.ReadVersionWordOrDefault(tuGdbBytes));
+
         GdbPatchDatabase tuDb = LoadOrCreatePatchDatabase(tuGdbBytes);
         if (tuDb.Entries.Count == 0 && tuDb.Aliases.Count == 0)
         {
@@ -106,7 +115,7 @@ public static class GdbPatchBuilder
         GdbPatchDatabase baseDb = LoadOrCreatePatchDatabase(baseGdbBytes);
         if (baseDb.Entries.Count == 0)
         {
-            return GdbWriter.Serialize(tuDb);
+            return GdbWriter.Serialize(tuDb, outputMagic);
         }
 
         var entryById = new Dictionary<uint, GdbPatchEntry>(baseDb.Entries.Count);
@@ -185,7 +194,7 @@ public static class GdbPatchBuilder
             }
         }
 
-        return GdbWriter.Serialize(baseDb);
+        return GdbWriter.Serialize(baseDb, outputMagic);
     }
 
     /// <summary>

@@ -91,7 +91,7 @@ public static class Engine_LevelGdb
 
         string tuPath = gdbPath + ".tu";
         byte[]? tuBytes = read(tuPath) ?? read("data/" + tuPath);
-        if (tuBytes is null || tuBytes.Length == 0)
+        if (tuBytes is null || tuBytes.Length == 0 || !Refii.Gdb.GdbMagic.ShouldApplyOverlay(baseGdbBytes, tuBytes))
         {
             return baseGdbBytes;
         }

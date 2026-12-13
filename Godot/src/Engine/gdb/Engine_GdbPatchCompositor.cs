@@ -301,7 +301,8 @@ public static class GdbPatchCompositor
             var refused = new List<string>();
             string winningMod = modFiles[^1].ModName;
             GdbMulti? baseMulti = BaseFor(subPath, mounted);
-            string currentStamp = ComputeCompositeStamp(modFiles, baseMulti);
+            uint targetMagic = ResolveTargetMagic(subPath, mounted);
+            string currentStamp = ComputeCompositeStamp(modFiles, baseMulti, targetMagic);
 
             // THE MERGE IS ALWAYS RUN: it is what the report states (who set what, who lost, what
             // was refused, what was added), and it is cheap next to the synthesis and the write,
@@ -333,7 +334,7 @@ public static class GdbPatchCompositor
 
                 try
                 {
-                    binary = GdbWriter.Serialize(completeDb);
+                    binary = GdbWriter.Serialize(completeDb, targetMagic);
                 }
                 catch (InvalidOperationException ex)
                 {
@@ -617,9 +618,7 @@ public static class GdbPatchCompositor
             }
         }
 
-        byte[]? baseGdbBytes = mounted is not null
-            ? mounted.ReadBaseBytes(baseGdbSubPath) ?? mounted.ReadBaseBytes("data/" + baseGdbSubPath)
-            : Engine_GameGdb.ReadBaseBytes(baseGdbSubPath);
+        byte[]? baseGdbBytes = ReadBaseGdbBytes(baseGdbSubPath, mounted);
         if (baseGdbBytes is not { Length: > 0 })
         {
             return baseMulti;
@@ -628,6 +627,25 @@ public static class GdbPatchCompositor
         return baseMulti is not null
             ? GdbMulti.BuildWithOverlays(baseMulti, new[] { baseGdbBytes })
             : GdbMulti.Build(new[] { baseGdbBytes });
+    }
+
+    private static byte[]? ReadBaseGdbBytes(string subPath, BnkFileSystem? mounted) =>
+        mounted is not null
+            ? mounted.ReadBaseBytes(subPath) ?? mounted.ReadBaseBytes("data/" + subPath)
+            : Engine_GameGdb.ReadBaseBytes(subPath);
+
+    private static uint ResolveTargetMagic(string subPath, BnkFileSystem? mounted)
+    {
+        if (!subPath.EndsWith(".gdb.tu", StringComparison.OrdinalIgnoreCase))
+        {
+            return GdbMagic.DefaultMagic;
+        }
+
+        string baseGdbSubPath = subPath[..^3];
+        byte[]? baseGdbBytes = ReadBaseGdbBytes(baseGdbSubPath, mounted);
+        return baseGdbBytes is { Length: >= 4 }
+            ? GdbMagic.SelectOutputMagic(GdbMagic.ReadVersionWordOrDefault(baseGdbBytes))
+            : GdbMagic.DefaultMagic;
     }
 
     /// <summary>
@@ -991,10 +1009,11 @@ public static class GdbPatchCompositor
     /// record is completed from it). A composite made against another base — the launcher reads
     /// the loose data, the game its mount — is made again.
     /// </summary>
-    private static string ComputeCompositeStamp(IReadOnlyList<GdbPatchSource> modFiles, GdbMulti? baseMulti)
+    private static string ComputeCompositeStamp(IReadOnlyList<GdbPatchSource> modFiles, GdbMulti? baseMulti, uint targetMagic)
     {
         var sb = new StringBuilder();
-        sb.Append("decl-v2;base:").Append(baseMulti?.Views.Count ?? 0).Append('/').Append(baseMulti?.RecordCount ?? 0).Append(';');
+        sb.Append("decl-v3;magic:").Append(targetMagic.ToString("X8"))
+            .Append(";base:").Append(baseMulti?.Views.Count ?? 0).Append('/').Append(baseMulti?.RecordCount ?? 0).Append(';');
         foreach (var (modName, diskPath, entryPath) in modFiles)
         {
             sb.Append(modName).Append(':').Append(entryPath).Append(':');

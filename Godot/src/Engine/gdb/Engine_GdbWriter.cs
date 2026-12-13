@@ -114,11 +114,16 @@ public static class GdbWriter
     /// </summary>
     public const uint NameTableVersion = GdbNameRegistry.InitialCapacity;
 
-    public static byte[] Serialize(GdbPatchDatabase database)
+    public static byte[] Serialize(GdbPatchDatabase database, uint magic = GdbMagic.DefaultMagic)
     {
         if (database is null)
         {
             throw new ArgumentNullException(nameof(database));
+        }
+
+        if (!GdbMagic.IsValidVersionWord(magic))
+        {
+            throw new ArgumentException($"Invalid GDB magic 0x{magic:X8}", nameof(magic));
         }
 
         // 1. The entries as the container holds them: id order, ids unique, and `parent` declared
@@ -295,11 +300,8 @@ public static class GdbWriter
         // 5. Emit header and payload:
         using var stream = new MemoryStream();
 
-        // Magic 'GDB\0'
-        stream.WriteByte((byte)'G');
-        stream.WriteByte((byte)'D');
-        stream.WriteByte((byte)'B');
-        stream.WriteByte(0);
+        // Magic (e.g. 'GDB\0' = 0x47444200, or versioned DLC/TU magic like 'GDE\xff')
+        WriteBe32(stream, magic);
 
         WriteBe32(stream, (uint)entryCount);
         WriteBe32(stream, (uint)recordsSize);

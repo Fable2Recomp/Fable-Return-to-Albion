@@ -63,9 +63,9 @@ public static class GdbContainerCheck
             return false;
         }
 
-        if (bytes[0] != 'G' || bytes[1] != 'D' || bytes[2] != 'B' || bytes[3] != 0)
+        if (!GdbMagic.IsValidHeader(bytes))
         {
-            error = "missing GDB\\0 magic";
+            error = "invalid GDB magic";
             return false;
         }
 

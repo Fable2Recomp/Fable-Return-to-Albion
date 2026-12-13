@@ -81,6 +81,7 @@ public sealed class GdbView
         int offsetBase, int aliasBase, int aliasCount)
     {
         _bytes = bytes;
+        MagicWord = GdbMagic.ReadVersionWord(bytes);
         _recordOffsets = recordOffsets;
         SchemaBase = schemaBase;
         HashBase = hashBase;
@@ -88,6 +89,9 @@ public sealed class GdbView
         AliasBase = aliasBase;
         AliasCount = aliasCount;
     }
+
+    /// <summary>Big-endian 4-byte GDB magic/version word (e.g. <c>0x47444200</c> for <c>GDB\0</c>).</summary>
+    public uint MagicWord { get; }
 
     /// <summary>Where the alias pairs start, and how many there are. See <see cref="TryLookup"/>.</summary>
     public int AliasBase { get; }
@@ -233,9 +237,9 @@ public sealed class GdbView
             return false;
         }
 
-        if (bytes[0] != 'G' || bytes[1] != 'D' || bytes[2] != 'B' || bytes[3] != 0)
+        if (!GdbMagic.IsValidHeader(bytes))
         {
-            error = "missing GDB\\0 magic";
+            error = "invalid GDB magic";
             return false;
         }
 
