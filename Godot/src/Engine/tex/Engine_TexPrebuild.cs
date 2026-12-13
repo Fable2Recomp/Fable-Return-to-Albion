@@ -196,12 +196,27 @@ public static class Engine_TexPrebuild
 	/// What a finished sweep was built for: the settings that enter the cache keys. A marker
 	/// whose fingerprint is not this one belongs to another configuration and does not count.
 	/// </summary>
-	public static string Fingerprint() =>
-		$"model={Engine_TexSettings.Model};weights={Engine_TexSettings.Weights};" +
-		$"upscale={Engine_TexSettings.UpscaleEnabled};orm={Engine_TexSettings.OrmEnabled};" +
-		$"ao={Engine_TexSettings.OrmAoStrength:F2};metal={Engine_TexSettings.OrmMetallicStrength:F2};" +
-		$"height={Engine_TexSettings.OrmHeight};converter={Engine_TexCache.ConverterVersion};" +
-		$"policy={Engine_TexSemantic.PolicyVersion}";
+	public static string Fingerprint() => Fingerprint(Engine_Title.Active);
+
+	public static string Fingerprint(Engine_Title title)
+	{
+		string gameDir = Engine_GameData.ResolveFor(title);
+		if (string.IsNullOrEmpty(gameDir) && title == Engine_Title.Active)
+		{
+			gameDir = Engine_GameData.Resolve();
+		}
+
+		string dlcRoot = Engine_GameData.DlcRootFor(gameDir);
+		IReadOnlyList<string> dlcIds = Engine_DlcCollection.ListPackageIds(dlcRoot);
+		string dlcPart = dlcIds.Count == 0 ? string.Empty : string.Join(",", dlcIds);
+
+		return
+			$"model={Engine_TexSettings.Model};weights={Engine_TexSettings.Weights};" +
+			$"upscale={Engine_TexSettings.UpscaleEnabled};orm={Engine_TexSettings.OrmEnabled};" +
+			$"ao={Engine_TexSettings.OrmAoStrength:F2};metal={Engine_TexSettings.OrmMetallicStrength:F2};" +
+			$"height={Engine_TexSettings.OrmHeight};converter={Engine_TexCache.ConverterVersion};" +
+			$"policy={Engine_TexSemantic.PolicyVersion};dlc={dlcPart}";
+	}
 
 	/// <summary>Beside the cache it describes for <paramref name="title"/>, so clearing the cache clears the claim.</summary>
 	public static string MarkerPathFor(Engine_Title title) =>
@@ -356,7 +371,7 @@ public static class Engine_TexPrebuild
 		values.TryGetValue("total", out string? total);
 		values.TryGetValue("when", out string? when);
 		values.TryGetValue("fingerprint", out string? fingerprint);
-		bool current = string.Equals(fingerprint, Fingerprint(), StringComparison.Ordinal);
+		bool current = string.Equals(fingerprint, Fingerprint(title), StringComparison.Ordinal);
 		detail = current
 			? $"Built {built ?? "?"} of {total ?? "?"} on {when ?? "?"}. The game's boot sweep finds them ready."
 			: $"Built on {when ?? "?"} for other settings; build again for the current ones.";

@@ -49,6 +49,12 @@ public static class Engine_GameData
 	public static string UpdateRootFor(string gameDirectory) => SiblingFor(gameDirectory, "update");
 
 	/// <summary>
+	/// The DLC packages root beside a game data directory: <c>&lt;assets&gt;/dlc</c>, holding
+	/// extracted Xbox 360 STFS Marketplace DLC packages and <c>Headers/*.header</c> metadata.
+	/// </summary>
+	public static string DlcRootFor(string gameDirectory) => SiblingFor(gameDirectory, "dlc");
+
+	/// <summary>
 	/// The unpacked workspace beside a game data directory: <c>&lt;assets&gt;/unpacked</c>, where
 	/// the launcher's install steps write what they derive from the player's data (the translated
 	/// shaders under <c>shaders/</c>). The launcher resolves the same path in

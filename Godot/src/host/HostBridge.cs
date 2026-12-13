@@ -338,6 +338,11 @@ public static partial class HostBridge
 			"--content_title_folders=" + Refii.Save.Engine_SaveLayout.TitleFoldersArgument(),
 			"--cache_root=" + Refii.Core.Engine_AppRoot.CacheDirectory,
 		};
+		string dlcRoot = Refii.Core.Engine_GameData.DlcRootFor(gameDirectory);
+		if (!string.IsNullOrEmpty(dlcRoot))
+		{
+			stated.Add("--dlc_data_root=" + dlcRoot);
+		}
 		string packed = string.Join('\n', stated);
 
 		try

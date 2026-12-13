@@ -1055,7 +1055,7 @@ public static class RuntimeConfig
 
     internal static readonly HashSet<string> PerTitleSharedExclusions = new(StringComparer.Ordinal)
     {
-        "game_data_root", "update_data_root", "cache_root", "user_data_root",
+        "game_data_root", "update_data_root", "dlc_data_root", "cache_root", "user_data_root",
     };
 
     private static readonly string[] MigrationMarkers = { "placed_light_shadows_world" };

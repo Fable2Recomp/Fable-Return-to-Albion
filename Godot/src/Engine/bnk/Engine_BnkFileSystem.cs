@@ -212,7 +212,8 @@ public sealed class BnkFileSystem : IDisposable
         bool expandNested = true,
         IReadOnlyList<string>? looseExtensions = null,
         IReadOnlyList<(string Name, string AssetRoot)>? overlays = null,
-        string? updateRoot = null)
+        string? updateRoot = null,
+        string? dlcRoot = null)
     {
         var filesystem = new BnkFileSystem();
         if (string.IsNullOrEmpty(gameDirectory) || !Directory.Exists(gameDirectory))
@@ -225,11 +226,6 @@ public sealed class BnkFileSystem : IDisposable
             return filesystem;
         }
 
-        // THE TITLE UPDATE'S BANK OVER THE GAME'S. The guest layers tu1_data.bnk over its data
-        // registry; what this mount serves in its place has to be the same files, so the bank is
-        // indexed after the game's banks and before the loose files and mods that shadow both.
-        filesystem.IndexUpdateRoot(updateRoot, expandNested);
-
         if (looseExtensions is null)
         {
             filesystem.IndexAllLoose(gameDirectory);
@@ -241,8 +237,16 @@ public sealed class BnkFileSystem : IDisposable
 
         Refii.Core.Engine_TitleGame.Active.IndexLooseData(filesystem, gameDirectory);
 
-        // MODS LAST, so a mod can override anything the game shipped — the title's loose data
-        // indexed just above included.
+        // THE TITLE UPDATE AND DLC BANKS OVER THE GAME'S BASE DISC + LOOSE DATA.
+        // Title updates shadow the base game, installed DLCs layer above both in ascending
+        // <mountOrder>, and layered Babel string databases merge cleanly before user mods apply.
+        filesystem.IndexUpdateRoot(updateRoot, expandNested);
+
+        string effectiveDlcRoot = dlcRoot ?? Refii.Core.Engine_GameData.DlcRootFor(gameDirectory);
+        filesystem.IndexDlcRoot(effectiveDlcRoot, expandNested);
+        filesystem.MergeLayeredBabelBooks();
+
+        // MODS LAST, so a mod can override anything the game, title update, or DLCs shipped.
         if (overlays is not null)
         {
             foreach ((string name, string assetRoot) in overlays)
@@ -252,6 +256,86 @@ public sealed class BnkFileSystem : IDisposable
         }
 
         return filesystem;
+    }
+
+    private void IndexDlcRoot(string? dlcRoot, bool expandNested)
+    {
+        foreach (Refii.Core.Engine_DlcCollection.DlcBankEntry entry in Refii.Core.Engine_DlcCollection.DiscoverBanks(dlcRoot))
+        {
+            if (BnkArchive.TryOpen(entry.BankPath, out BnkArchive? archive, out string error) &&
+                archive is not null)
+            {
+                _archives.Add(archive);
+                string dataRoot = Path.GetDirectoryName(entry.BankPath) ?? string.Empty;
+                Index(archive, BnkEntryReader.Of(archive), 0, expandNested, dataRoot, string.Empty, preferNew: true);
+            }
+            else
+            {
+                _failures.Add($"{entry.PackageId}/{Path.GetFileName(entry.BankPath)}: {error}");
+            }
+        }
+    }
+
+    private void MergeLayeredBabelBooks()
+    {
+        var layered = new List<BnkFile>();
+        foreach (BnkFile file in EnumerateAllFiles())
+        {
+            if (file.VirtualPath.EndsWith(".babel", StringComparison.OrdinalIgnoreCase) &&
+                file.Alternates.Count > 0)
+            {
+                layered.Add(file);
+            }
+        }
+
+        if (layered.Count == 0)
+        {
+            return;
+        }
+
+        foreach (BnkFile file in layered)
+        {
+            if (TryGetFile(file.VirtualPath, out BnkFile current) &&
+                string.Equals(current.SourceArchivePath, "<dlc:babel>", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var topToBottom = new List<BnkFile>(1 + file.Alternates.Count) { file };
+            topToBottom.AddRange(file.Alternates);
+
+            var nonModLayersBottomToTop = new List<byte[]>();
+            for (int i = topToBottom.Count - 1; i >= 0; i--)
+            {
+                BnkFile candidate = topToBottom[i];
+                if (candidate.SourceMod.Length != 0)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    byte[] bytes = candidate.ReadAllBytes();
+                    if (bytes.Length > 0)
+                    {
+                        nonModLayersBottomToTop.Add(bytes);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            if (nonModLayersBottomToTop.Count < 2)
+            {
+                continue;
+            }
+
+            if (Refii.Text.Engine_BabelMerger.TryMergeLayers(nonModLayersBottomToTop, out byte[] merged, out _))
+            {
+                AddVirtualFile(file.VirtualPath, "<dlc:babel>", merged.LongLength, () => merged, string.Empty);
+            }
+        }
     }
 
     /// <summary>
@@ -421,8 +505,8 @@ public sealed class BnkFileSystem : IDisposable
     }
 
     /// <summary>
-    /// Reads the unpatched original file bytes before any mod or virtual overlays were applied.
-    /// Walks the alternates chain to find the deepest original source file.
+    /// Reads the topmost non-mod-owned file bytes (after base disc, TU, and installed DLCs, but
+    /// before any mod or <c>&lt;rows:*&gt;</c>/<c>&lt;save_tu:*&gt;</c> overlay was applied).
     /// </summary>
     public byte[]? ReadBaseBytes(string virtualPath)
     {
@@ -433,6 +517,22 @@ public sealed class BnkFileSystem : IDisposable
         }
 
         BnkFile baseFile = file.Alternates.Count > 0 ? file.Alternates[^1] : file;
+        if (IsBaseLayerCandidate(file))
+        {
+            baseFile = file;
+        }
+        else
+        {
+            foreach (BnkFile alternate in file.Alternates)
+            {
+                if (IsBaseLayerCandidate(alternate))
+                {
+                    baseFile = alternate;
+                    break;
+                }
+            }
+        }
+
         try
         {
             return baseFile.ReadAllBytes();
@@ -442,6 +542,11 @@ public sealed class BnkFileSystem : IDisposable
             return null;
         }
     }
+
+    private static bool IsBaseLayerCandidate(BnkFile candidate) =>
+        candidate.SourceMod.Length == 0 &&
+        !candidate.SourceArchivePath.StartsWith("<rows:", StringComparison.Ordinal) &&
+        !candidate.SourceArchivePath.StartsWith("<save_tu:", StringComparison.Ordinal);
 
     /// <summary>
     /// Adds a file the mount serves from memory rather than from disk.
@@ -821,7 +926,7 @@ public sealed class BnkFileSystem : IDisposable
             {
                 BnkEntry? data = null;
                 bankData?.TryGetValue(normalized + ".dat", out data);
-                if (TryExpandNested(archive, entry, read, depth, normalized, data, dataRoot, sourceMod))
+                if (TryExpandNested(archive, entry, read, depth, normalized, data, dataRoot, sourceMod, preferNew))
                 {
                     continue;
                 }
@@ -842,7 +947,8 @@ public sealed class BnkFileSystem : IDisposable
         string normalized,
         BnkEntry? dataEntry,
         string dataRoot,
-        string sourceMod = "")
+        string sourceMod = "",
+        bool? preferNew = null)
     {
         BnkArchive? nested = null;
         BnkMappedRange? map = null;
@@ -920,7 +1026,7 @@ public sealed class BnkFileSystem : IDisposable
 
                 return contents;
             });
-            Index(nested, nestedRead, depth + 1, true, dataRoot, sourceMod);
+            Index(nested, nestedRead, depth + 1, true, dataRoot, sourceMod, preferNew: preferNew);
         }
         finally
         {
@@ -945,7 +1051,7 @@ public sealed class BnkFileSystem : IDisposable
         Insert(
             normalized,
             new BnkFile(archive.ArchivePath, entry, normalized, read, sourceMod: sourceMod),
-            preferNew: sourceMod.Length != 0);
+            preferNew: preferNew ?? sourceMod.Length != 0);
         return true;
     }
 

@@ -1,7 +1,10 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
+using Refii.Core;
 
 namespace Refii.Launcher.Stfs;
 
@@ -34,19 +37,27 @@ public static class StfsPackage
 	private const int BlocksPerLevel0Table = 0xAA;
 	private const int BlocksPerLevel1Table = 0x70E4;
 	private const long FirstDataBlockOffset = 0xC000;
+	private const int ContentIdOffset = 0x32C;
+	private const int ContentIdLength = 20;
 	private const int HeaderSizeOffset = 0x340;
 	private const int ContentTypeOffset = 0x344;
 	private const int MediaIdOffset = 0x354;
 	private const int TitleIdOffset = 0x360;
 	private const int VolumeDescriptorOffset = 0x379;
+	private const int TopHashOffset = 0x382;
+	private const int TopHashLength = 20;
 	private const int DescriptorTypeOffset = 0x3A9;
-	private const int HeaderReadLength = 0x400;
+	private const int DisplayNameOffset = 0x411;
+	private const int DisplayNameByteLength = 256;
+	private const int HeaderReadLength = 0x520;
 	private const int EntrySize = 0x40;
 	private const int EntriesPerBlock = BlockSize / EntrySize;
 	private const int HashEntrySize = 0x18;
 	private const int MaxNameLength = 0x28;
 	private const int MaxFileTableBlocks = 256;
 
+	public const uint ContentTypeMarketplace = 0x00000002;
+	public const uint ContentTypeAvatarItem = 0x00009000;
 	public const uint ContentTypeTitleUpdate = 0xB0000;
 
 	/// <summary>True for a LIVE, PIRS or CON signature.</summary>
@@ -80,6 +91,9 @@ public static class StfsPackage
 		public uint MediaId;
 		public uint TitleId;
 		public uint DescriptorType;
+		public string DisplayName = string.Empty;
+		public string ContentId = string.Empty;
+		public string TopHash = string.Empty;
 	}
 
 	/// <summary>Reads the package header fields the launcher reports on.</summary>
@@ -116,6 +130,223 @@ public static class StfsPackage
 		header.MediaId = ReadUInt32BE(head, MediaIdOffset);
 		header.TitleId = ReadUInt32BE(head, TitleIdOffset);
 		header.DescriptorType = ReadUInt32BE(head, DescriptorTypeOffset);
+		header.ContentId = Convert.ToHexString(head, ContentIdOffset, ContentIdLength);
+		header.TopHash = Convert.ToHexString(head, TopHashOffset, TopHashLength);
+		header.DisplayName = ReadUtf16BeTrimmed(head, DisplayNameOffset, DisplayNameByteLength);
+		return true;
+	}
+
+	/// <summary>
+	/// Streams the STFS payload (<c>0xC000..EOF</c>) and computes its uppercase SHA-256 hex digest
+	/// without holding the container in memory.
+	/// </summary>
+	public static bool TryComputePayloadSha256(
+		string path,
+		out string sha256Hex,
+		out string error,
+		Action<long, long>? onProgress = null,
+		CancellationToken cancellationToken = default)
+	{
+		sha256Hex = string.Empty;
+		error = string.Empty;
+
+		byte[]? rented = null;
+		try
+		{
+			using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+			if (stream.Length <= FirstDataBlockOffset)
+			{
+				error = "The STFS package has no payload after the header.";
+				return false;
+			}
+
+			long total = stream.Length - FirstDataBlockOffset;
+			stream.Seek(FirstDataBlockOffset, SeekOrigin.Begin);
+
+			using Engine_Hash.Incremental hasher = Engine_Hash.CreateIncrementalSha256();
+			rented = ArrayPool<byte>.Shared.Rent(1 << 20);
+			long processed = 0;
+
+			while (true)
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				int read = stream.Read(rented, 0, rented.Length);
+				if (read <= 0)
+				{
+					break;
+				}
+
+				hasher.AppendData(rented.AsSpan(0, read));
+				processed += read;
+				onProgress?.Invoke(processed, total);
+			}
+
+			sha256Hex = Convert.ToHexString(hasher.GetHashAndReset());
+			return true;
+		}
+		catch (OperationCanceledException)
+		{
+			throw;
+		}
+		catch (Exception exception)
+		{
+			error = exception.Message;
+			return false;
+		}
+		finally
+		{
+			if (rented is not null)
+			{
+				ArrayPool<byte>.Shared.Return(rented);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Streams every file and directory out of an STFS container into <paramref name="outputDirectory"/>,
+	/// writing block-by-block so large multi-hundred-MB archives never allocate on the LOH.
+	/// </summary>
+	public static bool TryExtractAll(
+		string path,
+		string outputDirectory,
+		out string error,
+		Action<long, long>? onProgress = null,
+		CancellationToken cancellationToken = default)
+	{
+		error = string.Empty;
+
+		try
+		{
+			using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+			var reader = new Reader(stream);
+			if (!reader.Open(out error))
+			{
+				return false;
+			}
+
+			var entries = new List<Entry>();
+			if (!reader.ListEntries(entries, out error))
+			{
+				return false;
+			}
+
+			long totalBytes = 0;
+			foreach (Entry entry in entries)
+			{
+				if (!entry.IsDirectory)
+				{
+					totalBytes += entry.Size;
+				}
+			}
+
+			Directory.CreateDirectory(outputDirectory);
+			string fullRoot = Path.GetFullPath(outputDirectory)
+				.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+			long copiedBytes = 0;
+			for (int i = 0; i < entries.Count; i++)
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				Entry entry = entries[i];
+
+				if (!TryResolveRelativeEntryPath(entries, i, out string relativePath, out error))
+				{
+					return false;
+				}
+
+				string destination = Path.GetFullPath(Path.Combine(outputDirectory, relativePath));
+				if (!destination.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+				{
+					error = $"Unsafe entry path in STFS container: {entry.Name}";
+					return false;
+				}
+
+				if (entry.IsDirectory)
+				{
+					Directory.CreateDirectory(destination);
+					continue;
+				}
+
+				string? parentDir = Path.GetDirectoryName(destination);
+				if (!string.IsNullOrEmpty(parentDir))
+				{
+					Directory.CreateDirectory(parentDir);
+				}
+
+				if (!reader.ExtractFileToFile(
+						entry,
+						destination,
+						chunkBytes =>
+						{
+							copiedBytes += chunkBytes;
+							onProgress?.Invoke(copiedBytes, totalBytes);
+						},
+						cancellationToken,
+						out error))
+				{
+					return false;
+				}
+			}
+
+			onProgress?.Invoke(totalBytes, totalBytes);
+			return true;
+		}
+		catch (OperationCanceledException)
+		{
+			throw;
+		}
+		catch (Exception exception)
+		{
+			error = exception.Message;
+			return false;
+		}
+	}
+
+	private static bool TryResolveRelativeEntryPath(
+		IReadOnlyList<Entry> entries,
+		int index,
+		out string relativePath,
+		out string error)
+	{
+		relativePath = string.Empty;
+		error = string.Empty;
+
+		var segments = new Stack<string>();
+		var visited = new HashSet<int>();
+		int current = index;
+
+		while (current >= 0 && current < entries.Count && current != 0xFFFF)
+		{
+			if (!visited.Add(current))
+			{
+				error = "STFS directory table contains a parent cycle.";
+				return false;
+			}
+
+			Entry node = entries[current];
+			string segment = node.Name.Trim();
+			if (string.IsNullOrEmpty(segment) ||
+				segment == "." ||
+				segment == ".." ||
+				segment.IndexOf('/') >= 0 ||
+				segment.IndexOf('\\') >= 0 ||
+				segment.IndexOf(':') >= 0)
+			{
+				error = $"Invalid STFS entry name: '{node.Name}'.";
+				return false;
+			}
+
+			segments.Push(segment);
+			int parent = node.ParentIndex;
+			if (parent == 0xFFFF || parent < 0)
+			{
+				break;
+			}
+
+			current = parent;
+		}
+
+		relativePath = Path.Combine(segments.ToArray());
 		return true;
 	}
 
@@ -326,6 +557,70 @@ public static class StfsPackage
 			return true;
 		}
 
+		public bool ExtractFileToFile(
+			Entry entry,
+			string destinationPath,
+			Action<int>? onChunkCopied,
+			CancellationToken cancellationToken,
+			out string error)
+		{
+			error = string.Empty;
+			byte[] blockBuffer = ArrayPool<byte>.Shared.Rent(BlockSize);
+			try
+			{
+				using var output = new FileStream(
+					destinationPath,
+					FileMode.Create,
+					FileAccess.Write,
+					FileShare.None,
+					1 << 16);
+
+				long remaining = entry.Size;
+				int blockNumber = entry.StartBlock;
+
+				for (int i = 0; i < entry.BlockCount && remaining > 0; i++)
+				{
+					cancellationToken.ThrowIfCancellationRequested();
+					int chunk = (int)Math.Min(remaining, BlockSize);
+					if (!ReadExact(_stream, BlockOffset(blockNumber), blockBuffer, 0, chunk))
+					{
+						error = entry.Name + " runs past the end of the package.";
+						return false;
+					}
+
+					output.Write(blockBuffer, 0, chunk);
+					onChunkCopied?.Invoke(chunk);
+					remaining -= chunk;
+
+					if (remaining <= 0)
+					{
+						break;
+					}
+
+					if (entry.IsContiguous)
+					{
+						blockNumber++;
+					}
+					else if (!NextBlock(blockNumber, out blockNumber, out error))
+					{
+						return false;
+					}
+				}
+
+				if (remaining > 0)
+				{
+					error = entry.Name + " is shorter in the package than its recorded size.";
+					return false;
+				}
+
+				return true;
+			}
+			finally
+			{
+				ArrayPool<byte>.Shared.Return(blockBuffer);
+			}
+		}
+
 		/// <summary>
 		/// The next block in a chain, from the block's level-0 hash entry. With doubled tables
 		/// the copy whose entry carries the higher status byte is the live one.
@@ -419,4 +714,16 @@ public static class StfsPackage
 
 	private static int ReadInt24LE(byte[] data, int at) =>
 		data[at] | (data[at + 1] << 8) | (data[at + 2] << 16);
+
+	private static string ReadUtf16BeTrimmed(byte[] data, int offset, int byteLength)
+	{
+		if (offset < 0 || offset + byteLength > data.Length)
+		{
+			return string.Empty;
+		}
+
+		string decoded = Encoding.BigEndianUnicode.GetString(data, offset, byteLength);
+		int nul = decoded.IndexOf('\0');
+		return (nul >= 0 ? decoded[..nul] : decoded).Trim();
+	}
 }

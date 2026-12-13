@@ -672,22 +672,27 @@ public static class Installer
     public static bool UninstallManagedFiles(out string log) =>
         UninstallManagedFiles(Refii.Core.Engine_Title.Active, out log);
 
-    /// <summary>Removes <paramref name="title"/>'s managed game, update, and compile-cache directories, leaving saves and mods intact.</summary>
+    /// <summary>Removes <paramref name="title"/>'s managed game, update, DLC, and compile-cache directories, leaving saves and mods intact.</summary>
     public static bool UninstallManagedFiles(Refii.Core.Engine_Title title, out string log)
     {
         var removed = new System.Text.StringBuilder();
         bool hasRemovedFiles = false;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string[] directories =
         {
             GetGameDataDirectoryPath(title),
             GetUpdateDirectoryPath(title),
+            GetDlcDirectoryPath(title),
+            Path.Combine(GetInstallBasePath(title), "dlc"),
             GetCompileCacheDirectoryPath(title),
             GetGeneratedCodeDirectoryPath(title),
         };
 
         foreach (string directory in directories)
         {
-            if (!Directory.Exists(directory))
+            if (string.IsNullOrEmpty(directory) ||
+                !seen.Add(Path.GetFullPath(directory)) ||
+                !Directory.Exists(directory))
             {
                 continue;
             }
@@ -720,4 +725,16 @@ public static class Installer
 
     public static string GetUpdateDirectoryPath() =>
         GetUpdateDirectoryPath(Refii.Core.Engine_Title.Active);
+
+    /// <summary>Path to <paramref name="title"/>'s extracted DLC packages directory.</summary>
+    public static string GetDlcDirectoryPath(Refii.Core.Engine_Title title)
+    {
+        string resolvedGameData = ResolveGameDataDirectory(title);
+        if (resolvedGameData.Length > 0)
+        {
+            return Refii.Core.Engine_GameData.DlcRootFor(resolvedGameData);
+        }
+
+        return Path.Combine(GetInstallBasePath(title), "dlc");
+    }
 }

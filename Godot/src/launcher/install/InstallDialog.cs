@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using Godot;
 using Refii.Launcher.Core;
@@ -23,6 +24,7 @@ public partial class InstallDialog : Control
 	private CheckBox _updateCheck = null!;
 	private CheckBox _classicShadersCheck = null!;
 	private Label _xexpLabel = null!;
+	private DlcListControl? _dlcList;
 	private Label _errorLabel = null!;
 	private Button _startButton = null!;
 	private PanelContainer _frame = null!;
@@ -32,8 +34,8 @@ public partial class InstallDialog : Control
 	/// <summary>The target title this install wizard configures.</summary>
 	public Refii.Core.Engine_Title TargetTitle => _title;
 
-	/// <summary>The ISO, the title update (or empty), and whether to build the classic shaders.</summary>
-	public event Action<string, string, bool>? InstallRequested;
+	/// <summary>The ISO, the title update (or empty), whether to build classic shaders, and queued STFS DLC paths.</summary>
+	public event Action<string, string, bool, IReadOnlyList<string>>? InstallRequested;
 
 	public InstallDialog(Font? font, int fontSize, SmartStyle style)
 		: this(Refii.Core.Engine_Title.Active, font, fontSize, style)
@@ -173,6 +175,20 @@ public partial class InstallDialog : Control
 		_xexpEdit = AddPathRow(column, () => BrowseForFile(
 			"Select the title update",
 			new[] { "*.xexp ; Title update patch", "* ; Title update package" }, _xexpEdit));
+
+		if (SupportedDlc.HasKnownDlc(_title))
+		{
+			column.AddChild(MakeLabel("DLC packages (optional — Xbox 360 STFS)"));
+			_dlcList = new DlcListControl(
+				_title,
+				Installer.GetDlcDirectoryPath(_title),
+				_font,
+				_fontSize,
+				_style,
+				allowRemoveInstalled: false,
+				listHeight: 104);
+			column.AddChild(_dlcList);
+		}
 
 		_errorLabel = MakeLabel(string.Empty);
 		_errorLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -358,6 +374,7 @@ public partial class InstallDialog : Control
 		string xexpPath = withUpdate ? _xexpEdit.Text : string.Empty;
 		_dialogError = string.Empty;
 
+		IReadOnlyList<string> dlcPaths = _dlcList?.QueuedPaths ?? Array.Empty<string>();
 		if (!File.Exists(isoPath))
 		{
 			_dialogError = "The selected ISO path does not exist.";
@@ -366,7 +383,7 @@ public partial class InstallDialog : Control
 		{
 			if (DiscIsSupported(_title, isoPath, SelectedPressing, out _, out string unsupported))
 			{
-				InstallRequested?.Invoke(isoPath, string.Empty, _classicShadersCheck.ButtonPressed);
+				InstallRequested?.Invoke(isoPath, string.Empty, _classicShadersCheck.ButtonPressed, dlcPaths);
 				QueueFree();
 				return;
 			}
@@ -379,7 +396,7 @@ public partial class InstallDialog : Control
 		}
 		else if (TitleUpdateFitsDisc(_title, isoPath, xexpPath, SelectedPressing, out string mismatch))
 		{
-			InstallRequested?.Invoke(isoPath, xexpPath, _classicShadersCheck.ButtonPressed);
+			InstallRequested?.Invoke(isoPath, xexpPath, _classicShadersCheck.ButtonPressed, dlcPaths);
 			QueueFree();
 			return;
 		}

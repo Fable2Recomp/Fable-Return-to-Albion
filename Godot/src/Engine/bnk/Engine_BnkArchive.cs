@@ -269,9 +269,23 @@ public sealed class BnkArchive : IDisposable
 			offsetsAreAbsolute = false;
 		}
 
-		List<BnkEntry> entries = formatWord == FormatSeparateData
-			? ParseSeparateDataEntryTable(tableBytes, fileDataCompressed, path)
-			: ParseEntryTable(tableBytes, fileDataCompressed, path);
+		List<BnkEntry> entries;
+		if (formatWord == FormatSeparateData)
+		{
+			entries = ParseSeparateDataEntryTable(tableBytes, fileDataCompressed, path);
+		}
+		else
+		{
+			try
+			{
+				entries = ParseEntryTable(tableBytes, fileDataCompressed, path);
+			}
+			catch (InvalidDataException) when (formatWord == 3 &&
+				TryParseHashedEntryTable(tableBytes, fileDataCompressed, out List<BnkEntry>? hashedEntries))
+			{
+				entries = hashedEntries!;
+			}
+		}
 
 		if (formatWord == FormatSeparateData)
 		{
@@ -563,14 +577,55 @@ public sealed class BnkArchive : IDisposable
 
 		uint fileCount = BinaryPrimitives.ReadUInt32BigEndian(table.AsSpan(4));
 		int position = 8;
-		var records = new List<(uint Hash, BnkEntry Entry)>((int)Math.Min(fileCount, 1u << 20));
+		if (!TryParseHashedTableBody(
+				table, position, fileCount, fileDataCompressed, SeparateDataNameTrailer, path,
+				out List<BnkEntry>? entries, out string error))
+		{
+			throw new InvalidDataException(error);
+		}
 
+		return entries!;
+	}
+
+	/// <summary>
+	/// Fable 3 format-3 DLC banks (such as <c>retailer1..8.bnk</c>) store <c>u32 count</c>, then
+	/// hashed records (<c>u32 hash, offset, size, ...</c>), then <c>count</c> names with no trailer.
+	/// </summary>
+	private static bool TryParseHashedEntryTable(
+		byte[] table, bool fileDataCompressed, out List<BnkEntry>? entries)
+	{
+		entries = null;
+		if (table.Length < 4)
+		{
+			return false;
+		}
+
+		uint fileCount = BinaryPrimitives.ReadUInt32BigEndian(table);
+		return TryParseHashedTableBody(
+			table, 4, fileCount, fileDataCompressed, 0, string.Empty, out entries, out _);
+	}
+
+	private static bool TryParseHashedTableBody(
+		byte[] table,
+		int position,
+		uint fileCount,
+		bool fileDataCompressed,
+		int nameTrailerBytes,
+		string path,
+		out List<BnkEntry>? entries,
+		out string error)
+	{
+		entries = null;
+		error = string.Empty;
+
+		var records = new List<(uint Hash, BnkEntry Entry)>((int)Math.Min(fileCount, 1u << 20));
 		for (uint index = 0; index < fileCount; ++index)
 		{
 			int recordSize = fileDataCompressed ? 20 : 12;
 			if (position + recordSize > table.Length)
 			{
-				throw new InvalidDataException($"unexpected end of file table in {path}");
+				error = $"unexpected end of file table in {path}";
+				return false;
 			}
 
 			ReadOnlySpan<byte> record = table.AsSpan(position);
@@ -585,10 +640,10 @@ public sealed class BnkArchive : IDisposable
 			{
 				storedSize = BinaryPrimitives.ReadUInt32BigEndian(record[12..]);
 				uint chunkCount = BinaryPrimitives.ReadUInt32BigEndian(record[16..]);
-				if ((long)position + (long)chunkCount * 4 > table.Length)
+				if (chunkCount > 1u << 20 || (long)position + (long)chunkCount * 4 > table.Length)
 				{
-					throw new InvalidDataException(
-						$"compressed entry chunk table exceeds file table in {path}");
+					error = $"compressed entry chunk table exceeds file table in {path}";
+					return false;
 				}
 
 				chunkSizes = new uint[chunkCount];
@@ -610,34 +665,36 @@ public sealed class BnkArchive : IDisposable
 			}));
 		}
 
-		var entries = new List<BnkEntry>(records.Count);
+		var parsed = new List<BnkEntry>(records.Count);
 		foreach ((uint hash, BnkEntry record) in records)
 		{
 			if (position + 4 > table.Length)
 			{
-				throw new InvalidDataException($"file table ends before its names in {path}");
+				error = $"file table ends before its names in {path}";
+				return false;
 			}
 
 			int storedLength = checked((int)BinaryPrimitives.ReadUInt32BigEndian(table.AsSpan(position)));
 			position += 4;
-			if (storedLength == 0 || position + storedLength + SeparateDataNameTrailer > table.Length)
+			if (storedLength <= 0 || (long)position + storedLength + nameTrailerBytes > table.Length)
 			{
-				throw new InvalidDataException($"bank entry name exceeds file table in {path}");
+				error = $"bank entry name exceeds file table in {path}";
+				return false;
 			}
 
 			int nameLength = Array.IndexOf(table, (byte)0, position, storedLength) is int nul and >= 0
 				? nul - position
 				: storedLength;
 			string name = System.Text.Encoding.UTF8.GetString(table, position, nameLength);
-			position += storedLength + SeparateDataNameTrailer;
+			position += storedLength + nameTrailerBytes;
 
 			if (Refii.Core.Engine_GameHash.ResourcePath(name) != hash)
 			{
-				throw new InvalidDataException(
-					$"bank entry '{name}' does not match its record's hash 0x{hash:x8} in {path}");
+				error = $"bank entry '{name}' does not match its record's hash 0x{hash:x8} in {path}";
+				return false;
 			}
 
-			entries.Add(new BnkEntry
+			parsed.Add(new BnkEntry
 			{
 				RelativePath = name.Replace('\\', '/'),
 				Offset = record.Offset,
@@ -648,7 +705,8 @@ public sealed class BnkArchive : IDisposable
 			});
 		}
 
-		return entries;
+		entries = parsed;
+		return true;
 	}
 
 	public long GetEntryDataOffset(BnkEntry entry) =>

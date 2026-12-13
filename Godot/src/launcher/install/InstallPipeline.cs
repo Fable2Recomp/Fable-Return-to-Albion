@@ -33,6 +33,8 @@ public sealed class InstallPipeline
 	{
 		/// <summary>Extract the ISO and install the title update beside it.</summary>
 		GameData,
+		/// <summary>Verify and extract Xbox 360 STFS Marketplace DLC packages, or remove uninstalled ones.</summary>
+		Dlc,
 		/// <summary>Generate and compile the recompiled game module.</summary>
 		GameCode,
 		/// <summary>Translate the shader bank into the classic renderer's shaders.</summary>
@@ -41,8 +43,13 @@ public sealed class InstallPipeline
 		ModernizedAssets,
 	}
 
-	/// <summary>One unit of a run. The disc paths matter to <see cref="StepKind.GameData"/> only.</summary>
-	public sealed record Step(StepKind Kind, string IsoPath = "", string TitleUpdatePath = "");
+	/// <summary>One unit of a run. Disc/DLC fields apply to their corresponding step kind.</summary>
+	public sealed record Step(
+		StepKind Kind,
+		string IsoPath = "",
+		string TitleUpdatePath = "",
+		IReadOnlyList<string>? DlcPaths = null,
+		IReadOnlyList<string>? RemoveDlcIds = null);
 
 	/// <summary>How a run ended. A stop is the player's choice and is not an error.</summary>
 	public readonly record struct Outcome(bool Ok, bool Stopped, StepKind? FailedStep, string Error);
@@ -165,6 +172,7 @@ public sealed class InstallPipeline
 				Outcome outcome = step.Kind switch
 				{
 					StepKind.GameData => await InstallGameDataAsync(title, step, log),
+					StepKind.Dlc => await InstallDlcAsync(title, step, log),
 					StepKind.GameCode => await BuildGameCodeAsync(title, log),
 					StepKind.ClassicShaders => await BuildShadersAsync(title, log),
 					StepKind.ModernizedAssets => await BuildModernizedAssetsAsync(title, log),
@@ -316,6 +324,85 @@ public sealed class InstallPipeline
 		Installer.InvalidateReinstallStepStatus();
 		log(Installer.CheckInstalledTitleUpdate(out string pair) ? pair : "Title update check: " + pair);
 		return new Outcome(true, false, null, string.Empty);
+	}
+
+	private async Task<Outcome> InstallDlcAsync(Refii.Core.Engine_Title title, Step step, Action<string> log)
+	{
+		IReadOnlyList<string> removeIds = step.RemoveDlcIds ?? Array.Empty<string>();
+		IReadOnlyList<string> addPaths = step.DlcPaths ?? Array.Empty<string>();
+		if (removeIds.Count == 0 && addPaths.Count == 0)
+		{
+			return new Outcome(true, false, null, string.Empty);
+		}
+
+		_label = title.Name + ": Updating DLC";
+		_status = "Preparing DLC changes...";
+		Volatile.Write(ref _fraction, 0.0f);
+
+		Refii.Assets.Engine_GameAssets.Instance?.Unmount();
+		string dlcRoot = Installer.GetDlcDirectoryPath(title);
+		DlcPackage.CleanupOrphanedStaging(dlcRoot);
+
+		using var control = new BuildControl();
+		_control = control;
+		try
+		{
+			return await Task.Run(() =>
+			{
+				foreach (string id in removeIds)
+				{
+					control.StopToken.ThrowIfCancellationRequested();
+					_status = $"Removing DLC {id}...";
+					if (!DlcPackage.TryRemove(dlcRoot, id, out string removeError))
+					{
+						return Fail(StepKind.Dlc, $"Failed to remove DLC {id}.", removeError, log);
+					}
+
+					log($"Removed {title.Name} DLC {id}.");
+				}
+
+				for (int i = 0; i < addPaths.Count; i++)
+				{
+					control.StopToken.ThrowIfCancellationRequested();
+					string path = addPaths[i];
+					int packageIndex = i;
+					log($"Installing {title.Name} DLC from {path}");
+
+					if (!DlcPackage.TryInstall(
+							title,
+							path,
+							dlcRoot,
+							out SupportedDlc.KnownDlc? installed,
+							out string error,
+							(packageFrac, status) =>
+							{
+								_status = status;
+								float overall = (packageIndex + Math.Clamp(packageFrac, 0f, 1f)) / addPaths.Count;
+								Volatile.Write(ref _fraction, Math.Clamp(overall, 0f, 1f));
+							},
+							control.StopToken) ||
+						installed is null)
+					{
+						return Fail(StepKind.Dlc, "Installing DLC failed.", error, log);
+					}
+
+					log($"Installed {installed.DisplayName} ({installed.CanonicalId}).");
+				}
+
+				Installer.InvalidateReinstallStepStatus();
+				return new Outcome(true, false, null, string.Empty);
+			}, control.StopToken);
+		}
+		catch (OperationCanceledException)
+		{
+			DlcPackage.CleanupOrphanedStaging(dlcRoot);
+			Installer.InvalidateReinstallStepStatus();
+			return Stopped("DLC install", log);
+		}
+		finally
+		{
+			_control = null;
+		}
 	}
 
 	/// <summary>

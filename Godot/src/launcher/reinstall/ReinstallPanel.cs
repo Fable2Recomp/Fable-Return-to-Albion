@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 using Refii.Core;
 using Refii.Launcher.Core;
@@ -26,6 +27,7 @@ public partial class ReinstallPanel : VBoxContainer
 
 	private sealed class Row
 	{
+		public HBoxContainer Line = null!;
 		public Label Tick = null!;
 		public Label Name = null!;
 		public Label Detail = null!;
@@ -35,6 +37,7 @@ public partial class ReinstallPanel : VBoxContainer
 	private Engine_Title _selectedTitle = Engine_Title.Active;
 	private GameScopeSelector? _scopeSelector;
 	private Row _gameData = null!;
+	private Row _dlc = null!;
 	private Row _gameCode = null!;
 	private Row _shaders = null!;
 	private Row _assets = null!;
@@ -63,6 +66,9 @@ public partial class ReinstallPanel : VBoxContainer
 
 	/// <summary>Install the game data again from a disc image for the given title.</summary>
 	public event Action<Engine_Title>? ReinstallRequested;
+
+	/// <summary>Add or remove Xbox 360 Marketplace DLC packages for the given title.</summary>
+	public event Action<Engine_Title>? ManageDlcRequested;
 
 	/// <summary>
 	/// Generate and compile the game code again for the given title.
@@ -193,6 +199,7 @@ public partial class ReinstallPanel : VBoxContainer
 		content.AddChild(rows);
 
 		_gameData = AddRow(rows, "Game data", "Install", () => ReinstallRequested?.Invoke(_selectedTitle));
+		_dlc = AddRow(rows, "DLC", "Manage...", () => ManageDlcRequested?.Invoke(_selectedTitle));
 		_gameCode = AddRow(rows, "Game code", "Build", () => BuildGameCodeRequested?.Invoke(_selectedTitle));
 		_shaders = AddRow(rows, "Classic shaders", "Build", () => CompileShadersRequested?.Invoke(_selectedTitle));
 		_assets = AddRow(rows, "Modernized assets", "Build", () => BuildModernizedAssetsRequested?.Invoke(_selectedTitle));
@@ -327,8 +334,8 @@ public partial class ReinstallPanel : VBoxContainer
 	/// </summary>
 	private Row AddRow(VBoxContainer rows, string name, string action, Action onPressed)
 	{
-		var row = new Row { Tick = MakeCheckBox(), Name = MakeLabel(name), Detail = MakeLabel(string.Empty) };
 		var line = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+		var row = new Row { Line = line, Tick = MakeCheckBox(), Name = MakeLabel(name), Detail = MakeLabel(string.Empty) };
 		line.AddThemeConstantOverride("separation", 10);
 
 		row.Tick.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
@@ -520,6 +527,19 @@ public partial class ReinstallPanel : VBoxContainer
 			: (pairOk ? "Not installed. Install from your disc image." : pair));
 		_gameData.Action.Text = assets ? "Reinstall" : "Install";
 		_gameData.Action.Disabled = !idle;
+
+		bool hasKnownDlc = SupportedDlc.HasKnownDlc(title);
+		_dlc.Line.Visible = hasKnownDlc;
+		if (hasKnownDlc)
+		{
+			IReadOnlyList<SupportedDlc.KnownDlc> knownDlc = SupportedDlc.ForTitle(title);
+			List<DlcPackage.InstalledDlc> installedDlc = DlcPackage.ListInstalled(title, Installer.GetDlcDirectoryPath(title));
+			string dlcDetail = installedDlc.Count == 0
+				? "None installed. Add verified Xbox 360 STFS Marketplace DLCs."
+				: $"{installedDlc.Count} of {knownDlc.Count} installed.";
+			SetState(_dlc, installedDlc.Count > 0, dlcDetail);
+			_dlc.Action.Disabled = !idle || !assets;
+		}
 
 		// Game code: tracked on the MODULE, which goes stale when the executable changes.
 		string reason = string.Empty;
