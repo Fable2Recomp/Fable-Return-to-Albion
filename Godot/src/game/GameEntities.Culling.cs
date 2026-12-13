@@ -109,7 +109,12 @@ public partial class GameEntities
     /// is only ever larger than what Godot would have assumed — a custom box that was too small
     /// would cull MORE, so the margin matters.
     /// </summary>
-    private void StateVisibleExtent(DynamicEntityRecord rec, MeshInstance3D node, Refii.Entities.Engine_EntitySkeleton rig)
+    private void StateVisibleExtent(
+        DynamicEntityRecord rec,
+        MeshInstance3D node,
+        Refii.Entities.Engine_EntitySkeleton rig,
+        in Transform3D toWorld,
+        bool forceImmediate = false)
     {
         if (rec.Disarticulated is not null)
         {
@@ -118,7 +123,9 @@ public partial class GameEntities
 
         int streak = rec.ExtentHeldStreak;
         int cadence = VisibleExtentCadence(streak, Refii.Entities.Engine_EntityHighlight.IsLit(node));
-        if (!Due(rec.Address, cadence) || Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
+        bool hasHeldExtent = node.CustomAabb.Size.LengthSquared() > 1e-4f;
+        if ((!forceImmediate && hasHeldExtent && !Due(rec.Address, cadence)) ||
+            Refii.Entities.Engine_BodyVariants.SourceMesh(node) is not { } mesh)
         {
             return;
         }
@@ -150,6 +157,17 @@ public partial class GameEntities
         ++_extentStated;
         Refii.Core.Engine_InstanceUpdates.Note(Refii.Core.Engine_InstanceUpdates.Source.EntityExtent);
         node.CustomAabb = stated;
+
+        if (rec.OracleSlot >= 0)
+        {
+            Transform3D rigWorld = toWorld * (rec.HasDrawn ? rec.DrawnTransform : node.Transform);
+            bool isCharacterRig = rec.Animator is { IsCharacterRig: true } ||
+                (rec.Animator is null && rig.BoneCount >= 40);
+            (Vector3 boundsCenter, Vector3 boundsHalf) =
+                Refii.Core.Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
+                    rigWorld, stated, isCharacterRig, isLiveExtent: true);
+            Refii.Core.Engine_VisibilityOracle.UpdateBounds(rec.OracleSlot, boundsCenter, boundsHalf);
+        }
 
         if (Refii.Entities.Engine_ShadowProxy.ProxyOf(node) is { } proxy)
         {

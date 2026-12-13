@@ -81,6 +81,10 @@ public partial class GameDevTabLua : GameDevTab
 	private Action? _refreshLevelCatalog;
 	private Action? _refreshEntitySpawner;
 	private Action? _refreshItemSpawner;
+	private List<SpawnerCatalogEntry>? _cachedCreatures;
+	private List<SpawnerCatalogEntry>? _cachedItems;
+	private int _cachedSpawnerMountGen = -1;
+	private bool _cachedSpawnerFable3;
 
 	public GameDevTabLua()
 	{
@@ -454,218 +458,70 @@ public partial class GameDevTabLua : GameDevTab
 		Vector3 guest = Engine_GuestCoords.GodotToGuest(Engine_FreeCamera.DevController.Position);
 		string chunk = string.Format(
 			CultureInfo.InvariantCulture,
-			"local h = QuestManager.HeroEntity; assert(h, 'no QuestManager.HeroEntity'); Physics.TeleportToPosition(h, CVector3({0:0.###}, {1:0.###}, {2:0.###})); return 'Teleported hero to ({0:0.##}, {1:0.##}, {2:0.##})'",
+			"local h = (GetLocalHero and GetLocalHero()) or (QuestManager and QuestManager.HeroEntity); assert(h, 'no active hero'); Physics.TeleportToPosition(h, CVector3({0:0.###}, {1:0.###}, {2:0.###})); return 'Teleported hero to ({0:0.##}, {1:0.##}, {2:0.##})'",
 			guest.X, guest.Y, guest.Z);
 		ExecuteLua(chunk, "Teleport Hero to Free Cam", addToHistory: false);
 	}
 
-	public readonly record struct SpawnerRecordEntry(
-		string RecordName,
-		string Label,
-		string Category,
-		bool IsCurated);
-
-	public static string ClassifyCreature(string recordName)
+	private (List<SpawnerCatalogEntry> Creatures, List<SpawnerCatalogEntry> Items) EnsureDynamicCatalogs(GameDevLuaTitleKit kit)
 	{
-		if (recordName.Contains("Dog", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Chicken", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Rabbit", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Bird", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Gull", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Rat", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Hare", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Crow", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Butterfly", StringComparison.OrdinalIgnoreCase))
+		int mountGen = Engine_GameAssets.Instance?.MountGeneration ?? -1;
+		bool isFable3 = Engine_Title.Active == Engine_Title.Fable3;
+		if (_cachedCreatures is not null &&
+			_cachedItems is not null &&
+			_cachedSpawnerMountGen == mountGen &&
+			_cachedSpawnerFable3 == isFable3)
 		{
-			return "Dogs / Animals";
+			return (_cachedCreatures, _cachedItems);
 		}
 
-		if (recordName.Contains("Villager", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Shopkeeper", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Trader", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Monk", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Child", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Gypsy", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Farmer", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Noble", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Bowerstone", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Oakfield", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Bloodstone", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Townsfolk", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Bard", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Whore", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Beggar", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Blacksmith", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Bartender", StringComparison.OrdinalIgnoreCase))
+		List<GdbView> views = Engine_GameGdb.GetSupplementalViews();
+		if (views.Count > 0)
 		{
-			return "Villagers / NPCs";
+			GdbMulti multi = GdbMulti.Build(views);
+			_cachedCreatures = GameDevSpawnerCatalog.BuildCreatureCatalog(multi);
+			_cachedItems = GameDevSpawnerCatalog.BuildItemCatalog(multi, isFable3);
+		}
+		else
+		{
+			_cachedCreatures = FallbackCatalogEntries(kit.Spawns, "Creatures", "Curated");
+			_cachedItems = FallbackCatalogEntries(kit.Items, "Items", "Curated");
 		}
 
-		if (recordName.Contains("Bandit", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Balverine", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Hobbe", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("HollowMan", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Troll", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Banshee", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Beetle", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Highwayman", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Guard", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Commandant", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Shard", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Lucien", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Mercenary", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Assassin", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Spire", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Thug", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Necromancer", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Shadow", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Wasp", StringComparison.OrdinalIgnoreCase))
-		{
-			return "Enemies / Monsters";
-		}
-
-		return "Other";
+		_cachedSpawnerMountGen = mountGen;
+		_cachedSpawnerFable3 = isFable3;
+		return (_cachedCreatures, _cachedItems);
 	}
 
-	public static string ClassifyItem(string recordName)
+	private static List<SpawnerCatalogEntry> FallbackCatalogEntries(
+		IReadOnlyList<GameDevLuaSpawnOption>? options,
+		string category,
+		string subcategory)
 	{
-		if (recordName.Contains("Potion", StringComparison.OrdinalIgnoreCase))
+		var list = new List<SpawnerCatalogEntry>();
+		if (options is null)
 		{
-			return "Potions";
-		}
-		if (recordName.Contains("Weapon", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Longsword", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Katana", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Axe", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Hammer", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Cutlass", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Cleaver", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Pistol", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Rifle", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Crossbow", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("_L_", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("_Legend_", StringComparison.OrdinalIgnoreCase))
-		{
-			return "Weapons";
-		}
-		if (recordName.Contains("Clothing", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Hat", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Coat", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Shirt", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Trousers", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Boots", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Gloves", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Dress", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Skirt", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Tattoo", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Hair", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Beard", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Moustache", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Makeup", StringComparison.OrdinalIgnoreCase))
-		{
-			return "Clothing";
-		}
-		if (recordName.Contains("Food", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Drink", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Beer", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Wine", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Meat", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Pie", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Apple", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Produce", StringComparison.OrdinalIgnoreCase))
-		{
-			return "Food & Drink";
-		}
-		if (recordName.Contains("Gift", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Gem", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Ring", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Toy", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Trophy", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Key", StringComparison.OrdinalIgnoreCase))
-		{
-			return "Gifts & Gems";
-		}
-		if (recordName.Contains("Book", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Diary", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Note", StringComparison.OrdinalIgnoreCase) ||
-			recordName.Contains("Expression", StringComparison.OrdinalIgnoreCase))
-		{
-			return "Books";
-		}
-		if (recordName.Contains("Dye", StringComparison.OrdinalIgnoreCase))
-		{
-			return "Dyes";
-		}
-		if (recordName.Contains("Augment", StringComparison.OrdinalIgnoreCase))
-		{
-			return "Augments";
+			return list;
 		}
 
-		return "Other";
+		foreach (GameDevLuaSpawnOption opt in options)
+		{
+			if (string.IsNullOrWhiteSpace(opt.RecordName))
+			{
+				continue;
+			}
+
+			string key = opt.RecordName.Trim();
+			uint hash = Engine_GameHash.Fnv1(key);
+			string label = string.IsNullOrWhiteSpace(opt.Label) ? key : opt.Label.Trim();
+			string search = string.Concat(label, " ", key, " ", category, " ", subcategory).ToLowerInvariant();
+			list.Add(new SpawnerCatalogEntry(hash, key, key, label, category, subcategory, string.Empty, search, false));
+		}
+
+		return list;
 	}
 
-	public static List<SpawnerRecordEntry> CollectGdbRecords(
-		IEnumerable<string> allRecordNames,
-		string prefix,
-		IReadOnlyList<GameDevLuaSpawnOption>? curated,
-		Func<string, string> classifier)
-	{
-		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		var result = new List<SpawnerRecordEntry>();
-
-		if (curated is not null)
-		{
-			foreach (GameDevLuaSpawnOption item in curated)
-			{
-				if (!string.IsNullOrWhiteSpace(item.RecordName) && seen.Add(item.RecordName))
-				{
-					result.Add(new SpawnerRecordEntry(item.RecordName, item.Label, classifier(item.RecordName), IsCurated: true));
-				}
-			}
-		}
-
-		var extras = new List<SpawnerRecordEntry>();
-		foreach (string name in allRecordNames)
-		{
-			if (!string.IsNullOrWhiteSpace(name) &&
-				name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-				seen.Add(name))
-			{
-				extras.Add(new SpawnerRecordEntry(name, name, classifier(name), IsCurated: false));
-			}
-		}
-
-		extras.Sort((a, b) => string.Compare(a.RecordName, b.RecordName, StringComparison.OrdinalIgnoreCase));
-		result.AddRange(extras);
-		return result;
-	}
-
-	private static IEnumerable<string> EnumerateSupplementalRecordNames()
-	{
-		foreach (GdbView view in Engine_GameGdb.GetSupplementalViews())
-		{
-			// Most Fable 2 creature/item names live in the GDB alias table rather than direct
-			// record hashes, so validate every string in `view.Names` through `TryLookup` (which
-			// resolves both direct records and aliases).
-			foreach (KeyValuePair<uint, string> kv in view.Names)
-			{
-				if (kv.Value.Length > 0 && view.TryLookup(kv.Key, out _))
-				{
-					yield return kv.Value;
-				}
-			}
-
-			foreach (string name in view.RecordNames.Values)
-			{
-				if (name.Length > 0)
-				{
-					yield return name;
-				}
-			}
-		}
-	}
-
-	private static string NormalizeGroupOrWorld(string raw)
+	private static string NormalizeWorldName(string raw)
 	{
 		if (string.IsNullOrWhiteSpace(raw))
 		{
@@ -675,7 +531,32 @@ public partial class GameDevTabLua : GameDevTab
 		{
 			return "Albion";
 		}
+		if (string.Equals(raw, "fable3", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Fable3";
+		}
 		return char.ToUpperInvariant(raw[0]) + raw[1..];
+	}
+
+	private static string NormalizeGroupLabel(string raw)
+	{
+		if (string.IsNullOrWhiteSpace(raw))
+		{
+			return "Albion";
+		}
+		if (string.Equals(raw, "cavesandtombs", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Caves & Tombs";
+		}
+		if (string.Equals(raw, "demondoors", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Demon Doors";
+		}
+		if (string.Equals(raw, "pvp_gui", StringComparison.OrdinalIgnoreCase))
+		{
+			return "Sanctuary / GUI";
+		}
+		return NormalizeWorldName(raw);
 	}
 
 	public static IReadOnlyList<(string Group, List<GameDevLuaLevelOption> Levels)> BuildLevelCatalog(
@@ -689,8 +570,8 @@ public partial class GameDevTabLua : GameDevTab
 		{
 			foreach (LevelEntry entry in discovered)
 			{
-				string world = NormalizeGroupOrWorld(entry.World);
-				string group = NormalizeGroupOrWorld(string.IsNullOrWhiteSpace(entry.Group) ? entry.World : entry.Group);
+				string world = NormalizeWorldName(entry.World);
+				string group = NormalizeGroupLabel(string.IsNullOrWhiteSpace(entry.Group) ? entry.World : entry.Group);
 				string key = entry.LevelPath.Replace('/', '\\');
 				string dedupKey = world + "|" + key;
 
@@ -714,8 +595,8 @@ public partial class GameDevTabLua : GameDevTab
 		{
 			foreach (GameDevLuaLevelOption opt in fallback)
 			{
-				string world = NormalizeGroupOrWorld(opt.World);
-				string group = NormalizeGroupOrWorld(opt.Group);
+				string world = NormalizeWorldName(opt.World);
+				string group = NormalizeGroupLabel(opt.Group);
 				string dedupKey = world + "|" + opt.LevelKey;
 				if (!merged.ContainsKey(dedupKey))
 				{
@@ -796,7 +677,9 @@ public partial class GameDevTabLua : GameDevTab
 
 		var levelEdit = new LineEdit
 		{
-			PlaceholderText = "Level key (e.g. BWSMarket or Caves\\GargoylesCave)…",
+			PlaceholderText = string.Equals(kit.DefaultWorld, "Fable3", StringComparison.OrdinalIgnoreCase)
+				? "Level key (e.g. Albion\\BrightwallVillage or Aurora\\TheDesert)…"
+				: "Level key (e.g. BWSMarket or Caves\\GargoylesCave)…",
 			SizeFlagsHorizontal = SizeFlags.ExpandFill,
 		};
 		var scenarioOpt = new OptionButton
@@ -805,7 +688,7 @@ public partial class GameDevTabLua : GameDevTab
 			FitToLongestItem = false,
 			TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
 		};
-		string currentWorld = "Albion";
+		string currentWorld = kit.DefaultWorld;
 		var currentScenarios = new List<string>();
 
 		void PopulateScenarios(IReadOnlyList<string>? scenarios)
@@ -998,22 +881,22 @@ public partial class GameDevTabLua : GameDevTab
 
 	private void BuildEntitySpawnerSection(VBoxContainer col, GameDevLuaTitleKit kit)
 	{
-		List<SpawnerRecordEntry> records = CollectGdbRecords(
-			EnumerateSupplementalRecordNames(), "Creature", kit.Spawns, ClassifyCreature);
+		(List<SpawnerCatalogEntry> records, _) = EnsureDynamicCatalogs(kit);
+		int initialVisible = records.Count(r => !r.IsAbstractOrPlaceholder);
 		(VBoxContainer body, Action<int?> updateCount) = AddCollapsibleSectionWithCounter(
-			col, "Spawn:Entity Spawner", "Entity Spawner", records.Count);
+			col, "Spawn:Entity Spawner", "Entity Spawner", initialVisible);
 
-		(LineEdit recordEdit, Action<List<SpawnerRecordEntry>> reloadRecords) = BuildGdbRecordBrowser(
+		(LineEdit recordEdit, Action<List<SpawnerCatalogEntry>> reloadRecords) = BuildGdbRecordBrowser(
 			body,
 			records,
-			placeholder: "Entity record name…",
+			placeholder: "Entity record name or 0xXXXXXXXX…",
+			actionLabel: "Spawn",
 			onActivate: rec => ExecuteLua(kit.BuildSpawnChunk!(rec), $"Spawn {rec}", addToHistory: false));
 
 		_refreshEntitySpawner = () =>
 		{
-			List<SpawnerRecordEntry> latest = CollectGdbRecords(
-				EnumerateSupplementalRecordNames(), "Creature", kit.Spawns, ClassifyCreature);
-			updateCount(latest.Count);
+			(List<SpawnerCatalogEntry> latest, _) = EnsureDynamicCatalogs(kit);
+			updateCount(latest.Count(r => !r.IsAbstractOrPlaceholder));
 			reloadRecords(latest);
 		};
 
@@ -1030,7 +913,7 @@ public partial class GameDevTabLua : GameDevTab
 			string rec = recordEdit.Text.Trim();
 			if (rec.Length == 0)
 			{
-				AppendError("Enter an entity record name to spawn.");
+				AppendError("Enter an entity record name or 0xID to spawn.");
 				return;
 			}
 
@@ -1051,10 +934,10 @@ public partial class GameDevTabLua : GameDevTab
 
 	private void BuildItemSpawnerSection(VBoxContainer col, GameDevLuaTitleKit kit)
 	{
-		List<SpawnerRecordEntry> records = CollectGdbRecords(
-			EnumerateSupplementalRecordNames(), "ObjectInventory", kit.Items, ClassifyItem);
+		(_, List<SpawnerCatalogEntry> records) = EnsureDynamicCatalogs(kit);
+		int initialVisible = records.Count(r => !r.IsAbstractOrPlaceholder);
 		(VBoxContainer body, Action<int?> updateCount) = AddCollapsibleSectionWithCounter(
-			col, "Spawn:Item Spawner", "Item Spawner", records.Count);
+			col, "Spawn:Item Spawner", "Item Spawner", initialVisible);
 
 		var qty = new SpinBox
 		{
@@ -1066,10 +949,11 @@ public partial class GameDevTabLua : GameDevTab
 			CustomMinimumSize = new Vector2(96, 0),
 		};
 
-		(LineEdit itemEdit, Action<List<SpawnerRecordEntry>> reloadRecords) = BuildGdbRecordBrowser(
+		(LineEdit itemEdit, Action<List<SpawnerCatalogEntry>> reloadRecords) = BuildGdbRecordBrowser(
 			body,
 			records,
-			placeholder: "Item record name…",
+			placeholder: "Item record name or 0xXXXXXXXX…",
+			actionLabel: "Give",
 			onActivate: rec =>
 			{
 				int count = Math.Clamp((int)qty.Value, 1, 999);
@@ -1078,9 +962,8 @@ public partial class GameDevTabLua : GameDevTab
 
 		_refreshItemSpawner = () =>
 		{
-			List<SpawnerRecordEntry> latest = CollectGdbRecords(
-				EnumerateSupplementalRecordNames(), "ObjectInventory", kit.Items, ClassifyItem);
-			updateCount(latest.Count);
+			(_, List<SpawnerCatalogEntry> latest) = EnsureDynamicCatalogs(kit);
+			updateCount(latest.Count(r => !r.IsAbstractOrPlaceholder));
 			reloadRecords(latest);
 		};
 
@@ -1099,7 +982,7 @@ public partial class GameDevTabLua : GameDevTab
 			string rec = itemEdit.Text.Trim();
 			if (rec.Length == 0)
 			{
-				AppendError("Enter an item record name to give.");
+				AppendError("Enter an item record name or 0xID to give.");
 				return;
 			}
 
@@ -1111,135 +994,340 @@ public partial class GameDevTabLua : GameDevTab
 		body.AddChild(row);
 	}
 
-	private static (LineEdit Edit, Action<List<SpawnerRecordEntry>> Reload) BuildGdbRecordBrowser(
+	private static (LineEdit Edit, Action<List<SpawnerCatalogEntry>> Reload) BuildGdbRecordBrowser(
 		VBoxContainer body,
-		List<SpawnerRecordEntry> records,
+		List<SpawnerCatalogEntry> records,
 		string placeholder,
+		string actionLabel,
 		Action<string> onActivate)
 	{
-		var filterRow = new HBoxContainer();
-		filterRow.AddThemeConstantOverride("separation", 4);
+		const int InitialGroupCap = 100;
+
+		var dropdownRow = new HBoxContainer();
+		dropdownRow.AddThemeConstantOverride("separation", 4);
 
 		var catOpt = new OptionButton
 		{
-			CustomMinimumSize = new Vector2(115, 0),
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
 			FitToLongestItem = false,
 			TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
 		};
-		var catNames = new List<string>();
-		void PopulateCategories()
+		var subOpt = new OptionButton
 		{
-			string prev = catOpt.Selected >= 0 && catOpt.Selected < catNames.Count ? catNames[catOpt.Selected] : "All";
-			catOpt.Clear();
-			catNames.Clear();
-			catOpt.AddItem("All", 0);
-			catOpt.AddItem("Curated", 1);
-			catNames.Add("All");
-			catNames.Add("Curated");
-			foreach (string cat in records.Select(r => r.Category).Distinct(StringComparer.Ordinal).OrderBy(c => c, StringComparer.Ordinal))
-			{
-				catOpt.AddItem(cat, catNames.Count);
-				catNames.Add(cat);
-			}
-			int restoreIdx = catNames.IndexOf(prev);
-			catOpt.Selected = restoreIdx >= 0 ? restoreIdx : 0;
-		}
-		PopulateCategories();
-		filterRow.AddChild(catOpt);
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			FitToLongestItem = false,
+			TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+		};
+		dropdownRow.AddChild(catOpt);
+		dropdownRow.AddChild(subOpt);
+		body.AddChild(dropdownRow);
+
+		var searchRow = new HBoxContainer();
+		searchRow.AddThemeConstantOverride("separation", 4);
 
 		var searchEdit = new LineEdit
 		{
-			PlaceholderText = "Search…",
+			PlaceholderText = "Search name, group, or 0xID…",
 			ClearButtonEnabled = true,
 			SizeFlagsHorizontal = SizeFlags.ExpandFill,
 		};
-		filterRow.AddChild(searchEdit);
-		body.AddChild(filterRow);
+		searchRow.AddChild(searchEdit);
 
-		var list = new ItemList
+		var rawToggle = new CheckBox
 		{
-			CustomMinimumSize = new Vector2(0, 140),
-			SizeFlagsHorizontal = SizeFlags.ExpandFill,
-			AllowReselect = true,
+			Text = "Raw",
+			TooltipText = "Include abstract base records and placeholder entries (GUI_NEEDS_TEXT / no appearance).",
+			ButtonPressed = false,
 		};
-		list.AddThemeFontSizeOverride("font_size", 12);
-		body.AddChild(list);
+		searchRow.AddChild(rawToggle);
+		body.AddChild(searchRow);
+
+		var scroll = new ScrollContainer
+		{
+			CustomMinimumSize = new Vector2(0, 190),
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+		};
+		var groupsBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+		groupsBox.AddThemeConstantOverride("separation", 3);
+		scroll.AddChild(groupsBox);
+		body.AddChild(scroll);
 
 		var recordEdit = new LineEdit
 		{
 			PlaceholderText = placeholder,
 			SizeFlagsHorizontal = SizeFlags.ExpandFill,
 		};
-		if (records.Count > 0)
+		SpawnerCatalogEntry? firstConcrete = records.FirstOrDefault(r => !r.IsAbstractOrPlaceholder) ?? records.FirstOrDefault();
+		if (firstConcrete is not null)
 		{
-			recordEdit.Text = records[0].RecordName;
+			recordEdit.Text = firstConcrete.SpawnKey;
 		}
 		body.AddChild(recordEdit);
 
-		var visibleRecords = new List<SpawnerRecordEntry>();
-		void RefreshList()
+		string selectedCat = "All";
+		string selectedSub = "All";
+		var catKeys = new List<string>();
+		var subKeys = new List<string>();
+		var expandedGroups = new HashSet<string>(StringComparer.Ordinal);
+		var groupCaps = new Dictionary<string, int>(StringComparer.Ordinal);
+		bool suppressingSignals = false;
+
+		void SyncDropdown(
+			OptionButton opt,
+			List<string> keys,
+			IReadOnlyList<(string Name, int Count)> items,
+			ref string selectedKey,
+			string allLabel)
 		{
-			list.Clear();
-			visibleRecords.Clear();
-			int catIdx = catOpt.Selected;
-			string selectedCat = catIdx >= 0 && catIdx < catNames.Count ? catNames[catIdx] : "All";
-			string q = searchEdit.Text.Trim();
+			opt.Clear();
+			keys.Clear();
+			int restoreIdx = 0;
 
-			foreach (SpawnerRecordEntry entry in records)
+			foreach ((string name, int count) in items)
 			{
-				if (selectedCat == "Curated" && !entry.IsCurated)
+				int idx = keys.Count;
+				keys.Add(name);
+				string label = string.Equals(name, "All", StringComparison.Ordinal)
+					? $"{allLabel} ({count})"
+					: $"{name} ({count})";
+				opt.AddItem(label, idx);
+				if (string.Equals(name, selectedKey, StringComparison.Ordinal))
 				{
-					continue;
+					restoreIdx = idx;
 				}
-				if (selectedCat is not ("All" or "Curated") && !string.Equals(entry.Category, selectedCat, StringComparison.Ordinal))
-				{
-					continue;
-				}
-				if (q.Length > 0 &&
-					!entry.RecordName.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-					!entry.Label.Contains(q, StringComparison.OrdinalIgnoreCase))
-				{
-					continue;
-				}
+			}
 
-				string text = string.Equals(entry.Label, entry.RecordName, StringComparison.Ordinal)
-					? entry.RecordName
-					: $"{entry.Label} ({entry.RecordName})";
-				list.AddItem(text);
-				visibleRecords.Add(entry);
+			if (keys.Count == 0)
+			{
+				keys.Add("All");
+				opt.AddItem($"{allLabel} (0)", 0);
+				selectedKey = "All";
+				opt.Selected = 0;
+				return;
+			}
+
+			if (!string.Equals(keys[restoreIdx], selectedKey, StringComparison.Ordinal))
+			{
+				selectedKey = keys[0];
+				restoreIdx = 0;
+			}
+
+			opt.Selected = restoreIdx;
+		}
+
+		void PopulateGroupRows(VBoxContainer groupBody, SpawnerCatalogGroup group, string groupKey)
+		{
+			foreach (Node child in groupBody.GetChildren())
+			{
+				child.QueueFree();
+			}
+
+			int cap = groupCaps.TryGetValue(groupKey, out int savedCap) ? savedCap : InitialGroupCap;
+			int take = Math.Min(cap, group.Entries.Count);
+
+			for (int i = 0; i < take; i++)
+			{
+				SpawnerCatalogEntry entry = group.Entries[i];
+				var row = new HBoxContainer();
+				row.AddThemeConstantOverride("separation", 4);
+
+				string badge = entry.MetaBadge.Length > 0 ? $"  [{entry.MetaBadge}]" : string.Empty;
+				string idHint = entry.AuthoredName.Length > 0 ? entry.AuthoredName : GameDevSpawnerCatalog.FormatHexHash(entry.RecordHash);
+
+				var selectBtn = new Button
+				{
+					Text = "  " + entry.Label + badge,
+					Alignment = HorizontalAlignment.Left,
+					TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+					SizeFlagsHorizontal = SizeFlags.ExpandFill,
+					TooltipText = $"{entry.Label}\n{entry.Category} > {entry.Subcategory}\nKey: {entry.SpawnKey}\nRecord: {idHint} (0x{entry.RecordHash:X8})",
+				};
+				selectBtn.AddThemeFontSizeOverride("font_size", 12);
+				selectBtn.Pressed += () => recordEdit.Text = entry.SpawnKey;
+				row.AddChild(selectBtn);
+
+				var actBtn = new Button
+				{
+					Text = actionLabel,
+					CustomMinimumSize = new Vector2(54, 0),
+					TooltipText = $"{actionLabel} {entry.Label} ({entry.SpawnKey})",
+				};
+				actBtn.AddThemeFontSizeOverride("font_size", 12);
+				actBtn.Pressed += () =>
+				{
+					recordEdit.Text = entry.SpawnKey;
+					onActivate(entry.SpawnKey);
+				};
+				row.AddChild(actBtn);
+
+				groupBody.AddChild(row);
+			}
+
+			int remaining = group.Entries.Count - take;
+			if (remaining > 0)
+			{
+				int nextBatch = Math.Min(InitialGroupCap, remaining);
+				var moreBtn = new Button
+				{
+					Text = $"  Show {nextBatch} more ({remaining} remaining)…",
+					Alignment = HorizontalAlignment.Left,
+					SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				};
+				moreBtn.AddThemeFontSizeOverride("font_size", 12);
+				moreBtn.Pressed += () =>
+				{
+					groupCaps[groupKey] = cap + InitialGroupCap;
+					PopulateGroupRows(groupBody, group, groupKey);
+				};
+				groupBody.AddChild(moreBtn);
 			}
 		}
 
-		list.ItemSelected += idx =>
+		void RebuildBrowser()
 		{
-			int i = (int)idx;
-			if (i >= 0 && i < visibleRecords.Count)
+			foreach (Node child in groupsBox.GetChildren())
 			{
-				recordEdit.Text = visibleRecords[i].RecordName;
+				child.QueueFree();
 			}
-		};
-		list.ItemActivated += idx =>
-		{
-			int i = (int)idx;
-			if (i >= 0 && i < visibleRecords.Count)
-			{
-				recordEdit.Text = visibleRecords[i].RecordName;
-				onActivate(visibleRecords[i].RecordName);
-			}
-		};
-		catOpt.ItemSelected += _ => RefreshList();
-		searchEdit.TextChanged += _ => RefreshList();
-		RefreshList();
 
-		void Reload(List<SpawnerRecordEntry> nextRecords)
+			string q = searchEdit.Text.Trim();
+			bool includeRaw = rawToggle.ButtonPressed;
+			SpawnerFilterResult result = GameDevSpawnerCatalog.FilterAndGroup(
+				records, selectedCat, selectedSub, q, includeRaw);
+
+			suppressingSignals = true;
+			SyncDropdown(catOpt, catKeys, result.Categories, ref selectedCat, "All Categories");
+			// Recompute if selectedCat fell back to All so Subcategories match it
+			if (selectedCat == "All" && selectedSub != "All" && !result.Subcategories.Any(s => s.Name == selectedSub))
+			{
+				selectedSub = "All";
+			}
+			SyncDropdown(subOpt, subKeys, result.Subcategories, ref selectedSub, "All Groups");
+			suppressingSignals = false;
+
+			if (result.Groups.Count == 0)
+			{
+				string msg = records.Count == 0
+					? "Mount game assets to browse all GDB records (or type a name / 0xID below)."
+					: q.Length > 0
+						? $"No matches for \"{q}\" in the selected filter."
+						: "No entries in this filter.";
+				var emptyLbl = new Label
+				{
+					Text = msg,
+					AutowrapMode = TextServer.AutowrapMode.WordSmart,
+					Modulate = new Color(0.75f, 0.78f, 0.82f),
+				};
+				emptyLbl.AddThemeFontSizeOverride("font_size", 12);
+				groupsBox.AddChild(emptyLbl);
+
+				if (selectedCat != "All" && q.Length > 0)
+				{
+					var resetBtn = new Button
+					{
+						Text = "Search across All Categories",
+						Alignment = HorizontalAlignment.Left,
+					};
+					resetBtn.AddThemeFontSizeOverride("font_size", 12);
+					resetBtn.Pressed += () =>
+					{
+						selectedCat = "All";
+						selectedSub = "All";
+						RebuildBrowser();
+					};
+					groupsBox.AddChild(resetBtn);
+				}
+
+				return;
+			}
+
+			bool autoExpand = q.Length > 0 || result.Groups.Count <= 2;
+			bool showCatPrefix = string.Equals(selectedCat, "All", StringComparison.Ordinal);
+
+			foreach (SpawnerCatalogGroup group in result.Groups)
+			{
+				string groupKey = group.Category + "|" + group.Subcategory;
+				string title = showCatPrefix
+					? $"{group.Category} \u203A {group.Subcategory}"
+					: group.Subcategory;
+				bool expanded = autoExpand || expandedGroups.Contains(groupKey);
+
+				var headerBtn = new Button
+				{
+					Text = $"{(expanded ? "\u25BE" : "\u25B8")} {title} ({group.Entries.Count})",
+					Alignment = HorizontalAlignment.Left,
+					SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				};
+				headerBtn.AddThemeFontSizeOverride("font_size", 13);
+				groupsBox.AddChild(headerBtn);
+
+				var groupBody = new VBoxContainer
+				{
+					Visible = expanded,
+					SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				};
+				groupBody.AddThemeConstantOverride("separation", 2);
+				groupsBox.AddChild(groupBody);
+
+				bool populated = false;
+				if (expanded)
+				{
+					PopulateGroupRows(groupBody, group, groupKey);
+					populated = true;
+				}
+
+				headerBtn.Pressed += () =>
+				{
+					bool nowExpanded = !groupBody.Visible;
+					if (nowExpanded)
+					{
+						expandedGroups.Add(groupKey);
+						if (!populated)
+						{
+							PopulateGroupRows(groupBody, group, groupKey);
+							populated = true;
+						}
+					}
+					else
+					{
+						expandedGroups.Remove(groupKey);
+					}
+
+					groupBody.Visible = nowExpanded;
+					headerBtn.Text = $"{(nowExpanded ? "\u25BE" : "\u25B8")} {title} ({group.Entries.Count})";
+				};
+			}
+		}
+
+		catOpt.ItemSelected += idx =>
+		{
+			if (suppressingSignals) return;
+			int i = (int)idx;
+			selectedCat = i >= 0 && i < catKeys.Count ? catKeys[i] : "All";
+			selectedSub = "All";
+			RebuildBrowser();
+		};
+		subOpt.ItemSelected += idx =>
+		{
+			if (suppressingSignals) return;
+			int i = (int)idx;
+			selectedSub = i >= 0 && i < subKeys.Count ? subKeys[i] : "All";
+			RebuildBrowser();
+		};
+		searchEdit.TextChanged += _ => RebuildBrowser();
+		rawToggle.Toggled += _ => RebuildBrowser();
+		RebuildBrowser();
+
+		void Reload(List<SpawnerCatalogEntry> nextRecords)
 		{
 			records = nextRecords;
 			if (string.IsNullOrEmpty(recordEdit.Text) && records.Count > 0)
 			{
-				recordEdit.Text = records[0].RecordName;
+				SpawnerCatalogEntry? first = records.FirstOrDefault(r => !r.IsAbstractOrPlaceholder) ?? records[0];
+				recordEdit.Text = first.SpawnKey;
 			}
-			PopulateCategories();
-			RefreshList();
+			RebuildBrowser();
 		}
 
 		return (recordEdit, Reload);
@@ -1480,6 +1568,7 @@ public partial class GameDevTabLua : GameDevTab
 		{
 			_catalogMountGen = mountGen;
 			_gdbRecordsLoaded = hasGdb;
+			_cachedSpawnerMountGen = -1;
 			_refreshLevelCatalog?.Invoke();
 			_refreshEntitySpawner?.Invoke();
 			_refreshItemSpawner?.Invoke();

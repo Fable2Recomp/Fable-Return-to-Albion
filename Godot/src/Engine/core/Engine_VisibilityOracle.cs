@@ -1473,12 +1473,15 @@ public static partial class Engine_VisibilityOracle
     /// <summary>
     /// Computes tight world-space bounds for a skinned entity from its mesh AABB, trimming
     /// outstretched T-pose bind-pose arm width on upright humanoids while padding rigid props
-    /// minimally (+0.06 m). Pure managed helper (safe in headless unit tests).
+    /// minimally (+0.06 m). When <paramref name="isLiveExtent"/> is true (bounds already reflect
+    /// live bone poses via <see cref="Node3D"/> <c>CustomAabb</c>), T-pose arm trimming is skipped.
+    /// Pure managed helper (safe in headless unit tests).
     /// </summary>
     public static (Vector3 Center, Vector3 HalfExtents) ComputeSkinnedEntityWorldBounds(
         Transform3D rigWorld,
         Aabb? meshLocalAabb,
-        bool isCharacterRig)
+        bool isCharacterRig,
+        bool isLiveExtent = false)
     {
         Vector3 rigAt = rigWorld.Origin;
         Aabb? worldBox = null;
@@ -1496,7 +1499,7 @@ public static partial class Engine_VisibilityOracle
             if (worldBox is { } box)
             {
                 Vector3 center = box.GetCenter();
-                if (box.Size.Y < 0.6f)
+                if (!isLiveExtent && box.Size.Y < 0.6f)
                 {
                     center.Y = MathF.Max(center.Y, rigAt.Y + 0.75f);
                 }
@@ -1504,7 +1507,7 @@ public static partial class Engine_VisibilityOracle
                 Vector3 half = box.Size * 0.5f;
                 // Trim outstretched T-pose bind-pose arm width on upright humanoids so wall-adjacent
                 // indoor NPCs do not poke ~0.8 m through masonry walls into visible street views.
-                if (box.Size.Y >= 1.1f && box.Size.Y <= 2.3f)
+                if (!isLiveExtent && box.Size.Y >= 1.1f && box.Size.Y <= 2.3f)
                 {
                     float maxXZ = MathF.Max(half.X, half.Z);
                     if (maxXZ > 0.48f && maxXZ <= 1.25f && (maxXZ * 2f) / box.Size.Y < 1.35f)

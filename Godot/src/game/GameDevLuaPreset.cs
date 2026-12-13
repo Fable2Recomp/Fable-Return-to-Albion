@@ -41,7 +41,8 @@ public sealed record GameDevLuaTitleKit(
 	Func<string, int, string>? BuildGiveItemChunk = null,
 	IReadOnlyList<GameDevLuaLevelOption>? Levels = null,
 	Func<string, string, string, string>? BuildTeleportLevelChunk = null,
-	string? ReloadLevelChunk = null)
+	string? ReloadLevelChunk = null,
+	string DefaultWorld = "Albion")
 {
 	public static readonly GameDevLuaTitleKit Empty = new(
 		Array.Empty<GameDevLuaPreset>(),

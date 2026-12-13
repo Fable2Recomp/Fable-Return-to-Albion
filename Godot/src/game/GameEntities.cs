@@ -953,6 +953,7 @@ public partial class GameEntities : Node3D
         _dynamicCasterAddresses.Clear();
 
         bool restated = title.RestatesEntities;
+        bool cutsceneActive = Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame);
         bool outdoorsInSunlightGlobal = IsAnyViewOutdoorsInSunlight();
         float reachScaleGlobal = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
         float sunFarDepthGlobal = Refii.Lighting.Engine_LevelLighting.ActiveSunShadowDistance;
@@ -1857,7 +1858,8 @@ public partial class GameEntities : Node3D
                     bool entityIndoors = !principal && IsEntityIndoors(rec);
                     bool disarticulated = rec.Disarticulated is not null;
                     bool neverPosed = rec.BoneWriteAskedMs == 0ul;
-                    bool settledStaticProp = !principal && !disarticulated && !entity.Changed && !created && !Due(entity.Address, 6) &&
+                    bool cutsceneStageRig = cutsceneActive && (!measurable || eyeDistanceSq <= PoseFullRateRadius * PoseFullRateRadius);
+                    bool settledStaticProp = !principal && !cutsceneStageRig && !disarticulated && !entity.Changed && !created && !Due(entity.Address, 6) &&
                         rec.MoverIndex < 0 &&
                         rec.AnimatingIndex < 0 &&
                         rec.ReblendingIndex < 0 &&
@@ -1868,10 +1870,15 @@ public partial class GameEntities : Node3D
                         : 0f;
                     if (measurable && !principal)
                     {
-                        bool isCharacterRig = rec.Animator is null || rec.Animator.IsCharacterRig;
+                        bool isCharacterRig = rec.Animator is { IsCharacterRig: true } ||
+                            (rec.Animator is null && rig.BoneCount >= 40);
+                        bool hasLiveExtent = node.CustomAabb.Size.LengthSquared() > 1e-4f;
+                        Aabb? localBounds = hasLiveExtent
+                            ? node.CustomAabb
+                            : (node.Mesh is { } m ? GetCachedMeshAabb(m) : (Aabb?)null);
                         (Vector3 boundsCenter, Vector3 computedHalf) =
                             Refii.Core.Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
-                                rigWorld, node.Mesh is { } m ? GetCachedMeshAabb(m) : (Aabb?)null, isCharacterRig);
+                                rigWorld, localBounds, isCharacterRig, hasLiveExtent);
                         boundsHalf = computedHalf;
                         float nearGuard = isCharacterRig ? 0.35f : 0.25f;
                         if (visSlot < 0)
@@ -1927,7 +1934,8 @@ public partial class GameEntities : Node3D
                     }
 
                     bool oracleCulled = oracleOccluded || oracleFrustumCulled;
-                    bool inView = !oracleCulled && ShouldPoseInView(principal, entity.Highlighted, PosedThisTick(rec, measurable, rigWorld));
+                    bool inView = cutsceneStageRig ||
+                        (!oracleCulled && ShouldPoseInView(principal, entity.Highlighted, PosedThisTick(rec, measurable, rigWorld)));
 
                     if (!Refii.Core.Engine_RendererMode.ClassicActive && (inView || principal) && IsDynamicShadowEntity(rec))
                     {
@@ -1967,7 +1975,7 @@ public partial class GameEntities : Node3D
 
                     if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
                     {
-                        bool cullMesh = !principal && oracleOccluded;
+                        bool cullMesh = !principal && !cutsceneStageRig && oracleOccluded;
                         bool cullShadow = !principal && (
                             ((oracleOccluded || oracleFrustumCulled) && !sunShadowVisible) ||
                             (!entityIndoors && outdoorsInSunlightGlobal && !sunShadowVisible));
@@ -2146,7 +2154,9 @@ public partial class GameEntities : Node3D
         {
             MeshInstance3D posedNode = posedRec.Node!;
             Refii.Entities.Engine_EntitySkeleton posedRig = posedRec.Skeleton!;
-            StateVisibleExtent(posedRec, posedNode, posedRig);
+            StateVisibleExtent(
+                posedRec, posedNode, posedRig, in toWorld,
+                forceImmediate: cutsceneActive || posedNode.CustomAabb.Size.LengthSquared() < 1e-4f);
 
             if (posedRec.Corpse is { } deadTrack &&
                 !deadTrack.SawCollapsedPoseWhileDead &&

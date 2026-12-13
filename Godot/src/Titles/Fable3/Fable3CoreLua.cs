@@ -34,6 +34,12 @@ Refii = Refii or {}
 -- generic-for walks inline only for exactly two loop variables (TFORLOOP `cmpwi r31,2` at
 -- 0x822A46E0); `for k in pairs(t)` runs zero times. Write `for k, v in pairs(t)` (or `for k in next, t`).
 local E = function(e) return Refii.entity and Refii.entity(e) or nil end
+local function DEF(d)
+	if type(d) == "string" and Refii._record_id ~= nil and string.match(d, "^0[xX]%x+$") then
+		return Refii._record_id(d) or d
+	end
+	return d
+end
 local INCOME_SCRIPT, OUTGOING_OTHER = 6, 31
 -- This machine's own hero, the game's own answer: player 1 alone, in couch co-op and on an online host;
 -- on an online client player 1 is the host's hero.
@@ -51,10 +57,12 @@ function Refii.gold(e) local x = E(e) if x == nil then return nil end return Mon
 function Refii.give_gold(e, delta) local x = E(e) if x == nil then return false end
 	if delta > 0 then Money.Add(x, delta, INCOME_SCRIPT) elseif delta < 0 then Money.Remove(x, - delta, OUTGOING_OTHER) end
 	return true end
-function Refii.item_count(e, def) local x = E(e) if x == nil then return 0 end return Inventory.GetNumberOfItemsOfType(x, def) end
+function Refii.item_count(e, def) local x = E(e) if x == nil then return 0 end return Inventory.GetNumberOfItemsOfType(x, DEF(def)) end
 function Refii.add_item(e, def, n) local x = E(e) if x == nil then return 0 end n = n or 1
+	def = DEF(def)
 	for i = 1, n do Inventory.AddItemOfType(x, def) end return n end
 function Refii.remove_item(e, def, n) local x = E(e) if x == nil then return 0 end n = n or 1
+	def = DEF(def)
 	local removed = 0 for i = 1, n do if Inventory.GetNumberOfItemsOfType(x, def) < 1 then break end
 	Inventory.RemoveItemOfType(x, def) removed = removed + 1 end return removed end
 function Refii.morality(e) local x = E(e) if x == nil then return nil end return Stats.GetMorality(x) end
@@ -71,7 +79,11 @@ function Refii.play_sound_at(cue, x, y, z, tag)
 	return Refii._play_sound_at(cue, x, y, z, tag or cue)
 end
 function Refii.spawn(def, px, py, pz, name)
-	local x = Debug.CreateEntityAtPosition(def, name or def, CVector3(px, py, pz))
+	def = DEF(def)
+	local pos = CVector3(px, py, pz)
+	local x = type(def) == "userdata" and CreateEntityFromIDAtPosition ~= nil
+		and CreateEntityFromIDAtPosition(def, name or "", pos)
+		or Debug.CreateEntityAtPosition(def, name or tostring(def), pos)
 	if x == nil then return nil end return Refii.handle(x) end
 function Refii.time_of_day() return Timing.GetTimeOfDay() end
 function Refii.set_time_of_day(hours) Timing.SetTimeOfDay(hours) return true end
@@ -83,13 +95,13 @@ local function V3(v) return v:GetX(), v:GetY(), v:GetZ() end
 function Refii.definition(e) local x = E(e) if x == nil then return nil end
 	local r = x:GetRecord() if r:IsNull() then return nil end return r:GetID() end -- light userdata record ID
 function Refii.uid(e) local x = E(e) if x == nil then return nil end return x:GetUIDAsString() end -- "%I64u" text
-local function REC(def) if def == nil or not GDB.RecordExists(def) then return nil end return GDB.GetRecord(def) end
+local function REC(def) def = DEF(def) if def == nil or not GDB.RecordExists(def) then return nil end return GDB.GetRecord(def) end
 -- A record's ID as "0x…" text (what item_used's definition carries): the ID is a light userdata whose
 -- tostring ends in its hex value.
 function Refii.record_id(def) local r = REC(def) if r == nil then return nil end
 	local hex = string.match(tostring(r:GetID()), "(%x+)$") if hex == nil or #hex > 8 then return nil end
 	return "0x" .. string.lower(string.rep("0", 8 - #hex) .. hex) end
-function Refii.record_exists(def) if def == nil then return false end return GDB.RecordExists(def) end
+function Refii.record_exists(def) def = DEF(def) if def == nil then return false end return GDB.RecordExists(def) end
 function Refii.record_string(def, f) local r = REC(def) if r == nil or not r:Exists(f) then return nil end return r:GetString(f) end
 function Refii.record_int(def, f) local r = REC(def) if r == nil or not r:Exists(f) then return nil end return r:GetS32(f) end
 function Refii.record_number(def, f) local r = REC(def) if r == nil or not r:Exists(f) then return nil end return r:GetFloat(f) end
