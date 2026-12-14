@@ -240,6 +240,13 @@ public partial class GameInput
 		}
 	}
 
+	/// <summary>Keys currently bound to any <see cref="KeyPress.A"/> action, cached on bind reload for zero-alloc _Input checks.</summary>
+	private static readonly HashSet<Key> _keysBoundToA = new() { Key.E, Key.Space, Key.Enter, Key.Shift };
+
+	private static bool IsKeyBoundToA(InputEventKey key) =>
+		_keysBoundToA.Contains(key.Keycode) ||
+		(key.PhysicalKeycode != Key.None && _keysBoundToA.Contains(key.PhysicalKeycode));
+
 	/// <summary>Each action's bound inputs, parsed from refii.toml with the defaults beneath.</summary>
 	private static readonly Dictionary<string, List<BoundInput>> _bindings = new();
 
@@ -270,6 +277,7 @@ public partial class GameInput
 	/// <summary>Reads `key_*` from the values the settings pass already loaded.</summary>
 	private static void ReadKeyBindings(IReadOnlyDictionary<string, string> values)
 	{
+		_keysBoundToA.Clear();
 		foreach (KeyAction action in KeyActions)
 		{
 			string stored = Refii.Core.Engine_RefiiConfig.String(values, "key_" + action.Name, action.Defaults);
@@ -281,6 +289,10 @@ public partial class GameInput
 				if (ParseInput(part.Trim()) is { } input)
 				{
 					inputs.Add(input);
+					if (action.Press == KeyPress.A && input.Key != Key.None)
+					{
+						_keysBoundToA.Add(input.Key);
+					}
 				}
 			}
 

@@ -75,16 +75,19 @@ public class EngineClipAnimatorTests
     [TestCase]
     public void TestContinuousCrossfadeMonotonicity()
     {
-        // Simulate continuous ramp crossfade: top ramps 0 -> 1, runner ramps 1 -> 0
+        const float topAlone = 0.98333335f;
+        const float partnerAlone = 0.016666668f;
+
+        // Simulate continuous ramp crossfade: top ramps 0 -> 1, runner stays active until top retires it
         float lastShare = -1f;
         for (int step = 0; step <= 20; ++step)
         {
             float t = step / 20f;
-            float topWeight = Mathf.Clamp(t * 1.1f, 0f, 1f);       // reaches 1.0 slightly before runner finishes
+            float topWeight = Mathf.Clamp(t * 1.1f, 0f, 1f);
             float runnerWeight = Mathf.Clamp((1f - t) * 1.1f, 0f, 1f);
 
-            float sum = topWeight + runnerWeight;
-            float topShare = sum > 1e-4f ? Mathf.Clamp(topWeight / sum, 0f, 1f) : 1f;
+            float topShare = Engine_ClipAnimator.ComputePrimaryTopShare(
+                topWeight, runnerWeight, topAlone, partnerAlone);
 
             if (lastShare >= 0f)
             {
@@ -94,6 +97,42 @@ public class EngineClipAnimatorTests
             lastShare = topShare;
         }
         AssertThat(lastShare).IsEqual(1f);
+    }
+
+    [TestCase]
+    public void TestFastBlendInOverSlowRunnerReachesFullWeight()
+    {
+        const float topAlone = 0.98333335f;
+        const float partnerAlone = 0.016666668f;
+
+        // BlacksmithOutOfSuccess blends to 1.0 in ~0.36s while BlacksmithLoop still has runnerWeight = 0.85.
+        // Fable 2 sub_82211660 uses raw topWeight and short-circuits >= 0.98333335 to 1.0.
+        AssertThat(Engine_ClipAnimator.ComputePrimaryTopShare(0.99f, 0.85f, topAlone, partnerAlone))
+            .IsEqual(1f);
+
+        // Mid-blend uses raw topWeight (0.70), NOT normalized topWeight / (topWeight + runnerWeight) = 0.4375.
+        AssertThat(Engine_ClipAnimator.ComputePrimaryTopShare(0.70f, 0.90f, topAlone, partnerAlone))
+            .IsEqualApprox(0.70f, 0.0001f);
+    }
+
+    [TestCase]
+    public void TestRetiringHighPriorityTopOverIdleRunnerFadesSmoothly()
+    {
+        const float topAlone = 0.98333335f;
+        const float partnerAlone = 0.016666668f;
+
+        float prev = 2f;
+        for (int step = 0; step <= 20; ++step)
+        {
+            float topWeight = 1f - (step / 20f);
+            float share = Engine_ClipAnimator.ComputePrimaryTopShare(
+                topWeight, 1.0f, topAlone, partnerAlone);
+            AssertThat(share <= prev).IsTrue();
+            prev = share;
+        }
+        AssertThat(prev).IsEqual(0f);
+        AssertThat(Engine_ClipAnimator.ComputePrimaryTopShare(0.01f, 1.0f, topAlone, partnerAlone))
+            .IsEqual(0f);
     }
 
     [TestCase]

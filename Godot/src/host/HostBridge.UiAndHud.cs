@@ -950,19 +950,26 @@ public static partial class HostBridge
 		float Opinion);
 
 	private static ExpressionMeter _expressionMeter;
+	private static ulong _expressionMeterGen;
 
 	/// <summary>The meter as the title last stated it; unknown until it does.</summary>
 	public static ExpressionMeter GetExpressionMeter() => _expressionMeter;
 
+	/// <summary>Monotonically incremented whenever <see cref="StateExpressionMeter"/> updates.</summary>
+	public static ulong ExpressionMeterGeneration => _expressionMeterGen;
+
 	/// <summary>A title states its timing meter: the eleven values in the record's order, or none
 	/// to say there is no meter.</summary>
-	public static void StateExpressionMeter(float[]? values) =>
+	public static void StateExpressionMeter(float[]? values)
+	{
 		_expressionMeter = values is { Length: >= 11 }
 			? new ExpressionMeter(
 				true, values[0] != 0f, (int)values[1], values[2] != 0f, values[3] != 0f,
 				values[4] != 0f, values[5], values[6], values[7] != 0f, values[8] != 0f,
 				values[9] != 0f, (int)values[10])
 			: default;
+		++_expressionMeterGen;
+	}
 
 	/// <summary>
 	/// The inventory screen's mode — 1 Items, 3 Weapons, 0 when unknown.

@@ -5608,6 +5608,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 	private uint _lastSuffixHero;
 	private HostBridge.ExpressionMeter _cachedExpressionMeter;
+	private ulong _cachedExpressionMeterGen = ulong.MaxValue;
 	private int _cachedWheelPlayer = 1;
 	private int _cachedJobSeat;
 
@@ -6930,6 +6931,14 @@ public partial class GameUi : Node, IGameTitleUi
 			Fable2Input.CoopScreenOwnsInput = OwnedScreenId() == CoopScreenId;
 			PointerCoop();
 			ui_processBody(delta);
+			if (_hud is not null && GodotObject.IsInstanceValid(_hud))
+			{
+				_hud.StepNow(delta);
+			}
+			if (Engine_Views.Split && _hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+			{
+				_hudTwo.StepNow(delta);
+			}
 			DriveHudRate();
 
 			// What no screen took becomes the pad's (right click B, wheel D-pad steps).
@@ -7789,7 +7798,6 @@ public partial class GameUi : Node, IGameTitleUi
 				Engine_UiHudTargetedQuery.Refresh(_hud.Values);
 				DriveJoinerOpinion(_hud.Values, delta);
 
-				_cachedExpressionMeter = HostBridge.GetExpressionMeter();
 				_cachedWheelPlayer = ExpressionWheelOwner();
 				uint worker = HostBridge.Stated(HostBridge.StatedValue.JobWorker);
 				_cachedJobSeat = Engine_HudLayout.JobSeat(
@@ -7798,9 +7806,17 @@ public partial class GameUi : Node, IGameTitleUi
 					CoopSession.IsClient);
 			}
 
-			// Host-clock extrapolation: re-run Publish between guest steps only when an active
-			// timing-meter pip is moving (`Smoothed()` glides at display Hz with zero guest reads).
-			if (guestFrame || (_cachedExpressionMeter.Up && _cachedExpressionMeter.PipRunning))
+			ulong meterGen = HostBridge.ExpressionMeterGeneration;
+			bool meterGenChanged = meterGen != _cachedExpressionMeterGen;
+			if (guestFrame || meterGenChanged)
+			{
+				_cachedExpressionMeter = HostBridge.GetExpressionMeter();
+				_cachedExpressionMeterGen = meterGen;
+			}
+
+			// Host-clock extrapolation: re-run Publish between guest steps whenever an active
+			// timing-meter pip is moving, or when a newly drained @Hud.ExpressionMeter statement arrived.
+			if (guestFrame || meterGenChanged || (_cachedExpressionMeter.Up && _cachedExpressionMeter.PipRunning))
 			{
 				HostBridge.ExpressionMeter meter = _cachedExpressionMeter;
 				bool network = CoopSession.PeerStanding && !CoopSession.LocalCoop;

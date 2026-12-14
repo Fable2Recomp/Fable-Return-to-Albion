@@ -30,6 +30,8 @@ struct Slot {
     std::atomic<uint32_t> vibration{0};  // left << 16 | right
     uint64_t receipt_token = 0;
     std::atomic<uint64_t> consumed_token{0};
+    uint16_t pending_press_mask = 0;
+    uint16_t last_delivered_buttons = 0;
     std::mutex snapshot_mutex;
 };
 
@@ -62,6 +64,24 @@ ControllerState Read(uint32_t user_index, uint32_t* out_packet, uint64_t* out_to
     return slot.state;
 }
 
+ControllerState ReadAndConsume(uint32_t user_index, uint32_t* out_packet, uint64_t* out_token = nullptr) {
+    Slot& slot = SlotFor(user_index);
+    std::lock_guard<std::mutex> lock(slot.snapshot_mutex);
+    ControllerState s = slot.state;
+    if (s.connected) {
+        const uint16_t delivered = static_cast<uint16_t>(s.buttons | slot.pending_press_mask);
+        slot.pending_press_mask = 0;
+        if (delivered != slot.last_delivered_buttons) {
+            slot.packet.fetch_add(1, std::memory_order_relaxed);
+            slot.last_delivered_buttons = delivered;
+        }
+        s.buttons = delivered;
+    }
+    if (out_packet) *out_packet = slot.packet.load(std::memory_order_relaxed);
+    if (out_token) *out_token = slot.receipt_token;
+    return s;
+}
+
 }  // namespace
 
 void PublishControllerState(uint32_t user_index, const ControllerState& state) {
@@ -76,6 +96,13 @@ void PublishControllerStateTracked(uint32_t user_index, const ControllerState& s
     Slot& slot = SlotFor(user_index);
     std::lock_guard<std::mutex> lock(slot.snapshot_mutex);
     const bool changed = !SameInputs(slot.state, state);
+    if (state.connected) {
+        const uint16_t rising = static_cast<uint16_t>(state.buttons & ~slot.state.buttons);
+        slot.pending_press_mask = static_cast<uint16_t>(slot.pending_press_mask | rising);
+    } else {
+        slot.pending_press_mask = 0;
+        slot.last_delivered_buttons = 0;
+    }
     slot.state = state;
     slot.receipt_token = token;
     if (changed) slot.packet.fetch_add(1, std::memory_order_relaxed);
@@ -170,7 +197,7 @@ rex::X_RESULT HostInputDriver::GetDeviceState(rex::input::DeviceId id,
     captured = {};
     uint32_t packet = 0;
     uint64_t token = 0;
-    const ControllerState state = Read(user_index, &packet, &token);
+    const ControllerState state = ReadAndConsume(user_index, &packet, &token);
     if (!state.connected) {
         return X_ERROR_DEVICE_NOT_CONNECTED;
     }

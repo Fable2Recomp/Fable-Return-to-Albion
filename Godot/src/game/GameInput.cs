@@ -56,6 +56,9 @@ public partial class GameInput : Node
 
 	public static bool YHeld { get; private set; }
 
+	/// <summary>High-precision wall timestamp (usec) of the most recent physical A/E press event.</summary>
+	public static ulong LastAPressNowUsec { get; private set; }
+
 	/// <summary>Samples devices once, preserving production menu navigation and packet masking.</summary>
 	public override void _Process(double delta)
 	{
@@ -406,6 +409,12 @@ public partial class GameInput : Node
 		FeedMouseWheel(@event);
 		DetectDevice(@event);
 		CapturePhysicalButton(@event);
+		if ((@event is InputEventKey key && key.Pressed && !key.Echo && IsKeyBoundToA(key)) ||
+			(@event is InputEventJoypadButton joy && joy.Pressed && joy.ButtonIndex == JoyButton.A))
+		{
+			LastAPressNowUsec = (ulong)((System.Diagnostics.Stopwatch.GetTimestamp() * 1_000_000.0) /
+				System.Diagnostics.Stopwatch.Frequency);
+		}
 	}
 
 	/// <summary>
