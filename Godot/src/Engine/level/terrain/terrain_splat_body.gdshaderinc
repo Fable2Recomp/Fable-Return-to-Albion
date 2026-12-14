@@ -433,7 +433,7 @@ void fragment() {
 	vec2 world_xy = (mesh_xy * mesh_xform.xy) + mesh_xform.zw;
 
 	vec2 origin = chunk_origin_extent.xy;
-	vec2 extent = chunk_origin_extent.zw;
+	vec2 extent = max(chunk_origin_extent.zw, vec2(1e-4));
 	float cw = chunk_grid_size.x;
 	float ch = chunk_grid_size.y;
 

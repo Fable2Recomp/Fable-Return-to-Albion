@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
 using Godot;
 
 namespace Refii.Models;
@@ -34,15 +36,22 @@ public partial class Engine_ShaderWarmup : Node
 
 	public const string MenuMusicPath = "audio/music/menu_interlude.wav";
 
+	public const string ActiveBreadcrumbFileName = "shader_warmup_active.txt";
+
+	public const string SkipListFileName = "shader_warmup_skip.txt";
+
 	private static bool _begun;
 
 	private static Engine_ShaderWarmup? _instance;
 
 	private readonly List<string> _paths = new();
+	private readonly List<Node> _batchNodes = new();
 	private int _next;
 	private bool _batchShown;
 	private int _settle = SettleFrames;
 	private ulong _startedMs;
+	private string _activeBreadcrumbPath = string.Empty;
+	private string _driverFingerprint = string.Empty;
 
 	private AudioStreamPlayer? _musicPlayer;
 	private bool _musicRequested;
@@ -134,6 +143,37 @@ public partial class Engine_ShaderWarmup : Node
 		}
 
 		_paths.Sort();
+
+		_driverFingerprint = ReadCurrentDriverFingerprint();
+		try
+		{
+			string logsDir = Refii.Core.Engine_Title.Active.LogsDirectory;
+			if (!string.IsNullOrEmpty(logsDir))
+			{
+				_activeBreadcrumbPath = Path.Combine(logsDir, ActiveBreadcrumbFileName);
+				string skipPath = Path.Combine(logsDir, SkipListFileName);
+				HashSet<string> skips = ConsumeCrashBreadcrumbAndLoadSkips(
+					_activeBreadcrumbPath, skipPath, _driverFingerprint, out List<string> newlySkipped);
+				if (newlySkipped.Count > 0)
+				{
+					GD.PushWarning(
+						$"[shader-warmup] previous run crashed during warmup on {_driverFingerprint}; " +
+						$"skipping: {string.Join(", ", newlySkipped)}");
+				}
+
+				if (skips.Count > 0)
+				{
+					int removed = _paths.RemoveAll(skips.Contains);
+					if (removed > 0)
+					{
+						GD.Print($"[shader-warmup] skipping {removed} shader(s) from {SkipListFileName}");
+					}
+				}
+			}
+		}
+		catch (Exception)
+		{
+		}
 
 		if (_paths.Count == 0)
 		{
@@ -354,13 +394,24 @@ public partial class Engine_ShaderWarmup : Node
 			// the screen reads "18/23" while 19..23 compile and the whole thing looks like it
 			// bailed early. Showing the batch, presenting a frame, THEN compiling it keeps the
 			// number on screen true for the stall it labels.
-			int until = System.Math.Min(_next + PerFrame, _paths.Count);
+			int until = SelectBatchEnd(_paths, _next, PerFrame);
 			if (!_batchShown)
 			{
 				_label.Text = $"Preparing shaders   {until} / {_paths.Count}";
 				_batchShown = true;
 				return;
 			}
+
+			RetirePreviousBatchNodes();
+			var batchPaths = new List<string>(until - _next);
+			for (int i = _next; i < until; i++)
+			{
+				batchPaths.Add(_paths[i]);
+			}
+
+			Refii.Host.HostBridge.NoteEngineState(
+				$"shader-warmup {until}/{_paths.Count}: {string.Join(", ", batchPaths)}");
+			WriteActiveBreadcrumb(_activeBreadcrumbPath, _driverFingerprint, batchPaths);
 
 			for (; _next < until; _next++)
 			{
@@ -377,6 +428,8 @@ public partial class Engine_ShaderWarmup : Node
 			return;
 		}
 
+		RetirePreviousBatchNodes();
+		ClearActiveBreadcrumb(_activeBreadcrumbPath);
 		GD.Print($"[shader-warmup] {_paths.Count} shader(s) compiled in " +
 			$"{Time.GetTicksMsec() - _startedMs} ms");
 		if (_viewport is not null && IsInstanceValid(_viewport))
@@ -416,11 +469,13 @@ public partial class Engine_ShaderWarmup : Node
 
 		if (type.Contains("canvas_item"))
 		{
-			_canvasRoot.AddChild(new ColorRect
+			var rect = new ColorRect
 			{
 				Material = material,
 				Size = new Vector2(8, 8),
-			});
+			};
+			_canvasRoot.AddChild(rect);
+			_batchNodes.Add(rect);
 		}
 		else if (type.Contains("sky"))
 		{
@@ -432,12 +487,18 @@ public partial class Engine_ShaderWarmup : Node
 		}
 		else
 		{
-			_spatialRoot.AddChild(new MeshInstance3D
+			bool noShadows = code.Contains("shadows_disabled", StringComparison.Ordinal) ||
+				code.Contains("depth_draw_never", StringComparison.Ordinal);
+			var spatial = new MeshInstance3D
 			{
 				Mesh = _mesh,
 				MaterialOverride = material,
-				CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
-			});
+				CastShadow = noShadows
+					? GeometryInstance3D.ShadowCastingSetting.Off
+					: GeometryInstance3D.ShadowCastingSetting.On,
+			};
+			_spatialRoot.AddChild(spatial);
+			_batchNodes.Add(spatial);
 
 			// 3D UI shaders (`ui_quad.gdshader`, `ui_text.gdshader`, `ui_world_marker.gdshader`)
 			// draw on `QuadMesh`, `IconQuad` `(Vertex, Normal, TexUV)`, Fable 2 glyph meshes
@@ -446,31 +507,241 @@ public partial class Engine_ShaderWarmup : Node
 			// `frontendstartupscreen` or `frontendmainmenu` first renders in D3D12/Vulkan.
 			if (path.Contains("/ui/", System.StringComparison.Ordinal))
 			{
-				_spatialRoot.AddChild(new MeshInstance3D
+				var quad = new MeshInstance3D
 				{
 					Mesh = _quadMesh,
 					MaterialOverride = material,
 					CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-				});
-				_spatialRoot.AddChild(new MeshInstance3D
+				};
+				var iconQuad = new MeshInstance3D
 				{
 					Mesh = _uiIconQuadMesh,
 					MaterialOverride = material,
 					CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-				});
-				_spatialRoot.AddChild(new MeshInstance3D
+				};
+				var uiText = new MeshInstance3D
 				{
 					Mesh = _uiTextMesh,
 					MaterialOverride = material,
 					CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-				});
-				_spatialRoot.AddChild(new MeshInstance3D
+				};
+				var uiTextUv2 = new MeshInstance3D
 				{
 					Mesh = _uiTextUv2Mesh,
 					MaterialOverride = material,
 					CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-				});
+				};
+				_spatialRoot.AddChild(quad);
+				_spatialRoot.AddChild(iconQuad);
+				_spatialRoot.AddChild(uiText);
+				_spatialRoot.AddChild(uiTextUv2);
+				_batchNodes.Add(quad);
+				_batchNodes.Add(iconQuad);
+				_batchNodes.Add(uiText);
+				_batchNodes.Add(uiTextUv2);
 			}
+		}
+	}
+
+	private void RetirePreviousBatchNodes()
+	{
+		for (int i = 0; i < _batchNodes.Count; i++)
+		{
+			Node node = _batchNodes[i];
+			if (IsInstanceValid(node))
+			{
+				node.QueueFree();
+			}
+		}
+		_batchNodes.Clear();
+	}
+
+	private static string ReadCurrentDriverFingerprint()
+	{
+		try
+		{
+			string adapter = RenderingServer.GetVideoAdapterName() ?? string.Empty;
+			string[] info = OS.GetVideoAdapterDriverInfo();
+			string api = $"{RenderingServer.GetCurrentRenderingDriverName()} {RenderingServer.GetVideoAdapterApiVersion()}";
+			string driverInfo = info is { Length: > 0 } ? $"{string.Join(" ", info)} {api}" : api;
+			return BuildDriverFingerprint(adapter, driverInfo);
+		}
+		catch (Exception)
+		{
+			return BuildDriverFingerprint(string.Empty, string.Empty);
+		}
+	}
+
+	/// <summary>Builds a single-line adapter+driver fingerprint for crash-breadcrumb matching.</summary>
+	public static string BuildDriverFingerprint(string? adapter, string? driverInfo)
+	{
+		static string Clean(string? value) =>
+			string.IsNullOrEmpty(value)
+				? string.Empty
+				: value.Replace('\r', ' ').Replace('\n', ' ').Trim();
+		return $"{Clean(adapter)}|{Clean(driverInfo)}";
+	}
+
+	/// <summary>True for heavyweight shaders that should compile alone (1 per batch) during warmup.</summary>
+	public static bool IsHeavyShader(string path)
+	{
+		string p = path.Replace('\\', '/');
+		return p.EndsWith("/terrain/terrain_splat.gdshader", StringComparison.Ordinal) ||
+			p.EndsWith("/water/water.gdshader", StringComparison.Ordinal) ||
+			p.Contains("/material/standard_material", StringComparison.Ordinal) ||
+			p.Contains("/material/fur_shell", StringComparison.Ordinal) ||
+			p.EndsWith("/material/families/tree_canopy.gdshader", StringComparison.Ordinal);
+	}
+
+	/// <summary>Computes the exclusive batch end index, isolating heavy shaders into 1-shader batches.</summary>
+	public static int SelectBatchEnd(IReadOnlyList<string> paths, int startIndex, int defaultPerFrame = PerFrame)
+	{
+		if (startIndex >= paths.Count)
+		{
+			return paths.Count;
+		}
+
+		if (IsHeavyShader(paths[startIndex]))
+		{
+			return startIndex + 1;
+		}
+
+		int limit = Math.Min(startIndex + Math.Max(1, defaultPerFrame), paths.Count);
+		int end = startIndex + 1;
+		while (end < limit && !IsHeavyShader(paths[end]))
+		{
+			end++;
+		}
+		return end;
+	}
+
+	/// <summary>
+	/// Loads any per-driver warmup skip list, promotes an un-cleared crash breadcrumb matching
+	/// <paramref name="driverFingerprint"/> into the skip list, and deletes stale/consumed breadcrumbs.
+	/// </summary>
+	public static HashSet<string> ConsumeCrashBreadcrumbAndLoadSkips(
+		string activeFilePath,
+		string skipFilePath,
+		string driverFingerprint,
+		out List<string> newlySkipped)
+	{
+		var skips = new HashSet<string>(StringComparer.Ordinal);
+		newlySkipped = new List<string>();
+		bool persistSkips = false;
+
+		try
+		{
+			if (!string.IsNullOrEmpty(skipFilePath) && File.Exists(skipFilePath))
+			{
+				string[] lines = File.ReadAllLines(skipFilePath);
+				if (lines.Length > 0 && string.Equals(lines[0].Trim(), driverFingerprint, StringComparison.Ordinal))
+				{
+					for (int i = 1; i < lines.Length; i++)
+					{
+						string entry = lines[i].Trim();
+						if (entry.Length > 0)
+						{
+							skips.Add(entry);
+						}
+					}
+				}
+				else
+				{
+					File.Delete(skipFilePath);
+				}
+			}
+
+			if (!string.IsNullOrEmpty(activeFilePath) && File.Exists(activeFilePath))
+			{
+				string[] lines = File.ReadAllLines(activeFilePath);
+				if (lines.Length > 0 && string.Equals(lines[0].Trim(), driverFingerprint, StringComparison.Ordinal))
+				{
+					for (int i = 1; i < lines.Length; i++)
+					{
+						string entry = lines[i].Trim();
+						if (entry.Length > 0 && skips.Add(entry))
+						{
+							newlySkipped.Add(entry);
+							persistSkips = true;
+						}
+						else if (entry.Length > 0 && !newlySkipped.Contains(entry))
+						{
+							newlySkipped.Add(entry);
+						}
+					}
+				}
+				File.Delete(activeFilePath);
+			}
+
+			if (persistSkips && !string.IsNullOrEmpty(skipFilePath))
+			{
+				string? dir = Path.GetDirectoryName(skipFilePath);
+				if (!string.IsNullOrEmpty(dir))
+				{
+					Directory.CreateDirectory(dir);
+				}
+				var sorted = new List<string>(skips);
+				sorted.Sort(StringComparer.Ordinal);
+				var output = new List<string>(1 + sorted.Count) { driverFingerprint };
+				output.AddRange(sorted);
+				File.WriteAllLines(skipFilePath, output);
+			}
+		}
+		catch (Exception)
+		{
+		}
+
+		return skips;
+	}
+
+	/// <summary>Writes and flushes the current warmup batch breadcrumb so a driver fault names its shaders.</summary>
+	public static void WriteActiveBreadcrumb(string activeFilePath, string driverFingerprint, IReadOnlyList<string> batchPaths)
+	{
+		if (string.IsNullOrEmpty(activeFilePath))
+		{
+			return;
+		}
+
+		try
+		{
+			string? dir = Path.GetDirectoryName(activeFilePath);
+			if (!string.IsNullOrEmpty(dir))
+			{
+				Directory.CreateDirectory(dir);
+			}
+
+			using var fs = new FileStream(activeFilePath, FileMode.Create, System.IO.FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough);
+			using var writer = new StreamWriter(fs);
+			writer.WriteLine(driverFingerprint);
+			for (int i = 0; i < batchPaths.Count; i++)
+			{
+				writer.WriteLine(batchPaths[i]);
+			}
+			writer.Flush();
+			fs.Flush(flushToDisk: true);
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	/// <summary>Deletes the active warmup breadcrumb after warmup completes cleanly.</summary>
+	public static void ClearActiveBreadcrumb(string activeFilePath)
+	{
+		if (string.IsNullOrEmpty(activeFilePath))
+		{
+			return;
+		}
+
+		try
+		{
+			if (File.Exists(activeFilePath))
+			{
+				File.Delete(activeFilePath);
+			}
+		}
+		catch (Exception)
+		{
 		}
 	}
 
@@ -536,8 +807,12 @@ public partial class Engine_ShaderWarmup : Node
 	}
 
 	/// <summary>True for shaders exclusive to the Classic pipeline.</summary>
-	public static bool IsClassicPipelineShader(string path) =>
-		path.Replace('\\', '/').Contains("/material/classic_caster_depth", System.StringComparison.Ordinal);
+	public static bool IsClassicPipelineShader(string path)
+	{
+		string p = path.Replace('\\', '/');
+		return p.Contains("/material/classic_caster_depth", StringComparison.Ordinal) ||
+			p.EndsWith("/Lighting/depth_prepass_marker.gdshader", StringComparison.Ordinal);
+	}
 
 	/// <summary>
 	/// Returns whether <paramref name="path"/> should be pre-warmed at startup for this process.
@@ -755,6 +1030,8 @@ public partial class Engine_ShaderWarmup : Node
 		Refii.Renderer.Mobile.MobileStableLightCounts.Configure(Refii.Core.Engine_RefiiConfig.Read(out _));
 		Refii.Renderer.Mobile.MobileStableLightCounts.Mount(_viewport);
 		Refii.Lighting.Engine_LevelAmbientOcclusion.EnsureFallbackTextureBound();
+		Refii.Lighting.Engine_LevelShadowMaps.EnsureFallbackAtlasBound();
+		Refii.Lighting.Engine_LightTable.EnsureFallbackBound();
 		Refii.Ui.Engine_UiParticles.WarmQuadShader();
 
 		_mesh = FullAttributeMesh();

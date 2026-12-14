@@ -350,6 +350,20 @@ public static class Engine_LightTable
 		return false;
 	}
 
+	/// <summary>
+	/// Ensures <c>fable_light_table</c> is bound to a valid zeroed <see cref="ImageTexture"/>
+	/// before startup shader warmup compiles shaders that declare the global sampler.
+	/// </summary>
+	public static void EnsureFallbackBound()
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost || _texture is not null)
+		{
+			return;
+		}
+
+		Refresh();
+	}
+
 	/// <summary>Writes every live light's position and range, and uploads the texture if any moved.</summary>
 	public static void Refresh()
 	{

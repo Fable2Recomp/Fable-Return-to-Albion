@@ -34,6 +34,12 @@ public static class Engine_MemoryTier
     /// <summary>The managed growth during a level build that asks for a collection.</summary>
     public const long LoadStepBytes = 200L << 20;
 
+    /// <summary>Tighter managed growth step on Low-RAM systems (100 MB).</summary>
+    public const long LowRamLoadStepBytes = 100L << 20;
+
+    /// <summary>Managed heap threshold above which Low-RAM level-load collections compact LOH.</summary>
+    public const long LowRamCompactHeapThresholdBytes = 384L << 20;
+
     /// <summary>The least time between two collections during a level build.</summary>
     public const double LoadCollectionGapSeconds = 3;
 
@@ -52,11 +58,17 @@ public static class Engine_MemoryTier
     /// <summary>The thread name used by a dedicated load-time GC collection thread.</summary>
     public const string LoadCollectionThreadName = "refii-load-gc";
 
-    /// <summary>Under this much memory (below typical 8 GB devices' ~7.6 GB) counts as Low hardware RAM.</summary>
+    /// <summary>Under this much memory (below typical 8 GB devices' ~7.6 GB) counts as Low hardware RAM on desktop.</summary>
     public const long LowRamKilobytes = 7L * 1024 * 1024;
 
     /// <summary>Low-RAM threshold in bytes (7 GiB).</summary>
     public const long LowRamThresholdBytes = LowRamKilobytes * 1024L;
+
+    /// <summary>Low-RAM threshold in KiB for unified-memory Android handhelds/phones (8 GiB).</summary>
+    public const long AndroidLowRamKilobytes = 8L * 1024 * 1024;
+
+    /// <summary>Low-RAM threshold in bytes for unified-memory Android devices (8 GiB).</summary>
+    public const long AndroidLowRamThresholdBytes = AndroidLowRamKilobytes * 1024L;
 
     /// <summary>High-RAM threshold in bytes (12 GiB).</summary>
     public const long HighRamThresholdBytes = 12L << 30;
@@ -70,7 +82,8 @@ public static class Engine_MemoryTier
     /// <summary>The decoded hero texture sources kept in the low-memory tier, in MB, when none is set.</summary>
     public const int LowRamHeroSourceMegabytes = 32;
 
-    private static readonly Lazy<MemoryTier> _hardwareTier = new(() => ClassifyTotalMemoryBytes(ReadTotalMemoryBytes()));
+    private static readonly Lazy<MemoryTier> _hardwareTier = new(() =>
+        ClassifyTotalMemoryBytes(ReadTotalMemoryBytes(), Engine_Platform.IsAndroid));
     private static readonly Lazy<bool> _isLowRam = new(ReadLowRamMode);
 
     private static long _loadBaseline = -1;
@@ -111,14 +124,22 @@ public static class Engine_MemoryTier
     public static MemoryTier EffectiveTier => ResolveEffectiveTier(HardwareTier, IsLowRam);
 
     /// <summary>Classifies a physical memory byte count into Low (&lt;7 GiB), Medium (&lt;12 GiB), or High.</summary>
-    public static MemoryTier ClassifyTotalMemoryBytes(long totalBytes)
+    public static MemoryTier ClassifyTotalMemoryBytes(long totalBytes) =>
+        ClassifyTotalMemoryBytes(totalBytes, unifiedMemoryPlatform: false);
+
+    /// <summary>
+    /// Classifies a physical memory byte count into Low, Medium, or High, using an 8 GiB cutoff
+    /// on unified-memory platforms (Android) and 7 GiB on discrete desktop platforms.
+    /// </summary>
+    public static MemoryTier ClassifyTotalMemoryBytes(long totalBytes, bool unifiedMemoryPlatform)
     {
         if (totalBytes <= 0)
         {
             return MemoryTier.High;
         }
 
-        if (totalBytes < LowRamThresholdBytes)
+        long lowThreshold = unifiedMemoryPlatform ? AndroidLowRamThresholdBytes : LowRamThresholdBytes;
+        if (totalBytes < lowThreshold)
         {
             return MemoryTier.Low;
         }
@@ -145,6 +166,9 @@ public static class Engine_MemoryTier
 
     /// <summary>Whether detected system memory falls in <see cref="MemoryTier.Low"/>; unreadable counts as false.</summary>
     public static bool IsLowRamHardware() => HardwareTier == MemoryTier.Low;
+
+    /// <summary>Whether detected system memory is strictly below 7 GiB (4–6 GB devices).</summary>
+    public static bool IsUltraLowRamHardware() => ReadTotalMemoryBytes() is > 0 and < LowRamThresholdBytes;
 
     /// <summary>The tier a setting asks for: "on" and "off" as written, anything else by the hardware RAM.</summary>
     /// <param name="mode">The setting's value, lower case.</param>
@@ -265,26 +289,26 @@ public static class Engine_MemoryTier
         long managed = GC.GetTotalMemory(false);
         double sinceCollection = (now - _loadCollected) / (double)Stopwatch.Frequency;
         if (managed < _loadBaseline) _loadBaseline = managed;
-        if (!ShouldCollect(managed, _loadBaseline, sinceCollection)) return;
-        if (_loadPlan.CeilingBytes > 0)
+        bool isLowRam = EffectiveTier == MemoryTier.Low;
+        long headroom = (isLowRam || _loadPlan.CeilingBytes > 0) ? ReadHeadroomBytes() : -1;
+        if (headroom >= 0) _loadLowestHeadroom = Math.Min(_loadLowestHeadroom, headroom);
+        if (!ShouldCollectForLoad(managed, _loadBaseline, sinceCollection, isLowRam, headroom)) return;
+        if (_loadPlan.CeilingBytes > 0 && !NearLimit(managed, _loadPlan.CeilingBytes, headroom))
         {
-            long headroom = ReadHeadroomBytes();
-            if (headroom >= 0) _loadLowestHeadroom = Math.Min(_loadLowestHeadroom, headroom);
-            if (!NearLimit(managed, _loadPlan.CeilingBytes, headroom))
-            {
-                ++_loadStepsPassed;
-                return;
-            }
+            ++_loadStepsPassed;
+            return;
         }
 
+        bool compact = isLowRam && (managed >= LowRamCompactHeapThresholdBytes ||
+            (headroom >= 0 && headroom < LoadHeadroomFloorBytes));
         _loadCollected = now;
         LoadPlan plan = _loadPlan;
         _loadCollection = plan.BigCoreThread
-            ? RunOnDedicatedThread(plan, managed)
-            : Task.Run(() => CollectForLoad(plan, managed, string.Empty));
+            ? RunOnDedicatedThread(plan, managed, compact)
+            : Task.Run(() => CollectForLoad(plan, managed, compact, string.Empty));
     }
 
-    private static void CollectForLoad(LoadPlan plan, long managed, string placed)
+    private static void CollectForLoad(LoadPlan plan, long managed, bool compact, string placed)
     {
         long started = Stopwatch.GetTimestamp();
         if (plan.NonBlocking)
@@ -296,14 +320,20 @@ public static class Engine_MemoryTier
             return;
         }
 
-        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: false);
+        if (compact)
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        }
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: compact);
         long after = GC.GetTotalMemory(false);
         Volatile.Write(ref _loadBaseline, after);
+        string compactNote = compact ? " (compacting)" : string.Empty;
         Log($"[memory-release] level build: collected {managed / 1048576} -> {after / 1048576} MB live in " +
-            $"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms{placed}");
+            $"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms{compactNote}{placed}");
     }
 
-    private static Task RunOnDedicatedThread(LoadPlan plan, long managed)
+    private static Task RunOnDedicatedThread(LoadPlan plan, long managed, bool compact)
     {
         var done = new TaskCompletionSource();
         new Thread(() =>
@@ -314,7 +344,7 @@ public static class Engine_MemoryTier
                 string placed = place is not null
                     ? $" ({place(plan.NonBlocking)}, began on cpu{Thread.GetCurrentProcessorId()})"
                     : string.Empty;
-                CollectForLoad(plan, managed, placed);
+                CollectForLoad(plan, managed, compact, placed);
             }
             catch (Exception error)
             {
@@ -330,7 +360,32 @@ public static class Engine_MemoryTier
 
     /// <summary>Whether a level build's managed growth asks for a collection now.</summary>
     public static bool ShouldCollect(long managed, long baseline, double sinceCollection) =>
-        managed - baseline >= LoadStepBytes && sinceCollection >= LoadCollectionGapSeconds;
+        ShouldCollectForLoad(managed, baseline, sinceCollection, isLowRam: false, headroomBytes: -1);
+
+    /// <summary>
+    /// Whether a level build should trigger a GC collection now, factoring in tighter Low-RAM
+    /// growth steps (100 MB) and OS available-memory headroom on Low-RAM systems.
+    /// </summary>
+    public static bool ShouldCollectForLoad(
+        long managed,
+        long baseline,
+        double sinceCollection,
+        bool isLowRam,
+        long headroomBytes)
+    {
+        if (sinceCollection < LoadCollectionGapSeconds)
+        {
+            return false;
+        }
+
+        long step = isLowRam ? LowRamLoadStepBytes : LoadStepBytes;
+        if (managed - baseline >= step)
+        {
+            return true;
+        }
+
+        return isLowRam && headroomBytes >= 0 && headroomBytes < LoadHeadroomFloorBytes;
+    }
 
     /// <summary>Whether a growth step is worth collecting given the heap ceiling and system headroom.</summary>
     public static bool NearLimit(long managed, long ceiling, long headroom) =>

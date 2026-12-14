@@ -64,6 +64,20 @@ public static class Engine_MemoryHygiene
 		return true;
 	}
 
+	/// <summary>
+	/// Drops CPU surface arrays for a single static unrigged mesh when memory release is enabled.
+	/// </summary>
+	internal static bool TryForgetStaticMesh(Mesh mesh)
+	{
+		if (!Engine_MemoryTier.Wanted() || !ShouldForgetStaticMesh(mesh))
+		{
+			return false;
+		}
+
+		Refii.Models.Engine_MdlSurfaceArrays.Forget(mesh);
+		return true;
+	}
+
 	public static void ForgetMeshCopies(Node region)
 	{
 		if (!Engine_MemoryTier.Wanted())

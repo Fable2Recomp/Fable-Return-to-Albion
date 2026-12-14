@@ -112,6 +112,18 @@ public sealed class AndroidGraphicsPresetTests
         AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 830").Preset).IsEqual(GraphicsPresets.High);
         AssertThat(AndroidPhoneLauncher.FirstPreset("Adreno (TM) 830").Cap).IsEqual("30");
         AssertThat(AndroidPhoneLauncher.FirstPreset("unknown").Preset).IsEqual(GraphicsPresets.Balanced);
+
+        long aynThorBytes = 7363580L * 1024L;
+        AssertThat(AndroidPhoneLauncher.RecommendedPresetFor("Adreno (TM) 740", 6L << 30, isAndroid: true))
+            .IsEqual(GraphicsPresets.UltraLow);
+        AssertThat(AndroidPhoneLauncher.RecommendedPresetFor("Adreno (TM) 740", aynThorBytes, isAndroid: true))
+            .IsEqual(GraphicsPresets.Low);
+        AssertThat(AndroidPhoneLauncher.RecommendedPresetFor("Adreno (TM) 640", aynThorBytes, isAndroid: true))
+            .IsEqual(GraphicsPresets.UltraLow);
+        AssertThat(AndroidPhoneLauncher.RecommendedPresetFor("Adreno (TM) 740", 11L << 30, isAndroid: true))
+            .IsEqual(GraphicsPresets.Balanced);
+        AssertThat(AndroidPhoneLauncher.RecommendedPresetFor("Adreno (TM) 740", aynThorBytes, isAndroid: false))
+            .IsEqual(GraphicsPresets.Balanced);
     }
 
     /// <summary>Use the phone screen as the High and Ultra reference without affecting desktop windows.</summary>

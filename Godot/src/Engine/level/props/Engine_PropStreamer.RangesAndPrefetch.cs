@@ -84,6 +84,7 @@ public partial class Engine_PropStreamer
         _pending.Clear();
         _remaining.Clear();
         _remainingPaths.Clear();
+        _remainingModelRefs.Clear();
         _scan = 0;
         _done = 0;
         _loaded = 0;
@@ -99,7 +100,9 @@ public partial class Engine_PropStreamer
         _remaining.AddRange(_pending);
         foreach (GeometryInstance3D queued in _pending)
         {
-            _remainingPaths.Add(queued.GetMeta(ModelPathMeta).AsString());
+            string queuedPath = queued.GetMeta(ModelPathMeta).AsString();
+            _remainingPaths.Add(queuedPath);
+            IncrementModelRef(queuedPath);
         }
 
         StartPrefetch();

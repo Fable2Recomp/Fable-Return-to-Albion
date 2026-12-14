@@ -89,11 +89,14 @@ public sealed class P1RendererModeBoundaryTests
     public void ShaderWarmup_IsolatesClassicAndModernPipelines()
     {
         const string classicCaster = "res://src/Engine/material/classic_caster_depth.gdshader";
+        const string depthMarker = "res://src/Engine/Lighting/depth_prepass_marker.gdshader";
         const string modernStandard = "res://src/Engine/material/standard_material.gdshader";
         const string dynamicSkyShader = "res://src/Engine/level/environment/dynamic/sky.gdshader";
 
         AssertThat(Engine_ShaderWarmup.ShouldWarmShader(classicCaster, dynamicWeatherEnabled: true, classicActive: false)).IsFalse();
         AssertThat(Engine_ShaderWarmup.ShouldWarmShader(classicCaster, dynamicWeatherEnabled: false, classicActive: true)).IsTrue();
+        AssertThat(Engine_ShaderWarmup.ShouldWarmShader(depthMarker, dynamicWeatherEnabled: false, classicActive: false)).IsFalse();
+        AssertThat(Engine_ShaderWarmup.ShouldWarmShader(depthMarker, dynamicWeatherEnabled: false, classicActive: true)).IsTrue();
 
         AssertThat(Engine_ShaderWarmup.ShouldWarmShader(modernStandard, dynamicWeatherEnabled: true, classicActive: false)).IsTrue();
         AssertThat(Engine_ShaderWarmup.ShouldWarmShader(modernStandard, dynamicWeatherEnabled: true, classicActive: true)).IsFalse();

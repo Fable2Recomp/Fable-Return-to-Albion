@@ -562,7 +562,11 @@ public partial class AndroidPhoneLauncher : Control
     /// <summary>Runs the existing configured Android host without initializing a second guest.</summary>
     private void PlayInstalled()
     {
-        if (!Busy && _runtime != null) GetTree().ChangeSceneToFile("res://src/android/AndroidGame.tscn");
+        if (!Busy && _runtime != null)
+        {
+            ReleaseLauncherMemoryBeforeGame();
+            GetTree().ChangeSceneToFile("res://src/android/AndroidGame.tscn");
+        }
     }
 
     /// <summary>Activates a verified fresh installation or replacement while preserving previous configuration and saves.</summary>
@@ -574,9 +578,17 @@ public partial class AndroidPhoneLauncher : Control
             _runtime = AndroidInstallState.Activate(_user, _selected, _result!);
             PruneUnused();
             Prepare(Path.Combine(_app, "runtime"), _runtime.GameRoot);
+            ReleaseLauncherMemoryBeforeGame();
             GetTree().ChangeSceneToFile("res://src/android/AndroidGame.tscn");
         }
         catch (Exception error) { _message = "Cannot play this installation: " + error.Message; }
+    }
+
+    private static void ReleaseLauncherMemoryBeforeGame()
+    {
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+            System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
     }
 
     /// <summary>Removes the installs and builds the game no longer uses (<see cref="AndroidInstallState.PruneUnused"/>); a failure only logs.</summary>
@@ -725,12 +737,35 @@ public partial class AndroidPhoneLauncher : Control
 
     private static readonly Lazy<string> GpuName = new(AdapterName);
 
-    /// <summary>Limit the first-run GPU recommendation on low-memory hardware.</summary>
+    /// <summary>Limit the first-run GPU recommendation on low-memory Android hardware.</summary>
     /// <param name="adapter">Optional adapter name for an offline launcher.</param>
     internal static string RecommendedPreset(string? adapter = null) =>
-        Engine_Platform.IsAndroid && Engine_MemoryTier.IsLowRamHardware()
-            ? GraphicsPresets.UltraLow
-            : FirstPreset(adapter ?? GpuName.Value).Preset;
+        RecommendedPresetFor(adapter ?? GpuName.Value, Engine_MemoryTier.ReadTotalMemoryBytes(), Engine_Platform.IsAndroid);
+
+    /// <summary>
+    /// Pure first-run preset selector: &lt;7 GiB Android forces UltraLow, 7–8 GiB Android (8 GB devices)
+    /// caps at Low (paired with low-memory=on), and 12 GB+ / desktop keeps the GPU recommendation.
+    /// </summary>
+    internal static string RecommendedPresetFor(string adapter, long totalBytes, bool isAndroid)
+    {
+        string gpuPreset = FirstPreset(adapter).Preset;
+        if (!isAndroid || totalBytes <= 0)
+        {
+            return gpuPreset;
+        }
+
+        if (totalBytes < Engine_MemoryTier.LowRamThresholdBytes)
+        {
+            return GraphicsPresets.UltraLow;
+        }
+
+        if (totalBytes < Engine_MemoryTier.AndroidLowRamThresholdBytes)
+        {
+            return gpuPreset == GraphicsPresets.UltraLow ? GraphicsPresets.UltraLow : GraphicsPresets.Low;
+        }
+
+        return gpuPreset;
+    }
 
     /// <summary>Selects the initial mobile preset and frame cap from the GPU adapter name.</summary>
     /// <param name="adapter">GPU name reported by the renderer.</param>

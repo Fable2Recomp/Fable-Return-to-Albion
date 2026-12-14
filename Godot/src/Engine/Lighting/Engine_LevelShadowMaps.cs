@@ -977,6 +977,27 @@ public static partial class Engine_LevelShadowMaps
 	}
 
 	/// <summary>
+	/// Ensures <c>fable_static_shadow_atlas</c> is bound to a valid <see cref="Texture2DArray"/>
+	/// before shaders compile or draw during startup warmup. No-op in test hosts or when an atlas
+	/// is already bound.
+	/// </summary>
+	public static void EnsureFallbackAtlasBound()
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		if (_boundAtlasTextureArray is { } bound && GodotObject.IsInstanceValid(bound))
+		{
+			return;
+		}
+
+		Texture2DArray fallback = EnsureFallbackAtlasTextureArray();
+		RenderingServer.GlobalShaderParameterSet(Engine_LightTable.ShadowAtlasGlobalName, fallback);
+	}
+
+	/// <summary>
 	/// Releases the active static shadow map container, unbinds its GPU texture array in favour of
 	/// the 4x4 fallback atlas, and clears cached model triangles.
 	/// </summary>

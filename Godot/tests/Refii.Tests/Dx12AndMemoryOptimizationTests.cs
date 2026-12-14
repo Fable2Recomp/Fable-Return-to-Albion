@@ -1978,4 +1978,77 @@ public sealed class Dx12AndMemoryOptimizationTests
 		AssertThat(Refii.Animations.Engine_ClipAnimator.ShouldDeferClipDecode(1, false, 24, 15)).IsFalse();
 		AssertThat(Refii.Animations.Engine_ClipAnimator.ShouldDeferClipDecode(1, true, 64, 120)).IsFalse();
 	}
+
+	/// <summary>
+	/// Verifies Issue #157 shader warmup batch isolation for heavy shaders, crash breadcrumb
+	/// promotion into per-driver skip lists, and terrain splat extent divide-by-zero protection.
+	/// </summary>
+	[TestCase]
+	public void ShaderWarmup_IsolatesHeavyShadersAndTracksDriverCrashBreadcrumbs()
+	{
+		var paths = new[]
+		{
+			"res://src/Engine/fx/fx_additive.gdshader",
+			"res://src/Engine/fx/fx_alpha.gdshader",
+			"res://src/Engine/level/terrain/terrain_splat.gdshader",
+			"res://src/Engine/level/water/water.gdshader",
+			"res://src/Engine/material/standard_material.gdshader",
+			"res://src/Engine/ui/ui_quad.gdshader",
+		};
+
+		// Lightweight batch stops before heavy terrain_splat (yields indices [0..2) -> 2).
+		AssertThat(Refii.Models.Engine_ShaderWarmup.SelectBatchEnd(paths, 0, 3)).IsEqual(2);
+		// Heavy shaders compile alone (1 per frame).
+		AssertThat(Refii.Models.Engine_ShaderWarmup.SelectBatchEnd(paths, 2, 3)).IsEqual(3);
+		AssertThat(Refii.Models.Engine_ShaderWarmup.SelectBatchEnd(paths, 3, 3)).IsEqual(4);
+		AssertThat(Refii.Models.Engine_ShaderWarmup.SelectBatchEnd(paths, 4, 3)).IsEqual(5);
+		AssertThat(Refii.Models.Engine_ShaderWarmup.SelectBatchEnd(paths, 5, 3)).IsEqual(6);
+
+		string tempDir = Path.Combine(Path.GetTempPath(), "refii-warmup-test-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(tempDir);
+		string activePath = Path.Combine(tempDir, Refii.Models.Engine_ShaderWarmup.ActiveBreadcrumbFileName);
+		string skipPath = Path.Combine(tempDir, Refii.Models.Engine_ShaderWarmup.SkipListFileName);
+		try
+		{
+			string fpA = Refii.Models.Engine_ShaderWarmup.BuildDriverFingerprint("AMD Radeon RX 6600", "Adrenalin 25.3 Vulkan 1.4.315");
+			string fpB = Refii.Models.Engine_ShaderWarmup.BuildDriverFingerprint("AMD Radeon RX 6600", "Adrenalin 26.1 Vulkan 1.4.330");
+
+			Refii.Models.Engine_ShaderWarmup.WriteActiveBreadcrumb(activePath, fpA, new[]
+			{
+				"res://src/Engine/level/terrain/terrain_splat.gdshader",
+				"res://src/Engine/level/water/water.gdshader",
+			});
+
+			HashSet<string> skipsAfterCrash = Refii.Models.Engine_ShaderWarmup.ConsumeCrashBreadcrumbAndLoadSkips(
+				activePath, skipPath, fpA, out List<string> newlySkipped);
+			AssertThat(File.Exists(activePath)).IsFalse();
+			AssertThat(newlySkipped.Count).IsEqual(2);
+			AssertThat(skipsAfterCrash.Contains("res://src/Engine/level/terrain/terrain_splat.gdshader")).IsTrue();
+			AssertThat(skipsAfterCrash.Contains("res://src/Engine/level/water/water.gdshader")).IsTrue();
+
+			// Clean run loads persisted skips for the same driver; Clean finish removes active breadcrumb.
+			HashSet<string> reloadedSkips = Refii.Models.Engine_ShaderWarmup.ConsumeCrashBreadcrumbAndLoadSkips(
+				activePath, skipPath, fpA, out List<string> secondNewlySkipped);
+			AssertThat(secondNewlySkipped.Count).IsEqual(0);
+			AssertThat(reloadedSkips.Count).IsEqual(2);
+
+			// Driver upgrade resets the skip list so previously crashing shaders are re-tested.
+			HashSet<string> afterDriverUpdate = Refii.Models.Engine_ShaderWarmup.ConsumeCrashBreadcrumbAndLoadSkips(
+				activePath, skipPath, fpB, out List<string> driverUpgradeNewlySkipped);
+			AssertThat(driverUpgradeNewlySkipped.Count).IsEqual(0);
+			AssertThat(afterDriverUpdate.Count).IsEqual(0);
+		}
+		finally
+		{
+			if (Directory.Exists(tempDir))
+			{
+				Directory.Delete(tempDir, recursive: true);
+			}
+		}
+
+		string splatIncPath = Path.Combine(
+			FindRepoRoot(), "src", "Engine", "level", "terrain", "terrain_splat_body.gdshaderinc");
+		string splatInc = File.ReadAllText(splatIncPath);
+		AssertThat(splatInc.Contains("max(chunk_origin_extent.zw, vec2(1e-4))", StringComparison.Ordinal)).IsTrue();
+	}
 }
