@@ -91,7 +91,8 @@ PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_LoadCoopHero);
 PPC_EXTERN_FUNC(__imp__rex_lhFrontEnd_CommitNewGame);
 
 namespace refii::vfs {
-bool RaiseStartGame(PPCContext& ctx, uint8_t* base, const std::string& save, const std::string& level);
+bool RaiseStartGame(PPCContext& ctx, uint8_t* base, const std::string& save, const std::string& level,
+                    bool new_game);
 }  // namespace refii::vfs
 PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_SignInPlayerTwo);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_ListPickerSaves);
@@ -319,7 +320,7 @@ REX_EXTERN(rex_lhSaveManager_LoadFromDevice) {
 // SetStartGameTarget, so the start is raised here, before it; a refusal leaves the front end where it is.
 REX_EXTERN(rex_lhFrontEnd_CommitNewGame) {
   REX_FUNC_PROLOGUE();
-  if (refii::vfs::RaiseStartGame(ctx, base, std::string(), "BWSSlums")) {
+  if (refii::vfs::RaiseStartGame(ctx, base, std::string(), "BWSSlums", true)) {
     REXLOG_INFO("Refii player state: a new game's start was refused by a start_game handler");
     return;
   }

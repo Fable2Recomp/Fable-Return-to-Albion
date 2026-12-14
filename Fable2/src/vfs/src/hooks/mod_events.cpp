@@ -221,6 +221,7 @@ PPC_EXTERN_FUNC(__imp__rex_CActionFactory_CreateFromDefinition);
 PPC_EXTERN_FUNC(__imp__rex_lhGameFlowGuiMode_Apply);
 PPC_EXTERN_FUNC(__imp__rex_lhGameFlowGuiMode_Remove);
 PPC_EXTERN_FUNC(__imp__rex_lhFrontEnd_SetStartGameTarget);
+PPC_EXTERN_FUNC(__imp__rex_lhFrontEndGame_CreateInGameState);
 // Called, never overridden here: the game's own bodies by their config names.
 PPC_EXTERN_FUNC(__imp__rex_lhSmartPtr_Deref);
 PPC_EXTERN_FUNC(__imp__rex_CECHealth_CalculateDamage);
@@ -9621,8 +9622,9 @@ extern "C" uint64_t RefiiAchievementBindUser(uint32_t user_index, const char* sa
 namespace refii::vfs {
 
 // The start stated to the mods (StartGameEvent) and to the front end's Lua when no game VM is up; true
-// when a handler refused it. `save` "" for a new game.
-bool RaiseStartGame(PPCContext& ctx, uint8_t* base, const std::string& save, const std::string& level) {
+// when a handler refused it. `save` "" for a new game and for a co-op join.
+bool RaiseStartGame(PPCContext& ctx, uint8_t* base, const std::string& save, const std::string& level,
+                    bool new_game) {
   const bool front_end_lua = !refii::vfs::GameLuaUp(base);
   if (!AnySubscriber(REFII_EVENT_START_GAME) && !front_end_lua) {
     return false;
@@ -9634,7 +9636,7 @@ bool RaiseStartGame(PPCContext& ctx, uint8_t* base, const std::string& save, con
   e.base = base;
   e.save = save.c_str();
   e.level = level.c_str();
-  e.new_game = save.empty();
+  e.new_game = new_game;
   e.player = 1;
   e.commit = commit.c_str();
   Dispatch(e);
@@ -9660,7 +9662,7 @@ REX_EXTERN(rex_lhFrontEnd_SetStartGameTarget) {
   // A cancel leaves the front end where it is: the host's save gate refuses a load whose
   // save was written under mods now missing until the player answers its box, then posts the
   // same commit again (Engine_ModSaveGate).
-  if (refii::vfs::RaiseStartGame(ctx, base, save, level)) {
+  if (refii::vfs::RaiseStartGame(ctx, base, save, level, save.empty())) {
     return;
   }
   // A new game (no save): player one's hero is one no save holds yet, so its achievements start
@@ -9673,6 +9675,28 @@ REX_EXTERN(rex_lhFrontEnd_SetStartGameTarget) {
     }
   }
   __imp__rex_lhFrontEnd_SetStartGameTarget(ctx, base);
+}
+
+namespace refii::vfs {
+bool IsCoopJoiner(uint8_t* base);
+}  // namespace refii::vfs
+
+// A CO-OP JOIN FROM THE TITLE starts here: the front end's run loop (`lhFrontEndState_Run` TU1
+// 0x82319DF0..0x82319E08 / disc 0x82355668..0x82355680) creates the in-game state itself once the
+// host's join answer stood (`sub_8217EB08()+0x530` or net+0xDA) and the session is a client's
+// (net+0x34 && net+0x36), with no SetStartGameTarget and no commit. The other creators are the New
+// Game commit and SetStartGameTarget, which raise their own start and never run as a client. The
+// level is the one the host's packet stated (g_StartLevelName). A join is not refusable: the host's
+// session is already carrying this client. TU1 0x82319928 / disc 0x823551A0.
+REX_EXTERN(rex_lhFrontEndGame_CreateInGameState) {
+  REX_FUNC_PROLOGUE();
+  if (refii::vfs::IsCoopJoiner(base)) {
+    const std::string level = refii::vfs::ReadGuestLhString(base, refii::guest::Address(0x83497588u));
+    if (refii::vfs::RaiseStartGame(ctx, base, std::string(), level, false)) {
+      REXLOG_INFO("Refii player state: a start_game handler refused a co-op join; a join is not refusable");
+    }
+  }
+  __imp__rex_lhFrontEndGame_CreateInGameState(ctx, base);
 }
 
 namespace {
