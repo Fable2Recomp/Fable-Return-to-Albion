@@ -4,6 +4,7 @@
 1	Fable2/src/vfs/src/hooks/babel_text_hooks.cpp
 2	Godot/src/Engine/audio/Engine_AudioOutput.cs
 1	Godot/src/Engine/core/Engine_AppRoot.cs
+1	Godot/src/Engine/core/Engine_MemoryTier.cs
 1	Godot/src/Engine/core/Engine_OsThreads.cs
 1	Godot/src/Titles/Fable2/game/GameUi.cs
 1	Godot/src/Titles/Fable2/ui/Engine_UiSpellAssignSet.cs
@@ -25,6 +26,7 @@
 2	rexglue-net/shadow/rexglue-sdk/src/ui/CMakeLists.txt
 5	rexglue-net/shadow/rexglue-sdk/src/ui/vulkan/vulkan_presenter.cpp
 2	rexglue-net/shadow/rexglue-sdk/src/ui/window_sdl.cpp
+1	src/host/refii_host.cpp
 1	src/hostcore/CMakeLists.txt
 1	src/hostcore/include/host_backtrace.h
 3	src/hostcore/src/crash_handlers.cpp
