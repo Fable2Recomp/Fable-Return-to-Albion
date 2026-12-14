@@ -1681,8 +1681,11 @@ struct PausedEvent : Event {
 /// (`sub_822651A0(&g_StartLevelName, a3)`); it then flags the game-state change
 /// `*(*(0x83496AC0+12)+92) = 1` and creates the in-game state `sub_82319928`). Callers: the root
 /// screen's action handler 0x826df880, GUI_FrontendRoot_MenuActionDispatch 0x826e0498, the
-/// load-game page 0x826e0f34, and the host's own New Game pump action. Raised BEFORE the call,
-/// read-only; on the title there is no game VM, so Lua hears it in mod/frontend.lua.
+/// load-game page 0x826e0f34. The New Game commit `sub_82379628` (disc `sub_8237A0C8`) names its own
+/// start and raises it before itself; a co-op join from the title is the front end's run loop creating
+/// the in-game state as a client (0x82319E08 / disc 0x82355680), raised from
+/// rex_lhFrontEndGame_CreateInGameState with new_game false and never refusable. Raised BEFORE the
+/// call; on the title there is no game VM, so Lua hears it in mod/frontend.lua.
 struct StartGameEvent : Event {
   static constexpr int32_t kKind = REFII_EVENT_START_GAME;
   /// The save's name ("" for a new game).
