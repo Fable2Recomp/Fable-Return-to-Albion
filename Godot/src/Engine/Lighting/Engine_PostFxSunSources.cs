@@ -25,6 +25,7 @@ public partial class Engine_PostFxSunSources : Node
         public float Distance;
         public int Mode;
         public bool Active;
+        public float Visibility;
     }
 
     public struct Sources
@@ -80,6 +81,7 @@ public partial class Engine_PostFxSunSources : Node
     private Source _disc;
     private bool _discEnabled;
     private bool? _lastPublishedActive;
+    private float _lastPublishedVisibility = 1f;
     private readonly Dictionary<uint, Texture2D?> _textures = new();
     private readonly HashSet<uint> _reported = new();
 
@@ -132,14 +134,17 @@ public partial class Engine_PostFxSunSources : Node
         }
 
         bool active = Engine_PostFxParams.Enabled && _discEnabled && Engine_PostFxParams.Bloom;
-        if (!dirty && _lastPublishedActive == active)
+        float visibility = Engine_DynamicSunOcclusion.SunVisibility;
+        if (!dirty && _lastPublishedActive == active && visibility == _lastPublishedVisibility)
         {
             return;
         }
         _lastPublishedActive = active;
+        _lastPublishedVisibility = visibility;
 
         Source disc = _disc;
         disc.Active = active;
+        disc.Visibility = visibility;
 
         lock (Gate)
         {

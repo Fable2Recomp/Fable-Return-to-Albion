@@ -16,6 +16,28 @@ public static partial class Engine_MdlMaterial
         public static readonly StringName Name = "sways_in_wind";
     }
 
+    public static StringName SurfaceWeatherResponseName => SurfaceWeatherHolder.Name;
+
+    private static class SurfaceWeatherHolder
+    {
+        public static readonly StringName Name = "surface_weather_response";
+    }
+
+    public static float SurfaceWeatherResponse(bool skinned) => skinned ? 0f : 1f;
+
+    public static void ApplySurfaceWeather(Material? material, bool skinned)
+    {
+        if (!skinned)
+        {
+            return;
+        }
+
+        for (Material? pass = material; pass is ShaderMaterial shaded; pass = shaded.NextPass)
+        {
+            shaded.SetShaderParameter(SurfaceWeatherResponseName, SurfaceWeatherResponse(skinned));
+        }
+    }
+
     /// <summary>
     /// The wind's direction in world XZ, as a UNIT vector. Set by the level from its theme.
     /// </summary>
@@ -473,7 +495,7 @@ public static partial class Engine_MdlMaterial
     /// </summary>
     internal static string BuildSharedKey(
         MdlMaterial material, Refii.Models.MdlInfo info, bool authoredNormals, bool tangentBasis = true,
-        bool explicitBothSides = false, bool isGlass = false)
+        bool explicitBothSides = false, bool isGlass = false, bool skinned = false)
     {
         bool usesWind = info.SwaysInWind || info.MovementMode != 0;
         string windPart = usesWind
@@ -497,6 +519,7 @@ public static partial class Engine_MdlMaterial
             tangentBasis ? "t" : "-",
             explicitBothSides ? "2" : "-",
             isGlass ? "g" : "-",
+            skinned ? "k" : "-",
             Engine_TranslucentPass.KeyPart(info),
             windPart);
     }
@@ -521,7 +544,7 @@ public static partial class Engine_MdlMaterial
     /// </remarks>
     public static Material? TryCreateShared(
         MdlMaterial? material, Refii.Models.MdlInfo info, bool authoredNormals,
-        bool tangentBasis = true, bool explicitBothSides = false, bool isGlass = false)
+        bool tangentBasis = true, bool explicitBothSides = false, bool isGlass = false, bool skinned = false)
     {
         if (material is null)
         {
@@ -530,7 +553,7 @@ public static partial class Engine_MdlMaterial
 
         // Built once per surface at BUILD time, not per frame; the string is the cheap part of a
         // call that otherwise decodes textures.
-        string key = BuildSharedKey(material, info, authoredNormals, tangentBasis, explicitBothSides, isGlass);
+        string key = BuildSharedKey(material, info, authoredNormals, tangentBasis, explicitBothSides, isGlass, skinned);
 
         if (_shared.TryGetValue(key, out Material? hit))
         {
@@ -547,6 +570,7 @@ public static partial class Engine_MdlMaterial
         }
 
         Interlocked.Increment(ref SharedBuilt);
+        ApplySurfaceWeather(built, skinned);
 
         if (overridden)
         {

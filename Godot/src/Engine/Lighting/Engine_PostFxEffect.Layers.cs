@@ -490,14 +490,17 @@ public partial class Engine_PostFxEffect
                     Radial(1, beamsUv);
                 }
             }
-            else if (raysOn && sunOnScreen && sun.Disc.Active && sun.Disc.TextureRid.IsValid &&
-                RenderingServer.TextureGetRdTexture(sun.Disc.TextureRid) is var discRd && discRd.IsValid)
+            else if (raysOn && sunOnScreen && SunLayerTexture(in sun) is var discRd && discRd.IsValid)
             {
                 _raysZeroCleared = false;
                 BeginBatch();
-                SunLayer(depth, sunUv, sun.Disc, discRd, camBasis, camOrigin, projection);
+                SunLayer(depth, sunUv, sun, discRd, camBasis, camOrigin, projection);
                 Radial(0, sunUv);
                 Radial(1, sunUv);
+                if (Engine_PostFxParams.SunShafts > 0.0f)
+                {
+                    AddLayer(colour, size, _rays[0], _shaftAddSet, 1.0f, ShaftLayerSpace);
+                }
             }
             else
             {
@@ -967,7 +970,12 @@ public partial class Engine_PostFxEffect
     /// the set is keyed on (colour, layer), so two layers sharing one set would rebuild it on
     /// every dispatch.
     /// </summary>
-    private void AddLayer(Rid colour, Vector2I size, Rid layer, KeyedSet set, float gain)
+    private void AddLayer(Rid colour, Vector2I size, Rid layer, KeyedSet set, float gain) =>
+        AddLayer(colour, size, layer, set, gain, Refii.Models.Engine_ClassicMaterial.Active ? 1.0f : 0.0f);
+
+    private const float ShaftLayerSpace = 2.0f;
+
+    private void AddLayer(Rid colour, Vector2I size, Rid layer, KeyedSet set, float gain, float space)
     {
         float effectiveGain = gain * Math.Max(Engine_PostFxParams.EmissionBoost, 1.0f);
         if (effectiveGain <= 1e-6f)
@@ -990,7 +998,7 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(push.AsSpan(0), size.X);
         BitConverter.TryWriteBytes(push.AsSpan(4), size.Y);
         BitConverter.TryWriteBytes(push.AsSpan(8), effectiveGain);
-        BitConverter.TryWriteBytes(push.AsSpan(12), Refii.Models.Engine_ClassicMaterial.Active ? 1.0f : 0.0f);
+        BitConverter.TryWriteBytes(push.AsSpan(12), space);
         Dispatch(_addlayerPipeline, set.Set, push, (size.X + 7) / 8, (size.Y + 7) / 8);
     }
 
@@ -1246,18 +1254,59 @@ public partial class Engine_PostFxEffect
     /// this into off_8331A9A8 (half-res 2_10_10_10 UNORM, additive, z-tested) and the rays
     /// chain reads NOTHING else — not the scene, not a beams billboard.
     /// </summary>
+    private static void WriteVector(System.Span<byte> push, int offset, Vector3 value, float w)
+    {
+        BitConverter.TryWriteBytes(push.Slice(offset, 4), value.X);
+        BitConverter.TryWriteBytes(push.Slice(offset + 4, 4), value.Y);
+        BitConverter.TryWriteBytes(push.Slice(offset + 8, 4), value.Z);
+        BitConverter.TryWriteBytes(push.Slice(offset + 12, 4), w);
+    }
+
+    private static Rid SunLayerTexture(in Engine_PostFxSunSources.Sources sun)
+    {
+        if (sun.Disc.Active && sun.Disc.TextureRid.IsValid &&
+            RenderingServer.TextureGetRdTexture(sun.Disc.TextureRid) is var discRd && discRd.IsValid)
+        {
+            return discRd;
+        }
+
+        if (Engine_PostFxParams.SunShafts > 0.0f &&
+            Refii.Level.Engine_DynamicSunOcclusion.TryShaftMask(out Rid maskRid, out _, out _))
+        {
+            return RenderingServer.TextureGetRdTexture(maskRid);
+        }
+
+        return default;
+    }
+
     private void SunLayer(
-        Rid depth, Vector2 sunUv, in Engine_PostFxSunSources.Source disc, Rid discTexture,
+        Rid depth, Vector2 sunUv, in Engine_PostFxSunSources.Sources sun, Rid discTexture,
         Basis camBasis, Vector3 camOrigin, Projection projection)
     {
+        Engine_PostFxSunSources.Source disc = sun.Disc;
         RenderingDevice rd = _rd!;
-        if (!_sunlayerSet.Matches(rd, depth, discTexture))
+        float shaftStrength = Engine_PostFxParams.SunShafts;
+        Rid shaftMask = default;
+        Vector3 maskSun = sun.SunDirection;
+        float maskRadius = 0.0f;
+        if (shaftStrength > 0.0f &&
+            Refii.Level.Engine_DynamicSunOcclusion.TryShaftMask(out Rid maskRid, out Vector3 publishedSun, out float publishedRadius) &&
+            RenderingServer.TextureGetRdTexture(maskRid) is var maskRd && maskRd.IsValid)
         {
-            _sunlayerSet.Replace(rd, depth, discTexture, _sunlayerShader, new RDUniform[]
+            shaftMask = maskRd;
+            maskSun = publishedSun;
+            maskRadius = publishedRadius;
+        }
+
+        Rid boundMask = shaftMask.IsValid ? shaftMask : discTexture;
+        if (!_sunlayerSet.Matches(rd, depth, discTexture, boundMask))
+        {
+            _sunlayerSet.Replace(rd, depth, discTexture, boundMask, _sunlayerShader, new RDUniform[]
             {
                 Sampler(_nearestSampler, depth, 0),
                 Sampler(_linearSampler, discTexture, 1),
                 Image(_rays[0], 2),
+                Sampler(_linearSampler, boundMask, 3),
             });
         }
 
@@ -1280,7 +1329,7 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(push.Slice(0, 4), _quarterSize.X);
         BitConverter.TryWriteBytes(push.Slice(4, 4), _quarterSize.Y);
         BitConverter.TryWriteBytes(push.Slice(8, 4), farValue);
-        BitConverter.TryWriteBytes(push.Slice(12, 4), 0.0f);
+        BitConverter.TryWriteBytes(push.Slice(12, 4), shaftStrength);
         BitConverter.TryWriteBytes(push.Slice(16, 4), sunUv.X);
         BitConverter.TryWriteBytes(push.Slice(20, 4), sunUv.Y);
         BitConverter.TryWriteBytes(push.Slice(24, 4), halfUv.X);
@@ -1288,11 +1337,15 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(push.Slice(32, 4), disc.Colour.X * boost);
         BitConverter.TryWriteBytes(push.Slice(36, 4), disc.Colour.Y * boost);
         BitConverter.TryWriteBytes(push.Slice(40, 4), disc.Colour.Z * boost);
-        BitConverter.TryWriteBytes(push.Slice(44, 4), 1.0f);
+        BitConverter.TryWriteBytes(push.Slice(44, 4), disc.Active ? disc.Visibility : 0.0f);
         BitConverter.TryWriteBytes(push.Slice(48, 4), waterPlane.X);
         BitConverter.TryWriteBytes(push.Slice(52, 4), waterPlane.Y);
         BitConverter.TryWriteBytes(push.Slice(56, 4), waterPlane.Z);
         BitConverter.TryWriteBytes(push.Slice(60, 4), waterPlane.W);
+        Engine_PostFxParams.ShaftFrame(maskSun, camBasis, out Vector3 sunView, out Vector3 rightView, out Vector3 upView);
+        WriteVector(push, 64, sunView, maskRadius);
+        WriteVector(push, 80, rightView, px > 1e-8f ? 1.0f / px : 0.0f);
+        WriteVector(push, 96, upView, py > 1e-8f ? 1.0f / py : 0.0f);
 
         Dispatch(
             _sunlayerPipeline,

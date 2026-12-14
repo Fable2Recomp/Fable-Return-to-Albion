@@ -152,16 +152,17 @@ public partial class Engine_SkyEnvironmentNode
         if (Current == this)
         {
             bool dynLightActive = Engine_DynamicSky.Enabled && Engine_DynamicSky.LightingOverride;
-            if (dynLightActive || _dynamicSkyLightingWasActive)
+            bool dynSunFollowed = dynLightActive || (Engine_DynamicSky.Enabled && Engine_DynamicSky.CloudShadows);
+            if (dynSunFollowed || _dynamicSkyLightingWasActive)
             {
-                _dynamicSkyLightingWasActive = dynLightActive;
+                _dynamicSkyLightingWasActive = dynSunFollowed;
                 Engine_DynamicSkyLighting.Update(_dynamicSky?.Weather ?? default,
                     _frame is { } weatherFrame ? Engine_DynamicSky.Daylight(weatherFrame) : 0f,
                     dynLightActive);
                 if (_frame is { } sunFrame)
                     Engine_DynamicSkyLighting.ConfigureSun(sunFrame, _dynamicSky?.Weather ?? default,
                         dynLightActive, Engine_DynamicSky.CloudShadows,
-                        Lighting?.HasSky ?? false);
+                        Lighting?.HasSky ?? false, dynSunFollowed);
                 RenderingServer.GlobalShaderParameterSet(Global_dynamic_sun_toward, Engine_DynamicSkyLighting.SunToward);
                 RenderingServer.GlobalShaderParameterSet(Global_dynamic_sun_radiance, Engine_DynamicSkyLighting.OverridesSun
                     ? Engine_DynamicSkyLighting.SunColour * Engine_DynamicSkyLighting.SunEnergy : Vector3.Zero);
@@ -175,8 +176,15 @@ public partial class Engine_SkyEnvironmentNode
 
         Engine_DynamicCloudShadows.Sync(this, ref _dynamicCloudShadowCaster,
             Engine_DynamicSky.Enabled ? Environment?.Sky?.SkyMaterial as ShaderMaterial : null,
-            Engine_DynamicSky.LightingOverride && Engine_DynamicSky.CloudShadows,
+            Engine_DynamicSky.CloudShadows,
             primaryCamera, ResolveSun());
+
+        if (Current == this)
+        {
+            Engine_DynamicSunOcclusion.Sync(this, ref _dynamicSunOcclusion,
+                Engine_DynamicSky.Enabled ? Environment?.Sky?.SkyMaterial as ShaderMaterial : null,
+                primaryCamera, delta);
+        }
 
         Refii.Core.Engine_FramePhases.Lap("sky.anim", ref lap);
         if (!Refii.Core.Engine_RendererMode.ClassicActive && Engine_PostFxParams.SunSourcesRequested)

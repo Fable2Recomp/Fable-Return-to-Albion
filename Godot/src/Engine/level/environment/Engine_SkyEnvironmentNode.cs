@@ -597,6 +597,8 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 
     private Engine_DynamicCloudShadows? _dynamicCloudShadowCaster;
 
+    private Engine_DynamicSunOcclusion? _dynamicSunOcclusion;
+
     private Vector3 _lastMoon = new(float.NaN, 0, 0);
 
     /// <summary>The sky material `sun_engine` was last written to per frame, and the value; null

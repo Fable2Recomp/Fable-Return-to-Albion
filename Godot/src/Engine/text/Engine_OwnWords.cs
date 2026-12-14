@@ -1727,8 +1727,8 @@ public static class Engine_OwnWords
 		.Add("REFII_WEATHER_VOLUMETRIC_CLOUDS", "Volumetric Clouds", "Nuages volumétriques", "Volumetrische Wolken",
 			"Nuvole volumetriche", "Nubes volumétricas", "Объёмные облака", "Chmury wolumetryczne", "Objemová oblaka",
 			"Térfogati felhők", "ボリュメトリック雲", "볼류메트릭 구름", "體積雲")
-		.Add("REFII_WEATHER_CLOUD_SHADOWS", "Cloud Shadows", "Ombres des nuages", "Wolkenschatten", "Ombre delle nuvole",
-			"Sombras de nubes", "Тени облаков", "Cienie chmur", "Stíny oblaků", "Felhőárnyékok", "雲の影", "구름 그림자", "雲影")
+		.Add("REFII_WEATHER_CLOUD_SHADOWS", "Dynamic Shadows", "Ombres dynamiques", "Dynamische Schatten", "Ombre dinamiche",
+			"Sombras dinámicas", "Динамические тени", "Dynamiczne cienie", "Dynamické stíny", "Dinamikus árnyékok", "動的な影", "동적 그림자", "動態陰影")
 		.Add("REFII_WEATHER_WEATHER_OVERRIDE", "Weather Override", "Forcer la météo", "Wetter festlegen", "Forza meteo",
 			"Forzar clima", "Задать погоду", "Wymuś pogodę", "Vynutit počasí", "Időjárás rögzítése", "天候の指定", "날씨 지정", "指定天氣")
 		.Add("REFII_WEATHER_LIGHTING_OVERRIDE", "Lighting Override", "Forcer l'éclairage", "Beleuchtung festlegen",

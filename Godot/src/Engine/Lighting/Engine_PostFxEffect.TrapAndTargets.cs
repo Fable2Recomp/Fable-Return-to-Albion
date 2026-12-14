@@ -105,7 +105,7 @@ public partial class Engine_PostFxEffect
         {
             _radialSets[i] = _rd!.UniformSet(new RDUniform[]
             {
-                Sampler(_nearestSampler, _rays[i], 0),
+                Sampler(_linearSampler, _rays[i], 0),
                 Image(_rays[1 - i], 1),
                 UniformBlock(_paramsBuffer, 2),
             }, _radialShader, 0);
@@ -177,6 +177,7 @@ public partial class Engine_PostFxEffect
                 _compositeSet.Release(_rd);
                 _sunlayerSet.Release(_rd);
                 _addlayerSet.Release(_rd);
+                _shaftAddSet.Release(_rd);
                 _halolayerSet.Release(_rd);
                 _glowHSet.Release(_rd);
                 _glowVSet.Release(_rd);

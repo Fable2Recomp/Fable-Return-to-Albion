@@ -343,7 +343,7 @@ public static class Engine_LevelLighting
 		// local assignment stands in (its parent applies the same mirror to the region, so the
 		// first configured frame corrects it).
 		Vector3 toward = Refii.Level.Engine_DynamicSkyLighting.SunToward;
-		Basis basis = Refii.Level.Engine_DynamicSkyLighting.OverridesSun
+		Basis basis = Refii.Level.Engine_DynamicSkyLighting.FollowsSun
 			? Basis.LookingAt(-toward, MathF.Abs(toward.Y) > 0.99f ? Vector3.Forward : Vector3.Up)
 			: SunBasis(frame.LightDirection);
 		var aimed = new Transform3D(basis, Vector3.Zero);

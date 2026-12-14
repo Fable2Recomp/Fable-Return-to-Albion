@@ -1522,7 +1522,7 @@ public static class Engine_LevelBakedLighting
 	{
 		float[] sunDir = frame?.SunDirection ?? new float[] { 0f, 1f, 0f };
 		RenderingServer.GlobalShaderParameterSet(Global_sun_toward,
-			Refii.Level.Engine_DynamicSkyLighting.OverridesSun ? Refii.Level.Engine_DynamicSkyLighting.SunToward
+			Refii.Level.Engine_DynamicSkyLighting.FollowsSun ? Refii.Level.Engine_DynamicSkyLighting.SunToward
 			: new Vector3(-sunDir[0], sunDir[1], sunDir[2]));
 
 		float[] sunRgb = frame?.SunColour ?? WhiteLightmap;

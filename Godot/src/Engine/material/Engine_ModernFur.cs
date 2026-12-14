@@ -523,6 +523,7 @@ public static class Engine_ModernFur
         pass.SetShaderParameter(OrmName, skin.GetShaderParameter(OrmName));
         pass.SetShaderParameter(HasOrmName, skin.GetShaderParameter(HasOrmName));
         pass.SetShaderParameter(PbrName, skin.GetShaderParameter(PbrName));
+        pass.SetShaderParameter(Engine_MdlMaterial.SurfaceWeatherResponseName, skin.GetShaderParameter(Engine_MdlMaterial.SurfaceWeatherResponseName));
     }
 
     /// <summary>Immediately synchronizes a furred instance's shells when its mesh, skeleton, or skin material morphs.</summary>

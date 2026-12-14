@@ -35,6 +35,7 @@ layout(push_constant, std430) uniform Params {
 	float exposed;  // the scene is already exposed (the classic look): the layer takes E too
 } push;
 
+const int S_EXPOSURE_FRAME = 15;
 const int S_MATERIAL_EXPOSURE = 28;
 
 void main() {
@@ -69,7 +70,9 @@ void main() {
 	// DOWNSCALECOMPOSITE (0162) adds the layer × c31.x, the frame's pre-exposure
 	// (P+0x41AC, the value the materials' c20.w carried). An exposed scene takes it here; an
 	// unexposed one is multiplied by E downstream with the layer already inside it.
-	float gain = push.gain * (push.exposed > 0.5 ? state.v[S_MATERIAL_EXPOSURE] : 1.0);
+	float space = push.exposed > 1.5 ? 1.0 / max(state.v[S_EXPOSURE_FRAME], 1e-4)
+		: (push.exposed > 0.5 ? state.v[S_MATERIAL_EXPOSURE] : 1.0);
+	float gain = push.gain * space;
 	if (gain <= 1e-6) {
 		return;
 	}

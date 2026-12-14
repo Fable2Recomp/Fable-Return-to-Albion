@@ -39,7 +39,7 @@ float sunlight_opacity(vec3 position) {
     } else {
         opacity = cloud_layer_opacity(cloud_layer_noise(cloud_layer_uv(position)));
     }
-    return opacity * 0.85 * smoothstep(0.03, 0.10, sun.y);
+    return opacity * smoothstep(0.03, 0.10, sun.y);
 }
 
 void fragment() {

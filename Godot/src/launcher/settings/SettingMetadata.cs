@@ -1068,6 +1068,10 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "Lighting & Shadows", SettingTier.Essential, "Bloom Intensity",
                 "Dreamy Fable highlight glow strength (0.25 is calibrated default; 0 turns scene bloom off).",
                 new NumericRange(0.0, 2.0, 0.05), Order: 70),
+            ["sun_shafts"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows", SettingTier.Essential, "Sun Shafts",
+                "Light streaming from the sun through gaps in clouds, trees and buildings (0 turns it off, 1 is the calibrated look).",
+                new NumericRange(0.0, 2.0, 0.05), Order: 71),
 
             ["texture_upscaling_enabled"] = new(
                 SettingsTab.Graphics, "Textures & Materials", SettingTier.Essential, "HD Enhanced Textures",
@@ -1142,7 +1146,7 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Procedural Sunlight Override",
                 Order: 245, ContextualParentKey: "dynamic_sky_and_weather"),
             ["dynamic_sky_cloud_shadows"] = new(
-                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Moving Cloud Shadows",
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Dynamic Shadows",
                 Order: 246, ContextualParentKey: "dynamic_sky_and_weather"),
             ["dynamic_sky_aurora"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Night Aurora",

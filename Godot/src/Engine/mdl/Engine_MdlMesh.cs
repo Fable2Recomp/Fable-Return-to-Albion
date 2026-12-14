@@ -518,7 +518,7 @@ public static int SurfacesWithLods;
                 Engine_GlassQuality.IsGlassSurface(geo.Material, geo.Name, info, isTranslucent);
 
             Material? material =
-                Engine_MdlMaterial.TryCreateShared(geo.Material, info, geo.AuthoredNormals, tangentBasis, cullBackFaces, isGlass);
+                Engine_MdlMaterial.TryCreateShared(geo.Material, info, geo.AuthoredNormals, tangentBasis, cullBackFaces, isGlass, geo.HasBones);
             if (material is null)
             {
                 ReportFallback(virtualPath, geo.Name, geo.Material);

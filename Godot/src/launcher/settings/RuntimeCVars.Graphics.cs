@@ -324,6 +324,10 @@ public static partial class RuntimeCVarsGodot
             + "balances scene bloom with volumetric fog scattering; 0.0 disables scene bloom; higher values "
             + "increase the dreamy glow. The sun, the moon and lamp halos glow regardless."),
 
+        new("sun_shafts", LightingCategory, RuntimeCVarType.Double, "0",
+            "Strength of the sun shafts in the modern compositor: light streaming from the sun through gaps "
+            + "in clouds, trees and buildings. 0 turns them off; 1 is the calibrated look. Applies immediately."),
+
         new("halo_distance_fade", LightingCategory, RuntimeCVarType.Bool, "true",
             "Gradually attenuate the bloom halos of distant point light fixtures (street lamps, "
             + "market stalls, torches) so they do not produce oversized screen halos at long distance. "
@@ -454,8 +458,9 @@ public static partial class RuntimeCVarsGodot
             "Use the dynamic sky's sun as the scene's directional light, with elevation-dependent colour and intensity."),
 
         new("dynamic_sky_cloud_shadows", VideoCategory, RuntimeCVarType.Bool, "false",
-            "Clouds cast moving shadows from the sun in the modern renderer; requires "
-            + "Dynamic Sky and Weather and Lighting Override."),
+            "Clouds cast moving shadows from the sun in the modern renderer, and the sun light follows the "
+            + "dynamic sky's sun so every shadow lines up with it. The game's own light colour and brightness "
+            + "are kept unless Lighting Override is on. Requires Dynamic Sky and Weather."),
 
         new("dynamic_sky_volumetric_clouds", VideoCategory, RuntimeCVarType.Bool, "false",
             "Cloud rendering for Dynamic Sky and Weather. Off uses the 2D procedural layers. "

@@ -170,6 +170,37 @@ vec3 sun_terms(vec3 dir, vec3 sun, float day, float cloud_cover) {
 	return halo_light * halo * day + tint * disc * clear * sun_intensity * 3.0 * above;
 }
 
+float sun_disc_visibility(float transmission) {
+	float t = clamp(transmission, 0.0, 1.0);
+	return t * t * t;
+}
+
+vec3 sun_disc_terms(vec3 dir, vec3 sun) {
+	float disc = smoothstep(cos(sun_size * 1.35), cos(sun_size), dot(dir, sun));
+	float above = smoothstep(-sun_size, 0.0, sun.y);
+	vec3 tint = mix(sun_colour, colour_sunset, sun_low(sun) * 0.8);
+	return tint * disc * above * above * sun_intensity * 3.0;
+}
+
+vec3 sun_through_cloud(vec3 dir, vec3 sun, float day, float cover) {
+	if (cover <= 0.001) {
+		return vec3(0.0);
+	}
+	float transmission = 1.0 - cover;
+	float spread = mix(0.05, 0.22, cover);
+	float angle = acos(clamp(dot(dir, sun), -1.0, 1.0));
+	float corona = exp(-(angle * angle) / (spread * spread));
+	float above = smoothstep(-sun_size, 0.0, sun.y);
+	vec3 tint = mix(sun_colour, colour_sunset, sun_low(sun) * 0.8);
+	vec3 light = cubemap_fable_dome
+		? cloud_light_tint(tint) * cloud_scene_energy() : tint * sun_intensity;
+	float strength = cover * sqrt(transmission) * (1.0 - overcast * 0.7) * (1.0 - storm * 0.6);
+	float veil_size = sun_size * mix(2.2, 4.0, cover);
+	float veil = exp(-(angle * angle) / (veil_size * veil_size));
+	float veiled = transmission * (1.0 - sun_disc_visibility(transmission)) * (1.0 - storm * 0.6);
+	return light * (corona * strength * 0.9 + veil * veiled * 0.6) * day * above;
+}
+
 float moon_illumination(vec3 sun, vec3 moon) {
 	return moon_phase >= 0.0 ? 0.5 - 0.5 * cos(fract(moon_phase) * TAU)
 		: clamp(0.5 - 0.5 * dot(sun, moon), 0.0, 1.0);
@@ -416,6 +447,8 @@ vec4 cloud_volume(vec3 origin, vec3 dir, vec3 sun, vec3 moon, float day) {
 			vec3 light = ambient * mix(0.45, 1.3, height) +
 				direct * cloud_colour * (shadow * (0.55 + phase * 0.18) + multiple_scatter) *
 				mix(0.85, 1.15, powder);
+			float lining = cloud_phase(cosine, 0.9) * 4.0 * PI * (1.0 - powder) * shadow * day;
+			light += direct * cloud_colour * lining * 0.02;
 			light *= mix(1.0, 0.8, overcast) * mix(1.0, 0.7, storm);
 			light = mix(light, vec3(dot(light, LUMA)) * vec3(0.96, 0.98, 1.02), snow * 0.6);
 			vec2 flash_dir = normalize(dynamic_sky_lightning.xz + vec2(0.0001));
@@ -502,10 +535,12 @@ void sky() {
 			col += nebula_terms(dir, moon, sun, day) * (1.0 - moon_mask);
 			col += star_terms(dir, day, 0.0) * (1.0 - moon_mask);
 			col += moon_terms(dir, moon, sun, day);
-			col += sun_terms(dir, sun, day, 0.0);
+			col += sun_terms(dir, sun, day, 1.0);
 			col += aurora_terms(dir, day) * (1.0 - moon_mask);
 
 			col = col * (1.0 - cover) + clouds.rgb;
+			col += sun_disc_terms(dir, sun) * sun_disc_visibility(1.0 - cover);
+			col += sun_through_cloud(dir, sun, day, cover);
 			col += lightning_bolt(dir);
 
 			if (!cubemap_fable_dome) {

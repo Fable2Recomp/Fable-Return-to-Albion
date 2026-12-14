@@ -121,18 +121,25 @@ public partial class Engine_PostFxEffect : CompositorEffect
     {
         private Rid _a;
         private Rid _b;
+        private Rid _c;
 
         public Rid Set { get; private set; }
 
-        public bool Matches(RenderingDevice rd, Rid a, Rid b) =>
-            Set.IsValid && a == _a && b == _b && rd.UniformSetIsValid(Set);
+        public bool Matches(RenderingDevice rd, Rid a, Rid b) => Matches(rd, a, b, default);
 
-        public void Replace(RenderingDevice rd, Rid a, Rid b, Rid shader, RDUniform[] uniforms)
+        public bool Matches(RenderingDevice rd, Rid a, Rid b, Rid c) =>
+            Set.IsValid && a == _a && b == _b && c == _c && rd.UniformSetIsValid(Set);
+
+        public void Replace(RenderingDevice rd, Rid a, Rid b, Rid shader, RDUniform[] uniforms) =>
+            Replace(rd, a, b, default, shader, uniforms);
+
+        public void Replace(RenderingDevice rd, Rid a, Rid b, Rid c, Rid shader, RDUniform[] uniforms)
         {
             Release(rd);
             Set = rd.UniformSet(uniforms, shader, 0);
             _a = a;
             _b = b;
+            _c = c;
         }
 
         public void Release(RenderingDevice rd)
@@ -145,6 +152,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
             Set = default;
             _a = default;
             _b = default;
+            _c = default;
         }
     }
 
@@ -344,6 +352,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
     private readonly KeyedSet _sunlayerSet = new();
 
     private readonly KeyedSet _addlayerSet = new();
+    private readonly KeyedSet _shaftAddSet = new();
 
     private readonly KeyedSet _halolayerSet = new();
 
@@ -369,7 +378,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private readonly byte[] _pushGauss = new byte[GaussPushBytes];
 
-    private readonly byte[] _pushSun = new byte[64];
+    private readonly byte[] _pushSun = new byte[112];
 
     private readonly byte[] _pushHalo = new byte[48];
 

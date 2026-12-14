@@ -6,6 +6,7 @@ namespace Refii.Level;
 public static class Engine_DynamicSkyLighting
 {
     public static bool OverridesSun { get; private set; }
+    public static bool FollowsSun { get; private set; }
     public static Vector3 SunToward { get; private set; } = Vector3.Up;
     public static Vector3 SunColour { get; private set; } = Vector3.One;
     public static float SunEnergy { get; private set; }
@@ -25,7 +26,7 @@ public static class Engine_DynamicSkyLighting
     public static void Update(in DynamicWeatherState weather, float daylight, bool enabled) =>
         SunTransmission = Transmission(weather, daylight, enabled);
 
-    public static void Reset() { SunTransmission = 1f; OverridesSun = false; }
+    public static void Reset() { SunTransmission = 1f; OverridesSun = false; FollowsSun = false; }
 
     public static float DynamicEnergy(float elevation, in DynamicWeatherState weather, bool spatialShadows)
     {
@@ -38,10 +39,12 @@ public static class Engine_DynamicSkyLighting
         return (0.8f + 1.8f * MathF.Sqrt(MathF.Max(elevation, 0f))) * day * transmission;
     }
 
-    public static void ConfigureSun(SkyFrame frame, in DynamicWeatherState weather, bool enabled, bool spatialShadows, bool hasSky = true)
+    public static void ConfigureSun(SkyFrame frame, in DynamicWeatherState weather, bool enabled, bool spatialShadows, bool hasSky = true, bool? follow = null)
     {
         SunToward = Engine_SkyFrame.ToGodot(frame.SunDirection).Normalized();
-        OverridesSun = enabled && hasSky && SunToward.Y > -0.08f;
+        bool sunUp = hasSky && SunToward.Y > -0.08f;
+        OverridesSun = enabled && sunUp;
+        FollowsSun = (follow ?? enabled) && sunUp;
         float warm = 1f - Unit(SunToward.Y / 0.35f);
         SunColour = new Vector3(1f, 0.96f, 0.88f).Lerp(new Vector3(1f, 0.48f, 0.22f), warm * warm);
         SunEnergy = OverridesSun ? DynamicEnergy(SunToward.Y, weather, spatialShadows) : 0f;
@@ -50,7 +53,7 @@ public static class Engine_DynamicSkyLighting
     public static Vector3 ResolveRadiance(Vector3 authored) => OverridesSun
         ? SunColour * SunEnergy : authored * SunTransmission;
 
-    public static Vector3 ResolveGuestTravel(Vector3 authored) => OverridesSun
+    public static Vector3 ResolveGuestTravel(Vector3 authored) => FollowsSun
         ? new Vector3(SunToward.X, -SunToward.Z, -SunToward.Y) : authored;
 
     private static float Unit(float value) => float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;

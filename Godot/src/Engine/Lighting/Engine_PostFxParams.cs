@@ -80,6 +80,9 @@ public static class Engine_PostFxParams
     public const float OutdoorVolumetricShaftBaseline = 0.80f;
 
     private static float? _bloomGain;
+    private static float? _sunShafts;
+    public const float SunShaftsDefault = 0.0f;
+    public const float SunShaftsMax = 4.0f;
     private static bool? _haloDistanceFade;
     private static float? _interiorVolumetricShaftScale;
     private static float? _outdoorVolumetricShaftScale;
@@ -95,6 +98,7 @@ public static class Engine_PostFxParams
             _toneCurve = null;
             _darkLift = null;
             _bloomGain = null;
+            _sunShafts = null;
             _haloDistanceFade = null;
             _interiorVolumetricShaftScale = null;
             _outdoorVolumetricShaftScale = null;
@@ -191,6 +195,49 @@ public static class Engine_PostFxParams
     public static float UserGamma { get; set; } = 1.0f;
 
     public static float RayGain { get; set; } = 1.0f;
+
+    public static float SunShafts
+    {
+        get
+        {
+            CheckGeneration();
+            if (_sunShafts is null)
+            {
+                float value = SunShaftsDefault;
+                try
+                {
+                    value = Refii.Core.Engine_RefiiConfig.Float(
+                        Refii.Core.Engine_RefiiConfig.Read(out _), "sun_shafts", SunShaftsDefault);
+                }
+                catch (System.Exception)
+                {
+                }
+
+                _sunShafts = ClampSunShafts(value);
+            }
+
+            return _sunShafts.Value;
+        }
+        set
+        {
+            CheckGeneration();
+            _sunShafts = ClampSunShafts(value);
+        }
+    }
+
+    public static float ClampSunShafts(float value) =>
+        float.IsFinite(value) ? System.Math.Clamp(value, 0.0f, SunShaftsMax) : SunShaftsDefault;
+
+    public static void ShaftFrame(Vector3 sun, Basis basis, out Vector3 sunView, out Vector3 rightView, out Vector3 upView)
+    {
+        Vector3 toward = sun.LengthSquared() > 1e-12f ? sun.Normalized() : Vector3.Up;
+        Vector3 axis = System.MathF.Abs(toward.Y) > 0.99f ? new Vector3(0.0f, 0.0f, 1.0f) : Vector3.Up;
+        Vector3 right = axis.Cross(toward).Normalized();
+        Vector3 up = toward.Cross(right);
+        sunView = new Vector3(toward.Dot(basis.X), toward.Dot(basis.Y), toward.Dot(basis.Z));
+        rightView = new Vector3(right.Dot(basis.X), right.Dot(basis.Y), right.Dot(basis.Z));
+        upView = new Vector3(up.Dot(basis.X), up.Dot(basis.Y), up.Dot(basis.Z));
+    }
 
     /// <summary>
     /// Multiplier on bloom intensity in the modern composite (`bloom_scale` in config, default
