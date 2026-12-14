@@ -1,157 +1,86 @@
 #include "vfs_hooks_private.h"
 #include "core/guest_build.h"
 
-namespace {
+REX_EXTERN(__imp__rex_lhResourceManager_OpenByHash);
 
-} // namespace
-
+// One stage of the Open -> OpenInternal -> FindAndCreateStream -> Submit chain, logged
+// (see resource_manager_open.cpp); the guest's own body runs.
 REX_EXTERN(rex_lhResourceManager_FindAndCreateStream) {
   REX_FUNC_PROLOGUE();
-
-  // Passthrough logging one stage of the Open→OpenInternal→FindAndCreateStream→Submit chain
-  // (see resource_manager_open.cpp).
-  {
-    const PPCContext entry_ctx = ctx;
-    __imp__rex_lhResourceManager_FindAndCreateStream(ctx, base);
-    static std::atomic<uint32_t> chain_logged{0};
-    if (chain_logged.fetch_add(1, std::memory_order_relaxed) < 8u) {
-      const uint32_t produced =
-          entry_ctx.r3.u32 != 0 ? refii::vfs::LoadGuestU32(base, entry_ctx.r3.u32) : 0u;
-      REXLOG_INFO("Refii FindAndCreateStream: file=0x{:08X} offset=0x{:08X} size=0x{:08X} "
-                  "a6=0x{:08X} mode={} -> manifest=0x{:08X} vtable=0x{:08X}",
-                  entry_ctx.r4.u32, entry_ctx.r5.u32, entry_ctx.r6.u32,
-                  entry_ctx.r8.u32, entry_ctx.r9.u32, produced,
-                  produced != 0 ? refii::vfs::LoadGuestU32(base, produced) : 0u);
-    }
-    return;
-  }
-
-
-  const PPCContext original_ctx = ctx;
-  const uint32_t out_guest = ctx.r3.u32;
-  const uint32_t resource_manager_guest = ctx.r4.u32;
-  const uint32_t name_guest = ctx.r5.u32;
-  const uint32_t arg6 = ctx.r6.u32;
-  const uint32_t arg7 = ctx.r7.u32;
-  const uint32_t arg8 = ctx.r8.u32;
-  const uint32_t arg9 = ctx.r9.u32;
-  const std::string name =
-      refii::vfs::ReadBestEffortGuestString(base, name_guest, 4096);
-  const bool trace =
-      refii::vfs::VfsTracingEnabled() ||
-      (refii::vfs::LooseAssetOverrideTracingEnabled() &&
-       (!name.empty() || refii::vfs::FindLooseStreamRecord(
-                             base, arg6, nullptr, nullptr)));
-
-  if (trace) {
-    REXLOG_INFO("ResourceManager FindAndCreateStream enter caller_lr=0x{:08X} "
-                "caller_ctr=0x{:08X} out=0x{:08X} manager=0x{:08X} "
-                "name_obj=0x{:08X} name={} r6=0x{:08X} r7=0x{:08X} "
-                "r8=0x{:08X} r9=0x{:08X} name_words={} "
-                "manager_ascii_32={} manager_words={} {}",
-                original_ctx.lr,
-                original_ctx.ctr.u32,
-                out_guest,
-                resource_manager_guest,
-                name_guest,
-                name,
-                arg6,
-                arg7,
-                arg8,
-                arg9,
-                refii::vfs::FormatGuestWords(base, name_guest, 10),
-                refii::vfs::FormatGuestAsciiBytes(
-                    base, resource_manager_guest + 32, 128),
-                refii::vfs::FormatGuestWords(
-                    base, resource_manager_guest, 16),
-                refii::vfs::FormatGuestObjectVTable(
-                    base, resource_manager_guest, 12));
-  }
-
-  if (refii::vfs::kDirectResourceManagerWrapperOverride) {
-    uint32_t resource_hash = 0;
-    if (name.empty() && resource_manager_guest != 0 &&
-        refii::vfs::LoadGuestU32(base, resource_manager_guest) ==
-            refii::guest::Address(0x820F9EA4u)) {
-      resource_hash =
-          refii::vfs::LoadGuestU32(base, resource_manager_guest + 48);
-    }
-    if (!name.empty() || resource_hash != 0) {
-      PPCContext boot_ctx = original_ctx;
-      refii::vfs::EnsureRefiiBootBankTemplates(
-          boot_ctx, base, "ResourceManager_FindAndCreateStream");
-      refii::vfs::RefiiVfsOpenResult open_result;
-      const refii::vfs::RefiiVfsOpenShape shape =
-          !name.empty() && refii::vfs::IsLuaScriptAssetKey(name)
-              ? refii::vfs::RefiiVfsOpenShape::RawStream
-          : !name.empty() &&
-                  !refii::vfs::GetResourceManagerCachedDirectBypassReason(
-                       name)
-                       .empty()
-              ? refii::vfs::RefiiVfsOpenShape::NativeGenerated
-              : refii::vfs::RefiiVfsOpenShape::ResourceWrapper;
-      refii::vfs::TryOpenRefiiVfsAsset(
-          ctx,
-          base,
-          original_ctx,
-          shape,
-          refii::vfs::RefiiVfsOpenRequest{
-              .api = "ResourceManager_FindAndCreateStream",
-              .request_name = name,
-              .resource_hash = resource_hash,
-              .out_guest = out_guest,
-              .manager_guest = resource_manager_guest,
-              // Mode is r6, not r7: OpenInternal (0x82C68CD0) default-resolves
-              // it from -1 via manager vtbl[+24] before passing it here as a4.
-              .mode = arg6,
-              .resource_flags = arg9,
-              .caller_lr = static_cast<uint32_t>(original_ctx.lr),
-              .allow_optional_null_miss = true,
-          },
-          &open_result);
-      if (open_result.disposition ==
-          refii::vfs::RefiiVfsOpenDisposition::Opened) {
-        if (shape == refii::vfs::RefiiVfsOpenShape::ResourceWrapper) {
-          refii::vfs::LogRefiiOwnedTextureStreamBuilt(
-              base,
-              "ResourceManager_FindAndCreateStream",
-              static_cast<uint32_t>(original_ctx.lr),
-              resource_hash,
-              name.empty() ? open_result.candidate : name,
-              open_result.resolution,
-              open_result.candidate,
-              open_result.source,
-              out_guest,
-              open_result.opened_guest,
-              true);
-        }
-        return;
-      }
-      if (refii::vfs::IsHandledRefiiVfsOpenDisposition(
-              open_result.disposition)) {
-        return;
-      }
-    }
-  }
-
+  const PPCContext entry_ctx = ctx;
   __imp__rex_lhResourceManager_FindAndCreateStream(ctx, base);
-
-  if (trace) {
-    const uint32_t stream_guest =
-        out_guest != 0 ? refii::vfs::TryReadOutputPointer(base, out_guest) : 0;
-    REXLOG_INFO("ResourceManager FindAndCreateStream exit caller_lr=0x{:08X} "
-                "result=0x{:08X} out_stream=0x{:08X} out_words={} {}",
-                original_ctx.lr,
-                ctx.r3.u32,
-                stream_guest,
-                refii::vfs::FormatGuestWords(base, out_guest, 8),
-                refii::vfs::FormatGuestObjectVTable(base, stream_guest, 12));
+  static std::atomic<uint32_t> chain_logged{0};
+  if (chain_logged.fetch_add(1, std::memory_order_relaxed) < 8u) {
+    const uint32_t produced =
+        entry_ctx.r3.u32 != 0 ? refii::vfs::LoadGuestU32(base, entry_ctx.r3.u32) : 0u;
+    REXLOG_INFO("Refii FindAndCreateStream: file=0x{:08X} offset=0x{:08X} size=0x{:08X} "
+                "a6=0x{:08X} mode={} -> manifest=0x{:08X} vtable=0x{:08X}",
+                entry_ctx.r4.u32, entry_ctx.r5.u32, entry_ctx.r6.u32,
+                entry_ctx.r8.u32, entry_ctx.r9.u32, produced,
+                produced != 0 ? refii::vfs::LoadGuestU32(base, produced) : 0u);
   }
 }
+
+// THE RESOURCE HASH A GetCached IS FOR. Its two hash-keyed callers pass the guest's resource
+// manager (`dword_8333597C`, disc `dword_833357D8`) an EMPTY name and keep the hash, their own r3:
+//   lhResourceManager_Open   TU1 0x82C68E50 / disc 0x82C647D0  `stw r3,0xD0+var_54(r1)`, then
+//                            `li r6,1` / `addi r5,r1,0xD0+var_70` / `lwz r9,0x10(r10)` / `bctrl`
+//                            (TU1 0x82C68EAC, disc 0x82C6482C), its first call
+//   lhResourceManager_OpenByHash  TU1 0x82C68D88 / disc 0x82C64708  `stw r3,0xB0+var_34(r1)`, the
+//                            same call its first (TU1 0x82C68DD4, disc 0x82C64754)
+// The manager's vtable (TU1 0x8200DE40) has GetCached at +0x10. Each entry states its hash for the
+// GetCached it makes; GetCached takes it once. Open's empty name may also be answered from the hash.
+// THE RAW FILE OPEN. CLegacyMemoryFile_vf1 (TU1 0x82C6F2A8 / disc 0x82C638C0) opens a plain stream
+// through its provider: `lwz r10,0x10(r11)` / `bctrl` at TU1 0x82C6F530 / disc 0x82C63B48, r4 the
+// provider object (`lwz r4,0(r31)`), r5 the file name (whatever it gets is wrapped in
+// lhStream_CreateBuffered); RefiiRawFileOpenBegin runs at that bctrl and
+// RefiiRawFileOpenEnd at the instruction after it (TU1 0x82C6F534 / disc 0x82C63B4C).
+namespace {
+
+enum class HashCaller : uint8_t { kNone, kOpen, kOpenByHash };
+
+struct StatedHash {
+  uint32_t hash = 0u;
+  HashCaller caller = HashCaller::kNone;
+};
+
+thread_local StatedHash t_stated_hash;
+thread_local bool t_raw_file_open = false;
+
+StatedHash TakeStatedHash() {
+  const StatedHash taken = t_stated_hash;
+  t_stated_hash = StatedHash{};
+  return taken;
+}
+
+}  // namespace
+
+REX_EXTERN(rex_lhResourceManager_Open) {
+  REX_FUNC_PROLOGUE();
+  const StatedHash outer = t_stated_hash;
+  t_stated_hash = StatedHash{ctx.r3.u32, HashCaller::kOpen};
+  __imp__rex_lhResourceManager_Open(ctx, base);
+  t_stated_hash = outer;
+}
+
+REX_EXTERN(rex_lhResourceManager_OpenByHash) {
+  REX_FUNC_PROLOGUE();
+  const StatedHash outer = t_stated_hash;
+  t_stated_hash = StatedHash{ctx.r3.u32, HashCaller::kOpenByHash};
+  __imp__rex_lhResourceManager_OpenByHash(ctx, base);
+  t_stated_hash = outer;
+}
+
+void RefiiRawFileOpenBegin() { t_raw_file_open = true; }
+
+void RefiiRawFileOpenEnd(PPCRegister& /*r3*/) { t_raw_file_open = false; }
 
 REX_EXTERN(rex_lhResourceManager_GetCached) {
   REX_FUNC_PROLOGUE();
 
+  const StatedHash stated = TakeStatedHash();
+  const bool raw_file_open = t_raw_file_open;
+  t_raw_file_open = false;
   const PPCContext original_ctx = ctx;
   const uint32_t out_guest = ctx.r3.u32;
   const uint32_t resource_manager_guest = ctx.r4.u32;
@@ -169,17 +98,10 @@ REX_EXTERN(rex_lhResourceManager_GetCached) {
     return;
   }
 
-  uint32_t caller_resource_hash = 0;
-  if ((original_ctx.lr == refii::guest::Address(0x82C68EB0u) || original_ctx.lr == refii::guest::Address(0x82C68DD8u)) &&
-      original_ctx.r1.u32 != 0) {
-    caller_resource_hash =
-        refii::vfs::LoadGuestU32(base, original_ctx.r1.u32 + 124);
-  }
+  const uint32_t caller_resource_hash = stated.hash;
 
   std::string resolved_hash_name;
-  if (name.empty() &&
-      original_ctx.lr == refii::guest::Address(0x82C68EB0u) &&
-      caller_resource_hash != 0) {
+  if (name.empty() && stated.caller == HashCaller::kOpen && caller_resource_hash != 0) {
     std::string candidate = refii::vfs::HostAssetNameForHash(caller_resource_hash);
     if (!candidate.empty() && refii::vfs::HostAssetIsOverride(candidate)) {
       resolved_hash_name = std::move(candidate);
@@ -220,11 +142,10 @@ REX_EXTERN(rex_lhResourceManager_GetCached) {
 
   if (!effective_name.empty()) {
     refii::vfs::RefiiVfsOpenResult open_result;
-    const bool raw_file_open = original_ctx.lr == refii::guest::Address(0x82C6F534u);
     const bool bik_object_open_stream =
         raw_file_open && refii::vfs::IsStartupBikAssetName(effective_name);
-    // A file the guest opens as a plain stream through its file object (`sub_82C6F2A8`'s provider
-    // open at 0x82C6F530, which wraps whatever it gets in `sub_82B4AE10`) that a mod overrides in
+    // A file the guest opens as a plain stream through its file object (the raw file open above)
+    // that a mod overrides in
     // the mount is that stream, raw, whatever its extension: the particle bank the boot mounter
     // reads (`sub_822F3898` -> `sub_82C6F870(.., "...\\particle_bank.bnk", 1)`) carries the mods'
     // effects this way (Engine_FxModEffects.ComposeGuestBank).

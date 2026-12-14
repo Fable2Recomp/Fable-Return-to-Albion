@@ -89,10 +89,10 @@ public static class Engine_UiPauseMinimap
 		said.Active[Player] = proper;
 		said.Active[Dog] = proper;
 
-		Fable2Bridge.MinimapLive live = Fable2Bridge.GetMinimapLive();
+		Fable2Bridge.PauseTokens tokens = Fable2Bridge.GetPauseTokens();
 
 		// The guest divides by the extent unguarded; with none it places nothing sensible.
-		if (info is null || mapImageAt is not { } mapAt || live.Extent <= 0f)
+		if (info is null || mapImageAt is not { } mapAt || !tokens.Known || tokens.Extent <= 0f)
 		{
 			return said;
 		}
@@ -101,21 +101,24 @@ public static class Engine_UiPauseMinimap
 		foreach (Engine_UiModel.MapMarker marker in markers)
 		{
 			said.Markers.Add((marker.Token,
-				Engine_UiMinimapPage.Project(info, origin, new Vector3(marker.X, marker.Y, marker.Z), live.Extent)));
+				Engine_UiMinimapPage.Project(info, origin, new Vector3(marker.X, marker.Y, marker.Z), tokens.Extent)));
 		}
 
-		// THE MENU OWNER'S HERO, not player one's: the pause root resolves the local player
-		// (`sub_8229EE78(sub_821C7CE0(…))`), so player two's pause plots player two — the bridge's
-		// `live.Hero` is that same resolution.
-		if (Engine_UiMinimapPage.Place(info, origin, live.Hero, live.Extent) is { } heroAt)
+		// Placed once per open, as the guest places them; the owner's hero (the placer runs inside the
+		// owner's scope), and on player two's pause their own dog rather than the guest's player-one dog.
+		if (tokens.HasHero)
 		{
+			Vector2 heroAt = Engine_UiMinimapPage.Project(info, origin, tokens.Hero, tokens.Extent);
 			said.Positions[Player] = new Vector3(heroAt.X, heroAt.Y, PlayerDepth);
-			said.Rotations[Player] = PlayerTurn(info, live.Hero);
+			said.Rotations[Player] = tokens.Turn;
 		}
 
-		if (Engine_UiMinimapPage.Place(info, origin, live.Dog, live.Extent) is { } dogAt)
+		Vector2? dogAt = tokens.DogEntity != 0u
+			? Engine_UiMinimapPage.Place(info, origin, tokens.DogEntity, tokens.Extent)
+			: tokens.HasDog ? Engine_UiMinimapPage.Project(info, origin, tokens.Dog, tokens.Extent) : null;
+		if (dogAt is { } dog)
 		{
-			said.Positions[Dog] = new Vector3(dogAt.X, dogAt.Y, DogDepth);
+			said.Positions[Dog] = new Vector3(dog.X, dog.Y, DogDepth);
 		}
 
 		return said;

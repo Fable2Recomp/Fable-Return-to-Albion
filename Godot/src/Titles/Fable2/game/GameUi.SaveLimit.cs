@@ -13,13 +13,13 @@ namespace Refii.Titles.Fable2;
 ///
 /// The limit box keeps the game's own body (`GUI_REACHED_SAVE_GAME_LIMIT_WARNING`, which names no
 /// number) and its own "Continue without saving" and "Cancel", and adds Refii's "Replace a save".
-/// Continue without saving goes on to the gender card; the commit then runs the guest's own limit
-/// guard, which erases the device mapping so nothing is saved (guest_tick_pump.cpp StartNewGame).
-/// Replace opens the guest's Load Game fan (so it states every save's text and portrait) in a pick
-/// mode: the player picks as many saves as it takes to come under the limit, confirms once, and
+/// Continue without saving goes on to the gender card; its NewGame lever then runs the guest's own limit
+/// erase of the device mapping so nothing is saved (gui_screen_stub_frontend_root.cpp DispatchNewGame).
+/// Replace pulls the Load Game lever (so the guest states every save's text and portrait) and opens the
+/// fan in a pick mode: the player picks as many saves as it takes to come under the limit, confirms once, and
 /// each is SET ASIDE — moved whole with its header into <c>Older saves/Overwritten</c>
-/// (<see cref="Engine_SaveMigration.SetAside"/>, the launcher's Swap's own move) — then the fan is
-/// closed with the guest's own B, the guest's count is re-taken and the gender card comes up.
+/// (<see cref="Engine_SaveMigration.SetAside"/>, the launcher's Swap's own move) — then the fan closes
+/// and the gender card comes up.
 /// Nothing is deleted, and the save files, names and layout are the original game's.
 /// </summary>
 public partial class GameUi
@@ -54,6 +54,46 @@ public partial class GameUi
 	private ulong _replaceAskedAtMs;
 
 	private const ulong ReplaceOpenGraceMs = 6000;
+
+	/// <summary>
+	/// `@FrontEnd.Row` (row, outcome, count): what New Game's lever found (gui_screen_stub_frontend_root.cpp)
+	/// — `card` the guards passed, `limit` every save slot is used (this file's box, with the guest's count),
+	/// `warning` a stated warning carries the rest (GameUi.Title.cs DriveStatedWarning); Load Game's `fan`
+	/// opens the load fan (gui_screen_stub_frontend_load.cpp). The other outcomes need nothing here.
+	/// </summary>
+	private void OnRowStated(Engine_UiModel.GuiNativeCall call)
+	{
+		string row = call.Argument(0).Text ?? string.Empty;
+		string outcome = call.Argument(1).Text ?? string.Empty;
+		int count = int.TryParse(call.Argument(2).Text, System.Globalization.NumberStyles.Integer,
+			System.Globalization.CultureInfo.InvariantCulture, out int n) ? n : 0;
+		GD.Print($"[game-ui] front-end row '{row}' — {outcome} ({count} saves)");
+		if (row == "Load Game" && outcome == "fan")
+		{
+			_loadFanOpen = true;
+			return;
+		}
+
+		if (row != "New Game" || _menu is null)
+		{
+			return;
+		}
+
+		_menu.Saves = new Engine_UiModel.SaveState(true, count, Fable2FrontEndRoot.DefaultSaveLimit);
+		if (outcome == "card")
+		{
+			OpenScreen(Fable2FrontEndRoot.HeroCardScreen);
+		}
+		else if (outcome == "limit")
+		{
+			if (_warningView is null && _presentation?.Theme is { } theme)
+			{
+				AdoptWarning(theme);
+			}
+
+			ShowSaveLimitBox(Fable2FrontEndRoot.SaveLimitWarning);
+		}
+	}
 
 	/// <summary>The answer handler of a box raised by this file, or null for the guest's warnings.</summary>
 	private System.Action<int>? _warningAnswered;
@@ -131,7 +171,7 @@ public partial class GameUi
 		_replaceNeed = System.Math.Max(1, saves.Count - (int)saves.Limit + 1);
 		_replaceChosen.Clear();
 		_replaceAskedAtMs = Time.GetTicksMsec();
-		Post("Load Game", $"replace a save ({saves.Count} saves, limit {saves.Limit}: {_replaceNeed} to set aside)");
+		Post(Fable2FrontEndLevers.Row("Load Game"), $"replace a save ({saves.Count} saves, limit {saves.Limit}: {_replaceNeed} to set aside)");
 	}
 
 	/// <summary>
@@ -256,12 +296,11 @@ public partial class GameUi
 	}
 
 	/// <summary>
-	/// Confirmed: the guest leaves its fan by its own B, every pick is set aside, the guest's count is
-	/// re-taken, and the gender card comes up as New Game's would.
+	/// Confirmed: every pick is set aside, the fan closes, and the gender card comes up as New Game's
+	/// would.
 	/// </summary>
 	private void ReplaceChosen()
 	{
-		HostBridge.PostFrontEndAction("LoadFanBack");
 		var failures = new List<string>();
 		foreach (int save in _replaceChosen)
 		{
@@ -279,11 +318,10 @@ public partial class GameUi
 			}
 		}
 
-		Fable2Bridge.RefreshSaveState();
 		EndReplace();
 
-		// Down now, not when the guest's mode leaves 5: the gender card takes the input from here and
-		// the fan's own close (DriveLoadCarousel) is not reached while the card stands.
+		// Down now: the gender card takes the input from here and the fan's own close
+		// (DriveLoadCarousel) is not reached while the card stands.
 		CloseSaveCards();
 		if (failures.Count != 0)
 		{

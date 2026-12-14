@@ -87,7 +87,7 @@ public class SaveHeroPackageTests
 		Directory.CreateDirectory(directory);
 		try
 		{
-			MainSave().WriteFile(Path.Combine(directory, "mainsave.bin"));
+			MainSave().WriteFixtureFile(Path.Combine(directory, "mainsave.bin"));
 			if (heroSaveBody is not null)
 			{
 				WriteHeroSave(directory, heroSaveBody);

@@ -417,18 +417,6 @@ inline void GuestTickPumpDeferAction(const std::string& name) {
 }
 inline void GuestTickPumpEndDrain() { refii_bridge_guest_tick_pump_end_drain(); }
 
-inline bool GuestTickPumpWantsSaveCount() {
-  return refii_bridge_guest_tick_pump_wants_save_count() != 0;
-}
-inline void GuestTickPumpClearSaveCountRequest() {
-  refii_bridge_guest_tick_pump_clear_save_count_request();
-}
-inline void GuestTickPumpNoteSaveCount(int32_t count) {
-  refii_bridge_guest_tick_pump_note_save_count(count);
-}
-inline void GuestTickPumpRequestSaveCount() {
-  refii_bridge_guest_tick_pump_request_save_count();
-}
 
 /// Runs one Lua source chunk (at most 943 bytes) in the GAME VM; false when there is none.
 /// Defined in hooks/guest_tick_pump.cpp.

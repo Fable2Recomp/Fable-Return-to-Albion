@@ -144,8 +144,12 @@ public static partial class HostBridge
 		CoopLocalPartner = 24,
 		PartnerPlayerIcons = 25,
 		JobWorker = 26,
+		GoldenCockUses = 27,
 		InGame = 56,
 		CurrentCulture = 57,
+		HeroTextSuffix = 58,
+		BackbufferWidth = 59,
+		BackbufferHeight = 60,
 	}
 
 	private static readonly uint[] _statedCacheValues = new uint[64];
@@ -228,6 +232,39 @@ public static partial class HostBridge
 
 		return true;
 	}
+
+	private static uint[] _alphaOwned = new uint[64];
+	private static uint[] _alphaOwners = new uint[64];
+
+	/// <summary>
+	/// The owned entities whose alpha follows their owner's, each to its owner (guest entity addresses): the guest
+	/// sets an owned entity's alpha to its owner's alpha x camera alpha whenever that changes (Fable 2's OwnerEntity
+	/// alpha message), so player one's camera's fade of the owner is in it. Fills <paramref name="into"/>.
+	/// </summary>
+	public static void AlphaOwners(System.Collections.Generic.Dictionary<uint, uint> into)
+	{
+		into.Clear();
+		if (TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return;
+		}
+
+		uint held = RefiiHostGetAlphaOwners(_alphaOwned, _alphaOwners, (uint)_alphaOwned.Length);
+		if (held > _alphaOwned.Length)
+		{
+			int grown = (int)System.Math.Min(System.Numerics.BitOperations.RoundUpToPowerOf2(held), 4096u);
+			_alphaOwned = new uint[grown];
+			_alphaOwners = new uint[grown];
+			held = RefiiHostGetAlphaOwners(_alphaOwned, _alphaOwners, (uint)grown);
+		}
+
+		int n = (int)System.Math.Min(held, (uint)_alphaOwned.Length);
+		for (int i = 0; i < n; i++)
+		{
+			into[_alphaOwned[i]] = _alphaOwners[i];
+		}
+	}
+
 
 	private const int HudSpriteOwners = 16;
 	private static readonly uint[] _hudSpriteOwnerWords = new uint[HudSpriteOwners * Engine_HudSprite.OwnerWords];
@@ -981,13 +1018,13 @@ public static partial class HostBridge
 	public static uint GetInventoryScreenMode() =>
 		GetPauseState() is { } pause ? pause.CurrentTab switch { 4u => 1u, 5u => 3u, _ => 0u } : 0u;
 
-	private static readonly uint[] _spellAssignScratch = new uint[14];
+	private static readonly uint[] _spellSlotsScratch = new uint[6];
 
 	/// <summary>
-	/// Zero-allocation read of assigned spell slot hashes into <paramref name="outAssigned"/>.
-	/// Returns true when known.
+	/// Zero-allocation read of <paramref name="player"/>'s assigned d-pad wills (1 or 2, 0 the local
+	/// player) into <paramref name="outAssigned"/>, -1 for an empty slot. Returns true when stated.
 	/// </summary>
-	public static bool TryGetSpellAssign(Span<int> outAssigned)
+	public static bool TryGetSpellAssign(Span<int> outAssigned, int player = 0)
 	{
 		int slots = Math.Min(outAssigned.Length, SpellAssignState.Slots);
 		for (int i = 0; i < slots; ++i)
@@ -1002,28 +1039,30 @@ public static partial class HostBridge
 
 		try
 		{
-			LegacyBridge.GetSpellAssign(_spellAssignScratch);
+			if (LegacyBridge.GetSpellSlots(player, _spellSlotsScratch) == 0)
+			{
+				return false;
+			}
 		}
 		catch (EntryPointNotFoundException)
 		{
 			return false;
 		}
 
-		if (_spellAssignScratch[0] == 0u)
-		{
-			return false;
-		}
-
 		for (int i = 0; i < slots; ++i)
 		{
-			uint v = _spellAssignScratch[1 + i];
+			uint v = _spellSlotsScratch[1 + i];
 			outAssigned[i] = v == uint.MaxValue ? -1 : (int)v;
 		}
 		return true;
 	}
 
-	/// <summary>Reads the will assignment state. Never null; unknown reads as an empty state.</summary>
-	public static SpellAssignState GetSpellAssign()
+	/// <summary>
+	/// <paramref name="player"/>'s will assignment (1 or 2, 0 the local player): the slots as the
+	/// guest's validator left them, and what each slot may be given as that player's shown widget
+	/// (the quick wheel, else the abilities blade) lists it — empty while neither is up. Never null.
+	/// </summary>
+	public static SpellAssignState GetSpellAssign(int player = 0)
 	{
 		var assigned = new int[SpellAssignState.Slots];
 		var offered = new uint[SpellAssignState.Slots];
@@ -1037,10 +1076,10 @@ public static partial class HostBridge
 			return new SpellAssignState(0u, assigned, offered, -1, false, false);
 		}
 
-		uint[] words = new uint[14];
+		uint[] words = new uint[6];
 		try
 		{
-			LegacyBridge.GetSpellAssign(words);
+			LegacyBridge.GetSpellSlots(player, words);
 		}
 		catch (EntryPointNotFoundException)
 		{
@@ -1050,13 +1089,50 @@ public static partial class HostBridge
 		for (int i = 0; i < SpellAssignState.Slots; ++i)
 		{
 			assigned[i] = words[1 + i] == uint.MaxValue ? -1 : (int)words[1 + i];
-			offered[i] = words[6 + i];
 		}
 
+		Engine_UiModel.SpellWheelState shown = ShownSpellWidget(player);
+		if (shown.Known)
+		{
+			for (int row = 0; row < SpellAssignState.Slots && row < shown.Lists.Length; ++row)
+			{
+				foreach (int will in shown.Lists[row])
+				{
+					if (will >= 0 && will < SpellAssignState.Spells)
+					{
+						offered[row] |= 1u << will;
+					}
+				}
+			}
+		}
+
+		uint mode = Stated(StatedValue.AbilitiesAssignMode);
 		return new SpellAssignState(
 			words[0], assigned, offered,
-			words[11] == uint.MaxValue ? -1 : (int)words[11],
+			mode == uint.MaxValue ? -1 : (int)mode,
 			GetSpellWheel(1).Known, GetSpellWheel(2).Known);
+	}
+
+	/// <summary>The shown widget of <paramref name="player"/> (0 any): the quick wheel first, then the blade.</summary>
+	private static Engine_UiModel.SpellWheelState ShownSpellWidget(int player)
+	{
+		Engine_UiModel.SpellWheelState blade = default;
+		foreach (SpellWidget widget in _spellWidgets.Values)
+		{
+			if (!widget.Shown || (player != 0 && widget.Player != player))
+			{
+				continue;
+			}
+
+			if (!widget.Blade)
+			{
+				return widget.State;
+			}
+
+			blade = widget.State;
+		}
+
+		return blade;
 	}
 
 	/// <summary>One spell assignment widget as its own methods stated it (`@Spell.Widget`).</summary>
@@ -1151,30 +1227,6 @@ public static partial class HostBridge
 	/// </summary>
 	public static uint AssignSpell(int slot, int spell, int player = 1) =>
 		PostFrontEndAction(player == 2 ? $"SpellAssign:{slot}:{spell}:2" : $"SpellAssign:{slot}:{spell}");
-
-	/// <summary>
-	/// What the guest would gate its own New Game and Load Game entries on. Two of the three
-	/// numbers are plain guest memory; the count is a guest CALL and so arrives from the tick
-	/// pump's sample rather than live. See RefiiHostGetSaveState.
-	/// </summary>
-	public static SaveState GetSaveState()
-	{
-		if (LegacyBridge is null)
-		{
-			return new SaveState(false, -1, 0);
-		}
-		try
-		{
-			LegacyBridge.GetSaveState(out uint signedIn, out int count, out uint limit);
-			return new SaveState(signedIn != 0, count, (int)limit);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			// An older native library. Unknown rather than empty, so the caller holds the entry
-			// back instead of asserting there are no saves.
-			return new SaveState(false, -1, 0);
-		}
-	}
 
 	/// <summary>
 	/// Loads the save at <paramref name="index"/> in the guest's own enumerated list — an INDEX,
@@ -1311,59 +1363,25 @@ public static partial class HostBridge
 
 	/// <summary>
 	/// The front end as the title's own calls state it (payload_bridge.h, stated value 13): the
-	/// active screen, that screen's mode, whether the title takes A, and the Load Game card the
-	/// guest's cursor is on. False, and every value zero, while the front-end GUI does not exist.
-	/// On Fable 2's title the modes are 9 legal sequence, 0 idle, 8 the idle attract movie (A only
-	/// skips it, the latch stays), 10 start sequence, 11 handing over to the menu, 12 dialog; on its
-	/// main menu 0 the list, 1 locked through a transition,
-	/// 2 to 4 the hero card, 5 the Load Game cards, 6 a warning, 7 leaving for the title.
+	/// active screen. False, and every value zero, while the front-end GUI does not exist. Both screens
+	/// are ported (frontend_stated.cpp) and state no mode and no cursor: <paramref name="state"/> and
+	/// <paramref name="cursor"/> are 0 — the modes, cards, fan and warnings are Godot's own.
 	/// </summary>
-	public static bool TryGetFrontEnd(
-		out FrontEndScreen screen, out uint state, out bool canPressA, out uint cursor)
+	public static bool TryGetFrontEnd(out FrontEndScreen screen, out uint state, out uint cursor)
 	{
 		uint word = Stated(StatedValue.FrontEnd);
 		bool up = (word & 1u) != 0u;
 		screen = up ? (FrontEndScreen)((word >> 1) & 3u) : FrontEndScreen.None;
-		state = screen switch
-		{
-			FrontEndScreen.Title => (word >> 8) & 0xFFu,
-			FrontEndScreen.MainMenu => (word >> 16) & 0xFFu,
-			_ => 0u,
-		};
-		canPressA = up && (word & 8u) != 0u;
-		cursor = up ? word >> 24 : 0u;
+		state = 0u;
+		cursor = 0u;
 		return up;
 	}
 
-	/// <summary>Fable 2's title mode while its idle attract movie plays (frontend_stated.cpp).</summary>
-	public const uint TitleAttractMode = 8u;
-
 	/// <summary>
-	/// The pad Fable 2's title took A from (stated value 13, bits 6-7: r5 of the title's input slot
-	/// on the arm that writes the session's pad, frontend_stated.cpp) — the only pad the main menu
-	/// answers. 0 until a title has taken A.
+	/// The session's pad (stated value 13, bits 6-7, frontend_stated.cpp: written by the title's
+	/// TitleStart lever or an accepted invite) — the only pad the main menu answers. 0 until one has.
 	/// </summary>
 	public static int FrontEndPad => (int)((Stated(StatedValue.FrontEnd) >> 6) & 3u);
-
-	/// <summary>
-	/// Whether the front end has a warning raised — from the title's OpenDialog until that
-	/// dialog's UNFREEZE (stated value 13, bits 4-5: the screen that raised it) — and whether its
-	/// owner is taking the answer yet: the title in mode 12, the main menu in mode 6. <paramref
-	/// name="title"/> is set when the title raised it (it takes A from any pad).
-	/// </summary>
-	public static bool TryGetFrontEndDialog(out bool accepting, out bool title)
-	{
-		uint word = Stated(StatedValue.FrontEnd);
-		FrontEndScreen owner = (word & 1u) != 0u ? (FrontEndScreen)((word >> 4) & 3u) : FrontEndScreen.None;
-		title = owner == FrontEndScreen.Title;
-		accepting = owner switch
-		{
-			FrontEndScreen.Title => ((word >> 8) & 0xFFu) == 12u,
-			FrontEndScreen.MainMenu => ((word >> 16) & 0xFFu) == 6u,
-			_ => false,
-		};
-		return owner != FrontEndScreen.None;
-	}
 
 	[System.ThreadStatic]
 	private static uint[]? _presentationWords;
@@ -1475,6 +1493,9 @@ public static partial class HostBridge
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetPartnerCameraAlphas(
 		uint knownSerial, uint[] outEntities, float[] outAlphas, uint capacity, out uint outSerial);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostGetAlphaOwners(uint[] outOwned, uint[] outOwners, uint capacity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetHudMeters([Out] uint[]? hashes, [Out] float[]? values, uint capacity);

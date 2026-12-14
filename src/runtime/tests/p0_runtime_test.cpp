@@ -1319,6 +1319,56 @@ void TestNonBlockingDrainDuringGuestStep() {
   refii_bridge_static_world_clear();
 }
 
+void TestStaticWorldStatedModelPromotes() {
+  refii_bridge_static_world_clear();
+  const auto bits = [](float f) -> uint32_t {
+    uint32_t w = 0u;
+    std::memcpy(&w, &f, sizeof(w));
+    return w;
+  };
+  const uint32_t fone = bits(1.0f);
+  const uint32_t pos[3] = {bits(5.0f), bits(6.0f), bits(7.0f)};
+  const uint32_t ori[4] = {0u, 0u, 0u, fone};
+  const uint64_t uid_kept = 0x0000004500000001ull;
+  const uint64_t uid_upgraded = 0x0000004500000002ull;
+
+  // Stated before the region's records are owned, as an entity activating at load does.
+  refii_bridge_static_world_state_model_changed(uid_upgraded);
+  refii_bridge_static_world_state_model_changed(0ull);
+
+  const uint32_t owned[2] = {0x5A000001u, 0x5A000002u};
+  refii_bridge_static_world_set_owned_records(owned, 2u);
+  Require(refii_bridge_static_world_try_consume_stationary(
+              0x5A000001u, uid_kept, 0x20003001u, pos, ori, 0,
+              0x000000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 1u, 1u) == 1,
+          "a record whose model was never stated stays static");
+  Require(refii_bridge_static_world_try_consume_stationary(
+              0x5A000002u, uid_upgraded, 0x20003002u, pos, ori, 0,
+              0x000000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 1u, 1u) == 0,
+          "a record whose model was stated leaves static ownership");
+
+  RefiiStaticWorldEvent evs[8]{};
+  const uint32_t n = refii_bridge_static_world_drain(evs, 8u);
+  bool promoted = false;
+  for (uint32_t i = 0u; i < n; ++i) {
+    if (evs[i].kind == REFII_STATIC_WORLD_BECAME_DYNAMIC) {
+      Require(!promoted && evs[i].record_hash == 0x5A000002u && evs[i].record_uid == uid_upgraded,
+              "only the stated record is promoted");
+      promoted = true;
+    }
+  }
+  Require(promoted, "the stated record's promotion is queued");
+
+  // A region reload resets ownership; the statement still holds.
+  refii_bridge_static_world_set_owned_records(owned, 2u);
+  Require(refii_bridge_static_world_try_consume_stationary(
+              0x5A000002u, uid_upgraded, 0x20003002u, pos, ori, 0,
+              0x000000FFu, fone, fone, fone, 0xFFFFFFFFu, 1u, 1u, 1u) == 0,
+          "the stated model survives a region reset");
+  refii_bridge_static_world_clear();
+  Require(refii_bridge_static_world_drain(evs, 8u) == 0u, "static world clear empties ring");
+}
+
 void TestStaticWorldInitialHostPositionMismatchPromotes() {
   refii_bridge_static_world_clear();
 
@@ -1724,6 +1774,7 @@ int main() {
   TestLockFreeFastPaths();
   TestNonBlockingDrainDuringGuestStep();
   TestStaticWorldInitialHostPositionMismatchPromotes();
+  TestStaticWorldStatedModelPromotes();
   TestTextureLayersEmptyCommitSemantics();
   TestFxSplinesMultiEmitter324AndReconcileZombies();
   TestFxHostRecordHashUpdateAndStaticTransformSuppress();

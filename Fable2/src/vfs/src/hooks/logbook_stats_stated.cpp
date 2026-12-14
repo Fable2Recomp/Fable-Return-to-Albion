@@ -8,11 +8,16 @@
 //       0x82581af8), else with the hero's own (0x826d9050, disc 0x82581ce0). It writes every
 //       counter text through the object's getters and the title from its name.
 //
-// The fill states `@Logbook.Stats 0` for the hero's own book, and for another player's
-// `@Logbook.Stats 1 <name> <counter 0..123>`: the argument object as its own getters read it
-// (vtable 0x820A9B6C, disc 0x820A8404) — slot 0 `*(this + 8 + 4*id)` (`addi r11,r4,2; slwi
-// r10,r11,2; lwzx r3,r10,r3` 0x82390c18, disc 0x8238de00), slot 2 the CCharString at `this + 4`
-// (`addi r4,r4,4` 0x82390c48, disc 0x8238de30).
+// The fill states `@Logbook.Stats <0|1> <name> <counter 0..123>`, 0 for the hero's own book
+// and 1 for another player's. Each counter is the object's own slot 0, the getter the fill
+// calls for every id below 0x7C (0x829bafb8 `cmpwi cr6,r30,0x7C` .. 0x829baff0 `bctrl`, disc
+// 0x828d4398 .. 0x828d43d0):
+//   the hero's `c57+12` (vtable 0x820BE4D8, disc 0x820B7038): slot 0 0x824d8e90, disc 0x824a0008
+//       `addi r11,r4,0x54; slwi r10,r11,2; lwzx r3,r10,r3`
+//   another player's (vtable 0x820A9B6C, disc 0x820A8404): slot 0 0x82390c18, disc 0x8238de00
+//       `addi r11,r4,2; slwi r10,r11,2; lwzx r3,r10,r3`
+// The name is another player's only: its slot 2 copies the CCharString at `this + 4` (`addi
+// r4,r4,4` 0x82390c48, disc 0x8238de30). The hero's own title stays the pump's.
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -52,11 +57,22 @@ REX_EXTERN(rex_lhGuiLogbookStatsPage_Fill) {
     refii::vfs::GuiNativeCall call;
     call.name = "@Logbook.Stats";
     Add(call, other ? "1" : "0");
-    if (other) {
-        Add(call, refii::vfs::ReadGuestLhString(base, stats + 4u));
+    Add(call, other ? refii::vfs::ReadGuestLhString(base, stats + 4u) : std::string());
+    PPCFunc* counter = stats != 0u
+        ? refii::vfs::FindGuestFunction(refii::vfs::LoadGuestU32(base, refii::vfs::LoadGuestU32(base, stats)))
+        : nullptr;
+    if (counter != nullptr) {
+        const PPCContext saved = ctx;
         for (uint32_t id = 0; id < kCounters; ++id) {
-            Add(call, std::to_string(static_cast<int32_t>(refii::vfs::LoadGuestU32(base, stats + 8u + 4u * id))));
+            ctx.r1.u32 = (saved.r1.u32 - 0x100u) & ~0xFu;
+            ctx.r3.u32 = stats;
+            ctx.r4.u32 = id;
+            if (!refii::vfs::SafeInvokeGuestCall(counter, ctx, base)) {
+                break;
+            }
+            Add(call, std::to_string(static_cast<int32_t>(ctx.r3.u32)));
         }
+        ctx = saved;
     }
     refii::vfs::PostGuiNativeCall(std::move(call));
     REXLOG_INFO("Refii logbook: stats page filled from {:08X} ({})", stats, other ? "another player" : "the hero");

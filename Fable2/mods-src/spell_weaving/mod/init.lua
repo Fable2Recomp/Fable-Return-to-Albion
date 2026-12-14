@@ -199,9 +199,12 @@ RestateBoth()
 -- THE HUD GLYPH (ui/hud.json): while a hero charges, the partner the charged slot would weave is
 -- stated in that player's store as spell_weaving.hud_partner, -1 when none. The charge level (the
 -- top slot, 0..4) arrives each time it moves while the charge is held (spell_charge_level) and is
--- restated then; the charge's end (spell_charge_ended, released into a cast or not) clears it. The glyph
--- shows what the launch would weave: the slot's own spell must be weavable and differ from the
--- partner (allow_same aside), read from the slot table as the launch reads it.
+-- restated then; a release into a cast (spell_charge_ended, released) clears it. An end that is not a
+-- release only lets the next level restate it: the game ends its quick charge action mid-hold, which
+-- is reported as an end while the charge goes on, and the glyph hangs beneath the charge meter
+-- (ui/hud.json `follow`), so it goes when the meter does. The glyph shows what the launch would
+-- weave: the slot's own spell must be weavable and differ from the partner (allow_same aside), read
+-- from the slot table as the launch reads it.
 ----------------------------------------------------------------------------------------------------
 
 local hud_slot = { [1] = -1, [2] = -1 }
@@ -225,7 +228,9 @@ Refii.on("spell_charge_ended", function(e)
 	local p = e.player
 	if not IsPlayer(p) then return end
 	hud_slot[p] = -1
-	Refii.player_set(p, "spell_weaving.hud_partner", -1)
+	if e.released then
+		Refii.player_set(p, "spell_weaving.hud_partner", -1)
+	end
 end)
 
 ----------------------------------------------------------------------------------------------------

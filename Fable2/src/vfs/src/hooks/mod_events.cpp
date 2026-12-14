@@ -42,6 +42,7 @@
 #include "core/mod_values.h"
 #include "core/payload_bridge.h"
 #include "core/players_state.h"
+#include "core/player_store_rule.h"
 #include "core/refii_mod.h"
 #include "core/refii_coop_role.h"
 #include "core/refii_mod_bus.h"
@@ -139,6 +140,7 @@ PPC_EXTERN_FUNC(__imp__rex_CAbilityActionMagicCast_Start);
 PPC_EXTERN_FUNC(__imp__rex_CAction_MovementInterruptible);
 PPC_EXTERN_FUNC(__imp__rex_CPlayer_ClearPlayerMode);
 PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_SetState);
+PPC_EXTERN_FUNC(__imp__rex_CECSpellManager_ResetState);
 PPC_EXTERN_FUNC(__imp__rex_CECExperience_Modify);
 PPC_EXTERN_FUNC(__imp__rex_CECExperience_Spend);
 PPC_EXTERN_FUNC(__imp__rex_CECCreature_Die);
@@ -222,6 +224,8 @@ PPC_EXTERN_FUNC(__imp__rex_lhFrontEnd_SetStartGameTarget);
 // Called, never overridden here: the game's own bodies by their config names.
 PPC_EXTERN_FUNC(__imp__rex_lhSmartPtr_Deref);
 PPC_EXTERN_FUNC(__imp__rex_CECHealth_CalculateDamage);
+// The quest card's reward grant (gaps B1, THE QUEST REWARD MIRROR below): named in both configs.
+PPC_EXTERN_FUNC(__imp__rex_QuestTracker_GrantReward);
 
 // guest_tick_pump.cpp: a player's dog (players+196's for player one, the co-op record for two).
 extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
@@ -2466,6 +2470,7 @@ uint32_t ModHeroTarget(PPCContext& ctx, uint8_t* base, int32_t player);
 bool ModChargeLendActive(int32_t player);
 void ModChargeLendEnded(int32_t player, bool released);
 void ModChargeLendState(uint8_t* base, uint32_t manager, int32_t state);
+void ModSpellManagerReset(uint32_t manager);
 void PumpChargeLend(PPCContext& ctx, uint8_t* base, float seconds);
 /// mod_api.cpp: the parry a mod holds for a player, put back on a new hero's fresh copy.
 void ReapplyHeldParry(PPCContext& ctx, uint8_t* base, int32_t player);
@@ -4451,6 +4456,17 @@ REX_EXTERN(rex_CECSpellManager_SetState) {
   refii::vfs::ModChargeLendState(base, manager, state);
 }
 
+// The spell manager's reset: r3 = the manager (`mr r31,r3` 0x8253CE04, then `li r30,0` / `stw r30,0x70(r31)`
+// 0x8253CE0C / 0x8253CE20), state 0. Called by the constructor (0x8253CD10) and through the component table
+// (0x8211B848). TU1 0x8253CDF0 / disc 0x82427848 (`mr r31,r3` 0x8242785C, 0x82427864 / 0x82427878; constructor
+// call 0x82427768, table 0x82115A80).
+REX_EXTERN(rex_CECSpellManager_ResetState) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t manager = ctx.r3.u32;
+  __imp__rex_CECSpellManager_ResetState(ctx, base);
+  refii::vfs::ModSpellManagerReset(manager);
+}
+
 // The player mode drop: r3 = the player's mode handle (comp33+0x14), r4 = the mode. LockLost for
 // mode 4 when the game's own HasPlayerMode held it before and not after. TU1 0x82389CD0 / disc
 // 0x8238F4A0.
@@ -4477,6 +4493,59 @@ REX_EXTERN(rex_CPlayer_ClearPlayerMode) {
   e.hero = hero;
   e.target = refii::vfs::ModHeroTarget(ctx, base, player);
   Dispatch(e);
+}
+
+// THE QUEST REWARD MIRROR: A HERO PLAYER TWO EARNS THE QUEST CARD'S GOLD AND EXPERIENCE IN FULL. The grant
+// (TU1 sub_8251F7C0 / disc sub_825FC180; its callers are QuestTracker.SetAsCompleted TU1 0x8251CEEC / disc
+// 0x825F98AC and QuestTracker.GiveRewards 0x8251FEE0 / 0x825FC8A0) pays its tracker's hero, player one's (the
+// core Lua's QuestTracker wrapper sends every call there): renown, then each pool's
+// `CECExperience_Modify(comp164, pool, amount, r6 0, r7 1 splittable, r8 1)` (TU1 0x8251FA38..0x8251FA5C / disc
+// 0x825FC3F8..0x825FC41C), then the card's gold `CECMoney_Modify(comp81, record+0x24, r5 0, r6 1 splittable,
+// r7 0)` (TU1 0x8251FB84..0x8251FB9C / disc 0x825FC544..0x825FC55C). The 360 split a splittable positive gain with
+// the henchman by the co-op slider; for a hero player two our pool skips (RefiiCoopGoldOwnPurse /
+// RefiiCoopExperienceOwnPool) credit hero one whole, so while the grant runs each top-level positive credit to hero
+// one is made once more for hero two with the stated amount, unsplittable (r6/r7 0: the plain credit block), on
+// the machine that decides it (RenownDecidedHere). On an online host the game's own sends (gold 0x2F, experience
+// 0x34) carry hero two's credit to the joiner. Renown is mirrored by its own rule; items by the item rule.
+int32_t g_quest_reward_depth = 0;
+bool RenownDecidedHere(uint8_t* base, uint32_t owner);
+/// A purse or experience change of hero two's is running (its tracked stats: StatForwards).
+int32_t g_hero_two_credit = 0;
+
+namespace {
+
+/// Counts a change of hero two's `kind` component for its length (g_hero_two_credit).
+struct HeroTwoCredit {
+  bool on;
+  HeroTwoCredit(uint8_t* base, uint32_t component, uint32_t kind) {
+    const uint32_t two = component != 0u ? refii_mod_player_hero(base, 2) : 0u;
+    on = two != 0u && refii_mod_component(base, two, kind) == component;
+    g_hero_two_credit += on ? 1 : 0;
+  }
+  ~HeroTwoCredit() { g_hero_two_credit -= on ? 1 : 0; }
+};
+
+/// Hero two, when `component` (kind `kind`, its owner at +4) is hero one's and a positive top-level credit to it
+/// inside the grant is mirrored; 0 otherwise (a plain henchman keeps the 360's split).
+uint32_t QuestRewardMirror(uint8_t* base, uint32_t component, uint32_t kind) {
+  if (g_quest_reward_depth <= 0 || component == 0u || RefiiCoopGetOwnHero() == 0) {
+    return 0u;
+  }
+  const uint32_t one = refii_mod_player_hero(base, 1);
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  if (one == 0u || two == 0u || refii_mod_component(base, one, kind) != component || !RenownDecidedHere(base, one)) {
+    return 0u;
+  }
+  return refii_mod_component(base, two, kind) != 0u ? two : 0u;
+}
+
+}  // namespace
+
+REX_EXTERN(rex_QuestTracker_GrantReward) {
+  REX_FUNC_PROLOGUE();
+  ++g_quest_reward_depth;
+  __imp__rex_QuestTracker_GrantReward(ctx, base);
+  --g_quest_reward_depth;
 }
 
 namespace {
@@ -4519,14 +4588,28 @@ bool ExperienceEventOf(PPCContext& ctx, uint8_t* base, bool spend, ExperienceEve
 REX_EXTERN(rex_CECExperience_Modify) {
   REX_FUNC_PROLOGUE();
   refii_bridge_ui_data_changed();
+  const double stated = ctx.f1.f64;
+  const uint32_t two = g_experience_depth == 0 && stated > 0.0 ? QuestRewardMirror(base, ctx.r3.u32, kExperienceComponent) : 0u;
   if (AnySubscriber(REFII_EVENT_EXPERIENCE)) {
     ExperienceEvent e{};
     if (!ExperienceEventOf(ctx, base, false, e)) {
       return;
     }
   }
+  const PPCContext saved = ctx;
   ++g_experience_depth;
-  __imp__rex_CECExperience_Modify(ctx, base);
+  {
+    const HeroTwoCredit credit(base, ctx.r3.u32, kExperienceComponent);
+    __imp__rex_CECExperience_Modify(ctx, base);
+  }
+  if (two != 0u) {
+    PPCContext mirror = saved;
+    mirror.r3.u64 = refii_mod_component(base, two, kExperienceComponent);
+    mirror.f1.f64 = stated;
+    mirror.r6.u64 = 0u;
+    mirror.r7.u64 = 0u;
+    rex_CECExperience_Modify(mirror, base);
+  }
   --g_experience_depth;
 }
 
@@ -5060,10 +5143,12 @@ REX_EXTERN(rex_CECMoney_Modify) {
   REX_FUNC_PROLOGUE();
   refii_bridge_ui_data_changed();
   const uint32_t purse = ctx.r3.u32;
+  const int32_t stated = ctx.r4.s32;
   struct Depth {
     Depth() { ++g_gold_depth; }
     ~Depth() { --g_gold_depth; }
   };
+  const uint32_t two = g_gold_depth == 0 && stated > 0 ? QuestRewardMirror(base, purse, 81u) : 0u;
   if (purse != 0 && AnySubscriber(REFII_EVENT_GOLD)) {
     GoldEvent e{};
     PPCContext e_ctx = ctx;
@@ -5085,7 +5170,20 @@ REX_EXTERN(rex_CECMoney_Modify) {
     }
   }
   Depth depth;
-  __imp__rex_CECMoney_Modify(ctx, base);
+  const PPCContext saved = ctx;
+  {
+    const HeroTwoCredit credit(base, purse, 81u);
+    __imp__rex_CECMoney_Modify(ctx, base);
+  }
+  if (two != 0u) {
+    PPCContext mirror = saved;
+    mirror.r3.u64 = refii_mod_component(base, two, 81u);
+    mirror.r4.s64 = stated;
+    mirror.r5.u64 = 1u;
+    mirror.r6.u64 = 0u;
+    mirror.r7.u64 = 0u;
+    rex_CECMoney_Modify(mirror, base);
+  }
 }
 
 // The faction rule every "is this my enemy" asks: r3 = the faction component (133, owner at +4),
@@ -5341,6 +5439,8 @@ REX_EXTERN(rex_lhEntity_Destroy) {
   refii::vfs::ForgetDownStates(entity);
   refii::vfs::ForgetSpellFxEntity(entity);
   refii::vfs::ForgetEntityLooks(entity);
+  refii_bridge_stated_looks_forget(entity);
+  refii_bridge_light_zone_forget(entity);
   if (!g_spawned.empty()) {
     g_spawned.erase(std::remove(g_spawned.begin(), g_spawned.end(), entity), g_spawned.end());
   }
@@ -5771,6 +5871,19 @@ REX_EXTERN(rex_lhHeroStats_ModifyPurity) {
 // Reached by PlayerFamily.Marry and the wedding ceremony. TU1 0x827AEFD8.
 REX_EXTERN(rex_CECPlayerFamily_Marry) {
   REX_FUNC_PROLOGUE();
+  // An absent visitor's spouse stays theirs (core/mpsave_marks_rule.h, decision D7); the villager's UID at
+  // entity+0x14 (lhEntity's UniqueID, the serializer's header sub_8238C238).
+  const int32_t marrier = PlayerOf(base, Owner(base, ctx.r3.u32));
+  const uint64_t villager = ctx.r4.u32 >= 0x10000u
+                                ? (static_cast<uint64_t>(Load32(base, ctx.r4.u32 + 0x14u)) << 32) | Load32(base, ctx.r4.u32 + 0x18u)
+                                : 0u;
+  if (villager != 0u && refii_mpsave_may_marry(marrier, villager) == 0) {
+    REXLOG_INFO("Refii households: the marriage of player {}'s hero to villager {:016X} is refused: an absent hero's "
+                "spouse",
+                marrier, villager);
+    ctx.r3.u64 = 0;
+    return;
+  }
   if (AnySubscriber(REFII_EVENT_MARRIAGE)) {
     MarriageEvent e{};
     PPCContext e_ctx = ctx;
@@ -5786,6 +5899,9 @@ REX_EXTERN(rex_CECPlayerFamily_Marry) {
     }
   }
   __imp__rex_CECPlayerFamily_Marry(ctx, base);
+  if (refii_mod_player_here(1) != 0) {
+    refii_mpsave_spouse_changed(marrier, villager, 1);
+  }
 }
 
 // r3 = the dog component, r4 = {command hash, entry}, r5 = force (skips the unlocked list at
@@ -6191,6 +6307,19 @@ struct OpinionHeroScope {
   OpinionHeroScope(const OpinionHeroScope&) = delete;
   OpinionHeroScope& operator=(const OpinionHeroScope&) = delete;
 };
+
+namespace refii::vfs {
+
+/// Runs `fn` inside player two's opinion scope for villager opinion component `comp` and `hero`
+/// (OpinionHeroScope); returns whether the scope entered (player two brought a hero of their own).
+bool WithPlayerTwoOpinion(PPCContext& ctx, uint8_t* base, uint32_t comp, uint32_t hero,
+                          void (*fn)(PPCContext&, uint8_t*, void*), void* arg) {
+  OpinionHeroScope scope(ctx, base, comp, hero);
+  fn(ctx, base, arg);
+  return scope.active();
+}
+
+}  // namespace refii::vfs
 
 // THE HENCHMAN DEFERS TO THE REAL HERO ONE. `sub_821EE348` (disc `sub_821EE210`; r3 a hero's
 // component 33) is a loop: in local co-op (`821EE3EC cmpwi r10, 2` on game+284) a component owned
@@ -6840,6 +6969,9 @@ REX_EXTERN(rex_CECPlayerFamily_FinishDivorcing) {
     HouseholdScope scope(entry, base, hero);
     __imp__rex_CECPlayerFamily_FinishDivorcing(ctx, base);
   }
+  if (spouse >= 0x10000u && refii_mod_player_here(1) != 0) {
+    refii_mpsave_spouse_changed(PlayerOf(base, hero), (static_cast<uint64_t>(Load32(base, spouse + 0x14u)) << 32) | Load32(base, spouse + 0x18u), 0);
+  }
   if (AnySubscriber(REFII_EVENT_DIVORCE)) {
     DivorceEvent e{};
     PPCContext e_ctx = entry;
@@ -6860,6 +6992,9 @@ REX_EXTERN(rex_CECPlayerFamily_Widow) {
   const uint64_t uid = uid_at >= 0x10000u ? (static_cast<uint64_t>(Load32(base, uid_at)) << 32) | Load32(base, uid_at + 4u) : 0u;
   const PPCContext entry = ctx;
   __imp__rex_CECPlayerFamily_Widow(ctx, base);
+  if (uid != 0u && refii_mod_player_here(1) != 0) {
+    refii_mpsave_spouse_changed(PlayerOf(base, hero), uid, 0);
+  }
   if (AnySubscriber(REFII_EVENT_WIDOWED)) {
     WidowedEvent e{};
     PPCContext e_ctx = entry;
@@ -7113,6 +7248,17 @@ extern "C" int32_t RefiiEstateBuyerOpens(PPCContext* ctx, uint8_t* base, int32_t
   const int32_t owner = refii::vfs::EstateOwnerPlayer(*ctx, base, building);
   const int32_t partnership = owner != 0 && owner != buyer ? refii::vfs::EstatePartnership() : 0;
   refii::coop::EstateAccess access = refii::coop::EstateAccessFor(buyer, owner, partnership);
+  // AN ABSENT VISITOR'S BUILDING (core/mpsave_marks_rule.h, decision D7): no hero here owns it, but a
+  // visiting hero bought it: the page only. Hero one's own list wins over a claim (the claim goes, the
+  // visitor owed what they paid) on the machine that keeps the books.
+  const uint64_t building_uid = (static_cast<uint64_t>(Load32(base, building + 0x14u)) << 32) | Load32(base, building + 0x18u);
+  const uint64_t absent = refii_mpsave_absent_claimant(
+      building_uid, owner == 1 && refii_mod_player_here(1) == 0 ? -1 : owner);
+  if (absent != 0u) {
+    access = refii::coop::EstateAccess::kRefused;
+    REXLOG_INFO("Refii estate: player {} opens building {:08X}, an absent hero's ({:012X}): the page only", buyer,
+                building, absent);
+  }
   int32_t acts_for = buyer;
   uint32_t owner_use = 0u;
   uint32_t owner_hero = 0u;
@@ -7201,7 +7347,11 @@ REX_EXTERN(rex_lhGuiRealEstateScreen_Update) {
 
 // The ported OnMenuEvent, under the screen's household. TU1 0x826B2210 / disc 0x825974C0. A viewer
 // refused at another hero's property (coop_estate_owner.cpp) has Back alone: any other event (110 sell
-// .. 119 evict, the type `lwz r4, 4(r4)` 0x826B2224 / 0x825974D4 reads) is dropped here.
+// .. 119 evict, the type `lwz r4, 4(r4)` 0x826B2224 / 0x825974D4 reads) is dropped here. Redecorating
+// on / off (113 / 114: the arm's `stb r4,0x55(r3)` and `bl CECBuilding_SetRedecorating`, 0x826B2470 /
+// 0x826B2474, disc 0x82597718 / 0x8259771C) is the current owner's alone (core/estate_owner_rule.h
+// EstateMayDecorate): dropped for any other viewer, a partner too. The rows offer it to no one else
+// (RefiiEstateRedecorateRowOwnerOnly).
 REX_EXTERN(rex_lhGuiRealEstateScreen_OnMenuEvent) {
   const uint32_t screen = ctx.r3.u32;
   PPCContext entry = ctx;
@@ -7212,6 +7362,13 @@ REX_EXTERN(rex_lhGuiRealEstateScreen_OnMenuEvent) {
     REXLOG_INFO("Refii estate: player {}'s real-estate event {} is refused: player {} owns the building and "
                 "they are not partners",
                 session->viewer, type, session->owner);
+    return;
+  }
+  if (session != nullptr && (type == 113u || type == 114u) &&
+      !refii::coop::EstateMayDecorate(session->viewer, session->owner)) {
+    REXLOG_INFO("Refii estate: player {}'s redecorating {} is refused: the building is {}", session->viewer,
+                type == 113u ? "start" : "end",
+                session->owner == 0 ? "no hero's" : session->owner == 1 ? "player one's" : "player two's");
     return;
   }
   EstateScreenScope screen_scope(screen);
@@ -7453,6 +7610,31 @@ void PostHousehold(const char* action, uint64_t uid, int32_t value) {
   refii_bridge_estate_intent_post(text);
 }
 
+/// Hero two's comp91 is being written by a network receive (+0x6B, the byte every replicated writer tests).
+bool InReceive(uint8_t* base, uint32_t hero) {
+  const uint32_t network = refii_mod_component(base, hero, 91u);
+  return network != 0u && Load8(base, network + 0x6Bu) != 0u;
+}
+
+/// THE JOINER'S PURSE GOES THROUGH THE HOST. The game changes a purse only on the session host (CECMoney_Modify's
+/// gate, TU1 0x8242E704..0x8242E738 / disc 0x8239E824..0x8239E858) and sends it out from there (`sub_825CCBE0`,
+/// message 0x2F, TU1 0x8242E9B8), which the joiner applies in its receive (`stb 1,0x6B` / `bl CECMoney_Modify`
+/// TU1 0x8239506C..0x82395080 / disc 0x82380C1C..0x82380C30). The game's own calls on a joiner are dropped by
+/// design — the host's simulation makes the same change (its properties' income, the family, a donation) — so only
+/// a change that starts on the joiner alone, ours (a mod's give_gold), goes to the host as `gold`: the host makes it
+/// on hero two's purse through the same routine, and the game's 0x2F brings it back once. True when sent.
+bool RelayJoinerGold(uint8_t* base, uint32_t purse, int32_t delta) {
+  if (delta == 0 || purse == 0u || RefiiCoopGetOwnHero() == 0 || !OnlineJoiner()) {
+    return false;
+  }
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  if (two == 0u || refii_mod_component(base, two, 81u) != purse || InReceive(base, two)) {
+    return false;
+  }
+  PostHousehold("gold", 1u, delta);
+  return true;
+}
+
 // Furniture being upgraded for hero two (redecorating, below), on this thread.
 thread_local bool t_furniture_for_two = false;
 
@@ -7497,7 +7679,29 @@ bool HouseholdForwards(uint8_t* base, uint32_t stats) {
   return two != 0u && refii_mod_coop_mode(base) == 2 && ComponentOwner(base, stats) == two &&
          (t_slot_lent || t_estate_replay || g_household_context > 0);
 }
+
+/// HERO TWO'S GOLD AND EXPERIENCE STATS ARE THE JOINER'S. The purse and the experience pools are changed where the
+/// change is decided and replicated by delta; each writer raises its tracked stats only outside a receive (Money:
+/// the receive's add returns before stats 20/18/29, TU1 0x8242E6B8..0x8242E700 / disc 0x8239E7D8..0x8239E820;
+/// Experience before 0x2D/0x30, TU1 0x8256DBC0..0x8256DC44 / disc 0x8251C1F0..0x8251C274), and the stat writer
+/// sends nothing (`sub_822D8E08`). So a gain the online host makes for hero two — quest gold, a relayed purse
+/// change, an orb — was counted on the host's copy, which nobody keeps: those stats go to the joiner. Not every
+/// stat of hero two raised outside a receive: the stats update (`CECStats_vf14`, `sub_821CC460`: stat 1 each second,
+/// 0x4F) runs for the hero on both machines and is counted by each.
+bool StatForwards(uint8_t* base, uint32_t stats) {
+  if (HouseholdForwards(base, stats)) {
+    return true;
+  }
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  return g_hero_two_credit > 0 && two != 0u && refii_mod_coop_mode(base) == 2 && ComponentOwner(base, stats) == two &&
+         !InReceive(base, two);
+}
 }  // namespace
+
+namespace refii::vfs {
+// mod_api.cpp refii_mod_give_gold on an online joiner (RelayJoinerGold).
+bool JoinerGoldRelayed(uint8_t* base, uint32_t purse, int32_t delta) { return RelayJoinerGold(base, purse, delta); }
+}  // namespace refii::vfs
 
 extern "C" void refii_household_forward_speech(uint8_t* base, uint32_t speaker, float seconds) {
   if (base != nullptr && speaker != 0u && seconds > 0.0f) {
@@ -7511,8 +7715,9 @@ extern "C" void refii_household_context(int32_t on) {
 
 // A tracked stat (`sub_822D8E08`: r3 the hero's comp57, r4 the stat, r5 the amount). TU1 0x822D8E08.
 REX_EXTERN(rex_CECStats_ModifyTrackedStat) {
-  if (HouseholdForwards(base, ctx.r3.u32) && ctx.r5.s32 != 0) {
-    PostHousehold("stat", 1u, static_cast<int32_t>((ctx.r4.u32 << 16) | (static_cast<uint32_t>(ctx.r5.s32) & 0xFFFFu)));
+  if (StatForwards(base, ctx.r3.u32) && ctx.r5.s32 != 0) {
+    // The stat in the uid's low word (its high word set: a uid of 0 is no intent), the whole amount as the value.
+    PostHousehold("stat", (1ull << 32) | ctx.r4.u32, ctx.r5.s32);
     return;
   }
   if (ctx.r5.s32 != 0 && AnySubscriber(REFII_EVENT_TRACKED_STAT)) {
@@ -7638,11 +7843,42 @@ REX_EXTERN(rex_CECOpinionReaction_SetEngaged) {
 // is the one redecorating: hero two (the screen ran under hero two's household scope) is lent into
 // hero one's slot for the update and for their upgrades. The level is the host's to send (msg
 // 0xD5 goes host → joiner only), so an online joiner's upgrade is sent to the host as well.
+//
+// IT IS THE CURRENT OWNER'S ALONE (core/estate_owner_rule.h EstateMayDecorate): the property screen
+// offers it to its owner only (RefiiEstateRedecorateRowOwnerOnly, the OnMenuEvent wrapper), so its
+// starter owns the building when it starts, and the update ends it once that is no longer so. The
+// swap prompt, the furniture screen and the swap itself are then the starter's alone.
 namespace {
 std::unordered_map<uint32_t, int32_t> g_redecorating;  // building comp67 → player, guest thread
 // Inside the building's own update (`sub_8282EF80`), whose `SetRedecorating(this, 0)` ends it when the
 // redecorating hero's whereabouts (comp128, `sub_821D8508(…, 1)`) is no longer this building.
 thread_local bool t_redecorate_update = false;
+// Why a redecorating ends, while the end this file asks for runs (the log line of SetRedecorating).
+thread_local const char* t_redecorate_end = nullptr;
+
+/// The player whose redecorating of `record` (a building's comp 67) stands, 0 none.
+int32_t RedecoratingStarter(uint32_t record) {
+  const auto found = g_redecorating.find(record);
+  return found != g_redecorating.end() ? found->second : 0;
+}
+
+/// The comp 67 of the building a piece (comp 68) is in, the chain the swap test `sub_825CC050` (disc
+/// `sub_82561C70`) walks: the piece's entity (+4), its OwnedEntity (comp 64), that one's owner through
+/// the weak reference `sub_8229EE78` (disc `sub_82455F20`) reads — `addi r3,r3,0xC` / `lwz r11,4(r3)` /
+/// `lwz r10,0(r11)` (0x8229EE84..0x8229EE94, disc 0x82455F2C..0x82455F3C) — alive (+144 & 0x40,
+/// 0x825CC1A4), and its comp 67 (0x825CC1C8). 0 when a link is missing.
+uint32_t PieceBuildingRecord(uint8_t* base, uint32_t piece) {
+  const auto heap = [](uint32_t at) { return at >= 0x10000u && at < 0xE0000000u; };
+  const uint32_t entity = heap(piece) ? Load32(base, piece + 4u) : 0u;
+  const uint32_t owned = heap(entity) ? refii_mod_component(base, entity, 64u) : 0u;
+  const uint32_t holder = owned != 0u ? Load32(base, owned + 0x10u) : 0u;
+  const uint32_t building = heap(holder) ? Load32(base, holder) : 0u;
+  return heap(building) && (base[building + 144u] & 0x40u) != 0u ? refii_mod_component(base, building, 67u) : 0u;
+}
+
+const char* PlayerWords(int32_t player) {
+  return player == 1 ? "player one's" : player == 2 ? "player two's" : "no hero's";
+}
 }  // namespace
 
 // TU1 0x8282DFC0.
@@ -7669,8 +7905,9 @@ REX_EXTERN(rex_CECBuilding_SetRedecorating) {
     if (found != g_redecorating.end() || t_redecorate_update) {
       REXLOG_INFO("Refii estate: building {:08X}'s redecorating by player {} ends {}", ComponentOwner(base, building),
                   player,
-                  t_redecorate_update ? "by its own update: that hero's whereabouts is not this building here"
-                                      : "as asked (the property screen's row, or the hero went)");
+                  t_redecorate_end != nullptr ? t_redecorate_end
+                  : t_redecorate_update       ? "by its own update: that hero's whereabouts is not this building here"
+                                              : "as asked (the property screen's row, or the hero went)");
     }
     g_redecorating.erase(building);
   }
@@ -7688,15 +7925,96 @@ REX_EXTERN(rex_CECBuilding_SetRedecorating) {
   }
 }
 
-// TU1 0x8282EF80.
+// TU1 0x8282EF80 / disc 0x827512D8, r3 the building's comp 67; it runs while `+0x55` is set
+// (`lbz r11,0x55(r3)` 0x8282EF98). A redecorating whose starter no longer owns the building — sold here
+// or on the other machine, the joiner's forwarded sale, player two gone — ends first, as the guest's own
+// Sell ends it: `lbz r11,0x55(r3)` / `li r4,0` / `bl CECBuilding_SetRedecorating` (TU1 0x826B3564..
+// 0x826B3574, disc 0x825987FC..0x8259880C), through the hook above (its event, so Godot's decorate mode
+// ends with it).
 REX_EXTERN(rex_CECBuilding_RedecorateUpdate) {
-  const auto found = g_redecorating.find(ctx.r3.u32);
+  const uint32_t building = ctx.r3.u32;
+  const int32_t starter = RedecoratingStarter(building);
+  if (starter != 0 && building >= 0x10000u && base[building + 0x55u] != 0u) {
+    const int32_t owner = refii::vfs::EstateOwnerPlayer(ctx, base, ComponentOwner(base, building));
+    if (!refii::coop::EstateMayDecorate(starter, owner)) {
+      char why[96];
+      std::snprintf(why, sizeof(why), "because the building is %s now", PlayerWords(owner));
+      const char* previous = t_redecorate_end;
+      t_redecorate_end = why;
+      PPCContext work = Frame(ctx);
+      work.r3.u64 = building;
+      work.r4.u64 = 0u;
+      rex_CECBuilding_SetRedecorating(work, base);
+      t_redecorate_end = previous;
+      return;
+    }
+  }
   PPCContext entry = ctx;
-  HouseholdScope scope(entry, base, found != g_redecorating.end() && found->second == 2 ? refii_mod_player_hero(base, 2) : 0u);
+  HouseholdScope scope(entry, base, starter == 2 ? refii_mod_player_hero(base, 2) : 0u);
   const bool previous = t_redecorate_update;
   t_redecorate_update = true;
   __imp__rex_CECBuilding_RedecorateUpdate(ctx, base);
   t_redecorate_update = previous;
+}
+
+// THE REDECORATE ROW IS THE OWNER'S. The row builder `sub_82998300` (disc `sub_828ECC10`) reaches the row
+// only on its bound hero's owned path (`bl sub_828D14E8` / `bne` 0x82998830 / 0x82998840, disc
+// 0x828ED140 / 0x828ED150), with r22 the building's comp 67 (`lbz r10,0x43(r11)` … `mr r22,r11`
+// 0x82998620 / 0x82998634, disc 0x828ECF30 / 0x828ECF44); a partner's screen, bound to the owner or lent
+// the owner's properties (RefiiEstateBuyerOpens), answers "owned" there. Before `lbz r11,0x57(r22)`
+// (0x82998C18 / disc 0x828ED528): true takes the builder's own not-decoratable branch, the `beq` target
+// 0x82998CA8 / 0x828ED5B8, past rows 114 END (`li r8,0x72` 0x82998C54) and 113 START (`li r8,0x71`
+// 0x82998C74), when the open screen's viewer is not the building's owner. The screen's other rows stand.
+bool RefiiEstateRedecorateRowOwnerOnly(PPCRegister& r22) {
+  const refii::vfs::EstateSession* session = refii::vfs::EstateSessionOf(t_estate_screen);
+  if (session == nullptr || refii::coop::EstateMayDecorate(session->viewer, session->owner)) {
+    return false;
+  }
+  REXLOG_INFO("Refii estate: no redecorate row for player {} on building record {:08X}: it is {}", session->viewer,
+              r22.u32, PlayerWords(session->owner));
+  return true;
+}
+
+// THE FURNITURE SCREEN IS THE OWNER'S. The player-interact ability `sub_82976588(ability, actor)` (disc
+// `sub_829A5B20`; the actor r22, `mr r22,r4` 0x82976598 / 0x829A5B30, its one writer) opens screen 26
+// (disc 25) for any actor whose target's comp 68 (r31: `lbz r11,0x44(r11)` … `mr r31,r11` 0x8297750C /
+// 0x8297751C, disc 0x829A6B24 / 0x829A6B34) is swappable: `bl sub_825CC050` (0x82977600 / disc `bl
+// sub_82561C70` 0x829A6C18), `clrlwi r11,r3,24` / `beq` 0x82977678 (disc 0x829A6C90). After the call (0x82977604 /
+// 0x829A6C1C): true takes that `beq`'s target when the actor is not the player whose redecorating of the
+// piece's building stands — the building's owner (EstateMayDecorate, kept by the update above).
+bool RefiiFurnitureScreenOwnerOnly(PPCRegister& r3, PPCRegister& r22, PPCRegister& r31) {
+  uint8_t* base = RefiiGuestBase();
+  if (base == nullptr || (r3.u32 & 0xFFu) == 0u) {
+    return false;
+  }
+  const int32_t actor = PlayerOf(base, r22.u32);
+  const uint32_t record = PieceBuildingRecord(base, r31.u32);
+  const int32_t starter = record != 0u ? RedecoratingStarter(record) : 0;
+  if (actor != 0 && actor == starter) {
+    return false;
+  }
+  REXLOG_INFO("Refii estate: no furniture screen for player {}: the piece's building is being redecorated by {}",
+              actor, starter == 0 ? std::string("no player here") : fmt::format("player {}", starter));
+  return true;
+}
+
+// THE SWAP PROMPT IS THE OWNER'S. The prompt routine `sub_82175310(targeted, on)` (disc `sub_821750D8`;
+// r29 the CECTargeted, `mr r29,r3` 0x8217531C / 0x821750E4) raises GUI_USE_SWAP_FURNITURE for a piece
+// whose building's comp 67 (r11) has `+0x55` set: `lbz r11,0x55(r11)` / `beq` 0x82175864 (0x821756F0 /
+// 0x821756F8, disc 0x821754B8 / 0x8217562C). Who targets it is on the CECTargeted, written by
+// SetTargetedByPlayer: `stb r28,0x22(r29)` hero two (0x8242810C / disc 0x82397EE4), `stb r28,0x21(r29)`
+// anyone else (0x82428114 / 0x82397EEC); `CECTargeted_vf14` (0x8219F888) also calls the routine for
+// hero one's lock-on with neither set (0x8219FB38, after `Lua_Targeted_IsTargetLockedByHero`, which reads
+// players+0x6C). Before the `lbz` (0x821756F0 / 0x821754B8): true takes the `beq`'s target (no prompt)
+// unless a targeter is the player whose redecorating of the building stands (EstateSwapPromptFor).
+bool RefiiFurnitureSwapPromptOwnerOnly(PPCRegister& r11, PPCRegister& r29) {
+  uint8_t* base = RefiiGuestBase();
+  const uint32_t record = r11.u32;
+  if (base == nullptr || record < 0x10000u || base[record + 0x55u] == 0u || r29.u32 < 0x10000u) {
+    return false;
+  }
+  return !refii::coop::EstateSwapPromptFor(base[r29.u32 + 0x21u] != 0u, base[r29.u32 + 0x22u] != 0u,
+                                           RedecoratingStarter(record));
 }
 
 namespace {
@@ -7712,51 +8030,42 @@ bool TwoRedecorates() {
 // An upgrade is hero two's when player two started the redecorating and the menus are player two's.
 bool FurnitureForTwo(uint8_t* base) { return TwoRedecorates() && refii_mod_menu_player(base) == 2; }
 
-// WHOSE FURNITURE (core/estate_owner_rule.h). A piece is upgradeable only while its building is
-// being redecorated (`sub_8282DFC0` makes the comp68 pieces among the building's contents, comp63,
-// usable), and redecorating starts only from the property screen's owner rows (113). So `player`
-// may upgrade while a building being redecorated is theirs or, the two being partners, the other
-// hero's, or is no hero's and they started it; the upgrade then belongs to that building's owner's
-// household (`household`: 1 hero one, 2 hero two). With nothing being redecorated, player one's
-// upgrade runs as shipped and player two's is refused, as before.
-bool FurnitureMayUpgrade(PPCContext& ctx, uint8_t* base, int32_t player, int32_t* household) {
-  int32_t chosen = 0;
-  int32_t refusing = 0;
-  for (const auto& [building, starter] : g_redecorating) {
-    const int32_t owner = refii::vfs::EstateOwnerPlayer(ctx, base, ComponentOwner(base, building));
-    const int32_t partnership = owner != 0 && owner != player ? refii::vfs::EstatePartnership() : 0;
-    const refii::coop::EstateAccess access = refii::coop::EstateAccessFor(player, owner, partnership);
-    if (access == refii::coop::EstateAccess::kRefused || (access == refii::coop::EstateAccess::kOpen && starter != player)) {
-      refusing = owner != 0 ? owner : starter;
-      continue;
-    }
-    if (chosen == 0 || starter == player) {
-      chosen = owner != 0 ? owner : starter;
-    }
+// WHOSE FURNITURE (core/estate_owner_rule.h EstateMayDecorate). `player` may swap `piece` (its comp 68)
+// only while the piece's own building is being redecorated (its comp 67 `+0x55`, the swap test's last
+// read: `lbz r3,0x55(r11)` 0x825CC2BC / disc 0x82561EDC) and is `player`'s own — a partner's is refused.
+bool FurnitureMayUpgrade(PPCContext& ctx, uint8_t* base, int32_t player, uint32_t piece) {
+  const uint32_t record = PieceBuildingRecord(base, piece);
+  const bool redecorating = record != 0u && base[record + 0x55u] != 0u;
+  const int32_t owner = record != 0u ? refii::vfs::EstateOwnerPlayer(ctx, base, ComponentOwner(base, record)) : 0;
+  if (redecorating && refii::coop::EstateMayDecorate(player, owner)) {
+    return true;
   }
-  if (chosen == 0 && g_redecorating.empty() && player != 2) {
-    chosen = 1;
-  }
-  if (chosen == 0) {
-    REXLOG_INFO("Refii estate: player {}'s furniture upgrade is refused: {}", player,
-                refusing != 0 ? "the building being redecorated is the other hero's and they are not partners"
-                              : "nothing of theirs is being redecorated");
-    return false;
-  }
-  if (household != nullptr) {
-    *household = chosen;
-  }
-  return true;
+  REXLOG_INFO("Refii estate: player {}'s furniture upgrade is refused: the piece's building {}", player,
+              record == 0u      ? "is not found"
+              : !redecorating   ? "is not being redecorated"
+              : owner == 0      ? "is no hero's"
+                                : "is the other hero's");
+  return false;
 }
 
 // The household a joiner's upgrade belongs to, stated with its level to the host (SetLevel below).
 thread_local int32_t t_furniture_household = 2;
 }  // namespace
 
-// TU1 0x826B6A18 (r3 the furniture screen).
+// TU1 0x826B6A18 (r3 the furniture screen). The piece is the one the guest's own pick will name,
+// `sub_826B61C8(_, &F)` (0x826B6A34 / disc 0x8259BB9C), for the menus' player.
 REX_EXTERN(rex_lhGuiFurnitureScreen_Upgrade) {
-  if (refii_mod_player_hero(base, 2) != 0u && !FurnitureMayUpgrade(ctx, base, refii_mod_menu_player(base) == 2 ? 2 : 1, nullptr)) {
-    return;
+  {
+    PPCContext work = Frame(ctx);
+    const uint32_t out = work.r1.u32 + 0x80u;
+    refii::mods::StoreU32(base, out, 0u);
+    work.r3.u64 = 0u;
+    work.r4.u64 = out;
+    const uint32_t piece =
+        CallGuest(work, base, refii::guest::Address(0x826B61C8u)) && (work.r3.u32 & 0xFFu) != 0u ? Load32(base, out) : 0u;
+    if (!FurnitureMayUpgrade(ctx, base, refii_mod_menu_player(base) == 2 ? 2 : 1, piece)) {
+      return;
+    }
   }
   const bool for_two = FurnitureForTwo(base);
   PPCContext entry = ctx;
@@ -7769,8 +8078,9 @@ REX_EXTERN(rex_lhGuiFurnitureScreen_Upgrade) {
 
 // `Furniture:<p>:upgrade:<level>` (guest_tick_pump.cpp): the transaction of the furniture screen's A,
 // `sub_826B6A18` (disc `sub_8259BB80`), on the STATED level instead of the highlight
-// (`lhGuiMenu_GetHighlightedItemData` 0x826B6AC0 / 0x8259BC28), for the player the lever names: hero
-// two's household when player two started the redecorating, else refused for player two. Player two's
+// (`lhGuiMenu_GetHighlightedItemData` 0x826B6AC0 / 0x8259BC28), for the player the lever names, on the
+// piece that player targets, only while the piece's building is being redecorated and is theirs
+// (FurnitureMayUpgrade): their card, their household. Player two's
 // upgrade also makes "the local player" theirs (RefiiCoopLocalPlayerTwoCall), so the piece is THEIR
 // use target: `sub_826B61C8` picks the record inline (0x826B622C / disc 0x8259B41C,
 // coop_hero_hooks.cpp RefiiCoopInlineLocalPlayer). The guest's handler takes player one's A alone
@@ -7798,18 +8108,13 @@ REX_EXTERN(rex_lhGuiFurnitureScreen_Upgrade) {
 // read the hero through; HouseholdScope lends hero two into it for hero two's upgrade.
 // Returns 0 done, 1 no targeted piece, 2 the piece is not upgradeable, 3 the level is installed,
 // 4 the hero holds no unlock card for it, 5 the level was not set (a mod cancelled it, or SetLevel
-// refused it), 6 player two with no redecorating of their own.
+// refused it), 6 the piece's building is not being redecorated or is not the player's.
 extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t level, int32_t player) {
   if (ctx == nullptr || base == nullptr) return 1;
-  // The ACTING hero's card pays for it (a partner spends their own unlock card on the other's piece — the
-  // card is the player's, the house the owner's); the owner's household takes the level and the
-  // revaluation. The piece is the upgrader's use target.
-  int32_t household = 1;
-  if (!FurnitureMayUpgrade(*ctx, base, player == 2 ? 2 : 1, &household)) return 6;
   const bool for_two = player == 2;
+  const int32_t household = for_two ? 2 : 1;
   PPCContext entry = *ctx;
-  std::optional<HouseholdScope> scope;
-  scope.emplace(entry, base, for_two ? refii_mod_player_hero(base, 2) : 0u);
+  HouseholdScope scope(entry, base, for_two ? refii_mod_player_hero(base, 2) : 0u);
   const bool previous = t_furniture_for_two;
   const int32_t previous_household = t_furniture_household;
   t_furniture_for_two = for_two;
@@ -7838,6 +8143,8 @@ extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t
   const uint32_t piece = (call(0x826B61C8u, 0u, piece_out) & 0xFFu) != 0u ? Load32(base, piece_out) : 0u;
   if (!plausible(piece)) {
     result = 1;
+  } else if (!FurnitureMayUpgrade(*ctx, base, household, piece)) {
+    result = 6;
   } else if (base[piece + 12u] == 0u) {
     result = 2;
   } else if (static_cast<int32_t>(Load32(base, piece + 16u)) == level) {
@@ -7857,12 +8164,6 @@ extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t
       // `lhEntity_GetModel(**(*(*(G+12)+88)+4))` then its comp 13 (sub_825CC2F0 0x825CC32C, sub_825CC5B0
       // 0x825CC5E8; disc sub_82561F10 / sub_825621D0).
       call(0x825CC5B0u, piece, card);
-      if ((household == 2) != for_two) {
-        scope.reset();
-        scope.emplace(entry, base, household == 2 ? refii_mod_player_hero(base, 2) : 0u);
-        REXLOG_INFO("Refii estate: player {}'s furniture upgrade on player {}'s house: their own card paid, the "
-                    "level is the owner's household's", player == 2 ? 2 : 1, household);
-      }
       call(0x825CB860u, piece, static_cast<uint32_t>(stated), cost);
       // SetLevel's `sub_825CBEB0` stores the level back in row terms at F+16 (0x825CBF44).
       result = static_cast<int32_t>(Load32(base, piece + 16u)) == level ? 0 : 5;
@@ -7944,12 +8245,14 @@ extern "C" uint32_t refii_household_resolve_uid(PPCContext* ctx, uint8_t* base, 
   return ctx != nullptr ? ResolveUid(*ctx, base, uid) : 0u;
 }
 
-// Player two's followers as the host publishes them (household_persist.cpp, the world blob
-// `refii.followers.two`: 9 bytes each, the UID big-endian then the flags).
+// Player two's followers as the host publishes them (household_persist.cpp, the session blob keyed by
+// player two's hero, core/player_store_rule.h FollowersKey: 9 bytes each, the UID big-endian then the flags).
 extern "C" int32_t refii_household_follower_two(PPCContext* ctx, uint8_t* base, int32_t index, uint32_t* entity,
                                                 uint32_t* flags) {
   uint8_t list[9 * 32];
-  const int32_t size = refii_bridge_player_blob_get(1, "refii.followers.two", list, sizeof(list));
+  char key[refii::players::kFollowersKeyBytes];
+  refii::players::FollowersKey(refii_bridge_hero_id(2), key);
+  const int32_t size = refii_bridge_player_blob_get(1, key, list, sizeof(list));
   if (ctx == nullptr || index < 1 || size <= 0 || index * 9 > size) {
     return 0;
   }
@@ -7969,7 +8272,9 @@ bool JoinerFollowScan(PPCContext& ctx, uint8_t* base, uint32_t want, uint32_t re
   if (two == 0u || !OnlineJoiner() || ComponentOwner(base, ctx.r3.u32) != two) {
     return false;
   }
-  const int32_t count = std::max(0, refii_bridge_player_blob_get(1, "refii.followers.two", nullptr, 0u)) / 9;
+  char key[refii::players::kFollowersKeyBytes];
+  refii::players::FollowersKey(refii_bridge_hero_id(2), key);
+  const int32_t count = std::max(0, refii_bridge_player_blob_get(1, key, nullptr, 0u)) / 9;
   uint32_t found = 0u;
   for (int32_t i = 1; i <= count && i <= 32 && found == 0u; ++i) {
     uint32_t entity = 0u;
@@ -8331,12 +8636,28 @@ bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view acti
     // The host's household work counted for player two: applied here, to their own hero.
     const uint32_t stats = OnlineJoiner() && two != 0u ? refii_mod_component(base, two, 57u) : 0u;
     if (stats != 0u) {
-      const uint32_t packed = static_cast<uint32_t>(value);
       if (action == "stat") {
-        call(0x822D8E08u, stats, packed >> 16, static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(packed & 0xFFFFu))));
+        call(0x822D8E08u, stats, static_cast<uint32_t>(uid), static_cast<uint32_t>(value));
       } else {
-        call(0x824D8F88u, stats, packed);
+        call(0x824D8F88u, stats, static_cast<uint32_t>(value));
       }
+    }
+    return true;
+  }
+  if (action == "gold") {
+    // The joiner's own purse change (JoinerGoldRelayed), made here on hero two's purse through the game's own
+    // Modify (no split, not a share): the host's credit block and its 0x2F take it back to the joiner.
+    const uint32_t purse = refii_mod_player_here(1) != 0 && refii_mod_coop_mode(base) == 2 && two != 0u
+                               ? refii_mod_component(base, two, 81u)
+                               : 0u;
+    if (purse != 0u && value != 0) {
+      PPCContext work = frame;
+      work.r3.u64 = purse;
+      work.r4.s64 = value;
+      work.r5.u64 = 1u;
+      work.r6.u64 = 0u;
+      work.r7.u64 = 0u;
+      rex_CECMoney_Modify(work, base);
     }
     return true;
   }
@@ -8400,9 +8721,11 @@ bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view acti
     REXLOG_INFO("Refii household: the joiner's gift reached its villager here");
     return true;
   }
-  // furniture: the level set as the upgrade screen sets it, for the household of the building the piece
-  // is in, decided HERE (core/estate_owner_rule.h) — the joiner's 0x100 ("player one's house") is only its
-  // own statement. The piece names its building: its OwnedEntity component (comp 64,
+  // furniture: the level set as the upgrade screen sets it, on a piece of player two's own building only,
+  // decided HERE (core/estate_owner_rule.h EstateMayDecorate: the current owner, a partner refused) — the
+  // joiner's 0x100 ("player one's house") is only its own statement. The building's `+0x55` is the
+  // joiner's own state (its redecorating runs there and is not sent), checked there before the intent is
+  // posted (FurnitureMayUpgrade). The piece names its building: its OwnedEntity component (comp 64,
   // Lua_OwnedEntity_GetECType `li r3,64`) holds its owner as a weak ref at +0xC — the field
   // Lua_OwnedEntity_SetOwner (TU1 0x828C7210 / disc 0x828AB818: `addi r27,r26,0xC` 0x828C7224 /
   // 0x828AB82C) replaces, taking the piece off the old owner's OwnerEntity (comp 63) list and onto the
@@ -8413,28 +8736,19 @@ bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view acti
   const int32_t owner = building != 0u && refii_mod_component(base, building, 67u) != 0u
                             ? refii::vfs::EstateOwnerPlayer(frame, base, building)
                             : 0;
-  const int32_t partnership = owner == 1 ? refii_bridge_partnership() : 0;
-  const refii::coop::EstateAccess access = refii::coop::EstateAccessFor(2, owner, partnership);
-  if (access != refii::coop::EstateAccess::kOwner && access != refii::coop::EstateAccess::kPartner) {
-    REXLOG_INFO("Refii estate: the joiner's furniture upgrade is refused here: the piece's building {} ({})",
-                building != 0u ? "is player one's and they are not partners" : "is no building here",
-                owner == 0 ? "no hero owns it" : "player one's");
+  if (!refii::coop::EstateMayDecorate(2, owner)) {
+    REXLOG_INFO("Refii estate: the joiner's furniture upgrade is refused here: the piece's building {}",
+                building == 0u ? "is no building here" : owner == 0 ? "is no hero's" : "is player one's");
     return true;
   }
-  const bool ones = owner == 1;
-  if (ones != ((static_cast<uint32_t>(value) & 0x100u) != 0u)) {
-    REXLOG_INFO("Refii estate: the joiner's furniture upgrade named the other household; the piece's building is "
-                "player {}'s", owner);
-  }
-  const uint32_t acting = ones ? refii_mod_player_hero(base, 1) : two;
   const uint32_t level = static_cast<uint32_t>(value) & 0xFFu;
   const uint32_t piece = refii_mod_component(base, target, 68u);
-  const uint32_t props = refii_mod_component(base, acting, 69u);
+  const uint32_t props = refii_mod_component(base, two, 69u);
   if (piece == 0u) {
     return true;
   }
   PPCContext scoped = frame;
-  HouseholdScope scope(scoped, base, acting == two ? two : 0u);
+  HouseholdScope scope(scoped, base, two);
   const uint32_t worth = call(0x825CBFC8u, piece, level);
   call(0x825CB860u, piece, level, worth);
   if (props != 0u) {
@@ -8835,6 +9149,11 @@ int32_t g_sleeper = 0;
 
 }  // namespace
 
+// The user this use routine was given (r4). A henchman's use is handed to hero one inside the routine
+// (`mr r27,r3` / `b` back to the icon gate, TU1 0x82821CEC / disc 0x8275376C, r3 = entity+0x68), so the
+// icon gate's r27 is then hero one while the byte to read is the presser's own.
+static thread_local uint32_t t_use_presser = 0u;
+
 // THE USE OF A THING: the OnActionUse use routine runs the thing's script as `Create(thing, user)`
 // (`sub_828236A8` at 0x82821E00: r6 = *(r24+4) the thing, r7 = r27 the user). r3 = the use
 // component (r24), r4 = the user (`mr r27,r4` at 0x82821A14, never reassigned on the way to the
@@ -8854,7 +9173,8 @@ REX_EXTERN(rex_CECOnActionUse_Use) {
       // the furniture screen instead (TU1 0x82977600 `bl sub_825CC050` — comp68 +12, its comp64 owner's
       // comp67 +85 — then `bl sub_825CC7A8` 0x82977614 the card entity, SetScreen 26 at 0x82977654; disc
       // 0x829A6C18 `bl sub_82561C70`, 0x829A6C2C `bl sub_825623C8`, SetScreen 25 at 0x829A6C6C), and the use
-      // (0x82977900 / disc 0x829A6F18) runs only when that did not. A piece here: which said no on this machine.
+      // (0x82977900 / disc 0x829A6F18) runs only when that did not — for an actor not redecorating it, the
+      // open is refused (RefiiFurnitureScreenOwnerOnly). A piece here: which said no on this machine.
       if (const uint32_t piece = refii_mod_component(base, thing, 68u)) {
         const uint32_t owned = refii_mod_component(base, thing, 64u);
         const uint32_t building = owned != 0u ? Deref(Frame(ctx), base, owned + 0xCu) : 0u;
@@ -8892,7 +9212,10 @@ REX_EXTERN(rex_CECOnActionUse_Use) {
                 PlayerOf(base, ctx.r4.u32), ctx.r4.u32, static_cast<uint32_t>(ctx.lr),
                 Load32(base, refii::guest::Address(0x83319650u)));
   }
+  const uint32_t presser = t_use_presser;
+  t_use_presser = ctx.r4.u32;
   __imp__rex_CECOnActionUse_Use(ctx, base);
+  t_use_presser = presser;
 }
 
 // The use routine's icon gate, before `cmplwi cr6,r11,0` on `lbz r11,0x18(r24)` (TU1 0x82821A30,
@@ -8913,7 +9236,7 @@ void RefiiCoopUseIconOfUser(PPCRegister& r11, PPCRegister& r24, PPCRegister& r27
     return;
   }
   uint8_t own = 0u;
-  if (RefiiCoopUseByteOfUser(base, r24.u32, r27.u32, 0u, &own) != 0) {
+  if (RefiiCoopUseByteOfUser(base, r24.u32, t_use_presser != 0u ? t_use_presser : r27.u32, 0u, &own) != 0) {
     r11.u64 = own;
   }
 }
@@ -9295,39 +9618,50 @@ REX_EXTERN(rex_lhGameFlowGuiMode_Remove) {
 // ---------------------------------------------------------------------------------------------
 extern "C" uint64_t RefiiAchievementBindUser(uint32_t user_index, const char* save);
 
+namespace refii::vfs {
+
+// The start stated to the mods (StartGameEvent) and to the front end's Lua when no game VM is up; true
+// when a handler refused it. `save` "" for a new game.
+bool RaiseStartGame(PPCContext& ctx, uint8_t* base, const std::string& save, const std::string& level) {
+  const bool front_end_lua = !refii::vfs::GameLuaUp(base);
+  if (!AnySubscriber(REFII_EVENT_START_GAME) && !front_end_lua) {
+    return false;
+  }
+  const std::string commit = refii::vfs::GuestTickPumpDispatching();
+  StartGameEvent e{};
+  PPCContext e_ctx = ctx;
+  e.ctx = &e_ctx;
+  e.base = base;
+  e.save = save.c_str();
+  e.level = level.c_str();
+  e.new_game = save.empty();
+  e.player = 1;
+  e.commit = commit.c_str();
+  Dispatch(e);
+  if (front_end_lua) {
+    char fields[640];
+    LuaFields(REFII_EVENT_START_GAME, &e, fields, sizeof(fields));
+    std::string chunk = "if Refii and Refii._fire then Refii._fire(";
+    chunk += std::to_string(static_cast<int>(REFII_EVENT_START_GAME));
+    chunk += ", {";
+    chunk += fields;
+    chunk += "}) end";
+    refii::vfs::RunFrontEndLua(ctx, base, chunk);
+  }
+  return e.cancel;
+}
+
+}  // namespace refii::vfs
+
 REX_EXTERN(rex_lhFrontEnd_SetStartGameTarget) {
   REX_FUNC_PROLOGUE();
-  const bool front_end_lua = !refii::vfs::GameLuaUp(base);
-  if (AnySubscriber(REFII_EVENT_START_GAME) || front_end_lua) {
-    const std::string save = ctx.r4.u32 != 0 ? refii::vfs::ReadGuestLhString(base, ctx.r4.u32) : std::string();
-    const std::string level = ctx.r5.u32 != 0 ? refii::vfs::ReadGuestLhString(base, ctx.r5.u32) : std::string();
-    const std::string commit = refii::vfs::GuestTickPumpDispatching();
-    StartGameEvent e{};
-    PPCContext e_ctx = ctx;
-    e.ctx = &e_ctx;
-    e.base = base;
-    e.save = save.c_str();
-    e.level = level.c_str();
-    e.new_game = save.empty();
-    e.player = 1;
-    e.commit = commit.c_str();
-    Dispatch(e);
-    if (front_end_lua) {
-      char fields[640];
-      LuaFields(REFII_EVENT_START_GAME, &e, fields, sizeof(fields));
-      std::string chunk = "if Refii and Refii._fire then Refii._fire(";
-      chunk += std::to_string(static_cast<int>(REFII_EVENT_START_GAME));
-      chunk += ", {";
-      chunk += fields;
-      chunk += "}) end";
-      refii::vfs::RunFrontEndLua(ctx, base, chunk);
-    }
-    // A cancel leaves the front end where it is: the host's save gate refuses a load whose
-    // save was written under mods now missing until the player answers its box, then posts the
-    // same commit again (Engine_ModSaveGate).
-    if (e.cancel) {
-      return;
-    }
+  const std::string save = ctx.r4.u32 != 0 ? refii::vfs::ReadGuestLhString(base, ctx.r4.u32) : std::string();
+  const std::string level = ctx.r5.u32 != 0 ? refii::vfs::ReadGuestLhString(base, ctx.r5.u32) : std::string();
+  // A cancel leaves the front end where it is: the host's save gate refuses a load whose
+  // save was written under mods now missing until the player answers its box, then posts the
+  // same commit again (Engine_ModSaveGate).
+  if (refii::vfs::RaiseStartGame(ctx, base, save, level)) {
+    return;
   }
   // A new game (no save): player one's hero is one no save holds yet, so its achievements start
   // empty (achievement/achievement_runtime.h); a save's start is bound by its load,

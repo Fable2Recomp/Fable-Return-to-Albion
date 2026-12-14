@@ -12,8 +12,8 @@ using Refii.Launcher.Tools;
 /// <see cref="HostBridge.PostFrontEndAction"/>. The action names ARE the contract — they go
 /// through the guest's own strcmp dispatcher, so anything the real menu can do can be posted
 /// here, and unknown names are ignored. Actions are safe to post any time: the guest
-/// dispatcher drops what it does not handle, and StartNewGame re-queues until the front end is
-/// up. The panel is built entirely in code, so the script embeds anywhere — the standalone
+/// dispatcher drops what it does not handle, and the front end's levers re-queue until the front
+/// end is up. The panel is built entirely in code, so the script embeds anywhere — the standalone
 /// debug_menu.tscn fixture, or GameUi in place of the main menu.
 ///
 /// Evolves into a team debug menu: add a (label, action) entry below, or a second column,

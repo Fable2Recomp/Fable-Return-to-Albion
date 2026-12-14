@@ -396,8 +396,9 @@ public sealed class RecompileEngineUnitTests
             AssertThat(ordered.ToArray()).IsEqual(new[] { 2, 1, 3, 0 });
 
             long abundantRam = 32L * 1024 * 1024 * 1024;
-            AssertThat(CompileScheduler.PlanDesktopJobs(cores: 16, abundantRam, useAllCores: false)).IsEqual(14);
+            AssertThat(CompileScheduler.PlanDesktopJobs(cores: 16, abundantRam, useAllCores: false)).IsEqual(8);
             AssertThat(CompileScheduler.PlanDesktopJobs(cores: 16, abundantRam, useAllCores: true)).IsEqual(16);
+            AssertThat(CompileScheduler.PlanDesktopJobs(cores: 3, abundantRam, useAllCores: false)).IsEqual(1);
             AssertThat(CompileScheduler.PlanDesktopJobs(cores: 2, abundantRam, useAllCores: false)).IsEqual(1);
             AssertThat(CompileScheduler.PlanDesktopJobs(cores: 1, abundantRam, useAllCores: false)).IsEqual(1);
 

@@ -5,28 +5,23 @@ namespace Refii.Titles.Fable2;
 using Refii.Ui;
 
 /// <summary>
-/// THE CO-OP SCREEN'S GUEST-DECIDED STATE (screen 24), composed from the screen's own data
-/// (<see cref="Fable2Bridge.GetCoopState"/>) by its writers' rules, so the book reads
-/// nothing back from the guest's units. What <c>CoopProvider</c> already owns (names, statuses,
-/// the hero/henchman choice, the hidden sliders and save picker) stays there.
+/// THE CO-OP SCREEN'S PAGES (screen 24), composed from what the screen's own calls state
+/// (<see cref="Engine_UiCoopStated"/>). What <c>CoopProvider</c> already owns (names, statuses, the
+/// hero/henchman choice, the hidden sliders and save picker) stays there.
 ///
 /// <list type="bullet">
-/// <item>PICKBOXES (`sub_82881F58`): the caption is the option SetIndex (`sub_828821D0`) handed
-/// the box's text element, as stated (<see cref="Engine_UiPickBoxes"/>); the frame on the
-/// widget's own slide (+28: 1 normal, 2 focused, 3 disabled).</item>
-/// <item>BUTTONS (`sub_82439988`, verified): with L = the right player signed in,
-/// r = 0 unless (`!f297 || f298 && S==2`) and a right save user, then 2 if L, else 1 in local
-/// co-op; q = `S==2 && !L && (!f297 || f298)`. `RightPage.buttons` slide = L ? (r==2 &amp;&amp; !s &amp;&amp;
-/// !accR ? 2 : 3) : 1; the load caption CHANGE_/SELECT_SAVE by s; `RightPage.ProfileSelector`
-/// slide when !L = (s || !q || accR) ? 5 : r==1 ? 3 : 4. For local player two (r == 1) the
-/// save prompt and the name block are switched on: the guest takes their Y (`sub_8243A3E8`).</item>
-/// <item>PROFILES (`sub_8281F010`): a published widget (+56 == 4) puts its selector on slide 2.</item>
-/// <item>ACCEPT (`sub_8243AC48`, `sub_824398B8`): each side's `AcceptGroup` at 50 accepted, 100
-/// not; with flag 298 each `CancelGroup` at 100 accepted, 50 not. Accepted is stated by
-/// SetAccepted itself (<see cref="Engine_UiCoopStated"/>).</item>
-/// <item>CONNECTING (`sub_82437810`): on the online host path while the peer is not ready, the
-/// right page's selector, pickboxes and buttons hide and `Connecting.Text` is on slide 2 with
-/// `GUI_SCREEN_COOP_CONNECTING_TO_X` (the peer's name) or `GUI_SCREEN_COOP_CONNECTING`.</item>
+/// <item>PICKBOXES (`sub_82881F58`): the caption is the option SetIndex (`sub_828821D0`) handed the box's
+/// text element, as stated (<see cref="Engine_UiPickBoxes"/>); the frame normal / focused (the row cursor's
+/// `@Widget.Select`) / disabled (the enter's child-level flag).</item>
+/// <item>PROMPTS: the remaster's layout of the right page, from the four answers the guest's button writer
+/// asks for (`@Coop.Prompts`: save source, save chosen, signed in, ask sign-in). Player two's save prompt
+/// shows when the source is 2 and nothing is chosen or accepted; with no sign-in the profile selector asks
+/// for one (<c>AskSignIn</c>) or offers player one's saves (source 1). Each page's name block shows for a
+/// present player (player one always, player two once signed in); the names are Godot's.</item>
+/// <item>ACCEPT: each side's accept group dims once that side accepted (`@Coop.Accepted`); with player two
+/// on a hero the cancel groups light while accepted.</item>
+/// <item>CONNECTING: while the screen states its connecting line (`@Coop.Connecting`), the right page's
+/// selector, pickboxes and buttons hide and the line names the partner.</item>
 /// </list>
 /// </summary>
 public static class Engine_UiCoopPage
@@ -57,22 +52,21 @@ public static class Engine_UiCoopPage
 		}
 
 		_frame = frame;
-		_said = Compute(Fable2Bridge.GetCoopState(), strings, peerName, remotePlayerTwo);
+		_said = Engine_UiCoopStated.Current is { } stated
+			? Compute(stated, strings, peerName, remotePlayerTwo)
+			: new Statements();
 		return _said;
 	}
 
 	private static string Text(Refii.Text.Engine_BabelDatabase? strings, string tag) =>
 		strings is not null && strings.TryGetString(tag, out string text) ? text : tag;
 
-	private static Statements Compute(
-		Fable2Bridge.CoopPageState coop, Refii.Text.Engine_BabelDatabase? strings,
-		string peerName, bool remotePlayerTwo)
+	/// <summary>One frame's statements from the stated screen (pure; the tests call it).</summary>
+	internal static Statements Compute(
+		Engine_UiCoopStated.State stated,
+		Refii.Text.Engine_BabelDatabase? strings, string peerName, bool remotePlayerTwo)
 	{
 		var said = new Statements();
-		if (!coop.Known)
-		{
-			return said;
-		}
 
 		// The pickboxes: each caption as SetIndex stated it, under the text element Init named.
 		for (int k = 0; k < 3; ++k)
@@ -83,33 +77,21 @@ public static class Engine_UiCoopPage
 				said.Values[path + ".grp.text"] = caption;
 			}
 
-			if (coop.PickState[k] is >= 1 and <= 3)
-			{
-				said.Slides[path] = coop.PickState[k];
-			}
+			// The frame: 3 off (rows 1 and 2 are disabled for a child away from its level, the OnEnter's
+			// `SetEnabled(!+271)`), 2 under the row cursor (`@Widget.Select`), else 1.
+			said.Slides[path] = k > 0 && stated.Enter.ChildLevel ? 3 : stated.RightFocus == k ? 2 : 1;
 		}
 
-		// Each page's accepted, as its SetAccepted stated it (Engine_UiCoopStated).
-		bool acceptedLeft = Engine_UiCoopStated.Current?.LeftAccepted ?? false;
-		bool acceptedRight = Engine_UiCoopStated.Current?.RightAccepted ?? false;
+		bool acceptedLeft = stated.LeftAccepted;
+		bool acceptedRight = stated.RightAccepted;
+		Engine_UiCoopStated.Prompts prompt = stated.Prompt;
+		bool signedIn = prompt.SignedIn;
+		bool savePrompt = prompt.Source == 2 && !prompt.SaveChosen && !acceptedRight;
+		said.Slides[Right + "buttons"] = signedIn ? (savePrompt ? 2 : 3) : 1;
 
-		// The buttons.
-		bool local = coop.Session == 2;
-		bool signedIn = coop.RightSignedIn;
-		bool ok = !coop.Flag297 || (coop.Flag298 && local);
-		int r = !ok || coop.UserRightSave == -1 ? 0 : signedIn ? 2 : local ? 1 : 0;
-		bool q = local && !signedIn && (!coop.Flag297 || coop.Flag298);
-		bool s = coop.SaveChosen;
-		said.Slides[Right + "buttons"] = signedIn ? (r == 2 && !s && !acceptedRight ? 2 : 3) : 1;
-
-		// LOCAL PLAYER TWO HAS NO PROFILE AND THE GUEST STILL TAKES THEIR Y: `sub_8243A3E8` answers 1
-		// (`8243A4A8 li r3, 1`, local co-op, `+292 != -1`) and the Y case lists player one's saves
-		// (`824393A0 bl sub_8243AD48` with r4 = 0, then `82439430 bl sub_8243B070`). The guest
-		// prompts for it on the profile selector (`82439C6C` "..._PLAYER_ONE_HERO_SAVE", opacity
-		// 100 at 0x82439C18), which this screen does not draw, and keeps the save prompt and the
-		// name block on slides it holds dark for an unsigned pad. Both are switched on, so the
-		// page reads as a signed-in pad's does.
-		if (local && !signedIn && r == 1)
+		// Local player two with no profile takes player one's saves (source 1): the save prompt and the name
+		// block show as a signed-in pad's do.
+		if (!signedIn && prompt.Source == 1)
 		{
 			said.Active[Right + "buttons.LoadGroup.LoadText"] = true;
 			said.Active[Right + "buttons.LoadGroup.LoadButton"] = true;
@@ -120,28 +102,20 @@ public static class Engine_UiCoopPage
 		if (!remotePlayerTwo)
 		{
 			said.Values[Right + "buttons.LoadGroup.LoadText"] =
-				Text(strings, s ? "GUI_BUTTONS_CHANGE_SAVE" : "GUI_BUTTONS_SELECT_SAVE");
+				Text(strings, prompt.SaveChosen ? "GUI_BUTTONS_CHANGE_SAVE" : "GUI_BUTTONS_SELECT_SAVE");
 		}
 
-		// The profile selectors.
-		if (coop.ProfileLeft == 4)
-		{
-			said.Slides[Left + "ProfileSelector"] = 2;
-		}
-
-		if (!signedIn)
-		{
-			said.Slides[Right + "ProfileSelector"] = s || !q || acceptedRight ? 5 : r == 1 ? 3 : 4;
-		}
-		else if (coop.ProfileRight == 4)
-		{
-			said.Slides[Right + "ProfileSelector"] = 2;
-		}
+		// The profile selectors: the name block for a present player; for player two not signed in, the
+		// sign-in ask (3: player one's saves, 4: sign in) or nothing (5).
+		said.Slides[Left + "ProfileSelector"] = 2;
+		said.Slides[Right + "ProfileSelector"] = signedIn
+			? 2
+			: prompt.SaveChosen || !prompt.AskSignIn || acceptedRight ? 5 : prompt.Source == 1 ? 3 : 4;
 
 		// Accept and cancel.
 		said.Opacities[Left + "buttons.AcceptGroup"] = acceptedLeft ? 0.5f : 1f;
 		said.Opacities[Right + "buttons.AcceptGroup"] = acceptedRight ? 0.5f : 1f;
-		if (coop.Flag298)
+		if (stated.Enter.Hero)
 		{
 			said.Opacities[Left + "buttons.CancelGroup"] = acceptedLeft ? 1f : 0.5f;
 			said.Opacities[Right + "buttons.CancelGroup"] = acceptedRight ? 1f : 0.5f;
@@ -149,10 +123,9 @@ public static class Engine_UiCoopPage
 
 		said.Values[Left + "buttons.CancelGroup.CancelText"] = Text(strings, "GUI_SCREEN_COOP_REJECT");
 
-		// Connecting: the online host waiting for its peer.
-		bool connecting = !local && !coop.OnlineClient && !coop.PeerReady;
-		said.Slides["Foreground.Connecting.Text"] = connecting ? 2 : 1;
-		if (connecting)
+		// Connecting: the screen's own connecting line.
+		said.Slides["Foreground.Connecting.Text"] = stated.Connecting ? 2 : 1;
+		if (stated.Connecting)
 		{
 			said.Values["Foreground.Connecting.Text.Connecting"] = peerName.Length != 0
 				? Text(strings, "GUI_SCREEN_COOP_CONNECTING_TO_X").Replace("%1", peerName, System.StringComparison.Ordinal)

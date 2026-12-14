@@ -210,8 +210,8 @@ public partial class Engine_FrontEndSaveCards : Node3D
 
 	/// <summary>
 	/// The card the page's first save is on, 1-based — the guest's own, which centres a short list:
-	/// on the first page the one the guest stated (the load fan's StampSaveCard r6, `sub_826E1408`
-	/// r6 = index + root+0x4C; the co-op picker's `+396`), on a later page its rule for that many
+	/// on the first page the one the guest stated (the Load Game arm's first card `+76`, 0x826E066C..
+	/// 0x826E0698, stated by gui_screen_stub_frontend_load.cpp; the co-op picker's `+396`), on a later page its rule for that many
 	/// saves (<see cref="Engine_FrontEndSavePages.BaseSlot"/>).
 	/// </summary>
 	public int BaseSlot =>

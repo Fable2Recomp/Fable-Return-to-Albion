@@ -1,7 +1,7 @@
 // SILVER-KEY CHESTS PER PLAYER — the dog's half (the opening itself is the core Lua's wrap of
 // OnActionUseTakeItems.Update, CoopHeroLua: a chest one player has opened is closed again and
-// refilled for the partner, and who has opened which chest is the saved player value
-// `refii.chest.<UniqueID>`).
+// refilled for the partner, and who has opened which chest is that hero's took mark in this world,
+// refii_bridge_took, core/mpsave_marks_rule.h).
 //
 // THE DOG'S TREASURE TEST is `sub_822D1538(dog component, thing)` (disc `sub_822D1CB8`), asked by
 // the dog's treasure search `sub_822AF5F8` (0x822AFA90, 0x822AFC2C; disc `sub_822AF430`) inside
@@ -22,6 +22,7 @@
 
 #include "core/guest_build.h"
 #include "core/guest_state.h"
+#include "core/payload_bridge_fable2.h"
 #include "core/refii_mod.h"
 
 extern "C" REX_FUNC(__imp__rex_CECDog_IsTreasureForMaster);
@@ -48,16 +49,16 @@ REX_EXTERN(rex_CECDog_IsTreasureForMaster) {
   if (player != 1 && player != 2) {
     return;
   }
-  // The key the core Lua writes: "refii.chest." .. Refii.uid(chest) (mod_lua_natives.cpp NativeUid).
-  char key[48];
-  std::snprintf(key, sizeof(key), "refii.chest.0x%08x%08x", refii::vfs::LoadGuestU32(base, thing + 0x14u),
-                refii::vfs::LoadGuestU32(base, thing + 0x18u));
-  if (refii_mod_player_value(player, key, 0.0f) != 0.0f) {
+  // The mark the core Lua writes (Refii._take, under Refii.uid's UID: the chest's own UniqueID on the host,
+  // whose dogs these are).
+  const uint64_t uid = (static_cast<uint64_t>(refii::vfs::LoadGuestU32(base, thing + 0x14u)) << 32) |
+                       refii::vfs::LoadGuestU32(base, thing + 0x18u);
+  if (refii_bridge_took(player, uid) != 0) {
     ctx.r3.u64 = 0u;
     static uint32_t said = 0u;  // guest tick thread only
     if (said != thing) {
       said = thing;
-      REXLOG_INFO("coop chests: player {}'s dog passes the chest {} (its master has opened it)", player, key + 12);
+      REXLOG_INFO("coop chests: player {}'s dog passes the chest {:016X} (its master has opened it)", player, uid);
     }
   }
 }

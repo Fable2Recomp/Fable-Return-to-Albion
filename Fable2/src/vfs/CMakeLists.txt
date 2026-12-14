@@ -28,6 +28,11 @@ set(REFII_VFS_RUNTIME_SOURCES
     # above: the PAYLOAD writes (Fable2/src/vfs/src/hooks/target_highlight.cpp) and the HOST BRIDGE
     # reads. (Stated FX transforms live directly in src/runtime/src/core/stated_world.cpp.)
     ${REFII_VFS_ROOT}/src/core/target_highlight_state.cpp
+    ${REFII_VFS_ROOT}/src/core/spell_slots_state.cpp
+    ${REFII_VFS_ROOT}/src/core/worn_records_state.cpp
+    ${REFII_VFS_ROOT}/src/core/item_dye_state.cpp
+    ${REFII_VFS_ROOT}/src/core/light_zone_state.cpp
+    ${REFII_VFS_ROOT}/src/core/pause_tokens_state.cpp
     # Each hero's owned properties as the guest's own calls state them, filled by
     # Fable2/src/hooks/src/property_list_hooks.cpp; read by the host bridge's RefiiHostGetProperties.
     ${REFII_VFS_ROOT}/src/core/property_list_state.cpp
@@ -56,6 +61,8 @@ set(REFII_VFS_RUNTIME_SOURCES
     # Player two's split-screen HUD: the pump states it, the host bridge reads it.
     ${REFII_VFS_ROOT}/src/core/coop_hud_two.cpp
     ${REFII_VFS_ROOT}/src/core/hero_partners.cpp
+    # The multiplayer save's ownership marks: an absent visitor's building and spouse in the host's world.
+    ${REFII_VFS_ROOT}/src/core/mpsave_marks.cpp
     # Each hero's vitals and quest log as the guest's getters answer them: the pump publishes
     # (hooks/hero_vitals_sample.cpp, hooks/quest_log_sample.cpp), the host bridge reads.
     ${REFII_VFS_ROOT}/src/core/hero_feed_state.cpp
@@ -120,20 +127,34 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/hud_expression_meter_stated.cpp
     # Player two's health as the host states it to the HUD: an online joiner's own, for the mods.
     ${REFII_VFS_ROOT}/src/hooks/hud_health_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/spell_slots_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/hud_levers.cpp
     ${REFII_VFS_ROOT}/src/hooks/keyboard_ui.cpp
     ${REFII_VFS_ROOT}/src/hooks/hud_sprites_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/backbuffer_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/frontend_gui_trim.cpp
+    ${REFII_VFS_ROOT}/src/hooks/worn_records_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/item_dye_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/scars_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/light_zone_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/pause_tokens_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/crime_screen_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/cutscene_movie_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/frontend_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/frontend_warning.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_input_proof.cpp
     ${REFII_VFS_ROOT}/src/hooks/logbook_stats_stated.cpp
     # The ported screens (S7): handler slots replaced, keeping the guest's statements and game calls.
     ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_abilities.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_book_levers.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_clothing.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_coop.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_crime.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_decoration.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_frontend_input.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_frontend_root.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_frontend_load.cpp
+    ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_frontend_title.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_furniture.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_gift.cpp
     ${REFII_VFS_ROOT}/src/hooks/gui_screen_stub_items.cpp
@@ -175,12 +196,24 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/device_idle_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/babel_text_hooks.cpp
     ${REFII_VFS_ROOT}/src/hooks/guest_tick_pump.cpp
+    # The menu box and the quick blade's open flags as their own calls state them; the render-LOD
+    # switch at its one reader.
+    ${REFII_VFS_ROOT}/src/hooks/menu_box_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/spells_menu_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/render_lodding_read.cpp
     ${REFII_VFS_ROOT}/src/hooks/hero_vitals_sample.cpp
+    # Each hero's raw ability levels from the setter's store and the abilities screen's read; the
+    # suffix the guest's text lookup tries first; player two's targeted readout from the guest's driver.
+    ${REFII_VFS_ROOT}/src/hooks/ability_levels_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/hero_text_suffix_sample.cpp
+    ${REFII_VFS_ROOT}/src/hooks/p2_targeted_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/quest_log_sample.cpp
     # The renderer's deferred-release list, released on a co-op joiner too.
     ${REFII_VFS_ROOT}/src/hooks/deferred_release_hooks.cpp
     # Mods' own Lua, run in the game VM after the startup and camera scripts.
     ${REFII_VFS_ROOT}/src/hooks/mod_lua_hooks.cpp
+    # An inventory's items as the guest's own enumerator lists them.
+    ${REFII_VFS_ROOT}/src/hooks/inventory_items.cpp
     # The API a hard mod's native code calls into: tick callbacks, the hero, stats, spells.
     ${REFII_VFS_ROOT}/src/hooks/mod_api.cpp
     # Go to partner: a co-op hero brought beside the other by the game's own teleport.
@@ -189,6 +222,7 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/mod_events.cpp
     ${REFII_VFS_ROOT}/src/hooks/household_persist.cpp
     ${REFII_VFS_ROOT}/src/hooks/coop_world_state.cpp
+    ${REFII_VFS_ROOT}/src/hooks/coop_knockout_xp.cpp
     # Co-op property: who owns a building, and the host's buildings stated to an online joiner.
     ${REFII_VFS_ROOT}/src/hooks/coop_estate_owner.cpp
     ${REFII_VFS_ROOT}/src/hooks/coop_estate_statements.cpp
@@ -196,6 +230,13 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/coop_shop_for_joiner.cpp
     # Player state's saves: a hero's saved mod values beside the save the game writes it into.
     ${REFII_VFS_ROOT}/src/hooks/player_state_hooks.cpp
+    # A visiting hero's dog goes home with them.
+    ${REFII_VFS_ROOT}/src/hooks/mpsave_dog.cpp
+    # Couch co-op: hero two built from player two's own save.
+    ${REFII_VFS_ROOT}/src/hooks/coop_hero_seed.cpp
+    # The widened entity serializer pair: our per-entity sections beside the save the game writes.
+    ${REFII_VFS_ROOT}/src/hooks/entity_save_sections.cpp
+    ${REFII_VFS_ROOT}/src/hooks/entity_save_takeout.cpp
     # The host's queued helper calls and queries (Godot scripts), run in the guest tick.
     ${REFII_VFS_ROOT}/src/hooks/mod_commands.cpp
     # GDB hot reload: a remounted database read again by the guest's own loader, older copies synced.
@@ -222,6 +263,7 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/mod_frontend_lua_vm.cpp
     ${REFII_VFS_ROOT}/src/hooks/spell_fx_lifetime.cpp
     ${REFII_VFS_ROOT}/src/hooks/target_highlight.cpp
+    ${REFII_VFS_ROOT}/src/hooks/static_mesh_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/entity_appearance.cpp
     ${REFII_VFS_ROOT}/src/hooks/creature_corpse.cpp
     ${REFII_VFS_ROOT}/src/hooks/texture_layers.cpp

@@ -25,8 +25,6 @@ public static partial class Fable2Bridge
 
 	private static uint[]? _coopSessionWords;
 
-	private static uint[]? _coopWords;
-
 	public static (uint Generation, ulong Result) GetNewGameState()
 	{
 		if (TryGetAbiVersion() is null || !IsGuestUp) return default;
@@ -45,8 +43,8 @@ public static partial class Fable2Bridge
 
 	private static (uint Generation, ulong Result) _newGameStateCached;
 
-	public static uint GetGoldenCockInteraction() =>
-		TryGetAbiVersion() is not null && IsGuestUp ? RefiiHostGetGoldenCockInteraction() : 0u;
+	/// <summary>How many times the Golden Cock's use script stated a use (<c>Refii._golden_cock_used</c>); 0 until one.</summary>
+	public static uint GetGoldenCockInteraction() => Stated(StatedValue.GoldenCockUses);
 
 	/// <summary>
 	/// Which pause tabs the guest itself would offer — bit N set means tab N (2..8) is
@@ -65,64 +63,38 @@ public static partial class Fable2Bridge
 	public static bool AbilitiesAssignmentOpen() =>
 		HostBridge.Stated(HostBridge.StatedValue.AbilitiesAssignMode) == 1u;
 
-	/// <summary>Re-enumerates saved games on disk so the guest save count updates cleanly.</summary>
-	public static void RefreshSaveState()
+	[System.ThreadStatic]
+	private static float[]? _playerVitalValues;
+
+	/// <summary>
+	/// Player <paramref name="player"/>'s (1 or 2) spendable experience per pool (General, Strength, Skill, Will)
+	/// into <paramref name="pools"/>, as `Lua_Experience_Get` answers it in the pump's vitals sample
+	/// (hero_vitals_sample.cpp); false when that player has no hero or no block yet.
+	/// </summary>
+	public static bool PlayerExperience(int player, System.Span<int> pools)
 	{
-		if (TryGetAbiVersion() is null)
+		if (TryGetAbiVersion() is null || !IsGuestUp || pools.Length < 4)
 		{
-			return;
+			return false;
 		}
 
+		float[] values = _playerVitalValues ??= new float[20];
+		uint hero;
 		try
 		{
-			RefiiHostRefreshSaveState();
+			hero = RefiiHostGetPlayerVitals(player, null, 0u, values, (uint)values.Length);
 		}
 		catch (EntryPointNotFoundException)
 		{
+			return false;
 		}
-	}
 
-	/// <summary>
-	/// The brightness the guest's camera holds, `G = 1.4 − 0.8·slider` (0.6..1.4, 1.0 at rest):
-	/// the Video page writes it at `S+0x14` (0x829C08A4 commit, plus preview, revert and the
-	/// profile restores), the camera publishes it every frame (0x821A6188) and the tonemap takes
-	/// `pow(colour, G × 0.45454544)` as c78. Null when no camera is up.
-	/// </summary>
-	/// <remarks>
-	/// Six guest sites write the field and none carries it as an argument, so it is read where
-	/// the camera keeps it. Which camera follows `sub_823893C0`: the front end's
-	/// (`dword_83496AC0`, `vt[5]` = `+0xC` → `+0x1C`) while `byte_83496AC4` is set, else the
-	/// game's (`dword_83496AB8`, `vt[5]` = `+0xC` → `+0x6C`); either way `S = *(R+4)`.
-	/// </remarks>
-	public static float? GuestBrightness()
-	{
-		uint frontEnd = PickByBuild(0x83496AC0u, 0x83496928u);
-		uint frontEndUp = PickByBuild(0x83496AC4u, 0x83496925u);
-		uint game = PickByBuild(0x83496AB8u, 0x83496920u);
-
-		static uint Word(uint address) => TryPeekWord(address, out uint value) ? value : 0u;
-		static bool Plausible(uint address) => address >= 0x10000u && address < 0xC0000000u;
-
-		uint aligned = frontEndUp & ~3u;
-		int shift = 24 - (int)((frontEndUp & 3u) * 8u);
-		bool useFrontEnd = Word(frontEnd) != 0 && ((Word(aligned) >> shift) & 0xFFu) != 0;
-
-		uint root = Word(useFrontEnd ? frontEnd : game);
-		if (!Plausible(root))
+		for (int pool = 0; pool < 4; ++pool)
 		{
-			return null;
+			pools[pool] = (int)values[12 + pool];
 		}
 
-		uint inner = Word(root + 0xC);
-		uint wrapper = Plausible(inner) ? Word(inner + (useFrontEnd ? 0x1Cu : 0x6Cu)) : 0u;
-		uint camera = Plausible(wrapper) ? Word(wrapper + 4) : 0u;
-		if (!Plausible(camera))
-		{
-			return null;
-		}
-
-		float g = System.BitConverter.Int32BitsToSingle((int)Word(camera + 0x14));
-		return float.IsFinite(g) && g is >= 0.5f and <= 1.5f ? g : null;
+		return hero != 0u;
 	}
 
 	/// <summary>Reads the hero's derived state. See <see cref="HeroDerived"/>.</summary>
@@ -139,7 +111,6 @@ public static partial class Fable2Bridge
 		var values = new float[26];
 		var title = new byte[64];
 		var dog = new byte[64];
-		var stats = new int[124];
 		var tricks = new uint[32];
 		int known;
 		try
@@ -147,7 +118,7 @@ public static partial class Fable2Bridge
 			known = RefiiHostGetHeroDerived(
 				words, (uint)words.Length, values, (uint)values.Length,
 				title, (uint)title.Length, dog, (uint)dog.Length,
-				stats, (uint)stats.Length, tricks, (uint)tricks.Length);
+				tricks, (uint)tricks.Length);
 		}
 		catch (EntryPointNotFoundException)
 		{
@@ -168,7 +139,7 @@ public static partial class Fable2Bridge
 		return new HeroDerived(
 			true,
 			values[0], values[1], values[2],
-			values[3], values[4], values[5],
+			values[3], values[4],
 			unchecked((int)words[1]),
 			Utf8(title),
 			attractiveness, values[17],
@@ -176,7 +147,6 @@ public static partial class Fable2Bridge
 			unchecked((int)words[5]), unchecked((int)words[6]),
 			unchecked((int)words[3]), Utf8(dog), words[9],
 			Trim(tricks, words[7]),
-			stats, words[8] != 0u,
 			spell,
 			words[10],
 			words[11]);
@@ -190,12 +160,6 @@ public static partial class Fable2Bridge
 
 	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
 	private static extern ulong RefiiHostGetNewGameState(out uint generation);
-
-	[DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-	private static extern uint RefiiHostGetGoldenCockInteraction();
-
-	[DllImport(Library)]
-	private static extern void RefiiHostRefreshSaveState();
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetMenuOwner();
@@ -228,16 +192,10 @@ public static partial class Fable2Bridge
 	private static extern int RefiiHostGetPartnership(out int kind);
 
 	[DllImport(Library)]
-	private static extern int RefiiHostGetItemCount(int player, uint definition);
-
-	[DllImport(Library)]
 	private static extern uint RefiiHostTakeEstateIntent(byte[] outBuffer, uint capacity);
 
 	[DllImport(Library)]
 	private static extern int RefiiHostSetPartnership(int kind);
-
-	[DllImport(Library)]
-	private static extern int RefiiHostGetOpinionOfUid(ulong uid, int player, [Out] float[] axes);
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetExitWaiting();
@@ -264,6 +222,10 @@ public static partial class Fable2Bridge
 	private static extern uint RefiiHostGetHeroStateApplied(uint player);
 
 	[DllImport(Library)]
+	private static extern uint RefiiHostGetPlayerVitals(
+		int player, uint[]? outWords, uint wordCapacity, float[]? outValues, uint valueCapacity);
+
+	[DllImport(Library)]
 	private static extern uint RefiiHostGetPlayerTwoTargetedQuery([Out] uint[] words, uint capacity);
 
 	[DllImport(Library)]
@@ -279,13 +241,7 @@ public static partial class Fable2Bridge
 	private static extern uint RefiiHostGetCompanionEntity();
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetMinimapLive(uint[] outWords, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetQuestTaskStates(uint recordId, byte[] completed, uint capacity);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetCoopState(uint[] words, uint capacity);
+	private static extern uint RefiiHostGetPauseTokens([Out] float[] outFloats, uint capacity, out uint dogEntity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetCompletedQuests(
@@ -303,7 +259,7 @@ public static partial class Fable2Bridge
 	private static extern int RefiiHostGetHeroDerived(
 		uint[] words, uint wordCapacity, float[] values, uint valueCapacity,
 		byte[] titleTag, uint titleCapacity, byte[] dogName, uint dogCapacity,
-		int[] stats, uint statsCapacity, uint[] trickIds, uint trickCapacity);
+		uint[] trickIds, uint trickCapacity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetHeroInventoryItems(uint[]? outWords, uint wordCapacity);

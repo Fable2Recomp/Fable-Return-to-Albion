@@ -121,7 +121,7 @@ public sealed class Fable2Input : GameTitleInput
 
 	public override object? Describe() => new
 	{
-		menu_mask = MaskMenuInput, pause_mask = MaskPauseInput, query_mask = MaskPauseQueryInput,
+		pause_mask = MaskPauseInput, query_mask = MaskPauseQueryInput,
 		card_mask = MaskReceiveItemsInput, box_mask = MaskMenuBoxInput, screen_mask = MaskScreenMenuInput,
 		denied_button_bits = _maskBits[0], held_across_unmask = _heldAcrossUnmask[0],
 		menu_direction = MenuDirection, menu_horizontal = MenuHorizontal,
@@ -131,7 +131,7 @@ public sealed class Fable2Input : GameTitleInput
 	/// <summary>Keys a pending Android tap to the guest's screens and modals and this title's host ownership — highlights and animation never invalidate a held input.</summary>
 	internal override GameInputButtonRoute ButtonRoute()
 	{
-		bool found = HostBridge.TryGetFrontEnd(out var screen, out uint state, out _, out _);
+		bool found = HostBridge.TryGetFrontEnd(out var screen, out uint state, out _);
 		Engine_UiModel.PauseState? pause = HostBridge.GetPauseState();
 		uint flags = (FrontEndSwallowsBack ? 2u : 0) |
 			(ModalBoxOwnsInput ? 4u : 0) | (DisplayMessageBoxUp ? 8u : 0) |
@@ -221,25 +221,22 @@ public sealed class Fable2Input : GameTitleInput
 	private static bool FrontEndHoldsPads => HostBridge.FrontEndGuiIsUp && !HostBridge.IsInGame;
 
 	/// <summary>
-	/// THE TITLE'S A IS A LEVER. The title's input slot (TU1 `sub_826E2F18` / disc `sub_826C61B8`)
-	/// acts on A alone outside its dialog's marketplace X (38 under `+56`) and the attract's skip
-	/// (Start 7 in mode 8, as A is): Godot posts A from every pad as `TitleStart:&lt;pad&gt;`, or as the
-	/// dialog's `FrontEndDialog:&lt;pad&gt;:36` while the title's own dialog takes it, and the guest's
-	/// pad route never sees A here. Every other button still reaches the guest: the title has no
-	/// arm for them but the two above. While a startup logo plays the title is stated but not yet
-	/// activated and A stays the guest's (<see cref="Fable2FrontEndLevers.TitleTakesA"/>).
+	/// THE TITLE'S PRESSES ARE GODOT'S. The title is ported (its input slot TU1 `sub_826E2F18` / disc
+	/// `sub_826C61B8` is a stub): A, Start and X from every pad go to Godot's title flow
+	/// (<see cref="Engine_FrontEndTitleFlow.Press"/>), which pulls the title's levers — the start, the
+	/// attract's skip — or answers a warning over the title. While a startup logo plays the title is
+	/// stated but not yet activated and A is the logo's skip alone
+	/// (<see cref="Fable2FrontEndLevers.TitleTakesA"/>).
 	/// </summary>
 	private static bool TitleTakesA =>
 		FrontEndHoldsPads &&
-		HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen, out uint mode, out _, out _) &&
+		HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen, out _, out _) &&
 		screen == Engine_UiModel.FrontEndScreen.Title &&
-		Fable2FrontEndLevers.TitleTakesA(HostBridge.MovieState() == HostBridge.MoviePlayback.Wanted, mode);
+		Fable2FrontEndLevers.TitleTakesA(HostBridge.MovieState() == HostBridge.MoviePlayback.Wanted,
+			Engine_FrontEndTitleFlow.Active?.Current == Engine_FrontEndTitleFlow.Mode.Attract);
 
-	/// <summary>Per pad: A was down last frame on the title — its press edge posts the title's A.</summary>
-	private static readonly bool[] _titleAWasDown = new bool[MaxControllers];
-
-	/// <summary>Per pad: B was down last frame under the menu mask — its press edge posts `FrontEndBack:`.</summary>
-	private static readonly bool[] _menuBWasDown = new bool[MaxControllers];
+	/// <summary>Per pad: the title's buttons (A, Start, X) down last frame — a press edge goes to the title flow.</summary>
+	private static readonly uint[] _titleWasDown = new uint[MaxControllers];
 
 	/// <summary>The pad the host-owned menus read: the owner's, or pad 0 while no owner is stated.</summary>
 	private static int HostMenuPad => MenuPad < 0 ? 0 : MenuPad;
@@ -249,8 +246,8 @@ public sealed class Fable2Input : GameTitleInput
 	private static bool MasksPad(int pad) => MenuPad < 0 || pad == MenuPad;
 
 	/// Publishes one pad with the owned menus' masks applied. Two consumers: the guest gets a
-	/// filtered set, the host-owned menu gets the real one. The guest still runs its own
-	/// front-end menu — see <see cref="WithoutMenuInput"/>.
+	/// filtered set, the host-owned menu gets the real one. The front end masks nothing: the guest's
+	/// front-end input handler is a stub (gui_screen_stub_frontend_input.cpp).
 	/// </summary>
 	/// <summary>Per pad: the buttons the guest was denied last frame.</summary>
 	private static readonly uint[] _maskBits = new uint[MaxControllers];
@@ -276,20 +273,18 @@ public sealed class Fable2Input : GameTitleInput
 
 		// The owned menus' masks hold the menu owner's pad — every pad until an owner is stated.
 		bool owned = MasksPad(pad);
-		bool masked = owned && MaskMenuInput;
 		bool goldenMenu = Engine_TitleGame.Active.InteractionOwnsPad || (owned && HostUiOwnsPad);
-		bool pauseMasked = owned && !masked && MaskPauseInput;
-		bool queryMasked = owned && !masked && !pauseMasked && MaskPauseQueryInput;
+		bool pauseMasked = owned && MaskPauseInput;
+		bool queryMasked = owned && !pauseMasked && MaskPauseQueryInput;
 		// The card's mask keeps the sticks and the D-pad live: its screen does not pause the
 		// game, so the stick-zeroing below must not apply to it.
-		bool cardMasked = owned && !masked && !pauseMasked && !queryMasked && MaskReceiveItemsInput;
-		bool boxMasked = owned && !masked && !pauseMasked && !queryMasked && !cardMasked &&
-			MaskMenuBoxInput;
-		bool listMasked = owned && !masked && !pauseMasked && !queryMasked && !cardMasked &&
-			!boxMasked && MaskScreenMenuInput;
+		bool cardMasked = owned && !pauseMasked && !queryMasked && MaskReceiveItemsInput;
+		bool boxMasked = owned && !pauseMasked && !queryMasked && !cardMasked && MaskMenuBoxInput;
+		bool listMasked = owned && !pauseMasked && !queryMasked && !cardMasked && !boxMasked &&
+			MaskScreenMenuInput;
 		// THE CO-OP SCREEN'S PADS ARE GODOT'S (CoopPresses): each player's own pad, with no box over the
 		// screen — a box answers through the modal router, never the screen's slot.
-		int coopPlayer = !goldenMenu && !masked && !pauseMasked && !queryMasked && !cardMasked && !boxMasked &&
+		int coopPlayer = !goldenMenu && !pauseMasked && !queryMasked && !cardMasked && !boxMasked &&
 			!listMasked && CoopScreenOwnsInput && HostBridge.GetPauseState() is not { ModalMode: not 1 } &&
 			ModPlayer(pad) is var padPlayer and not 0
 				? Fable2ActingPlayer.OfPad(CoopSession.IsClient, padPlayer)
@@ -302,11 +297,10 @@ public sealed class Fable2Input : GameTitleInput
 		// lever, and the guest's handlers for these buttons are stubs or answered by levers; Start
 		// stays in the filter only so its press can be posted as `Start:` below.
 		bool wholePad = pauseMasked || queryMasked || boxMasked || listMasked || coopMasked;
-		bool menuMask = goldenMenu || masked || wholePad;
+		bool menuMask = goldenMenu || wholePad;
 		System.Func<uint, uint> filter =
 			goldenMenu ? (Refii.Mods.ModScreen.Owned ? static held => held & Start : static _ => 0u)
 			: wholePad ? static held => held & Start
-			: masked ? WithoutMenuInput
 			: cardMasked ? WithoutCardInput
 			: static b => b;
 
@@ -385,7 +379,7 @@ public sealed class Fable2Input : GameTitleInput
 		// under the movie game mode (`cmpwi r3,0xA` 0x823122DC), by calling the player's stop
 		// (`bl sub_823C15A8` 0x82312370). The record exists only if the pad bit changes.
 		bool movieOpen = HostBridge.MovieState() == HostBridge.MoviePlayback.Wanted;
-		int startPlayer = HostBridge.IsInGame && !masked && !movieOpen ? ModPlayer(pad) : 0;
+		int startPlayer = HostBridge.IsInGame && !movieOpen ? ModPlayer(pad) : 0;
 		if (startPlayer != 0)
 		{
 			bool startDown = (filter(buttons) & ~wheelBits & ~_heldAcrossUnmask[pad] & Start) != 0;
@@ -404,47 +398,22 @@ public sealed class Fable2Input : GameTitleInput
 			_startWasDown[pad] = (buttons & Start) != 0;
 		}
 
-		// THE MAIN MENU'S B IS A LEVER where the guest would have taken it: under the menu mask
-		// with no host panel answering B (FrontEndSwallowsBack), the root's 37 (`sub_826DEE40`) —
-		// back to the title from the list (mode 7, 0x826dfbb0 / disc 0x826c8004), the load fan's
-		// close in mode 5 (0x826dfb7c / 0x826c7fd0) — is posted as `FrontEndBack:<pad>`, and B never
-		// reaches the guest here.
-		if (masked)
-		{
-			bool bDown = (buttons & ~_heldAcrossUnmask[pad] & ButtonB) != 0;
-			if (bDown && !_menuBWasDown[pad] && !FrontEndSwallowsBack)
-			{
-				string lever = Fable2FrontEndLevers.Back(pad);
-				HostBridge.PostFrontEndAction(lever);
-				GD.Print($"[input] pad {pad} B on the main menu posted '{lever}'");
-			}
-
-			_menuBWasDown[pad] = bDown;
-		}
-		else
-		{
-			_menuBWasDown[pad] = (buttons & ButtonB) != 0;
-		}
-
 		if (TitleTakesA)
 		{
-			bool aDown = (filter(buttons) & ~wheelBits & ~_heldAcrossUnmask[pad] & ButtonA) != 0;
-			if (aDown && !_titleAWasDown[pad])
+			uint down = filter(buttons) & ~wheelBits & ~_heldAcrossUnmask[pad] & (ButtonA | Start | ButtonX);
+			uint pressed = down & ~_titleWasDown[pad];
+			if (Engine_FrontEndTitleFlow.Active is { } title)
 			{
-				bool raised = HostBridge.TryGetFrontEndDialog(out bool accepting, out bool byTitle) && byTitle;
-				if (Fable2FrontEndLevers.TitleA(pad, raised, accepting) is { } lever)
-				{
-					HostBridge.PostFrontEndAction(lever);
-					GD.Print($"[input] pad {pad} A on the title posted '{lever}'");
-				}
+				if ((pressed & ButtonA) != 0) title.Press(pad, 36);
+				if ((pressed & Start) != 0) title.Press(pad, 7);
+				if ((pressed & ButtonX) != 0) title.Press(pad, 38);
 			}
 
-			_titleAWasDown[pad] = aDown;
-			wheelBits |= ButtonA;
+			_titleWasDown[pad] = down;
 		}
 		else
 		{
-			_titleAWasDown[pad] = (buttons & ButtonA) != 0;
+			_titleWasDown[pad] = buttons & (ButtonA | Start | ButtonX);
 		}
 
 		uint maskBits = ~filter(uint.MaxValue) | wheelBits;
@@ -464,9 +433,7 @@ public sealed class Fable2Input : GameTitleInput
 			pad, connected,
 			filter(buttons) & ~wheelBits & ~_heldAcrossUnmask[pad],
 			_leftTriggerAcross[pad] ? (byte)0 : state.LeftTrigger, _rightTriggerAcross[pad] ? (byte)0 : state.RightTrigger,
-			// The stick is masked with the buttons: `sub_826E39C0` dead-zones the left stick
-			// against ±0.75 and emits the same codes the D-pad does — 28/29 for Y at
-			// 0x826E3C04/0x826E3C58, 30/31 for X at 0x826E3B50/0x826E3BAC.
+			// The left stick is masked with the buttons: under a menu it is a direction.
 			menuMask || playStick ? 0 : leftX, menuMask || playStick ? 0 : state.LeftY,
 			// The card takes the right stick — it turns the model on the front and scrolls the
 			// description on the back — so the camera does not swing under it. The left stick
@@ -483,48 +450,9 @@ public sealed class Fable2Input : GameTitleInput
 	}
 
 	/// <summary>
-	/// Whether the guest's own front-end menu should be shielded from this frame's input.
-	/// True while the guest's active screen is MainMenu in a substate the host draws over; the
-	/// title's A is its own lever (<see cref="TitleTakesA"/>). `screen+24` is 0 for the menu list; 1
-	/// is the guest's own input lock, 2/3/4 the gender card, 5 the load-game carousel, 6 the
-	/// warning, 7 leaving for the title. 1 and 6 are masked while the host's warning box stands.
-	/// The screen and its mode are the guest's own statements (HostBridge.TryGetFrontEnd).
-	/// </summary>
-	private static bool MaskMenuInput
-	{
-		get
-		{
-			bool wouldMask =
-				HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen, out uint state,
-					out _, out _) &&
-				screen == Engine_UiModel.FrontEndScreen.MainMenu && HostDrawsOver(state);
-
-			// Never mask once a world is up, whatever the front-end decode says: masking exists
-			// only to stop Godot's main menu and the guest's from acting on one press, and a
-			// misdecoded MainMenu here would zero the left stick and freeze the player.
-			if (wouldMask && (HostBridge.IsInGame || HostBridge.WorldIsActive()))
-			{
-				if (!_reportedInGameMask)
-				{
-					_reportedInGameMask = true;
-					GD.Print("[game-input] the front end decoded as MainMenu while a world is up — " +
-						"NOT masking input. Left unmasked the player would have been unable to " +
-						"move, and the camera with them.");
-				}
-
-				return false;
-			}
-
-			return wouldMask;
-		}
-	}
-
-	private static bool _reportedInGameMask;
-
-	/// <summary>
 	/// Set while the owned front end answers B itself — a folder open in the list, the gender
-	/// card or warning box up, or a list book or host page book standing over the rows. The guest's B on the root list leaves for the title, and its Lua
-	/// highlight always reads "at root" here (28/29 are masked), so B must not reach it.
+	/// card or warning box up, or a list book or host page book standing over the rows. Otherwise B
+	/// at the list's root leaves for the title (GameUi.LeaveForTitle).
 	/// </summary>
 	public static bool FrontEndSwallowsBack { get; set; }
 
@@ -610,8 +538,7 @@ public sealed class Fable2Input : GameTitleInput
 	/// <summary>
 	/// Set by <c>GameUi.DriveScreenMenu</c> while the owned in-game list is standing. The whole
 	/// vocabulary goes, stick included: every press is forwarded to the guest as its own lever
-	/// (a direction becomes <c>g_Menu:ScrollUp/ScrollDown()</c>, A/B become action codes 36/37),
-	/// and `sub_826E39C0` turns the left stick into the same 28..31 codes the D-pad emits.
+	/// (a direction becomes <c>g_Menu:ScrollUp/ScrollDown()</c>, A/B become action codes 36/37).
 	/// Re-derived every frame and ANDed with the guest's own state. Fails open.
 	/// </summary>
 	public static bool ScreenMenuOwnsInput { get; set; }
@@ -655,13 +582,12 @@ public sealed class Fable2Input : GameTitleInput
 			return;
 		}
 
-		Engine_CoopSavePicker.Press withheld = pad == CoopPickerPad ? CoopPickerWithheld : Engine_CoopSavePicker.Press.None;
-		// Local co-op with player two not signed in: player two's X is also the guest's sign-in ask.
+		// Player two's X is also the guest's sign-in ask while the screen states it (`@Coop.Prompts`).
 		bool askSignIn = player == 2 && codes.Contains(Fable2CoopScreenPresses.ButtonX) &&
-			Fable2Bridge.GetCoopState() is { Known: true, Session: 2, RightSignedIn: false };
+			Engine_UiCoopStated.Current is { Prompt.AskSignIn: true };
 		foreach (int code in codes)
 		{
-			if (Fable2CoopScreenPresses.Forwarded(code, player, withheld, askSignIn))
+			if (Fable2CoopScreenPresses.Forwarded(code, player, askSignIn))
 			{
 				string lever = Fable2CoopScreenPresses.Lever(code, player);
 				HostBridge.PostFrontEndAction(lever);
@@ -684,60 +610,6 @@ public sealed class Fable2Input : GameTitleInput
 	/// </summary>
 	private static bool MaskPauseInput =>
 		HostBridge.GetPauseState() is { RootActive: true };
-
-	/// <summary>
-	/// The buttons a standing list's ROW ACTIONS bind this frame (GameUi.DriveRowActionsOn),
-	/// withheld from the guest where the rest of the pad is not (the front end's menu: every
-	/// in-game list holds the whole pad). Re-derived every frame: reset before the drives, set by
-	/// the one that stands a list with row actions.
-	/// </summary>
-	public static uint RowActionHolds { get; set; }
-
-	public const uint PadButtonX = ButtonX;
-
-	public const uint PadButtonY = ButtonY;
-
-	/// <summary>
-	/// `screen+24` while the menu LIST is the thing on screen — see <see cref="MaskMenuInput"/>.
-	/// </summary>
-	private const uint MenuRootState = 0;
-
-	/// <summary>`screen+24` while the guest's own gender card stands (2 both down, 3 boy, 4 girl).</summary>
-	private const uint CardFirstState = 2;
-
-	private const uint CardLastState = 4;
-
-	/// <summary>`screen+24` while the guest's load-game carousel stands.</summary>
-	private const uint LoadCarouselState = 5;
-
-	/// <summary>
-	/// Whether the host draws its own panel over this substate, so the guest's handler for the
-	/// same press must not run. The warning: the host's box posts `FrontEndDialog:&lt;pad&gt;:36|37`
-	/// (GameUi.DriveGuestDialog) in every mode it stands over, so the owner's slot (36 at
-	/// 0x826df9c0 / disc 0x826c7e14, 37 under `+206` at 0x826dfc90 / 0x826c80e4) is answered once.
-	/// Root: the host's row list. Carousel: the host's load fan posts
-	/// `LoadSave:N` by its own cursor, while `sub_826DEE40` would commit the guest's cursor
-	/// `+72` on A (0x826df880) and move it on 30/31 (0x826df170, 0x826df2bc). Card: the host's
-	/// card posts "New Game" / "New Game Female" itself, so only while it stands. B on the
-	/// carousel is the guest's own exit, posted as `FrontEndBack:` (`+24 = 0` at 0x826dfb7c), and
-	/// the host's fan follows that substate.
-	/// </summary>
-	private static bool HostDrawsOver(uint state) =>
-		state == MenuRootState ||
-		state == LoadCarouselState ||
-		(state >= CardFirstState && state <= CardLastState && FrontEndDrive.CardUp) ||
-		FrontEndDrive.WarningUp;
-
-	/// <summary>
-	/// The buttons with the front end's navigation taken out. Godot owns the main menu and
-	/// dispatches by name, but the guest never stopped running its own: `sub_826DEE40` still
-	/// forwards A and B to `g_Menu` through `OnPressA`/`OnPressB` while `screen+24` is 0, and
-	/// the two highlights are different objects. B is the guest's own path to the title at the
-	/// root and its exit from the carousel: <see cref="SetMasked"/> posts it as `FrontEndBack:`
-	/// unless a host panel answers B itself (<see cref="FrontEndSwallowsBack"/>).
-	/// </summary>
-	private static uint WithoutMenuInput(uint buttons) =>
-		buttons & ~(DpadUp | DpadDown | DpadLeft | DpadRight | ButtonA | ButtonB | RowActionHolds);
 
 	/// <summary>
 	/// The same frame's input, in the terms a host-owned menu needs. Reuses the buttons already
@@ -888,14 +760,11 @@ public sealed class Fable2Input : GameTitleInput
 
 	private static int _coopPickerPad = -1;
 
-	/// <summary>Player two's presses the guest must not see on its picker this frame. Set by <c>GameUi</c>.</summary>
-	public static Engine_CoopSavePicker.Press CoopPickerWithheld { get; set; }
-
 	private static Engine_CoopSavePicker.PadEdges _coopPickerEdges;
 	private static Engine_CoopSavePicker.Press _coopPickerPresses;
 	private static int _coopPickerSource = -1;
 
-	/// <summary>The picker's presses since the last take, and clears them.</summary>
+	/// <summary>The picker's page turns since the last take, and clears them.</summary>
 	public static Engine_CoopSavePicker.Press TakeCoopPickerPresses()
 	{
 		Engine_CoopSavePicker.Press presses = _coopPickerPresses;
@@ -904,16 +773,14 @@ public sealed class Fable2Input : GameTitleInput
 	}
 
 	/// <summary>
-	/// Edge-detects the picker's presses off its player's pad. A pad newly taken hands no press:
+	/// Edge-detects the picker's page turns off its player's pad. A pad newly taken hands no press:
 	/// whatever is down then is taken as held.
 	/// </summary>
 	private static void PublishCoopPicker(int pad, PadState seen)
 	{
 		uint buttons = seen.Buttons;
 		Engine_CoopSavePicker.Press edges = _coopPickerEdges.Feed(
-			(buttons & DpadLeft) != 0, (buttons & DpadRight) != 0, (buttons & ButtonA) != 0,
-			(buttons & LeftShoulder) != 0, (buttons & RightShoulder) != 0, seen.LeftTrigger, seen.RightTrigger,
-			seen.LeftX);
+			(buttons & LeftShoulder) != 0, (buttons & RightShoulder) != 0, seen.LeftTrigger, seen.RightTrigger);
 		if (pad != _coopPickerSource)
 		{
 			_coopPickerSource = pad;

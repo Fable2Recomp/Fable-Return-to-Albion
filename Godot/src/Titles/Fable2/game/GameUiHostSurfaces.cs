@@ -32,15 +32,14 @@ public partial class GameUi
 	/// host question) in the front end's own dialog — the shipped <c>dialog</c> page the guest's
 	/// refusals and the host's own warnings are drawn with (<see cref="Engine_FrontEndWarning"/>),
 	/// on the title as on the main menu. In game the same boxes are the game's query and message
-	/// boxes (Engine_UiQuerySurface / Engine_UiMessageSurface). The guest's own dialog, and a
-	/// refusal the front end raised itself, stand first; the host box waits for them.
+	/// boxes (Engine_UiQuerySurface / Engine_UiMessageSurface). A stated warning, and a refusal
+	/// the front end raised itself, stand first; the host box waits for them.
 	/// </summary>
 	private bool DriveFrontEndHostBox(double delta)
 	{
 		bool question = Engine_UiHostBoxes.Question is not null;
 		string? body = Engine_UiHostBoxes.Question ?? Engine_UiHostBoxes.Notice;
 		bool up = body is not null && !HostBridge.IsInGame && IsRevealed && _presentation?.Theme is not null &&
-			!_guestDialogShown && Fable2UiSource.Active.GetFrontEndDialog() is null &&
 			(_hostBoxShown is not null || _warningView is not { Visible: true });
 		if (!up)
 		{

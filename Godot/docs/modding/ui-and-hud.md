@@ -811,7 +811,7 @@ What `Refii` offers in `mod/frontend.lua`:
 | `Refii.on(name, fn)` for `start_game`, `mod_menu_row`, `mod_message_box`, `mod_notice`, `mod_menu_box` | the events raised without a world: the start target stated (`save`, `level`, `new_game`, `player`, `commit`), a row chosen, a box or notice answered. No other event reaches here — every other seam needs the world |
 | `Refii.signed_in()` | the signed-in pad's user index, nil for none |
 | `Refii.save_count()` | the signed-in profile's saved games on every device, nil with no front end — a content enumeration: ask once a screen (on a `mod_menu_row`), never per tick |
-| `Refii.screen()` | the current presentation's name (`FrontendStartup`, `FrontendMainMenu`, …), nil for none |
+| `Refii.screen()` | the front end's screen: `FrontEndStartupScreen` on the title, `FrontEndMainMenu` on the main menu, nil for none |
 | `Refii.hash(name)` | the game's FNV-1 of a name as a `"0x…"` string, as in a game |
 | `Refii.setting(key, default)` | the mods' `settings.json` values, the values in force |
 | `Refii.log(text)` | a line in the game log, `[mod lua, front end]` |

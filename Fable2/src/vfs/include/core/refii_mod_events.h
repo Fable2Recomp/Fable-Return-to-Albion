@@ -1127,7 +1127,7 @@ struct SummonedEvent : Event {
 };
 
 /// A crime is recorded against someone: `criminal` committed crime `type` (the game's crime
-/// enum: 2 murder, 3 assault, 6 trespass, 11 vandalism are among them) on `victim` (0 when none).
+/// enum: 0 assault, 2 murder, 8 theft, 9 trespass, 11 vandalism are among them) on `victim` (0 when none).
 /// `cancel` drops it: no witness record, no bounty, no guards. The co-op partner's crimes are their
 /// own. Seam: rex_CECCrime_Add (r3 the crime component, r4 the criminal, r5 the victim, r6 the
 /// type, r7 a flag), which also records assault against hero one when a murder is reported.

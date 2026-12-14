@@ -6,8 +6,8 @@ using static GdUnit4.Assertions;
 using Refii.Titles.Fable2;
 
 /// <summary>
-/// The co-op screen's presses as the guest's own codes (`CoopAction:&lt;code&gt;:&lt;player&gt;`): edges of
-/// the D-pad and the stick with their releases, the face buttons, and what each player forwards.
+/// The co-op screen's presses as the guest's own codes (`CoopAction:&lt;code&gt;:&lt;player&gt;`): one code per
+/// press of the D-pad, the stick and the face buttons, and what each player forwards.
 /// </summary>
 [TestSuite]
 public class CoopScreenPressesTests
@@ -18,14 +18,14 @@ public class CoopScreenPressesTests
 		edges.Feed(up, down, left, right, a, b, x, y, leftX, leftY);
 
 	[TestCase]
-	public void ADirectionIsAPressThenItsRelease()
+	public void ADirectionIsOneCodePerPress()
 	{
 		var edges = new Fable2CoopScreenPresses.PadEdges();
 		AssertThat(Feed(ref edges, down: true)).ContainsExactly(29);
 		AssertThat(Feed(ref edges, down: true)).IsEmpty();
-		AssertThat(Feed(ref edges)).ContainsExactly(33);
+		AssertThat(Feed(ref edges)).IsEmpty();
 		AssertThat(Feed(ref edges, left: true)).ContainsExactly(30);
-		AssertThat(Feed(ref edges)).ContainsExactly(34);
+		AssertThat(Feed(ref edges)).IsEmpty();
 	}
 
 	[TestCase]
@@ -35,7 +35,7 @@ public class CoopScreenPressesTests
 		AssertThat(Feed(ref edges, leftX: (int)(0.7 * 32767))).IsEmpty();
 		AssertThat(Feed(ref edges, leftX: (int)(0.8 * 32767))).ContainsExactly(31);
 		AssertThat(Feed(ref edges, leftX: (int)(0.7 * 32767))).IsEmpty();
-		AssertThat(Feed(ref edges, leftX: (int)(0.6 * 32767))).ContainsExactly(35);
+		AssertThat(Feed(ref edges, leftX: (int)(0.6 * 32767))).IsEmpty();
 		AssertThat(Feed(ref edges, leftY: (int)(0.9 * 32767))).ContainsExactly(28);
 	}
 
@@ -51,28 +51,25 @@ public class CoopScreenPressesTests
 	[TestCase]
 	public void EachPlayerForwardsWhatTheGuestAnswers()
 	{
-		var none = Engine_CoopSavePicker.Press.None;
-		AssertThat(Fable2CoopScreenPresses.Forwarded(36, 1, none)).IsTrue();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 1, none)).IsTrue();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(30, 1, none)).IsFalse();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(39, 1, none)).IsFalse();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(29, 2, none)).IsTrue();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(39, 2, none)).IsTrue();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 2, none)).IsFalse();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(31, 2, Engine_CoopSavePicker.Press.Right)).IsFalse();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(36, 2, Engine_CoopSavePicker.Press.Accept)).IsFalse();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(35, 2, Engine_CoopSavePicker.Press.Right)).IsTrue();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(36, 1)).IsTrue();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 1)).IsTrue();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(30, 1)).IsFalse();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(39, 1)).IsFalse();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(29, 2)).IsTrue();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(39, 2)).IsTrue();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 2)).IsFalse();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(31, 2)).IsTrue();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(36, 2)).IsTrue();
 		AssertThat(Fable2CoopScreenPresses.Lever(36, 2)).IsEqual("CoopAction:36:2");
 	}
 
 	[TestCase]
 	public void PlayerTwosXAsksForTheSignInOnlyWhileNotSignedIn()
 	{
-		var none = Engine_CoopSavePicker.Press.None;
-		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 2, none, askSignIn: true)).IsTrue();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 2, none, askSignIn: false)).IsFalse();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(39, 2, none, askSignIn: true)).IsTrue();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 1, none, askSignIn: true)).IsTrue();
-		AssertThat(Fable2CoopScreenPresses.Forwarded(39, 1, none, askSignIn: true)).IsFalse();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 2, askSignIn: true)).IsTrue();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 2, askSignIn: false)).IsFalse();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(39, 2, askSignIn: true)).IsTrue();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(38, 1, askSignIn: true)).IsTrue();
+		AssertThat(Fable2CoopScreenPresses.Forwarded(39, 1, askSignIn: true)).IsFalse();
 	}
 }

@@ -312,44 +312,6 @@ public static partial class Fable2Bridge
 		}
 	}
 
-	/// <summary>The co-op screen's decision state (screen 24) — see <c>CoopScreen</c> in hero_derived.h.
-	/// <summary>The co-op screen's decision state (screen 24) — see <c>CoopScreen</c> in hero_derived.h.
-	/// Words 11..13 (the pickboxes' indices) are not read: each caption is stated by its SetIndex
-	/// (<see cref="Engine_UiPickBoxes"/>).</summary>
-	public readonly record struct CoopPageState(
-		bool Known, int Session, bool OnlineClient, bool RightSignedIn,
-		bool PeerReady, bool Flag297, bool Flag298,
-		bool Child, bool ChildLevel, int UserRightSave, bool SaveChosen,
-		bool[] PickEnabled, int[] PickState, int ProfileLeft, int ProfileRight);
-
-	public static CoopPageState GetCoopState()
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return default;
-		}
-
-		uint[] w = _coopWords ??= new uint[20];
-		try
-		{
-			if (RefiiHostGetCoopState(w, (uint)w.Length) == 0u)
-			{
-				return default;
-			}
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return default;
-		}
-
-		return new CoopPageState(
-			true, unchecked((int)w[1]), w[2] != 0u, w[3] != 0u, w[4] != 0u,
-			w[5] != 0u, w[6] != 0u, w[7] != 0u, w[8] != 0u, unchecked((int)w[9]), w[10] != 0u,
-			new[] { (w[14] & 1u) != 0u, (w[14] & 2u) != 0u, (w[14] & 4u) != 0u },
-			new[] { unchecked((int)w[15]), unchecked((int)w[16]), unchecked((int)w[17]) },
-			unchecked((int)w[18]), unchecked((int)w[19]));
-	}
-
 	/// <summary>
 	/// The building entity the guest's own per-frame query finds the HERO standing in, 0 when it
 	/// finds none. Null when the guest is not up, the hero is not built, or the guest did not

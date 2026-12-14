@@ -292,6 +292,20 @@ int32_t refii_bridge_player_write_saved(int32_t player, const char* save_name);
 //   the key.
 int32_t refii_bridge_player_blob_get(int32_t player, const char* key, uint8_t* out, uint32_t capacity);
 void refii_bridge_player_blob_set(int32_t player, const char* key, const uint8_t* data, uint32_t size);
+// - a file of the save named `save_name` read as it is on disk (`file` a plain name, e.g. "mainsave.bin"),
+//   never written: its size (the bytes into `out` when `capacity` holds them), -1 when there is none.
+int32_t refii_bridge_save_file_get(const char* save_name, const char* file, uint8_t* out, uint32_t capacity);
+// - WHOSE A SAVED KEY IS (a value or a blob): the title's rule answers REFII_PLAYER_SCOPE_HERO (the hero's,
+//   wherever they play), _WORLD (the world of the save it sits beside) or _SESSION (a statement, never
+//   written). With a rule registered: a session key is never read from a save nor written into one; player
+//   two's load reads only hero keys, and player two's write writes only hero keys and leaves the save's
+//   world keys and blobs as they are on disk. With none (a title that registers none) every key is the
+//   hero's, as before.
+#define REFII_PLAYER_SCOPE_HERO 0
+#define REFII_PLAYER_SCOPE_WORLD 1
+#define REFII_PLAYER_SCOPE_SESSION 2
+typedef int32_t (*refii_player_scope_fn)(const char* key, size_t length);
+void refii_bridge_player_set_scope_rule(refii_player_scope_fn rule);
 
 // THE EVENT RELAY (state in src/core/event_relay.cpp, the wire in core/event_relay.h): a mod event
 // decided on this co-op machine, posted for the peer as the payload's own text (`<kind>:<fields>`,
@@ -392,6 +406,8 @@ void refii_bridge_movie_stopped(uint32_t player);
 void refii_bridge_movie_closed(uint32_t player);
 // - nonzero while a guest movie is open and owned by the host player (used to skip ExpandBink).
 int32_t refii_bridge_movie_state(void);
+// - the caption line the guest draws over its movie this frame, UTF-8; empty when it draws none.
+void refii_bridge_movie_caption(const char* utf8);
 
 // THE UI CUT'S SEAM (src/runtime/src/core/gui_native_calls.cpp; C++ API core/gui_native_calls.h).
 // A title's hook on its game Lua VM's `luaD_precall` recognises a `GUI.*` native by the
@@ -477,9 +493,13 @@ uint32_t refii_bridge_stated_pause(uint32_t* modal_mode, uint32_t* modal_id, uin
 // Player two's half's GUI.SetShouldDrawPlayerIcons (both titles, Refii._partner_player_icons): 25 — 1 off, 2 on,
 // 0 before one was stated; stated by player two's camera and, in local co-op, by every statement that is no
 // camera's (a quest's). The hero marker's record update takes it while split (each title's coop_player_icons.cpp).
-// In game (Fable 2): 56 — 1 after the in-game state's Init returned, 0 after its Shutdown
+// In game (Fable 2): 56 — 1 from the in-game state's Init storing its flag, 0 after its Shutdown
 // (Fable2/src/vfs/src/hooks/in_game_state_stated.cpp). The current language (Fable 2): 57 — the
 // installed-language table's current index + 1, 0 for none (hooks/language_current_stated.cpp).
+// The hero's text suffix (Fable 2): 58 — 2 `_HM`, 1 `_HF`, 0 none, as the guest's getter `sub_8230FC40`
+// answers it (Fable2/src/vfs/src/hooks/hero_text_suffix_sample.cpp).
+// The backbuffer (Fable 2): 59 its width, 60 its height in pixels, as lhGfx_CreateDevice and the device reset
+// store them (Fable2/src/vfs/src/hooks/backbuffer_stated.cpp).
 void refii_bridge_stated_value(uint32_t key, uint32_t value);
 uint32_t refii_bridge_stated_value_now(uint32_t key);
 // The core camera chunk's statement of the co-op leash each camera tick (Refii._coop_tether_stated):
@@ -555,6 +575,20 @@ void refii_bridge_partner_camera_alphas_set(const uint32_t* entities, const floa
 //   and writes the current `serial` (may be null).
 uint32_t refii_bridge_partner_camera_alphas_read(uint32_t known_serial, uint32_t* entities, float* alphas,
                                                  uint32_t capacity, uint32_t* serial);
+// AN OWNER'S ALPHA ON ITS OWNED ENTITIES (same file). Fable 2's owned entities (a building's doors, an anvil's
+// hammer) take their owner's alpha x camera alpha whenever it changes (the OwnerEntity alpha message, hooks
+// entity_appearance.cpp). Player one's camera is in that value; player two's half draws such an entity at its
+// owner's alpha and player two's camera's fade of the owner instead. Read by the shell. Entities are guest addresses.
+// - the guest set `owned`'s owner (OwnedEntity SetOwner); `owner` 0: it has none, or its component went;
+void refii_bridge_alpha_owner_set(uint32_t owned, uint32_t owner);
+// - `entity`'s renderable stated with alpha `alpha_bits` (+112); `owner` the owner whose alpha message set it, or 0
+//   when it was stated otherwise — an alpha of its own then ends its following its owner until the owner's next;
+void refii_bridge_alpha_owner_note(uint32_t entity, uint32_t owner, uint32_t alpha_bits);
+// - `entity`'s renderable built or destroyed;
+void refii_bridge_alpha_owner_forget(uint32_t entity);
+// - up to `capacity` {owned, owner} pairs of the entities whose alpha follows their owner's; returns how many
+//   are held (may exceed capacity).
+uint32_t refii_bridge_alpha_owners_read(uint32_t* owned, uint32_t* owners, uint32_t capacity);
 
 // THE WORLD A TITLE STATES (src/runtime/src/core/stated_world.cpp): what its hooks see the guest's
 // own entry points called with; its host bridge reads each back for the shell.
@@ -1106,6 +1140,9 @@ uint32_t refii_bridge_static_world_owned_count(void);
 int32_t refii_bridge_static_world_should_sync_auxiliaries(uint32_t walk_serial);
 void refii_bridge_static_world_sync_deactivated_layers(const uint32_t* hashes, uint32_t count);
 void refii_bridge_static_world_sync_dead_entities(const uint64_t* uids, uint32_t count);
+// The guest replaced an entity's model with one its definition did not place. From then on its
+// record is promoted the next time it is sampled, so the dynamic path draws the stated model.
+void refii_bridge_static_world_state_model_changed(uint64_t record_uid);
 int32_t refii_bridge_static_world_try_consume_stationary(
     uint32_t record_hash,
     uint64_t record_uid,

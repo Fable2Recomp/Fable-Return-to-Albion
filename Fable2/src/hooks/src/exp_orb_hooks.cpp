@@ -100,61 +100,6 @@ bool TryLocateOrbHkBody(uint8_t* base, uint32_t orb_entity, uint32_t* out_hk_bod
   return true;
 }
 
-bool TryReadDelegatePos(uint8_t* base, uint32_t delegate_obj, int depth, Vec3* out_pos) {
-  if (!Plausible(delegate_obj) || depth > 3) {
-    return false;
-  }
-
-  const uint32_t vt = refii::vfs::LoadGuestU32(base, delegate_obj);
-  if (vt == refii::guest::Address(0x82006A40u)) {
-    return TryReadDelegatePos(base, refii::vfs::LoadGuestU32(base, delegate_obj + 0x38u),
-                              depth + 1, out_pos);
-  }
-  if (vt == refii::guest::Address(0x82005460u)) {
-    const Vec3 pos = ReadVec3(base, delegate_obj + 0xF0u);
-    if (!IsFinite(pos)) {
-      return false;
-    }
-    *out_pos = pos;
-    return true;
-  }
-  if (vt == refii::guest::Address(0x82005B80u)) {
-    const uint32_t hk_body = refii::vfs::LoadGuestU32(base, delegate_obj + 0x2Cu);
-    if (!Plausible(hk_body)) {
-      return false;
-    }
-    const Vec3 pos = ReadVec3(base, hk_body + 0x110u);
-    if (!IsFinite(pos)) {
-      return false;
-    }
-    *out_pos = pos;
-    return true;
-  }
-  return false;
-}
-
-bool TryReadHeroPos(uint8_t* base, uint32_t hero_entity, Vec3* out_pos) {
-  const uint32_t phys = refii::vfs::LoadGuestU32(base, hero_entity + 0x7Cu);
-  if (!Plausible(phys)) {
-    return false;
-  }
-
-  const uint32_t vt = refii::vfs::LoadGuestU32(base, phys);
-  if (vt == refii::guest::Address(0x82007038u) ||
-      vt == refii::guest::Address(0x820071A0u) ||
-      vt == refii::guest::Address(0x820C4B90u)) {
-    const Vec3 cached = ReadVec3(base, phys + 0x70u);
-    const float mag_sq = (cached.x * cached.x) + (cached.y * cached.y) + (cached.z * cached.z);
-    if (IsFinite(cached) && mag_sq > 1e-4f) {
-      *out_pos = cached;
-      return true;
-    }
-  }
-
-  const uint32_t proxy = refii::vfs::LoadGuestU32(base, phys + 0x20u);
-  return TryReadDelegatePos(base, proxy, 0, out_pos);
-}
-
 void WriteOrbPosition(uint8_t* base, uint32_t hk_body, const Vec3& new_pos) {
   const Vec3 old_pos = ReadVec3(base, hk_body + 0x110u);
   const Vec3 com0 = ReadVec3(base, hk_body + 0x120u);
@@ -175,8 +120,8 @@ void WriteOrbPosition(uint8_t* base, uint32_t hk_body, const Vec3& new_pos) {
 
 namespace refii::hooks {
 
-void FixupExperienceOrb(uint8_t* base, uint32_t target_hero, uint32_t orb) {
-  if (base == nullptr || !Plausible(orb) || !Plausible(target_hero)) {
+void FixupExperienceOrb(uint8_t* base, uint32_t hero_position, uint32_t orb) {
+  if (base == nullptr || !Plausible(orb) || !Plausible(hero_position)) {
     return;
   }
 
@@ -186,11 +131,10 @@ void FixupExperienceOrb(uint8_t* base, uint32_t target_hero, uint32_t orb) {
   }
 
   uint32_t hk_body = 0u;
-  Vec3 hero_pos{};
-  if (!TryLocateOrbHkBody(base, orb_entity, &hk_body) ||
-      !TryReadHeroPos(base, target_hero, &hero_pos)) {
+  if (!TryLocateOrbHkBody(base, orb_entity, &hk_body)) {
     return;
   }
+  const Vec3 hero_pos = ReadVec3(base, hero_position);
 
   Vec3 orb_pos = ReadVec3(base, hk_body + 0x110u);
   if (!IsFinite(orb_pos) || !IsFinite(hero_pos)) {

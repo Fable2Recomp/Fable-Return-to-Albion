@@ -143,6 +143,17 @@ public static class Engine_UiSlideStatements
 		told[ordinal] = was with { Slide = slide, Sequence = ++Sequence };
 	}
 
+	/// <summary>
+	/// `lhGuiElement_GoToSlideAndRestart` (TU1 `sub_82426CA8`, Fable 2 disc `sub_823F9140`): the entry,
+	/// then SetPaused(element, 0) on the animation manager (vtable +0x3C, `li r5,0` 0x82426CE8). A slide
+	/// authored paused (record flags bit 2) runs; a <see cref="GotoSlide"/> alone leaves it at t = 0.
+	/// </summary>
+	public static void GotoSlideAndRestart(uint presentation, uint rootHash, int ordinal, int slide)
+	{
+		GotoSlide(presentation, rootHash, ordinal, slide);
+		Paused(presentation, rootHash, ordinal, false);
+	}
+
 	/// <summary>`@Gui.Paused pres rootHash ordinal paused`: the element's slide plays or pauses where it stands.</summary>
 	public static void Paused(uint presentation, uint rootHash, int ordinal, bool paused)
 	{

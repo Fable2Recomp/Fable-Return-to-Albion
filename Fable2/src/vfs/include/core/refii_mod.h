@@ -350,7 +350,7 @@ extern "C" int32_t refii_mod_entity_alive(uint8_t* base, uint32_t entity);
 /// The world object (the game's W), or 0 before a session.
 extern "C" uint32_t refii_mod_world(uint8_t* base);
 
-/// `entity`'s current and maximum health, from its health component (36: +0x14, +0x1C). True
+/// `entity`'s current and maximum health, from its health component (36) by Health.Get / Health.GetMax. True
 /// when the component exists.
 extern "C" int32_t refii_mod_health(uint8_t* base, uint32_t entity, float* out_current, float* out_max);
 
@@ -1074,8 +1074,8 @@ extern "C" int32_t refii_mod_npc_stop(PPCContext* ctx, uint8_t* base, uint32_t e
 /// The time_of_day event fires from the clock's next update. True when set.
 extern "C" int32_t refii_mod_set_time_of_day(PPCContext* ctx, uint8_t* base, float hours);
 
-/// The game clock in hours (0..24): the manager's day fraction at +4 (what `Timing.GetTimeOfDay`
-/// `sub_8288B918` answers) times 24. False, and 0, with no world.
+/// The game clock in hours (0..24): `Timing.GetTimeOfDay` (`sub_8288B918`) on the time manager,
+/// times 24. False, and 0, with no world.
 extern "C" int32_t refii_mod_time_of_day(uint8_t* base, float* hours);
 
 /// Blends the GAME's environment theme — its weather and sky look — as the quests do:
@@ -1097,7 +1097,7 @@ extern "C" int32_t refii_mod_modify_health(PPCContext* ctx, uint8_t* base, uint3
 /// an empty string when no level is loaded.
 extern "C" int32_t refii_mod_level_name(uint8_t* base, char* out, uint32_t size);
 
-/// `entity`'s gold (purse component 81, +12). True when it has a purse.
+/// `entity`'s gold (purse component 81) by Money.Get. True when it has a purse.
 extern "C" int32_t refii_mod_gold(uint8_t* base, uint32_t entity, int32_t* out);
 
 /// Gives (or takes, negative) gold through the game's own Modify — the HUD's "ModifyMoney"
@@ -1143,10 +1143,10 @@ extern "C" int32_t refii_mod_modify_renown(PPCContext* ctx, uint8_t* base, uint3
 extern "C" int32_t refii_mod_modify_morality(PPCContext* ctx, uint8_t* base, uint32_t entity, float delta);
 extern "C" int32_t refii_mod_modify_purity(PPCContext* ctx, uint8_t* base, uint32_t entity, float delta);
 
-/// Physique from the stats component: fatness (+56) and height (+60). True when read.
+/// Physique from the stats component by Stats.GetFat and Stats.GetHeight. True when read.
 extern "C" int32_t refii_mod_physique(uint8_t* base, uint32_t entity, float* out_fat, float* out_height);
 
-/// Age in years from the age component (122, +12). True when read.
+/// Age in years from the age component (122) by Age.GetAge. True when read.
 extern "C" int32_t refii_mod_age(uint8_t* base, uint32_t entity, float* out);
 
 /// MURGO'S MIRROR: A PLAYER'S HERO'S LOOK. Manual, it is the inputs the player stated (the Mirror,
@@ -1272,7 +1272,7 @@ extern "C" int32_t refii_mod_quick_action(PPCContext* ctx, uint8_t* base, int32_
 /// the extension. False with no performer or nothing playing (+104 is 0). Guest tick thread only.
 extern "C" int32_t refii_mod_release_expression(PPCContext* ctx, uint8_t* base, int32_t player);
 
-/// Whether player `player`'s hero is sprinting: its sprint component's (146) flag +0x24, the byte
+/// Whether player `player`'s hero is sprinting: Sprinting.IsSprinting on its sprint component (146): the byte
 /// the action receiver tests before it ends a sprint on GameAction 67 SprintRelease
 /// (`lbz r11,0x24(r31)` 0x826e6248) and `sub_8284A8C0` stores.
 extern "C" int32_t refii_mod_sprinting(uint8_t* base, int32_t player);

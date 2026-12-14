@@ -108,6 +108,7 @@
 #include "core/joiner_use_text.h"
 #include "core/mod_values.h"
 #include "core/refii_mod.h"
+#include "core/inventory_items.h"
 #include "core/payload_bridge.h"
 #include "core/rex_payload_bridge.h"
 #include "hooks/keyboard_ui.h"
@@ -121,6 +122,10 @@ extern "C" void RefiiCoopSetPartnerDog(uint32_t dog);
 extern "C" int RefiiCoopGetOwnHero(void);
 extern "C" int32_t RefiiModPlayerWhoUsed(uint8_t* base, uint32_t thing);
 extern "C" void RefiiCoopLocalPlayerTwoCall(int on);
+extern "C" void RefiiCoopDogTrickRestoring(int on);
+namespace refii::vfs {
+uint32_t TakeDroppedExperience(int32_t player);
+}  // namespace refii::vfs
 extern "C" void RefiiCoopSetJobWorker(int player);
 extern "C" void RefiiCoopSetJobAsker(int player);
 extern "C" void RefiiCoopPartnerScreen(int on);
@@ -142,6 +147,8 @@ extern "C" int32_t refii_crime_screen_open_here(PPCContext* ctx, uint8_t* base, 
                                                 int32_t pay_fine, int32_t community_service, const char* service_key,
                                                 uint32_t guard);
 extern "C" uint64_t refii_household_shared_uid(uint8_t* base, uint32_t entity);
+extern "C" int32_t refii_bridge_took(int32_t player, uint64_t uid);
+extern "C" void refii_bridge_take(int32_t player, uint64_t uid);
 extern "C" void refii_household_forward_speech(uint8_t* base, uint32_t speaker, float seconds);
 extern "C" int32_t refii_household_follower_two(PPCContext* ctx, uint8_t* base, int32_t index, uint32_t* entity,
                                                 uint32_t* flags);
@@ -1371,6 +1378,14 @@ REFII_LUA_NATIVE(NativeJobWorker) {
   RESULTS(0);
 }
 
+// Refii._golden_cock_used(): the Golden Cock's use script states one use (Engine_GoldenCockRuntime); the shell
+// offers the new game on each change of stated value 27, the running count of uses.
+REFII_LUA_NATIVE(NativeGoldenCockUsed) {
+  static std::atomic<uint32_t> uses{0u};
+  refii_bridge_stated_value(27u, uses.fetch_add(1u) + 1u);
+  RESULTS(0);
+}
+
 // Refii._job_asker(p): the core Lua's statement of whose a job sign's acceptance box is (0 player one's, 2 player
 // two's): the top box's buttons take that player's pad (coop_ui_hooks.cpp RefiiCoopTopBoxPlayer).
 REFII_LUA_NATIVE(NativeJobAsker) {
@@ -1905,6 +1920,13 @@ REFII_LUA_NATIVE(NativeDogCombat) {
     lua.PushNumber(static_cast<double>(static_cast<int32_t>(refii::mods::LoadU32(lua.base, stats + 0xBCu))));
   }
   RESULTS(1);
+}
+
+// Core only. Refii._dog_restoring(on) — while on, a trick or level the dog is given is restored, not learnt
+// (coop_dog_hooks.cpp RefiiCoopDogTrickRestored): a breed change keeps what the dog knew without its lessons.
+REFII_LUA_NATIVE(NativeDogRestoring) {
+  RefiiCoopDogTrickRestoring(lua.Boolean(1) ? 1 : 0);
+  RESULTS(0);
 }
 
 namespace {
@@ -2442,6 +2464,22 @@ REFII_LUA_NATIVE(NativeUid) {
   RESULTS(1);
 }
 
+// Core co-op only: Refii._took(chest, p) — whether player p's hero has opened the silver-key chest in this world,
+// its took mark under the UID Refii.uid states (core/mpsave_marks_rule.h); Refii._take(chest, p) marks that they have.
+REFII_LUA_NATIVE(NativeTook) {
+  const uint32_t entity = lua.Entity(1);
+  lua.PushBoolean(entity != 0u && refii_bridge_took(lua.Int(2), refii_household_shared_uid(lua.base, entity)) != 0);
+  RESULTS(1);
+}
+
+REFII_LUA_NATIVE(NativeTake) {
+  const uint32_t entity = lua.Entity(1);
+  if (entity != 0u) {
+    refii_bridge_take(lua.Int(2), refii_household_shared_uid(lua.base, entity));
+  }
+  RESULTS(0);
+}
+
 // Core co-op only: Refii._chest_counted(chest) — after Chest.SnapToClosed re-closes a chest for the
 // partner, its "has been opened" byte (component 40 +0x0F, which SnapToClosed clears) is put back,
 // so the world map's chest count (`sub_825949E0`, gated on it) counts the chest once.
@@ -2479,6 +2517,13 @@ REFII_LUA_NATIVE(NativeChestMoney) {
     }
   }
   RESULTS(0);
+}
+
+// Core co-op only: Refii._xp_dropped(p) — the experience player p's hero dropped at its knockouts since the
+// last ask, taken (coop_knockout_xp.cpp: the guest's drop, CECExperience `sub_8256E600`).
+REFII_LUA_NATIVE(NativeXpDropped) {
+  lua.PushNumber(refii::vfs::TakeDroppedExperience(lua.Int(1)));
+  RESULTS(1);
 }
 
 // Refii.coop_mode(): 0 alone, 1 local co-op, 2 online hosting, 3 online joined.
@@ -2903,27 +2948,27 @@ REFII_LUA_NATIVE(NativeMorphId) {
   RESULTS(1);
 }
 
-// Refii.inventory(e): { {definition = "0x…", count = n, usable = bool}, ... } in the game's order,
-// or nil; usable is the item's own UsableFromInventory test (refii_mod_inventory_usable).
+// Refii.inventory(e): { {definition = "0x…", count = n, usable = bool}, ... } in the game's order
+// (core/inventory_items.h), or nil; usable is the item's own UsableFromInventory test.
 REFII_LUA_NATIVE(NativeInventory) {
-  const uint32_t entity = lua.Entity(1);
-  if (refii_mod_component(lua.base, entity, 13) == 0) {
+  const uint32_t inventory = refii_mod_component(lua.base, lua.Entity(1), 13);
+  if (inventory == 0) {
     lua.PushNil();
     RESULTS(1);
     return;
   }
+  const std::vector<uint32_t> items = refii::vfs::InventoryItems(lua.ctx, lua.base, inventory);
   lua.NewTable();
-  uint32_t definition = 0;
-  int32_t count = 0;
-  for (int32_t i = 0; i < 4096 && refii_mod_inventory_stack(lua.base, entity, i, &definition, &count) != 0; ++i) {
+  int32_t index = 0;
+  for (const uint32_t item : items) {
     lua.NewTable();
-    lua.PushHash(definition);
+    lua.PushHash(refii::mods::LoadU32(lua.base, item + 0x04u));
     lua.SetField(-2, "definition");
-    lua.PushNumber(count);
+    lua.PushNumber(static_cast<int32_t>(refii::mods::LoadU32(lua.base, item + 0x0Cu)));
     lua.SetField(-2, "count");
-    lua.PushBoolean(refii_mod_inventory_usable(&lua.ctx, lua.base, entity, i) != 0);
+    lua.PushBoolean(refii::vfs::InventoryItemUsable(lua.ctx, lua.base, item));
     lua.SetField(-2, "usable");
-    lua.RawSetI(-2, i + 1);
+    lua.RawSetI(-2, ++index);
   }
   RESULTS(1);
 }
@@ -3753,6 +3798,7 @@ Native g_natives[] = {
     {"_lua_state_put", &NativeLuaStatePut, 0},
     {"_lua_state_get", &NativeLuaStateGet, 0},
     {"_job_worker", &NativeJobWorker, 0},
+    {"_golden_cock_used", &NativeGoldenCockUsed, 0},
     {"_job_asker", &NativeJobAsker, 0},
     {"_estate_buyer", &NativeEstateBuyer, 0},
     {"_estate_look", &NativeEstateLook, 0},
@@ -3770,6 +3816,7 @@ Native g_natives[] = {
     {"_received_item", &NativeReceivedItem, 0},
     {"_dog_name", &NativeDogName, 0},
     {"_dog_combat", &NativeDogCombat, 0},
+    {"_dog_restoring", &NativeDogRestoring, 0},
     {"_scars", &NativeScars, 0},
     {"_scar_remove", &NativeScarRemove, 0},
     {"_household", &NativeHousehold, 0},
@@ -3798,8 +3845,11 @@ Native g_natives[] = {
     {"coop_mode", &NativeCoopMode, 0},
     {"world_here", &NativeWorldHere, 0},
     {"uid", &NativeUid, 0},
+    {"_took", &NativeTook, 0},
+    {"_take", &NativeTake, 0},
     {"_chest_counted", &NativeChestCounted, 0},
     {"_chest_money", &NativeChestMoney, 0},
+    {"_xp_dropped", &NativeXpDropped, 0},
     {"_opinion_enter", &NativeOpinionEnter, 0},
     {"_opinion_leave", &NativeOpinionLeave, 0},
     {"_route_post", &NativeRoutePost, 0},

@@ -129,8 +129,8 @@ public partial class HostDrivenCheck : Node
 		if (_startRequested && !_startPosted && _elapsed >= WatchSeconds / 3.0)
 		{
 			_startPosted = true;
-			uint queued = HostBridge.PostFrontEndAction("New Game");
-			GD.Print($"[host-driven] posted 'New Game' to the guest tick pump (queue {queued})");
+			uint queued = HostBridge.PostFrontEndAction(Fable2FrontEndLevers.NewGame(girl: false));
+			GD.Print($"[host-driven] posted '{Fable2FrontEndLevers.NewGame(girl: false)}' to the guest tick pump (queue {queued})");
 		}
 
 		if (_startRequested && _startPosted && _elapsed >= WatchSeconds / 2.0 &&

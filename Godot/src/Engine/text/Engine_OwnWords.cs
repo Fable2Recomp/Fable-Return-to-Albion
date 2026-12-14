@@ -1873,18 +1873,6 @@ public static class Engine_OwnWords
 			"パートナーが仕事中です。一度に働けるヒーローは 1 人だけです。",
 			"파트너가 일하는 중입니다. 한 번에 한 영웅만 일할 수 있습니다.",
 			"您的夥伴正在工作。一次只能有一位英雄工作。")
-		.Add("REFII_F2_COOP_JOB_JOINER", "Jobs are not available to a joining player yet.",
-			"Les métiers ne sont pas encore disponibles pour un joueur invité.",
-			"Arbeiten sind für beitretende Spieler noch nicht verfügbar.",
-			"I lavori non sono ancora disponibili per un giocatore ospite.",
-			"Los trabajos aún no están disponibles para un jugador invitado.",
-			"Работа пока недоступна присоединившемуся игроку.",
-			"Prace nie są jeszcze dostępne dla dołączającego gracza.",
-			"Práce zatím nejsou pro připojeného hráče dostupné.",
-			"A munkák a csatlakozó játékos számára még nem érhetők el.",
-			"参加したプレイヤーは、まだ仕事をすることができません。",
-			"참가한 플레이어는 아직 일을 할 수 없습니다.",
-			"加入的玩家目前還無法工作。")
 		.Add("REFII_F2_COOP_PROGRESSION", "Each Hero keeps their own gold and experience.",
 			"Chaque Héros garde son or et son expérience.", "Jeder Held behält sein eigenes Gold und seine Erfahrung.",
 			"Ogni Eroe tiene il proprio oro e la propria esperienza.", "Cada Héroe conserva su oro y su experiencia.",

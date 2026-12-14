@@ -26,6 +26,12 @@
 
 namespace refii::coop {
 
+/// The game's own hero dog records, the breeds a hero's dog is made as (the first is the plain dog), by name: the
+/// breeds OnCarriedActionUseBase:ApplyDogChange dresses a collar for.
+inline constexpr const char* kHeroDogBreeds[] = {
+    "CreatureDogHero", "CreatureDogHeroBloodhound", "CreatureDogHeroDalmation", "CreatureDogHeroHusky",
+};
+
 /// What the host does about player two's dog at one look.
 enum class PartnerDogStep : uint8_t {
   kNone,     // nothing this look

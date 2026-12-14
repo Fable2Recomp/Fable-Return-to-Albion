@@ -14,7 +14,6 @@
 #include "vfs_hooks_private.h"
 #include "core/guest_state.h"
 #include "gui/gui_menu_chunks.h"
-#include "hooks/frontend_stated.h"
 #include "hooks/ppc_externs.h"
 #include "core/guest_build.h"
 #include "core/payload_bridge_fable2.h"
@@ -286,23 +285,6 @@ REX_EXTERN(rex_lhGuiMenu_IsHighlightedItemAtRoot) {
     ctx.r3.u64 = depth == 0u ? 1u : 0u;
 }
 
-/// THE FRONT END'S ROOT, the same question. `sub_826DED60(screen)` (TU1, disc `sub_826C71C8`)
-/// runs the chunk on `*(screen + 20)` and returns `Float1 != 0` (0x826dee1c / disc 0x826c7284).
-/// Its one reader, `lhGui_FrontendRoot_OnScreenAction` case 37 state 0 (0x826dfb88 / disc
-/// 0x826c7fdc): at root it plays root slide 3 and goes to state 7 (back to the title), else
-/// `OnPressB` into the `UIContract`. Answered from the fold Godot states for its front-end main
-/// menu list (`kFrontEndMainMenuList`).
-REX_EXTERN(rex_lhGuiFrontEnd_IsHighlightedItemAtRoot) {
-    REX_FUNC_PROLOGUE();
-
-    const uint32_t depth = refii_bridge_list_fold_depth(refii::vfs::kFrontEndMainMenuList);
-    REXLOG_INFO("Refii menu: front-end IsHighlightedItemAtRoot answered natively — fold depth {}, "
-                "at root {}",
-                depth, depth == 0u ? 1 : 0);
-    refii::vfs::FrontEndRootTestAnswered(depth == 0u);
-    ctx.r3.u64 = depth == 0u ? 1u : 0u;
-}
-
 // THE PRESENTATION EVENTS, POSTED BY THE HOST TO THE CALLBACKS THE GUEST REGISTERED.
 //
 // The guest's front-end state machine and the HUD's transition advance on presentation events.
@@ -421,9 +403,7 @@ bool PostPresentationEvent(PPCContext& ctx, uint8_t* base, const std::string& sp
         ctx.r3.u32 = r.ctx;
         ctx.r4.u32 = entry;
         ctx.ctr.u32 = r.fn;
-        FrontEndEventBegin();
         fn(ctx, base);
-        FrontEndEventEnd(presentation.c_str(), parent.c_str(), event.c_str());
         ctx = saved;
         REXLOG_INFO("Refii presentation event: {} (0x{:08X}) on '{}' of {} posted to 0x{:08X} (ctx 0x{:08X})",
                     event, id, parent, presentation, r.fn, r.ctx);

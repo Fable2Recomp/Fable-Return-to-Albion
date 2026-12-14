@@ -256,6 +256,7 @@ void RefiiCoopDeedDoer(PPCRegister& r1, PPCRegister& r3) {
 // world around them in their half. That is LOUDNESS only; the side a sound comes from is
 // RefiiCoopListenerForSound, below.
 extern "C" int RefiiCoopSplitScreen(void);
+extern "C" uint32_t RefiiCameraManagerOfKey(uint32_t key);
 
 void RefiiCoopAudibleToBoth(PPCRegister& r4) {
   if (RefiiCoopSplitScreen() != 0) {
@@ -371,7 +372,9 @@ void RefiiCoopInlineRecordHero(PPCRegister& r11) {
 // 0x826B718C / 0x8259C3A4; the furniture pages `sub_8299B6D8` 0x8299B780 / 0x828F12A8 and `sub_8299C710`
 // 0x8299C780 / 0x828F2328; the decoration pages `sub_8299C008` 0x8299C0AC / 0x828F1C5C and `sub_8299CF80`
 // 0x8299CFEC / 0x828F2B94; the received card's Equip now `sub_8246FFF0` 0x82470068 / disc `sub_8283BB90` 0x8283BC08
-// (gui_screen_stub_receive_items.cpp DispatchCard). While a call is made for local player two, each answers player
+// (gui_screen_stub_receive_items.cpp DispatchCard); the Options pages' commits and readers, Game `sub_829BF698`
+// 0x829BF6F0 / 0x828D8B48 and `sub_829BF088` 0x829BF0E8 / 0x828D8540, Controls `sub_829C00E0` 0x829C0140 /
+// 0x828D96B8 and `sub_829BFF18` 0x829BFF74 / 0x828D94EC (gui_screen_stub_options.cpp). While a call is made for local player two, each answers player
 // two — where this machine holds a Player of theirs (PlayerTwoRecordHere; each site reads the record unguarded).
 void RefiiCoopInlineLocalPlayer(PPCRegister& r4) {
   if (r4.u32 == 1u && g_local_player_two_call > 0) {
@@ -807,12 +810,11 @@ uint32_t PlayerForKey(uint8_t* base, uint32_t key) {
   return 0u;
 }
 
-/// A player's camera manager: Player+4 the holder, holder+4 the manager. 0 when there is none.
+/// A player's camera manager as lhCameraManager_Create stated it (camera_statements.cpp), 0 when
+/// there is none.
 uint32_t ManagerForKey(uint8_t* base, uint32_t key) {
-  const uint32_t player = PlayerForKey(base, key);
-  const uint32_t holder = player != 0u ? refii::vfs::LoadGuestU32(base, player + 4u) : 0u;
-  const uint32_t manager = Plausible(holder) ? refii::vfs::LoadGuestU32(base, holder + 4u) : 0u;
-  return Plausible(manager) ? manager : 0u;
+  (void)base;
+  return RefiiCameraManagerOfKey(key);
 }
 
 std::atomic<bool> g_said_split_camera{false};
@@ -2710,6 +2712,8 @@ REX_EXTERN(rex_CECOnActionUse_Update) {
         const bool other_is_two = g_use_viewer == 0u;
         uint8_t mine[8];
         std::memcpy(mine, base + use + 0x18u, sizeof(mine));
+        // +0x19 is the thing's DisplayWorldIcon (TU1 0x82821824, disc 0x827532A4), not a viewer's.
+        state.other[1] = mine[1];
         std::memcpy(base + use + 0x18u, state.other, sizeof(state.other));
         const uint32_t viewer = g_use_viewer;
         g_use_viewer = other_is_two ? two : 0u;

@@ -37,6 +37,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 
+#include "core/entity_component.h"
 #include "core/guest_state.h"
 #include "core/refii_coop_role.h"
 #include "core/payload_bridge_fable2.h"
@@ -65,6 +66,8 @@ extern "C" int RefiiCoopGetOwnHero(void);
 extern "C" REX_FUNC(__imp__rex_lhEntityManager_ChangeEntityType);
 extern "C" REX_FUNC(__imp__rex_lhNetManager_SetupHenchman);
 extern "C" void RefiiCoopRedress(void* ctx, uint8_t* base);
+extern "C" void RefiiCoopHeroSeedOpen(void* ctx, uint8_t* base);
+extern "C" void RefiiCoopHeroSeedClose(void* ctx, uint8_t* base);
 extern "C" void RefiiCoopForgetBody(uint32_t entity);
 extern "C" uint32_t RefiiCoopPlayerTwoEntity(uint8_t* base);
 extern "C" const char* RefiiCoopMeleeName(void);
@@ -77,6 +80,7 @@ extern "C" REX_FUNC(__imp__rex_lhEntity_Destroy);
 extern "C" REX_FUNC(__imp__rex_CECNetwork_SendTransform);
 extern "C" REX_FUNC(__imp__rex_lhNetManager_FindEntityByNetId);
 extern "C" REX_FUNC(__imp__rex_CECNetwork_ApplyReplicaTarget);
+extern "C" uint8_t* RefiiGuestBase(void);
 
 // 0x82371948, which refii_config.toml misnames `rex_lhScene_UpdateHeightfield` — the body
 // unpublishes a Player. That config line is the name's only reference in the tree.
@@ -97,8 +101,9 @@ constexpr bool Plausible(uint32_t address) {
 bool IsPlayerBody(uint8_t* base, uint32_t entity);  // defined with the cadence hooks below
 uint32_t DestroyLocalHeldItems(const PPCContext& saved, uint8_t* base, uint32_t entity);  // below
 
-/// The co-op manager — `g_XrnmNetContext` (0x83497490) itself. `game+140` is only a counted
-/// COPY of it, and a title-joined client had that copy EMPTY in game; the global is the truth.
+/// The co-op manager: `g_XrnmNetContext` (0x83497490), else the game's counted copy at `game+0x8C`,
+/// the one the guest's own session tests read (`lwz r11,0x8C(r9)` in the authority getter, TU1
+/// 0x82214B04 / disc 0x82214C34).
 uint32_t CoopManager(uint8_t* base) { return RefiiCoopNetworkManager(base); }
 
 /// The five bytes the front-end teardown is gated on, in one line.
@@ -372,10 +377,15 @@ int g_player_two_build = 0;
 
 extern "C" int RefiiCoopBuildingPlayerTwo(void) { return g_player_two_build; }
 
+extern "C" void RefiiCoopHenchmanIndexStated(uint32_t index);  // guest_tick_pump.cpp
+
 REX_EXTERN(rex_lhNetManager_SetupHenchman) {
+  RefiiCoopHenchmanIndexStated(ctx.r4.u32);  // stored as coopMgr+260 on every path (0x8233D110)
   const uint32_t before = RefiiCoopPlayerTwoEntity(base);
   ++g_player_two_build;
+  RefiiCoopHeroSeedOpen(&ctx, base);
   __imp__rex_lhNetManager_SetupHenchman(ctx, base);
+  RefiiCoopHeroSeedClose(&ctx, base);
   --g_player_two_build;
   const uint32_t after = RefiiCoopPlayerTwoEntity(base);
   if (after != before) {
@@ -476,24 +486,35 @@ REX_EXTERN(rex_lhNetManager_GetHenchmanRangedWeaponName) {
 //
 // ON THE HOST THE PAIR IT MAKES IS TRACKED, BY UID. The host branch creates both items through
 // `sub_8238B9C8(table, name, -1)` (0x82315E84 / 0x82315F28; disc `sub_82391198`, 0x823521E4 /
-// 0x82352288), which takes the uid from the EntityManager's counter — `**(*(game+0x58)+4)` + 4,
-// post-incremented (0x8238BA60..0x8238BA78; disc 0x82391230..0x82391248), the field the save
-// writes as "CurrentUniqueID" (`sub_82366EE8`; disc `sub_82362588`) — and `sub_8238B860` stores
-// it at entity+0x14, low word 0 at +0x18 (0x8238B8CC / 0x8238B8D4). So the pair is the weapon
-// entities whose uid lies between the counter before and after the call. The joiner sheathes it
+// 0x82352288), then sends their net ids to the joiner, message 240: `sub_821B2390` (disc
+// `sub_821B25A8`) of each, stored at the message's +8 and +0x10 (`std r3,0x88(r1)` / `std r3,0x90(r1)`
+// TU1 0x82315F68 / 0x82315F78, disc 0x823522C8 / 0x823522D8), the message `addi r4,r1,0x80` handed to
+// `bl sub_82317EA8` (0x82315F98; disc `bl sub_82498990` 0x823522F8). A host's id is the entity's uid,
+// +0x14 high and +0x18 low (`lwz r11,0x14(r3)` / `lwz r10,0x18(r3)` 0x821B24E0; disc 0x821B26F8).
+// RefiiCoopHenchmanPairSent takes the pair there. The joiner sheathes it
 // (only it is authoritative for the body, see coop_held_attach_rule.h); a joiner that leaves or
 // is killed before its attach lands leaves the pair held by no one on the host, where nothing
 // destroys it. A pair the next arm replaces, and any pair still loose when the partner goes
 // (RefiiCoopDropLooseHenchmanPair, the pump's partner-gone edge), is destroyed here.
 namespace {
-uint32_t EntityUidCounter(uint8_t* base);
-bool TrackHenchmanPair(const PPCContext& saved, uint8_t* base, uint32_t first, uint32_t end);
+bool TrackHenchmanPair(const PPCContext& saved, uint8_t* base, const uint32_t made[2]);
 bool HenchmanPairReadyHere(const PPCContext& saved, uint8_t* base, uint64_t melee, uint64_t ranged);
 /// A JOINER's arm that came before what it arms (see the hook): the host's two net ids, 0 for none, and
 /// the co-op passes it has been held.
 uint64_t g_held_arm[2] = {0u, 0u};
 uint32_t g_held_arm_passes = 0u;
+/// The uid high words of the pair the host's arm in progress sent (RefiiCoopHenchmanPairSent). Guest thread.
+uint32_t g_arm_sent[2] = {0u, 0u};
 }  // namespace
+
+// At the host arm's send of message 240 (TU1 `bl sub_82317EA8` 0x82315F98; disc `bl sub_82498990`
+// 0x823522F8): r4 the message, the melee and ranged net ids at +8 and +0x10.
+void RefiiCoopHenchmanPairSent(PPCRegister& r4) {
+  uint8_t* base = RefiiGuestBase();
+  if (base == nullptr || !Plausible(r4.u32)) return;
+  g_arm_sent[0] = refii::vfs::LoadGuestU32(base, r4.u32 + 0x8u);
+  g_arm_sent[1] = refii::vfs::LoadGuestU32(base, r4.u32 + 0x10u);
+}
 
 REX_EXTERN(rex_lhCoop_ArmHenchmanWeapons) {
   using refii::vfs::LoadGuestU32;
@@ -552,34 +573,19 @@ REX_EXTERN(rex_lhCoop_ArmHenchmanWeapons) {
     g_held_arm[1] = 0u;
   }
 
-  const uint32_t counter = host ? EntityUidCounter(base) : 0u;
   const PPCContext saved = ctx;
-  const uint32_t first = counter != 0u ? LoadGuestU32(base, counter) : 0u;
+  g_arm_sent[0] = 0u;
+  g_arm_sent[1] = 0u;
   __imp__rex_lhCoop_ArmHenchmanWeapons(ctx, base);
-  if (counter != 0u) {
-    TrackHenchmanPair(saved, base, first, LoadGuestU32(base, counter));
+  if (host && (g_arm_sent[0] != 0u || g_arm_sent[1] != 0u)) {
+    TrackHenchmanPair(saved, base, g_arm_sent);
   }
 }
 
 namespace {
-/// One component off an entity by id, or 0: the presence bitmask (eight dwords at `+0x24`),
-/// then the sorted stride-8 `{s32 id, u32 ptr}` vector at `+0x48..+0x4C`. The bridge's walk,
-/// without its accelerator hop.
+/// One component off an entity by id, or 0 (core/entity_component.h).
 uint32_t ComponentOf(uint8_t* base, uint32_t entity, uint32_t id) {
-  using refii::vfs::LoadGuestU32;
-  if (!Plausible(entity) || id >= 256u) return 0u;
-  const uint32_t present = LoadGuestU32(base, entity + 0x24u + (id / 32u) * 4u);
-  if (((present >> (id % 32u)) & 1u) == 0u) return 0u;
-  const uint32_t pairs = LoadGuestU32(base, entity + 0x48u);
-  const uint32_t pairs_end = LoadGuestU32(base, entity + 0x4Cu);
-  if (!Plausible(pairs) || pairs_end < pairs || (pairs_end - pairs) > 8u * 512u) return 0u;
-  for (uint32_t at = pairs; at + 8u <= pairs_end; at += 8u) {
-    if (LoadGuestU32(base, at) == id) {
-      const uint32_t component = LoadGuestU32(base, at + 4u);
-      return Plausible(component) ? component : 0u;
-    }
-  }
-  return 0u;
+  return refii::fable2::EntityComponentAt(base, entity, id);
 }
 
 /// The item entities a CECCarrying (component 24) holds: entries of 12 bytes at `+16..+20`,
@@ -651,18 +657,6 @@ uint32_t DestroyLocalHeldItems(const PPCContext& saved, uint8_t* base, uint32_t 
   }
   return destroyed;
 }
-/// The EntityManager's uid counter ("CurrentUniqueID"): `**(*(game+0x58)+4)` + 4, as
-/// `sub_8238B9C8` reads it (0x8238BA5C..0x8238BA6C; disc 0x8239122C..0x8239123C). Address or 0.
-uint32_t EntityUidCounter(uint8_t* base) {
-  using refii::vfs::LoadGuestU32;
-  const uint32_t root = LoadGuestU32(base, kGameRoot);
-  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
-  const uint32_t players = Plausible(game) ? LoadGuestU32(base, game + 0x58u) : 0u;
-  const uint32_t slot = Plausible(players) ? LoadGuestU32(base, players + 4u) : 0u;
-  const uint32_t manager = Plausible(slot) ? LoadGuestU32(base, slot) : 0u;
-  return Plausible(manager) ? manager + 4u : 0u;
-}
-
 /// The weapon class the guest gives an item (`sub_824AD108` at 0x824AD254): component 179's
 /// `+12`, 2..4 melee (1), 5..8 ranged (2), anything else 0. The pump's WeaponClassOf.
 uint32_t WeaponClass(uint8_t* base, uint32_t item) {
@@ -745,20 +739,10 @@ uint32_t DropLooseHenchmanPair(const PPCContext& saved, uint8_t* base, const cha
   return destroyed;
 }
 
-/// After the host's arm: the weapons it made are the entities with a uid in [first, end) and a
-/// weapon class. A new pair replaces the tracked one, whose loose items are destroyed first.
-bool TrackHenchmanPair(const PPCContext& saved, uint8_t* base, uint32_t first, uint32_t end) {
+/// After the host's arm: the pair it sent (uid high words). A new pair replaces the tracked one, whose
+/// loose items are destroyed first.
+bool TrackHenchmanPair(const PPCContext& saved, uint8_t* base, const uint32_t made[2]) {
   using refii::vfs::LoadGuestU32;
-  uint32_t made[2] = {0u, 0u};
-  for (uint32_t high = first; high != end && high - first < 16u; ++high) {
-    const uint32_t item = EntityByUid(saved, base, high);
-    if (item == 0u || (refii::vfs::LoadGuestU8(base, item + 144u) & 0x40u) == 0u ||
-        LoadGuestU32(base, item + 20u) != high) {
-      continue;
-    }
-    const uint32_t kind = WeaponClass(base, item);
-    if (kind != 0u && made[kind - 1u] == 0u) made[kind - 1u] = high;
-  }
   if (made[0] == 0u && made[1] == 0u) return false;
   // A UID CAN NAME THE NEW PAIR. The counter is the save's "CurrentUniqueID", restored on every load
   // (`sub_82366EE8`; disc `sub_82362588`), so after the same save is loaded again the arm hands out the
@@ -1031,8 +1015,8 @@ REX_EXTERN(rex_CECHeldItems_OnNetMessage) {
 // Here:
 //   - the transform sender is let through every tick — for the two players always, for anyone
 //     else while it sent within the last 8 ticks (the guest's own near and visible classes) —
-//     by backdating `this+252` so the guest's own test passes; thresholds and the at-rest
-//     message are untouched, so a still body still sends nothing;
+//     by answering its interval compare as due (RefiiNetSendIntervalDue); thresholds and the
+//     at-rest message are untouched, so a still body still sends nothing;
 //   - the animation sender's last-send stamp (`this+0x100`, the guest's ms TickCount
 //     `sub_822660B0`) is set a second back each tick, past every interval it tests, so each
 //     tree goes out at the guest's own 75 ms floor — fresh weights, not only fresh clips;
@@ -1045,21 +1029,9 @@ REX_EXTERN(rex_CECHeldItems_OnNetMessage) {
 // phantom move for every replica every tick — and every run with it crashed on heap
 // corruption. The hooks were audited register-clean against the binary (2026-10-08).
 namespace {
-/// Whether `entity` is one of the two player bodies — the entity manager's own slots, which
-/// `sub_82232778` reads (`EM+104`/`+112`, objects at `+108`/`+116`).
+/// Whether `entity` is one of the two player bodies (core/players_state.h, as lhEntityManager_Add states them).
 bool IsPlayerBody(uint8_t* base, uint32_t entity) {
-  using refii::vfs::LoadGuestU32;
-  const uint32_t root = LoadGuestU32(base, kGameRoot);
-  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
-  const uint32_t holder = Plausible(game) ? LoadGuestU32(base, game + 88u) : 0u;
-  const uint32_t slot = Plausible(holder) ? LoadGuestU32(base, holder + 4u) : 0u;
-  const uint32_t manager = Plausible(slot) ? LoadGuestU32(base, slot) : 0u;
-  if (!Plausible(manager)) return false;
-  for (uint32_t at : {108u, 116u}) {
-    const uint32_t object = at == 108u ? refii_bridge_hero_one_holder(base, manager) : LoadGuestU32(base, manager + at);
-    if (Plausible(object) && LoadGuestU32(base, object) == entity) return true;
-  }
-  return false;
+  return entity != 0u && (entity == refii_mod_player_hero(base, 1) || entity == refii_mod_player_hero(base, 2));
 }
 
 float GuestF32(uint8_t* base, uint32_t at) {
@@ -1070,23 +1042,30 @@ float GuestF32(uint8_t* base, uint32_t at) {
 }
 }  // namespace
 
+// The transform sender's interval test (TU1 `lwz r11,0xFC(r26)` / `lwz r9,0xF8(r26)` / `add r8,r11,r10` /
+// `cmpw cr6,r9,r8` / `blt` to the return, 0x822BCDB8..0x822BCDC8; disc 0x822BCAD8..0x822BCAE8), here at the
+// compare: r9 the tick now, r11 the last send's, r8 the tick it is due at, r26 the component. Due by a tick but
+// not yet by the guest's interval: r8 becomes now, so the guest's own test passes; a send stores now at +0xFC
+// (TU1 0x822BCF20 / 0x822BCF58; disc 0x822BCC40 / 0x822BCC78). 30 is its widest interval; a fresh component
+// (last 0) is the guest's. A player always; anyone else while in the guest's own near classes.
+void RefiiNetSendIntervalDue(PPCRegister& r8, PPCRegister& r9, PPCRegister& r11, PPCRegister& r26) {
+  uint8_t* base = RefiiGuestBase();
+  const uint32_t net = r26.u32;
+  if (base == nullptr || !Plausible(net)) return;
+  const uint32_t now = r9.u32;
+  const uint32_t last = r11.u32;
+  const uint32_t entity = refii::vfs::LoadGuestU32(base, net + 4u);
+  const bool nearby = Plausible(entity) && (IsPlayerBody(base, entity) || now - last <= 8u);
+  if (nearby && now >= 30u && last != 0u && now > last && now < last + 30u) {
+    r8.u64 = r9.u64;
+  }
+}
+
 REX_EXTERN(rex_CECNetwork_SendTransform) {
-  using refii::vfs::LoadGuestU32;
   using refii::vfs::StoreGuestU32;
 
   const uint32_t net = ctx.r3.u32;
   if (Plausible(net)) {
-    const uint32_t entity = LoadGuestU32(base, net + 4u);
-    const uint32_t now = LoadGuestU32(base, net + 248u);
-    const uint32_t last = LoadGuestU32(base, net + 252u);
-    // Due by a tick but not yet by the guest's interval: backdate so its own test passes. 30
-    // is its widest interval and `now - 30` must not wrap; a fresh component (last 0) is the
-    // guest's. A player always; anyone else while in the guest's own near classes.
-    const bool nearby = Plausible(entity) && (IsPlayerBody(base, entity) || now - last <= 8u);
-    if (nearby && now >= 30u && last != 0u && now > last && now < last + 30u) {
-      StoreGuestU32(base, net + 252u, now - 30u);
-    }
-
     // The animation sender's stamp, a second back: every interval it tests has passed.
     static PPCFunc* const tick_count = refii::vfs::FindGuestFunction(refii::guest::Address(0x822660B0u));
     if (tick_count != nullptr) {
@@ -1111,7 +1090,6 @@ REX_EXTERN(rex_CECNetwork_SendTransform) {
 // queued while the last one for that object is still pending, which the paced sender above
 // does every tick. Here: the key and the temp's c/d into the node, its own ptr/size kept for
 // `sub_8255B7D0` to free once; then the temp's own destruction at 0x823359F8.
-extern "C" uint8_t* RefiiGuestBase(void);
 
 bool RefiiNetQueueReplaceOnce(PPCRegister& r1, PPCRegister& r31) {
   using refii::vfs::LoadGuestU32;

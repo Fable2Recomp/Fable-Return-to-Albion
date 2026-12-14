@@ -130,7 +130,23 @@ void RefiiCoopTutorialHero(PPCRegister& r3) {
   }
 }
 
-// The job meter's Player (`r3`, Player 1): player two's while player two works the job.
+// THE HOST'S AUTOSAVE NOTICE IS NOT SENT TO THE JOINER: the joiner's own save is written only when it leaves, so
+// "saved" would be untrue there. The queue tick passes the tutorial's ShouldSendToClient (info+0x38) to the box
+// call — `lbz r30,0x38(r25)` / `mr r5,r30` / `bl sub_82450538` (TU1 0x8227C748..0x8227C760, disc `sub_824FD718`
+// 0x8227C5C0..0x8227C5D8) — which on the host with that flag set sends {0xFE, key} (TU1 0x82450554..0x824505AC)
+// and then shows the box here either way (0x824505BC). r20 is the queued tutorial's type (`lwz r20,8(r11)` TU1
+// 0x8227C064 / disc 0x8227BEDC, its only write; the type the info was loaded for, `sub_8218BB20(r19, r20)`).
+// At the call's `mr r4,r31` (r5 already the flag): no send for TUTORIAL_AUTOSAVE (tutorialtypes.lua: 5).
+void RefiiCoopAutosaveNoticeHere(PPCRegister& r5, PPCRegister& r20) {
+  constexpr uint32_t kTutorialAutosave = 5u;
+  if (r20.u32 == kTutorialAutosave) {
+    r5.u64 = 0u;
+  }
+}
+
+// The job meter's Player (`r3`, Player 1): player two's while player two works the job, where player two's pad is this
+// machine's (local co-op, or the joiner, whose job meter the host's thread runs on its GUI: core Lua RefiiCoop.JoinerJob).
+// The online host's meter stays player one's: a joiner's job is not on its screen.
 // Also applies any host-captured press position latch into meter+16 before sub_823D21C0 runs.
 void RefiiCoopJobMeterPlayer(PPCRegister& r3) {
   uint8_t* base = RefiiGuestBase();
@@ -152,7 +168,8 @@ void RefiiCoopJobMeterPlayer(PPCRegister& r3) {
     }
   }
 
-  if (RefiiCoopJobWorker() != 2 || RefiiCoopGetOwnHero() == 0) {
+  if (RefiiCoopJobWorker() != 2 || RefiiCoopGetOwnHero() == 0 ||
+      (!IsJoiner(base) && RefiiCoopIsLocalGame(base) == 0)) {
     return;
   }
   const uint32_t two = PlayerWithId(base, 2u);
@@ -229,16 +246,25 @@ std::mutex g_orb_mutex;
 std::unordered_map<uint32_t, uint32_t> g_orb_earner;  // orb component → earner's mod handle
 }  // namespace
 
-// After the orb's creator store (`r31` the orb component, `r14` the reward).
+// After the orb's creator store (`r31` the orb component, `r14` the reward: SpawnExperienceOrbs' own r3, `mr r14,r3`
+// TU1 0x82773140 / disc 0x82863DC8, read as `lwz r4,4(r14)` just before the row). A KNOCKED-OUT HERO'S ORBS ARE THAT
+// HERO'S: the knockout drop (`sub_8256E600` / disc `sub_8251CC30`, its experience component's +0x38 set) spawns them
+// from its own entity's reward component 35 and takes the amount out of its own pool, so a reward owned by a hero
+// earns its orbs back for that hero; any other reward's orbs go to the hero who killed it.
 void RefiiCoopOrbEarner(PPCRegister& r31, PPCRegister& r14) {
   uint8_t* base = RefiiGuestBase();
   if (base == nullptr || !Plausible(r31.u32)) {
     return;
   }
+  const uint32_t one = refii_mod_player_hero(base, 1);
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  const uint32_t owner = Plausible(r14.u32) ? refii::vfs::LoadGuestU32(base, r14.u32 + 4u) : 0u;
   const uint32_t holder = Plausible(r14.u32) ? refii::vfs::LoadGuestU32(base, r14.u32 + 0x54u) : 0u;
-  const uint32_t killer = Plausible(holder) ? refii::vfs::LoadGuestU32(base, holder) : 0u;
-  const bool hero = killer != 0u &&
-                    (killer == refii_mod_player_hero(base, 1) || killer == refii_mod_player_hero(base, 2));
+  uint32_t killer = Plausible(holder) ? refii::vfs::LoadGuestU32(base, holder) : 0u;
+  if (owner != 0u && (owner == one || owner == two)) {
+    killer = owner;
+  }
+  const bool hero = killer != 0u && (killer == one || killer == two);
   std::lock_guard<std::mutex> lock(g_orb_mutex);
   if (g_orb_earner.size() > 4096u) {
     g_orb_earner.clear();
@@ -271,7 +297,18 @@ void RefiiCoopOrbTarget(PPCRegister& r31, PPCRegister& r30, PPCRegister& orb) {
       r30.u64 = 0u;
     }
   }
-  refii::hooks::FixupExperienceOrb(base, r31.u32, orb.u32);
+}
+
+// After the orb update's position getter for its target (`r31`'s physics vtable +0x40, `bctrl` TU1
+// 0x8255CC58 / disc 0x82524210, out vector `addi r3,r1,0x110`) and before the orb's own (`lwz r8,4(r21)` ..
+// `bctrl` TU1 0x8255CC5C..0x8255CC7C / disc 0x82524214..0x82524234): r1+0x110 holds the target hero's
+// position as the update reads it; `r21` the orb component.
+void RefiiCoopOrbPositions(PPCRegister& r1, PPCRegister& r21) {
+  uint8_t* base = RefiiGuestBase();
+  if (base == nullptr) {
+    return;
+  }
+  refii::hooks::FixupExperienceOrb(base, r1.u32 + 0x110u, r21.u32);
 }
 
 // --- THE NAMES THE GAME SHOWS FOR OTHER PLAYERS -------------------------------------------------

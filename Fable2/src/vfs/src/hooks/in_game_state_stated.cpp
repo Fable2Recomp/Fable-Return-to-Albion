@@ -13,7 +13,7 @@
 //             (0x82311648 / 0x8233BBE0)
 //   Shutdown: `li r30,0`, `stb r11,byte(r10)` with r11 = r30 (0x82311860 / 0x8233BDF8)
 // Each store's block dominates every exit of its function, so a call that returns has set the flag.
-// Stated-value key 56 (payload_bridge.h): 1 after Init returned, 0 after Shutdown returned.
+// Stated-value key 56 (payload_bridge.h): 1 from Init's store (a midasm on it), 0 after Shutdown returned.
 #include <cstdint>
 
 #include "vfs_hooks_private.h"
@@ -34,7 +34,11 @@ REX_EXTERN(rex_lhInGameState_Init) {
     REX_FUNC_PROLOGUE();
     refii_bridge_players_session_ended();
     __imp__rex_lhInGameState_Init(ctx, base);
-    refii_bridge_stated_value(kInGame, 1u);
+}
+
+// Init's store of the in-game flag, `stb r11,byte_83496A5E` (TU1 0x82311648 / disc 0x8233BBE0).
+void RefiiInGameFlagSet(PPCRegister& r11) {
+    refii_bridge_stated_value(kInGame, r11.u32 & 0xFFu);
 }
 
 REX_EXTERN(rex_lhInGameState_Shutdown) {

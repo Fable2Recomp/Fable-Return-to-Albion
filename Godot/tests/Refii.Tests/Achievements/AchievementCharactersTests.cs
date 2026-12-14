@@ -225,4 +225,50 @@ public class AchievementCharactersTests
 		AssertThat(string.Join(",", back.Refii.Character.Achievements)).IsEqual("1,50");
 		AssertThat(SaveSidecar.Parse(new SaveSidecar { Refii = new SaveSidecar.RefiiLayer() }.ToJson()).Refii!.Character).IsNull();
 	}
+	/// <summary>
+	/// ONE IDENTITY PER HERO (multiplayer save decision D3): a save whose player store holds a hero id binds
+	/// to that id (12 hex digits), with the label's unlocks re-seeding it; a hero that gets its id after it
+	/// was bound (a new game's, minted in the game) takes it at the next write, with what it earned; two
+	/// copies of one save are one character (decision D4 allows the same id twice).
+	/// </summary>
+	[TestCase]
+	public void TheHeroIdIsTheCharacter()
+	{
+		string profile = Path.Combine(NewRoot(), "Player");
+		Engine_AchievementCharacters characters = Make(profile);
+		string save = Save(profile, "Hero005");
+		var label = new SaveSidecar { Refii = new SaveSidecar.RefiiLayer
+		{
+			Character = new SaveSidecar.CharacterLayer { Id = 7.ToString("x32"), Name = "Hero005", Achievements = { 4, 9 } },
+		} };
+		label.Write(save);
+		File.WriteAllText(Path.Combine(save, "refii_player.txt"), "# x\nrefii.hero.idh=1193046\nrefii.hero.idl=11259375\n");
+		AssertThat(Engine_AchievementCharacters.HeroIdOf(save)).IsEqual("123456abcdef");
+
+		Engine_AchievementCharacters.Bound bound = characters.Bind(1, 0, "Hero005");
+		AssertThat(bound.Character).IsEqual("123456abcdef");
+		AssertThat(Engine_AchievementCharacters.IsCharacterId(bound.Character)).IsTrue();
+		AssertThat(characters.Character("123456abcdef").IsUnlocked(4)).IsTrue();
+		AssertThat(characters.Character("123456abcdef").IsUnlocked(9)).IsTrue();
+
+		string copy = Save(profile, "Hero006");
+		File.Copy(Path.Combine(save, "refii_player.txt"), Path.Combine(copy, "refii_player.txt"));
+		AssertThat(characters.Bind(2, 1, "Hero006").Character).IsEqual("123456abcdef");
+
+		// A new hero: bound with no id, earns, then its save is written with the id it was given.
+		string fresh = Save(profile, "Hero007");
+		Engine_AchievementCharacters.Bound before = characters.Bind(3, 2, "Hero007");
+		AssertThat(before.Character.Length).IsEqual(32);
+		characters.Record(2, 31, 3, 100);
+		File.WriteAllText(Path.Combine(fresh, "refii_player.txt"), "refii.hero.idh=1\nrefii.hero.idl=2\n");
+		var sidecar = new SaveSidecar();
+		characters.Stamp(sidecar, 2, "Hero007");
+		AssertThat(sidecar.Refii!.Character!.Id).IsEqual("000001000002");
+		AssertThat(characters.CurrentOf(2)!.Character).IsEqual("000001000002");
+		AssertThat(characters.Character("000001000002").IsUnlocked(31)).IsTrue();
+
+		// No id in the store: as before.
+		File.WriteAllText(Path.Combine(fresh, "refii_player.txt"), "souls_combat.stamina=3\n");
+		AssertThat(Engine_AchievementCharacters.HeroIdOf(fresh)).IsNull();
+	}
 }

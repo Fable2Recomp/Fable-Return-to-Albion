@@ -206,6 +206,14 @@ public static class CoopHeroLua
 		--   per_player  a silver-key chest's script: its loot is each player's own (C.ItemRule)
 		--   to_one      the record of the story item the script just gave player one (its card is theirs)
 		--   worker      a job sign's own thread: player two works it (C.JobWorker)
+		--   job_remote  a job sign's own thread: its worker is the remote hero two (C.JobRemoteState)
+		--   job_quit    the joiner's B presses at that job the thread has read (coop.job.quit)
+		--   meter       that job's timing-meter round on the joiner: open, and its question (RefiiCoop.JobMeterRound)
+		--   meter_result  the round's answer: cancelled, hit, fill percent
+		--   infobox     that job's last plain info box sent to the joiner: text and world frame
+		--   service     a community service thread: the hero it serves, 1 or 2 (C.ServiceHero)
+		--   spot_by     a dig's or a dive's script: its player, 1 or 2 (C.SpotState)
+		--   spot        a dig's spot as its script found it active: key and loot (C.DigActive)
 		-- SAVED WITH THE GAME for every thread the save holds (below): a thread loaded mid-scope
 		-- resumes inside it. An outer scope's value waits in the Call1 frame that puts it back, which
 		-- the save carries too, so the innermost value is all a record keeps.
@@ -371,6 +379,10 @@ public static class CoopHeroLua
 			C.SaveWrapped = true
 			local get_save, load_save = GetSaveTable, LoadScriptSave
 			GetSaveTable = function(...)
+				-- A hero two's job rank stands in for player one's only between saves (C.JobTakeTwo).
+				if C.JobTakeTwo ~= nil then
+					pcall(C.JobTakeTwo)
+				end
 				local t = get_save(...)
 				if type(t) ~= "table" then
 					return t
@@ -1150,8 +1162,9 @@ public static class CoopHeroLua
 		-- who has not opened it, the chest is closed again after the first opening
 		-- (Chest.SnapToClosed, which the shipped script itself uses), its counted byte restored
 		-- (Refii._chest_counted) and its loot and gold put back, so the partner opens it through the
-		-- same script. Who has opened which chest is a SAVED player value (refii.chest.<UniqueID>),
-		-- so it goes home with each hero; a player cannot open a chest twice.
+		-- same script. Who has opened which chest is a fact of this world: the hero's took mark beside the
+		-- host's save (Refii._took / Refii._take, by hero and the chest's UID); a hero cannot open a chest twice
+		-- in one world, and opening it in another hero's world leaves it closed in their own.
 		if OnActionUseTakeItems ~= nil and OnActionUseTakeItems.Update ~= nil and OnActionUseTakeItems.Update ~= C.TakeItems then
 			local shipped = OnActionUseTakeItems.Update
 			C.TakeItems = C.Permanent(function(self, ...)
@@ -1163,7 +1176,7 @@ public static class CoopHeroLua
 						.. ", gold " .. tostring(Money.IsAvailable(chest) and Money.Get(chest) or "none"))
 				end
 				if chest == nil or user == nil or not chest:IsAlive() or not Chest.IsAvailable(chest) or Refii == nil
-					or Refii.uid == nil or Chest.GetNumberOfSilverKeysNeeded(chest) <= 0 then
+					or Refii._took == nil or Chest.GetNumberOfSilverKeysNeeded(chest) <= 0 then
 					return shipped(self, ...)
 				end
 				local one = C.ShippedGetPlayerHero and C.ShippedGetPlayerHero()
@@ -1171,19 +1184,18 @@ public static class CoopHeroLua
 				local player = (two ~= nil and user == two) and 2 or 1
 				local partner = player == 2 and one or two
 				local handle = Refii.handle(chest)
-				local key = "refii.chest." .. tostring(Refii.uid(handle))
 				if player == 2 and C.JoinerUse() ~= nil then
 					C.Say("use run: a silver-key chest needs " .. tostring(Chest.GetNumberOfSilverKeysNeeded(chest))
 						.. "; player two holds " .. tostring(Inventory.IsAvailable(user)
 							and Inventory.GetNumberOfItemsOfType(user, "ObjectInventorySilverKey") or "no inventory")
-						.. " here; opened by them before: " .. tostring(Refii.player_value(player, key, 0) ~= 0))
+						.. " here; opened by them before: " .. tostring(Refii._took(handle, player)))
 				end
-				if Refii.player_value(player, key, 0) ~= 0 then
+				if Refii._took(handle, player) then
 					return
 				end
 				local loot = Refii.inventory(handle) or {}
 				local money = Money.IsAvailable(chest) and Money.Get(chest) or 0
-				return C.Scoped(C.TakeItemsAfter, { chest = chest, player = player, partner = partner, handle = handle, key = key,
+				return C.Scoped(C.TakeItemsAfter, { chest = chest, player = player, partner = partner, handle = handle,
 					loot = loot, money = money, other = player == 1 and 2 or 1 }, C.WithFlag, "per_player", true, shipped, self, ...)
 			end, "OnActionUseTakeItems.Update")
 			OnActionUseTakeItems.Update = C.TakeItems
@@ -1198,9 +1210,9 @@ public static class CoopHeroLua
 			if not opened then
 				return ...
 			end
-			Refii.player_save(state.player, state.key, 1)
+			Refii._take(handle, state.player)
 			local partner = state.partner
-			if partner ~= nil and partner:IsAlive() and Refii.player_value(state.other, state.key, 0) == 0 then
+			if partner ~= nil and partner:IsAlive() and not Refii._took(handle, state.other) then
 				Chest.SnapToClosed(chest)
 				Refii._chest_counted(handle)
 				for _, stack in ipairs(state.loot) do
@@ -1232,11 +1244,10 @@ public static class CoopHeroLua
 				local chest = Refii.entity(handle)
 				if chest ~= nil and chest:IsAlive() and Chest.IsAvailable(chest) and Chest.IsOpen(chest)
 					and Chest.GetNumberOfSilverKeysNeeded(chest) > 0 then
-					local key = "refii.chest." .. tostring(Refii.uid(handle))
 					local items = Refii.inventory(handle)
-					if items ~= nil and #items == 0 and Refii.player_value(2, key, 0) == 0 then
-						if Refii.player_value(1, key, 0) == 0 then
-							Refii.player_save(1, key, 1)
+					if items ~= nil and #items == 0 and not Refii._took(handle, 2) then
+						if not Refii._took(handle, 1) then
+							Refii._take(handle, 1)
 						end
 						Chest.SnapToClosed(chest)
 						Refii._chest_counted(handle)
@@ -1259,6 +1270,9 @@ public static class CoopHeroLua
 			local two = C.HeroTwo()
 			if two ~= nil and two:IsAlive() then
 				C.RestoreChestsNear(two)
+				if C.RestoreSpotsNear ~= nil then
+					C.RestoreSpotsNear(two)
+				end
 			end
 		end
 
@@ -1278,6 +1292,9 @@ public static class CoopHeroLua
 		C.ReviveScars = C.Permanent(function(message, ...)
 			if type(message) == "table" and EMessageEventType ~= nil and
 				message.type == EMessageEventType.MESSAGE_EVENT_REVIVING_HENCHMAN then
+				if C.KnockoutHero ~= nil and message.to == C.KnockoutHero and C.KnockoutLook ~= nil then
+					C.KnockoutLook(nil)
+				end
 				local two = message.to
 				local henchman = C.HeroTwo()
 				if two ~= nil and two == henchman and two:IsAlive() and Morph ~= nil and Morph.AddRandomScar ~= nil then
@@ -1288,13 +1305,72 @@ public static class CoopHeroLua
 					if Creature.IsAugmentedWithType(two, EAugmentationType.AUGMENTATION_STONESKIN) then
 						scars = scars - 1
 					end
+					-- Online the scar is the joiner's to add: the game sends a body's scars (0xB8/0xB9) only from
+					-- its authority (`sub_825F2518`: `bl sub_82214AF8` / `beq` TU1 0x825F263C / disc 0x8248A774),
+					-- the joiner for its own hero, so it is added there and comes back here.
+					local remote = C.RouteRemote ~= nil and C.RouteRemote(2)
 					for i = 1, scars do
-						Morph.AddRandomScar(two)
+						if remote then
+							C.RouteOut(2, "Morph.AddRandomScar", { mode = "c" }, two)
+						else
+							Morph.AddRandomScar(two)
+						end
 					end
 				end
 			end
 			return ...
 		end, "ReviveScars")
+
+		-- PLAYER TWO'S KNOCKOUT LOOK, IN THEIR HALF (C-A2). Hero one's tracker greys the screen
+		-- (Hero_DeathTracker: `GraphicAppearance.SetSaturationMask(hero, true)` and
+		-- `EnvironmentTheme.BlendToEnvironmentTheme("EnvThemeNewCombatFailure", 1, 1)` at the knockout, both
+		-- undone before the revive); Henchman_DeathTracker gives player two none. A hero player two on the split
+		-- screen gets the same look in their own half, for their tracker's window: from the MESSAGE_EVENT_KILLED
+		-- sent to them (read as the tracker reads it, nothing consumed) to the MESSAGE_EVENT_REVIVING_HENCHMAN
+		-- it posts (C.ReviveScars). The theme is stated to Godot (`refii.knockout_look.2`, Fable2KnockoutLook's
+		-- view-1 layer), never blended into the guest's list, which is the one world's: player one's half and the
+		-- save never see it. The mask is the guest's own per-entity call. Local co-op only.
+		C.KnockoutLookKey = "refii.knockout_look.2"
+		function C.KnockoutLook(two)
+			local was = C.KnockoutHero
+			C.KnockoutHero = two
+			if Refii ~= nil and Refii.publish ~= nil then
+				Refii.publish(C.KnockoutLookKey, two ~= nil and 1 or 0)
+			end
+			if GraphicAppearance ~= nil and GraphicAppearance.SetSaturationMask ~= nil then
+				if two ~= nil then
+					GraphicAppearance.SetSaturationMask(two, true)
+				elseif was ~= nil and was:IsAlive() then
+					GraphicAppearance.SetSaturationMask(was, false)
+				end
+			end
+		end
+		C.KnockoutLook(nil)
+
+		function C.KnockoutTick()
+			if Refii == nil or Refii.coop_mode == nil or MessageEvents == nil or EMessageEventType == nil then
+				return
+			end
+			local two = C.HeroTwo()
+			local here = two ~= nil and Refii.coop_mode() == 1
+			if C.KnockoutHero ~= nil then
+				if not here or two ~= C.KnockoutHero then
+					C.KnockoutLook(nil)
+				end
+				return
+			end
+			if not here or not two:IsAlive() then
+				return
+			end
+			local posted, message = MessageEvents.IsMessageSentTo(EMessageEventType.MESSAGE_EVENT_KILLED, two, C.KnockoutLast)
+			if not posted or message == nil or type(message) == "boolean" or type(message) == "number" then
+				return
+			end
+			C.KnockoutLast = message:GetID()
+			if Refii.split_screen ~= nil and Refii.split_screen() == true then
+				C.KnockoutLook(two)
+			end
+		end
 
 		-- Sex: the partner is asked once the player has said yes to the shipped confirm box
 		-- (OnActionUseBed:Sex shows it through GUI:ShowMenuBox, miscfunctions.lua:956, which waits
@@ -1671,6 +1747,220 @@ public static class CoopHeroLua
 		UsesOwnDog("OnCarriedActionUseDogAccessory", "Update")
 		UsesOwnDog("OnCarriedActionUseBonusEffects", "Update")
 		UsesOwnDog("OnCarriedActionUseDig", "Update")
+
+		-- DIG AND DIVE SPOTS ARE EACH PLAYER'S (user Q5: like the silver-key chests). A dive spot's script
+		-- (onactionusedivespot.lua) gives its loot to the user, `DiveSpot.SetAsActive(spot, false)` and
+		-- `Inventory.Clear`; a dig (oncarriedactionusedig.lua) takes the nearest active spot, digs it only while
+		-- `DiggingSpot.IsActive(spot)`, gives its loot and calls `DiggingSpot.OnDug(spot, user)`, which clears the
+		-- spot's active byte (`stb r30(=0),0x12(r28)`, TU1 0x82839A64 / disc 0x827E7ED4; r28 = the DiggingSpot
+		-- component). Who has done which spot is a fact of this world, the hero's took mark (Refii._took /
+		-- Refii._take, as the silver-key chests): a player who has done it is refused (a dive does nothing, a dig plays its fail), and once a player has done it the
+		-- spot is re-armed and refilled for a partner who has not — `DiveSpot.SetAsActive(spot, true)` /
+		-- `DiggingSpot.SetAsActive(spot, true)` (the game's own setter, `stb r4,0x12(r3)` TU1 sub_82839678,
+		-- disc 0x82788970, registered as "SetAsActive" in the "DiggingSpot" namespace: TU1 0x82839CE8..0x82839D20,
+		-- disc 0x827E8158..0x827E8190). The refill skips a story item (player one's already, C.ItemRule); the run
+		-- is per_player, so a unique item is not copied as well. Only where the world is, with a hero player two.
+		function C.SpotState(spot, user)
+			local two = C.HeroTwo()
+			if two == nil or spot == nil or user == nil or not spot:IsAlive() or Refii == nil or Refii.uid == nil
+				or Refii._took == nil or Refii.inventory == nil or not C.WorldHere() then
+				return nil
+			end
+			local one = C.ShippedGetPlayerHero and C.ShippedGetPlayerHero()
+			local player = (user == two and 2) or (one ~= nil and user == one and 1) or nil
+			if player == nil then
+				return nil
+			end
+			local handle = Refii.handle(spot)
+			local key = tostring(Refii.uid(handle))
+			if Refii._took(handle, player) then
+				return false
+			end
+			return { spot = spot, handle = handle, key = key, player = player, other = 3 - player, partner = player == 2 and one or two,
+				loot = Refii.inventory(handle) or {} }
+		end
+
+		-- The spot done by state.player: recorded, and given back to the partner who has not done it.
+		function C.SpotDone(state, rearm)
+			Refii._take(state.handle, state.player)
+			local partner = state.partner
+			local spot = state.spot
+			if partner == nil or not partner:IsAlive() or not spot:IsAlive() or Refii._took(state.handle, state.other) then
+				return
+			end
+			rearm(spot)
+			local handle = Refii.handle(spot)
+			for _, stack in ipairs(state.loot) do
+				local story = nil
+				if Refii._coop_item ~= nil then
+					story = select(6, Refii._coop_item(stack.definition, 3, state.other))
+				end
+				if story ~= 1 then
+					for _ = 1, (stack.count or 1) do
+						Refii.add_item(handle, stack.definition)
+					end
+				end
+			end
+		end
+
+		C.DiveRearm = C.Permanent(function(spot)
+			DiveSpot.SetAsActive(spot, true)
+		end, "DiveRearm")
+		C.DigRearm = C.Permanent(function(spot)
+			DiggingSpot.SetAsActive(spot, true)
+			if DogLeadTo ~= nil and DogLeadTo.IsAvailable(spot) then
+				DogLeadTo.SetActive(spot, true)
+			end
+		end, "DigRearm")
+
+		-- A SPOT DONE BEFORE THE PARTNER WAS THERE carries no took mark, so the rule above never gave it back.
+		-- Its script left it inactive and empty: a dig `Inventory.Clear(digging_spot)` then
+		-- `DiggingSpot.OnDug` (active byte +0x12 to 0); a dive `DiveSpot.SetAsActive(spot, false)` (+0xC, TU1
+		-- Lua_DiveSpot_SetAsActive 0x82918F50 / disc 0x82992770 `stb r4,0xC(r3)`) then `Inventory.Clear`. Its
+		-- loot is its definition's InitialItems, put in once at creation as a chest's (CECInventory_vf8 →
+		-- CECInventory_AddInitialItems, TU1 0x824EEF48 → 0x824EFFC8), so near player two such a spot they have not
+		-- done is given back to them as one done after the join is: player one recorded as having done it,
+		-- refilled the game's own way (Inventory.AddInitialItems; a story record stays player one's: the spot is
+		-- emptied and the rest put back with Refii.add_item), and re-armed. A spot still holding its loot was
+		-- never done and is left alone, as is one whose definition gives nothing.
+		function C.RestoreSpotsNear(hero)
+			if Inventory == nil or Inventory.AddInitialItems == nil or Inventory.Clear == nil or Refii.uid == nil
+				or Refii.inventory == nil or Refii._took == nil or not C.WorldHere() then
+				return
+			end
+			local x, y, z = Refii.position(Refii.handle(hero))
+			if x == nil then
+				return
+			end
+			C.SpotsEmpty = C.SpotsEmpty or {}
+			for _, handle in ipairs(Refii.near(x, y, z, 20, false) or {}) do
+				local spot = Refii.entity(handle)
+				local rearm = nil
+				if spot ~= nil and spot:IsAlive() then
+					if DiggingSpot ~= nil and DiggingSpot.IsAvailable(spot) then
+						rearm = not DiggingSpot.IsActive(spot) and C.DigRearm or nil
+					elseif DiveSpot ~= nil and DiveSpot.IsAvailable ~= nil and DiveSpot.IsAvailable(spot) then
+						rearm = not DiveSpot.IsActive(spot) and C.DiveRearm or nil
+					end
+				end
+				local key = rearm ~= nil and tostring(Refii.uid(handle)) or nil
+				if key ~= nil and not C.SpotsEmpty[key] and not Refii._took(handle, 2) then
+					local items = Refii.inventory(handle)
+					if items ~= nil and #items == 0 then
+						Inventory.AddInitialItems(spot)
+						local loot = Refii.inventory(handle) or {}
+						if #loot == 0 then
+							C.SpotsEmpty[key] = true
+						else
+							local kept, story = {}, false
+							for _, stack in ipairs(loot) do
+								if Refii._coop_item ~= nil and select(6, Refii._coop_item(stack.definition, 3, 2)) == 1 then
+									story = true
+								else
+									kept[#kept + 1] = stack
+								end
+							end
+							if story then
+								Inventory.Clear(spot)
+								for _, stack in ipairs(kept) do
+									for _ = 1, (stack.count or 1) do
+										Refii.add_item(handle, stack.definition)
+									end
+								end
+							end
+							if #kept == 0 then
+								C.SpotsEmpty[key] = true
+							else
+								if not Refii._took(handle, 1) then
+									Refii._take(handle, 1)
+								end
+								rearm(spot)
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if OnActionUseDiveSpot ~= nil and OnActionUseDiveSpot.Update ~= nil and OnActionUseDiveSpot.Update ~= C.DiveSpot then
+			local shipped = OnActionUseDiveSpot.Update
+			C.DiveSpot = C.Permanent(function(self, ...)
+				local spot = self and self.ItemBeingUsed
+				local user = self and self.EntityUsingItem
+				local state = C.SpotState(spot, user)
+				if state == nil then
+					return shipped(self, ...)
+				end
+				if state == false then
+					return
+				end
+				-- The script runs to its end exactly when these hold (onactionusedivespot.lua:4).
+				state.dives = user:IsAlive() and Inventory.IsAvailable(user) and Inventory.IsAvailable(spot)
+				return C.Scoped(C.DiveAfter, state, C.WithFlag, "per_player", true, shipped, self, ...)
+			end, "OnActionUseDiveSpot.Update")
+			OnActionUseDiveSpot.Update = C.DiveSpot
+		end
+		C.DiveAfter = C.Permanent(function(state, ...)
+			if state.dives then
+				C.SpotDone(state, C.DiveRearm)
+			end
+			return ...
+		end, "DiveAfter")
+
+		if OnCarriedActionUseDig ~= nil and OnCarriedActionUseDig.Update ~= nil and OnCarriedActionUseDig.Update ~= C.DigSpot then
+			local shipped = OnCarriedActionUseDig.Update
+			C.DigSpot = C.Permanent(function(self, ...)
+				local user = self and self.EntityUsingItem
+				local two = C.HeroTwo()
+				if two == nil or user == nil or not C.IsHero(user) or not C.WorldHere() then
+					return shipped(self, ...)
+				end
+				return C.WithFlag("spot_by", user == two and 2 or 1, C.WithFlag, "per_player", true, shipped, self, ...)
+			end, "Spot.OnCarriedActionUseDig.Update")
+			OnCarriedActionUseDig.Update = C.DigSpot
+		end
+		-- Inside a dig: a spot its player has dug is not active for them; one they may dig is noted with its loot.
+		function C.DigActive(spot)
+			local co = coroutine.running()
+			local player = C.CoGet(co, "spot_by")
+			if player == nil then
+				return nil
+			end
+			local one = C.ShippedGetPlayerHero and C.ShippedGetPlayerHero()
+			local state = C.SpotState(spot, player == 2 and C.HeroTwo() or one)
+			if state == false then
+				return false
+			end
+			C.CoSet(co, "spot", state and { key = state.key, loot = state.loot } or nil)
+			return nil
+		end
+		C.Wrap("DiggingSpot", "IsActive", "Spot", function(shipped)
+			return function(spot, ...)
+				if C.DigActive(spot) == false then
+					return false
+				end
+				return shipped(spot, ...)
+			end
+		end)
+		C.Wrap("DiggingSpot", "OnDug", "Spot", function(shipped)
+			return function(spot, user, ...)
+				local results = { pcall(shipped, spot, user, ...) }
+				if not results[1] then
+					error(results[2], 0)
+				end
+				local co = coroutine.running()
+				local noted = C.CoGet(co, "spot")
+				if noted ~= nil then
+					C.CoSet(co, "spot", nil)
+					local state = C.SpotState(spot, user)
+					if state and state.key == noted.key then
+						state.loot = noted.loot
+						C.SpotDone(state, C.DigRearm)
+					end
+				end
+				return unpack(results, 2, table.maxn(results))
+			end
+		end)
 
 		-- A BREED CHANGE OF PLAYER TWO'S DOG makes the new dog player two's, not the quest dog:
 		-- ApplyDogChange creates it (CreateEntityFromIDAtPosition, named "CreatureDogHero"),
@@ -2108,10 +2398,9 @@ public static class CoopHeroLua
 					if class == OnActionUseSaleSign then
 						return
 					end
-					-- ONLINE JOBS ARE NOT IN YET: a job sign answers the joiner's use with our words on the joiner
-					-- and nothing runs (its read is the blank sign's text; the offer is player one's, C.JobWorker).
+					-- A job sign's use runs nothing (its read is the blank sign's text): the offer is the sign's own
+					-- thread's acceptance box, the joiner's while it targets the sign (C.JobWorker).
 					if C.IsJobSign(script.ItemBeingUsed) then
-						C.JoinerCommand("Refii.notice", "", "{REFII_F2_COOP_JOB_JOINER}", 5)
 						return
 					end
 					C.Say("the joiner's " .. tostring(C.ClassName(class) or C.UseName(script)) .. " runs here for player two")
@@ -3374,6 +3663,250 @@ public static class CoopHeroLua
 			end
 		end
 
+		-- A QUEST'S PAY IS BOTH HEROES' (player two a hero: mirrored in full; the card's own gold and experience
+		-- are the native grant's, mod_events.cpp THE QUEST REWARD MIRROR). A quest also pays from its own thread —
+		-- `Money.Modify(QuestManager.HeroEntity, n)` (the contracts, Barnum, the arena, the Xbox Live chest) and
+		-- qc060's `Experience.Modify(QuestManager.HeroEntity, pool, n, false)` — and every quest and entity thread
+		-- runs inside QuestManager.Update (questmanager.lua:193, registered by SetQuestUpdateFunction:
+		-- questmanager.lua:419, saveloadsystem.lua:104), called on the main thread, never yielding: its depth is
+		-- counted around the shipped call (C.HideHenchman's way) and a coroutine resumed in it is inside it. There a
+		-- positive amount to player one, outside a job sign's thread (the pay is the worker's) and with no acting
+		-- player two, is paid to hero two once more. A cost (negative) never is; the plain henchman keeps the split.
+		C.QuestDepth = C.QuestDepth or 0
+		if QuestManager ~= nil and type(QuestManager.Update) == "function" and C.ShippedQuestUpdate == nil then
+			local shipped = QuestManager.Update
+			C.ShippedQuestUpdate = shipped
+			QuestManager.Update = C.Permanent(function(...)
+				C.QuestDepth = C.QuestDepth + 1
+				local results = { pcall(shipped, ...) }
+				C.QuestDepth = C.QuestDepth - 1
+				if not results[1] then
+					error(results[2], 0)
+				end
+				return unpack(results, 2, table.maxn(results))
+			end, "QuestManager.Update", shipped)
+			if SetQuestUpdateFunction ~= nil then
+				SetQuestUpdateFunction(QuestManager.Update)
+			end
+		end
+
+		-- Hero two, when this payment to `entity` is a quest's for player one (above); nil otherwise.
+		function C.QuestPayTwo(entity, amount)
+			if C.QuestDepth <= 0 or type(amount) ~= "number" or amount <= 0 or entity == nil or not C.WorldHere()
+				or C.CoGet(coroutine.running(), "job") or C.Acting() ~= nil then
+				return nil
+			end
+			local one = C.ShippedGetPlayerHero and C.ShippedGetPlayerHero()
+			local two = C.HeroTwo()
+			if one == nil or entity ~= one or two == nil or not two:IsAlive() then
+				return nil
+			end
+			return two
+		end
+		if Money ~= nil and type(Money.Modify) == "function" and C.ShippedMoneyModify == nil then
+			local shipped = Money.Modify
+			C.ShippedMoneyModify = shipped
+			Money.Modify = C.Permanent(function(entity, amount, ...)
+				local two = C.QuestPayTwo(entity, amount)
+				if two ~= nil then
+					shipped(two, amount, ...)
+				end
+				return shipped(entity, amount, ...)
+			end, "Money.Modify", shipped)
+		end
+		if Experience ~= nil and type(Experience.Modify) == "function" and C.ShippedExperienceModify == nil then
+			local shipped = Experience.Modify
+			C.ShippedExperienceModify = shipped
+			Experience.Modify = C.Permanent(function(entity, pool, amount, ...)
+				local two = C.QuestPayTwo(entity, amount)
+				if two ~= nil then
+					shipped(two, pool, amount, ...)
+				end
+				return shipped(entity, pool, amount, ...)
+			end, "Experience.Modify", shipped)
+		end
+
+		-- COMMUNITY SERVICE IS SERVED BY THE SENTENCED HERO. The guard sentences the hero it caught
+		-- (behaviourguard.lua, run as the criminal: `CommunityService.SetCurrentStage(GetPlayerHero(), ECSS_ACTIVE)`),
+		-- but the service's two quest threads, QR_CommunityService and QR_CommunityServiceThread
+		-- (qr_communityservice.lua), read the stage of QuestManager.HeroEntity, player one. Each is one coroutine
+		-- made once (questmanager.lua AddQuestThread: `self.co_update = coroutine.create(self.Update)`) and held by
+		-- every save, so its body is not wrapped: its co_update gets an acting entry (C.CoState, beside the save)
+		-- that C.ServiceHero resolves on every read. A thread keeps the hero it serves while that hero's stage is
+		-- not inactive; with none, player one first, then hero two (both sentenced: in turn, player one first).
+		-- Quest progress stays the world's (QuestTracker, above).
+		function C.ServiceStage(hero)
+			if hero == nil or not hero:IsAlive() then
+				return nil
+			end
+			local ok, stage = pcall(CommunityService.GetCurrentStage, hero)
+			return ok and stage or nil
+		end
+		C.ServiceHero = C.Permanent(function()
+			local co = coroutine.running()
+			local one = C.ShippedGetPlayerHero and C.ShippedGetPlayerHero()
+			local two = C.HeroTwo()
+			if co == nil or two == nil or CommunityService == nil or ECommunityServiceStage == nil then
+				return one
+			end
+			local inactive = ECommunityServiceStage.ECSS_INACTIVE
+			local stage_one = C.ServiceStage(one)
+			local stage_two = C.ServiceStage(two)
+			local latched = C.CoGet(co, "service")
+			if latched == 2 and stage_two ~= nil and stage_two ~= inactive then
+				return two
+			end
+			if latched == 1 and stage_one ~= nil and stage_one ~= inactive then
+				return one
+			end
+			local pick = nil
+			if stage_one ~= nil and stage_one ~= inactive then
+				pick = 1
+			elseif stage_two ~= nil and stage_two ~= inactive then
+				pick = 2
+			end
+			C.CoSet(co, "service", pick)
+			return pick == 2 and two or one
+		end, "ServiceHero")
+		C.ServiceThreads = { QR_CommunityService = true, QR_CommunityServiceThread = true }
+		function C.ServiceWatch()
+			C.ServiceTicks = (C.ServiceTicks or 0) + 1
+			if C.ServiceTicks % 30 ~= 0 or QuestManager == nil or C.HeroTwo() == nil then
+				return
+			end
+			local node = QuestManager.CurrentlyRunningQuests
+			while type(node) == "table" do
+				local quest = node.value
+				local co = type(quest) == "table" and rawget(quest, "co_update") or nil
+				if type(co) == "thread" and C.ServiceThreads[quest._Name] and C.CoGet(co, "acting") == nil then
+					C.CoSet(co, "acting", { RefiiResolve = C.ServiceHero })
+				end
+				node = node.next
+			end
+		end
+
+		-- A JOB'S RANK IS ITS WORKER'S. A job's rank is player one's world tally — `Gameflow.TotalMoneyEarnedAs<Job>`,
+		-- the job quest's own rank fields (Current<X>Level, <X>Level, CurrentStarRating, CurrentAcceptanceTitle,
+		-- NextThreshold, GoldUntilPromotion; qj001/qj002/qj003 Init and LevelUp), the posting's
+		-- `Gameflow.JobDifficulty[layer]` that a promotion raises, and `Gameflow.UnlockedArtisanAchievement` — all in
+		-- player one's save. While hero two is a sign's worker (C.JobWorker) their own tally stands in its place: the
+		-- player value refii.job.<job> (theirs, saved with their hero; none = the default, 0) and refii.job.artisan,
+		-- the rank fields derived from the tally with the quest's own ThresholdLevel2..5 as LevelUp derives them.
+		-- Player one's values wait in C.JobSwap (no save table reaches it) and are put back when hero two stops being
+		-- the worker, and before every save (C.JobTakeTwo, the GetSaveTable wrapper), so player one's save never
+		-- holds hero two's numbers; the swap is taken up again at the next frame (C.JobBusyTick).
+		C.JobRanks = {
+			QJ001_JobWoodsman = { total = "TotalMoneyEarnedAsWoodsman", key = "refii.job.woodsman", level = "ChoppingLevel", text = "QJ001" },
+			QJ002_JobBlacksmith = { total = "TotalMoneyEarnedAsBlacksmith", key = "refii.job.blacksmith", level = "HammeringLevel", text = "QJ002" },
+			QJ003_JobBartender = { total = "TotalMoneyEarnedAsBartender", key = "refii.job.bartender", level = "ChoppingLevel", text = "QJ003",
+				maximum = "MaximumChoppingLevel" },
+		}
+
+		-- The rank fields a tally means, as the job's LevelUp sets them.
+		function C.JobRankFields(rank, quest, tally)
+			local level = 1
+			for n = 2, 5 do
+				local threshold = quest["ThresholdLevel" .. n]
+				if type(threshold) == "number" and tally >= threshold then
+					level = n
+				end
+			end
+			local next_threshold = quest["ThresholdLevel" .. math.min(level + 1, 5)] or 0
+			local fields = {
+				["Current" .. rank.level] = level,
+				[rank.level] = level,
+				CurrentStarRating = "<star-" .. level .. ".img>",
+				CurrentAcceptanceTitle = "TEXT_QUEST_" .. rank.text .. "_LEVEL_" .. level,
+				NextThreshold = next_threshold,
+				GoldUntilPromotion = next_threshold - tally,
+			}
+			if rank.maximum ~= nil then
+				fields[rank.maximum] = level
+			end
+			return fields
+		end
+
+		function C.JobApplyTwo()
+			local swap = C.JobSwap
+			if swap == nil or swap.applied or Gameflow == nil or Refii == nil or Refii.player_value == nil then
+				return
+			end
+			local quest, rank = swap.quest, swap.rank
+			local fields = C.JobRankFields(rank, quest, 0)
+			swap.one = { total = Gameflow[rank.total], artisan = Gameflow.UnlockedArtisanAchievement, fields = {} }
+			if swap.layer ~= nil and type(Gameflow.JobDifficulty) == "table" then
+				swap.one.difficulty = Gameflow.JobDifficulty[swap.layer]
+			end
+			for field in pairs(fields) do
+				swap.one.fields[field] = quest[field]
+			end
+			local tally = Refii.player_value(2, rank.key, 0)
+			Gameflow[rank.total] = tally
+			Gameflow.UnlockedArtisanAchievement = Refii.player_value(2, "refii.job.artisan", 0) ~= 0
+			for field, value in pairs(C.JobRankFields(rank, quest, tally)) do
+				quest[field] = value
+			end
+			swap.applied = true
+		end
+
+		-- Hero two's tally and Artisan flag kept as theirs, player one's values put back.
+		function C.JobTakeTwo()
+			local swap = C.JobSwap
+			if swap == nil or not swap.applied or Gameflow == nil then
+				return
+			end
+			swap.applied = false
+			local rank, one = swap.rank, swap.one
+			local tally = Gameflow[rank.total]
+			local artisan = Gameflow.UnlockedArtisanAchievement
+			Gameflow[rank.total] = one.total
+			Gameflow.UnlockedArtisanAchievement = one.artisan
+			if swap.layer ~= nil and type(Gameflow.JobDifficulty) == "table" then
+				Gameflow.JobDifficulty[swap.layer] = one.difficulty
+			end
+			for field, value in pairs(one.fields) do
+				swap.quest[field] = value
+			end
+			if type(tally) == "number" and tally ~= Refii.player_value(2, rank.key, 0) then
+				Refii.player_save(2, rank.key, tally)
+			end
+			if artisan == true then
+				Refii.player_save(2, "refii.job.artisan", 1)
+			end
+		end
+
+		function C.JobSwapOut()
+			if C.JobSwap ~= nil then
+				pcall(C.JobTakeTwo)
+				C.JobSwap = nil
+			end
+		end
+
+		-- `theirs`: hero two is the worker C.JobWorker answers for this sign.
+		function C.JobRank(sign, theirs)
+			local swap = C.JobSwap
+			if swap ~= nil and swap.sign ~= sign then
+				if not theirs or C.ActiveJobSign == swap.sign then
+					return
+				end
+				C.JobSwapOut()
+				swap = nil
+			end
+			if not theirs then
+				C.JobSwapOut()
+				return
+			end
+			local quest = type(sign) == "table" and sign.ParentQuest or nil
+			local rank = type(quest) == "table" and C.JobRanks[quest._Name] or nil
+			if rank == nil then
+				return
+			end
+			if swap == nil then
+				C.JobSwap = { sign = sign, quest = quest, rank = rank, layer = sign.GameflowLayer, applied = false }
+			end
+			C.JobApplyTwo()
+		end
+
 		-- QUESTS LOAD ON DEMAND (QuestManager:LoadQuestModule → require), after this chunk runs,
 		-- so their classes are patched as each module loads (and those already loaded, now).
 		-- A class wrapper is a permanent (see C.Permanent); the module table is one already
@@ -3458,8 +3991,8 @@ public static class CoopHeroLua
 				rawset(sign, "RefiiWorker", nil)  -- an earlier build's, on a sign loaded from its save
 			end
 			if sign.CurrentState == 0 then
-				-- An online joiner is offered no job (C.AddScript tells them so at the sign).
-				local theirs = partner ~= nil and not C.RouteRemote(2) and Targeting.GetTarget(partner) == sign.Entity
+				-- An online joiner's target is the one it states (mod_events.cpp `usetarget`, C.JobRemoteState).
+				local theirs = partner ~= nil and Targeting.GetTarget(partner) == sign.Entity
 				local mine = hero ~= nil and Targeting.GetTarget(hero) == sign.Entity
 				-- The job this sign ran is over: its meter goes back to player one's pad.
 				if C.ActiveJobSign == sign then
@@ -3469,6 +4002,7 @@ public static class CoopHeroLua
 						Refii._job_worker(0)
 					end
 					C.JobSaving(true)
+					C.JobJoinerDone()
 				end
 				local running = C.ActiveJobSign
 				if running ~= nil and partner ~= nil then
@@ -3476,18 +4010,25 @@ public static class CoopHeroLua
 					-- (who is at their job), and the other hero is told why it offers them nothing.
 					local working = type(running.custom_update) == "thread" and C.CoGet(running.custom_update, "worker") or nil
 					C.CoSet(thread, "worker", working)
+					C.JobRemoteState(thread, false)
 					C.JobAsked(sign, false)
 					C.JobBusy(sign, working ~= nil and 1 or 2)
 					return working or hero
 				end
 				C.CoSet(thread, "worker", theirs and not mine and partner or nil)
+				C.JobRemoteState(thread, theirs and not mine and C.RouteRemote(2))
 				C.JobAsked(sign, theirs and not mine)
 			elseif Refii ~= nil and Refii._job_worker ~= nil then
-				-- The running job's meter takes the worker's pad (coop_ui_hooks.cpp).
+				-- The running job's meter takes the worker's pad (coop_ui_hooks.cpp); a remote worker's is the joiner's.
 				C.ActiveJobSign = sign
 				Refii._job_worker(C.CoGet(thread, "worker") ~= nil and partner ~= nil and 2 or 1)
 				C.JobSaving(sign.CurrentState >= 4)
+				if C.CoGet(thread, "job_remote") == true and C.JobToldJoiner ~= sign then
+					C.JobToldJoiner = sign
+					C.JoinerCommand("RefiiCoop.JoinerJob", true)
+				end
 			end
+			C.JobRank(sign, partner ~= nil and C.CoGet(thread, "worker") ~= nil)
 			return partner ~= nil and C.CoGet(thread, "worker") or hero
 		end, "JobWorker")
 
@@ -3498,7 +4039,8 @@ public static class CoopHeroLua
 			if theirs then
 				if C.JobAskSign ~= sign then
 					C.JobAskSign = sign
-					if Refii ~= nil and Refii._job_asker ~= nil then
+					-- A remote player two's box is asked on the joiner (RefiiCoop.JobBox), on its own pad.
+					if Refii ~= nil and Refii._job_asker ~= nil and not C.RouteRemote(2) then
 						Refii._job_asker(2)
 					end
 				end
@@ -3513,15 +4055,27 @@ public static class CoopHeroLua
 		-- The running job's own sign tells the hero who is not its worker (once a world frame, the camera's FrameUpdate:
 		-- a running sign's thread asks for its worker only now and then).
 		function C.JobBusyTick()
+			-- Hero two's job rank (C.JobRank): taken up again after a save, put back when they left.
+			if C.JobSwap ~= nil then
+				if C.HeroTwo() == nil then
+					C.JobSwapOut()
+				elseif not C.JobSwap.applied then
+					C.JobApplyTwo()
+				end
+			end
 			local running = C.ActiveJobSign
 			if running ~= nil and (type(running.custom_update) ~= "thread" or coroutine.status(running.custom_update) == "dead") then
 				-- The running sign's thread is gone (its level unloaded): the job is over.
+				if C.JobSwap ~= nil and C.JobSwap.sign == running then
+					C.JobSwapOut()
+				end
 				C.ActiveJobSign = nil
 				C.JobBusyTold = {}
 				if Refii ~= nil and Refii._job_worker ~= nil then
 					Refii._job_worker(0)
 				end
 				C.JobSaving(true)
+				C.JobJoinerDone()
 				return
 			end
 			if running == nil or Timing == nil or C.HeroTwo() == nil then
@@ -3563,8 +4117,7 @@ public static class CoopHeroLua
 			end
 			C.JobBusyTold[p] = sign
 			if p == 2 and C.RouteRemote(2) then
-				-- An online joiner is offered no job: the same words as at their use of a waiting sign (C.AddScript).
-				C.JoinerCommand("Refii.notice", "", "{REFII_F2_COOP_JOB_JOINER}", 5)
+				C.JoinerCommand("Refii.notice", "", "{REFII_F2_COOP_JOB_BUSY}", 5)
 			elseif Refii ~= nil and Refii.notice ~= nil then
 				Refii.notice("", "{REFII_F2_COOP_JOB_BUSY}", 5, p)
 			end
@@ -4635,6 +5188,20 @@ public static class CoopHeroLua
 			-- The stated queries (THE ROUTE): the host answers its Player / GUI questions about this hero
 			-- from these.
 			C.StateQueries(hero, State)
+			-- B at the job the host runs for this hero (RefiiCoop.JoinerJob), counted for the host's thread; the job is
+			-- over here when the host is gone.
+			if C.JobHere and not stands then
+				RefiiCoop.JoinerJob(false)
+			end
+			if C.JobHere and EMessageEventType ~= nil then
+				local posted, message = MessageEvents.IsMessageSentBy(EMessageEventType.MESSAGE_EVENT_INTERACTED_B_BUTTON, hero,
+					C.JobQuitLast)
+				if posted then
+					C.JobQuitLast = message:GetID()
+					C.JobQuits = (C.JobQuits or 0) + 1
+				end
+			end
+			State("coop.job.quit", C.JobQuits or 0)
 			if interacting then
 				if not C.WasInteracting then
 					local newest = MessageEvents.GetMostRecentMessageID()
@@ -5543,9 +6110,380 @@ public static class CoopHeroLua
 			end
 			State("coop.q.GUI.IsQuickMenuOpen", Flag(GUI.IsQuickMenuOpen()))
 			State("coop.q.GUI.IsScreenFading", Flag(GUI.IsScreenFading()))
+			State("coop.q.GUI.IsScreenFullyFaded", Flag(GUI.IsScreenFullyFaded()))
+			State("coop.q.GUI.IsScreenFullyFadedIn", Flag(GUI.IsScreenFullyFadedIn()))
 		end
 
 		C.RouteWrapAll()
+
+		-- ============================================================================
+		-- AN ONLINE JOINER WORKS A SIGN JOB. The host runs the sign's thread for hero two as for a couch hero two
+		-- (C.JobWorker, C.RunJob): the pay is Money.Modify on hero two, which the guest's 0x2F carries to the
+		-- joiner; the rank is hero two's own (C.JobRank). The worker is taken from what the joiner's hero targets:
+		-- Targeting.GetTarget's binding (TU1 sub_829675C0, disc sub_82988F38) is `lwz r12,0(r3)` / `lwz r11,0x44(r12)`
+		-- / `bctr`, and CECTargetingPlayer's slot 0x44 is `b sub_821E66F0` (TU1 0x8218BC30; disc `b sub_821E62B0`
+		-- 0x8218B9C0), which answers the joiner's stated target on the online host (rex_CECUseTarget_Target,
+		-- coop_estate_owner.cpp; mod_events.cpp `usetarget`).
+		-- While the worker is the remote hero two (CoState job_remote):
+		--   * the thread is a joiner use (CoState joiner_use): hero two's actions, teleports, facing, inventory, counted
+		--     stats, achievements and speakers travel as for a use the joiner made (C.JoinerShows);
+		--   * the corner counters travel by themselves: SetCounter and RemoveCounter send from the session host
+		--     (TU1 sub_823CBB30 `lbz r9,0x34(r11)` / `lbz r11,0x35(r11)` → `bl sub_8230DB38` 0x823CBBA0; disc
+		--     sub_82417038 → `bl sub_824D1C70` 0x824170A8), and the worker 2 keeps them going (RefiiCoopJobCounterStaysHere);
+		--   * the timing meter is the GUI's own object, M = *(*(0x83496B08)+0x20)+0x2C (disc 0x834968A4), and nothing
+		--     in it is the session's: IsExpressionMeterActive `lwz r8,4(r9)` != 0, IsExpressionMeterCanceled
+		--     `lbz r3,2(r9)`, IsExpressionHitTarget `lbz r3,0x24(r9)` (TU1 0x823071E8 / 0x82307210 / 0x82307228, disc
+		--     0x82908AF0 / 0x82908B18 / 0x82908B30); the A/B test `sub_823D11C8` (disc `sub_824F0F08`) writes only M.
+		--     So the shipped meter calls run on the joiner's GUI and its own pad presses it (its pad test asks Player 1,
+		--     `bl sub_82264230` TU1 0x823D1228 / disc `bl sub_822641F0` 0x824F0F68, which a joiner has not: the
+		--     joiner's worker 2 points it at its own player, RefiiCoopJobMeterPlayer); each round's result is one
+		--     route question (RefiiCoop.JobMeterRound) the thread's Active / Canceled / HitTarget / GetFillPercent read;
+		--   * the acceptance box is asked on the joiner (RefiiCoop.JobBox): its MESSAGE_EVENT_INFOBOX answer is the reply
+		--     the shipped wait reads (C.BoxReply);
+		--   * fades are waited for on the joiner's screen (coop.q.GUI.IsScreenFullyFaded / FadedIn), and B during an
+		--     action is the joiner's stated count (coop.job.quit).
+		function C.JobRemote()
+			local co = coroutine.running()
+			return co ~= nil and C.CoGet(co, "job_remote") == true
+		end
+
+		function C.JobRemoteState(thread, remote)
+			if thread == nil then
+				return
+			end
+			if remote then
+				if C.CoGet(thread, "job_remote") ~= true then
+					C.CoSet(thread, "job_remote", true)
+					C.CoSet(thread, "joiner_use", {})
+					C.CoSet(thread, "job_quit", Refii.player_value(2, "coop.job.quit", 0))
+				end
+				return
+			end
+			if C.CoGet(thread, "job_remote") ~= nil then
+				-- An acceptance box still up there is taken down (the joiner turned away).
+				local box = C.CoGet(thread, "box")
+				if type(box) == "table" and box.name ~= nil then
+					if type(box.out) == "table" and box.out.id ~= nil then
+						C.RouteOpen[box.out.id] = nil
+					end
+					C.JoinerCommand("RefiiCoop.JobBoxRemove", box.name)
+				end
+				for _, field in ipairs({ "job_remote", "joiner_use", "job_quit", "meter", "meter_result", "infobox", "box" }) do
+					C.CoSet(thread, field, nil)
+				end
+			end
+		end
+
+		-- The running job the joiner was told it works is over.
+		function C.JobJoinerDone()
+			if C.JobToldJoiner ~= nil then
+				C.JobToldJoiner = nil
+				C.JoinerCommand("RefiiCoop.JoinerJob", false)
+			end
+		end
+
+		-- What the remote worker's thread shows: sent to the joiner, nothing here. A round starts at the meter's turn-on,
+		-- pip or bar fill.
+		C.JobGuiCommands = { "TurnOnExpressionMeter", "TurnOffExpressionMeter", "StartExpressionMeterPip", "StartBarJobFill",
+			"TurnOnExpressionDynamicFill", "SetLowFillColour", "SetMedFillColour", "SetHighFillColour", "SetFillColourPercentages",
+			"TurnOnMiniGameComplete", "AddAmountToMiniGameComplete", "TurnOffMiniGameComplete" }
+		C.JobRoundStarts = { TurnOnExpressionMeter = true, StartExpressionMeterPip = true, StartBarJobFill = true }
+		for _, name in ipairs(C.JobGuiCommands) do
+			C.Wrap("GUI", name, "Job", function(shipped)
+				return function(...)
+					if not C.JobRemote() then
+						return shipped(...)
+					end
+					if C.JobRoundStarts[name] then
+						C.CoSet(coroutine.running(), "meter", { open = true })
+					end
+					C.JoinerCommand("GUI." .. name, ...)
+				end
+			end)
+		end
+
+		-- The round runs until the joiner's meter is down; its question is asked at the first look.
+		C.Wrap("GUI", "IsExpressionMeterActive", "Job", function(shipped)
+			return function(...)
+				if not C.JobRemote() then
+					return shipped(...)
+				end
+				local co = coroutine.running()
+				local round = C.CoGet(co, "meter")
+				if type(round) ~= "table" then
+					return false
+				end
+				if round.out == nil then
+					round.out = C.RouteOut(2, "RefiiCoop.JobMeterRound", { mode = "q", default = { true, false, 0 } })
+					if round.out ~= nil then
+						return true
+					end
+					C.CoSet(co, "meter_result", { true, false, 0 })
+					C.CoSet(co, "meter", nil)
+					return false
+				end
+				local done, values = C.RouteAnswerPoll(round.out)
+				if not done then
+					return true
+				end
+				C.CoSet(co, "meter_result", type(values) == "table" and values or { true, false, 0 })
+				C.CoSet(co, "meter", nil)
+				return false
+			end
+		end)
+		for name, index in pairs({ IsExpressionMeterCanceled = 1, IsExpressionHitTarget = 2, GetFillPercent = 3 }) do
+			C.Wrap("GUI", name, "Job", function(shipped)
+				return function(...)
+					if not C.JobRemote() then
+						return shipped(...)
+					end
+					local result = C.CoGet(coroutine.running(), "meter_result")
+					local value = type(result) == "table" and result[index] or nil
+					if index == 3 then
+						return tonumber(value) or 0
+					end
+					return value == true
+				end
+			end)
+		end
+
+		-- The joiner's screen; with the joiner gone, faded (the thread runs on to its end).
+		for _, name in ipairs({ "IsScreenFullyFaded", "IsScreenFullyFadedIn" }) do
+			C.Wrap("GUI", name, "Job", function(shipped)
+				return function(...)
+					if not C.JobRemote() then
+						return shipped(...)
+					end
+					local stated = C.RouteRemote(2) and Refii.player_value(2, "coop.q.GUI." .. name, -1) or -1
+					return stated ~= 0
+				end
+			end)
+		end
+
+		-- A plain info box (the town alarm, too little experience) is asked every frame the hero targets the sign: sent
+		-- when its text changes and again each C.JobInfoBoxFrames world frames, inside the box's own six seconds
+		-- (Lua_GUI_DisplayInfoBox: `lfs f1, flt_82000C28` = 6000.0, TU1 0x82303378).
+		C.JobInfoBoxFrames = 30
+		C.Wrap("GUI", "DisplayInfoBox", "Job", function(shipped)
+			return function(...)
+				if not C.JobRemote() then
+					return shipped(...)
+				end
+				local co = coroutine.running()
+				local text = tostring((select(1, ...))) .. "|" .. tostring((select(2, ...)))
+				local frame = Timing.GetWorldFrame()
+				local last = C.CoGet(co, "infobox")
+				if type(last) ~= "table" or last.text ~= text or frame < last.frame or frame - last.frame >= C.JobInfoBoxFrames then
+					C.CoSet(co, "infobox", { text = text, frame = frame })
+					C.JoinerCommand("GUI.DisplayInfoBox", ...)
+				end
+			end
+		end)
+
+		-- The acceptance box is a question on the joiner; any other box goes on as the route sends it.
+		C.Wrap("GUI", "DisplayInfoBoxParams", "Job", function(shipped)
+			return function(params, ...)
+				if not C.JobRemote() or type(params) ~= "table" or EDisplayBoxStyle == nil
+					or params.DisplayBoxStyle ~= EDisplayBoxStyle.DBS_JOB_ACCEPTANCE then
+					return shipped(params, ...)
+				end
+				local out = C.RouteOut(2, "RefiiCoop.JobBox", { mode = "q", default = { 0 } }, params, ...)
+				if out == nil then
+					return shipped(params, ...)
+				end
+				C.CoSet(coroutine.running(), "box", { out = out, reply = "MESSAGE_EVENT_INFOBOX", value = "number",
+					name = params.Name })
+			end
+		end)
+		C.Wrap("GUI", "RemoveDisplayBox", "Job", function(shipped)
+			return function(name, ...)
+				if not C.JobRemote() then
+					return shipped(name, ...)
+				end
+				local co = coroutine.running()
+				local box = C.CoGet(co, "box")
+				if type(box) == "table" and box.name == name then
+					C.CoSet(co, "box", nil)
+					if type(box.out) == "table" and box.out.id ~= nil then
+						C.RouteOpen[box.out.id] = nil
+					end
+				end
+				C.JoinerCommand("RefiiCoop.JobBoxRemove", name)
+			end
+		end)
+
+		-- The job's music plays on the joiner; the thread keeps no handle (the sign is saved).
+		C.Wrap("SoundTools", "PlayMusic", "Job", function(shipped)
+			return function(...)
+				if not C.JobRemote() then
+					return shipped(...)
+				end
+				C.JoinerCommand("RefiiCoop.JobMusic", ...)
+				return nil
+			end
+		end)
+		C.Wrap("SoundTools", "StopMusic", "Job", function(shipped)
+			return function(handle, ...)
+				if handle == nil and C.JobRemote() then
+					C.JoinerCommand("RefiiCoop.JobMusic")
+					return
+				end
+				return shipped(handle, ...)
+			end
+		end)
+
+		-- B while an action plays: the joiner's presses, counted from the job's start.
+		C.Wrap("MessageEvents", "IsMessageSentBy", "Job", function(shipped)
+			return function(kind, entity, ...)
+				if not C.JobRemote() or EMessageEventType == nil or kind ~= EMessageEventType.MESSAGE_EVENT_INTERACTED_B_BUTTON
+					or entity == nil or entity ~= C.HeroTwo() then
+					return shipped(kind, entity, ...)
+				end
+				local co = coroutine.running()
+				local quits = C.RouteRemote(2) and Refii.player_value(2, "coop.job.quit", 0) or 0
+				local seen = C.CoGet(co, "job_quit") or quits
+				if quits <= seen then
+					return false
+				end
+				C.CoSet(co, "job_quit", seen + 1)
+				local id = MessageEvents.GetMostRecentMessageID()
+				return true, { GetID = function() return id end }
+			end
+		end)
+
+		-- Hero two's last actions end on the joiner, and a facing set on them is set there.
+		C.JoinerShows(Action, "Action", "FinishAllActions", function(shipped)
+			return function(entity, ...)
+				if C.JoinerUse() == nil or entity == nil or entity ~= C.HeroTwo() or not C.RouteRemote(2) then
+					return shipped(entity, ...)
+				end
+				C.CoSet(coroutine.running(), "act", nil)
+				C.JoinerCommand("Action.FinishAllActions", entity, ...)
+			end
+		end)
+		C.JoinerShows(ScriptFunction, "ScriptFunction", "SetFacingVector", function(shipped)
+			return function(entity, ...)
+				if C.JoinerUse() == nil or entity == nil or entity ~= C.HeroTwo() or not C.RouteRemote(2) then
+					return shipped(entity, ...)
+				end
+				C.JoinerCommand("ScriptFunction.SetFacingVector", entity, ...)
+			end
+		end)
+
+		-- The job's camera (QuestThreadBase:SetFixedCamera / SetDefaultCamera: CameraManager.SetCameraOverride(
+		-- QuestManager.HeroEntity, ...)) is set by the joiner's own camera manager; one that cannot travel is set here.
+		-- cameramanager.lua defines the method again each time it runs: the camera chunk takes the wrap up again.
+		C.RouteLenient["CameraManager.SetCameraOverride"] = true
+		C.JobCamera = C.JobCamera or C.Permanent(function(hero, ...)
+			if C.JobRemote() and hero ~= nil and hero == C.HeroTwo() and C.RouteRemote(2)
+				and C.RouteOut(2, "CameraManager.SetCameraOverride", { mode = "c" }, hero, ...) ~= nil then
+				return
+			end
+			return C.JobCameraShipped(hero, ...)
+		end, "JobCamera")
+		function C.JobWrapCamera()
+			if type(CameraManager) ~= "table" or type(CameraManager.SetCameraOverride) ~= "function"
+				or CameraManager.SetCameraOverride == C.JobCamera then
+				return
+			end
+			C.JobCameraShipped = CameraManager.SetCameraOverride
+			CameraManager.SetCameraOverride = C.JobCamera
+		end
+		C.JobWrapCamera()
+
+		-- THE JOINER'S HALF (run by the route, as player two).
+		-- Its job runs: the meter and the top box take its pad, the job's pieces stand on its screen (stated value 26).
+		function RefiiCoop.JoinerJob(on)
+			C.JobHere = on == true
+			C.JobQuitLast = MessageEvents.GetMostRecentMessageID()
+			if Refii ~= nil and Refii._job_worker ~= nil then
+				Refii._job_worker(C.JobHere and 2 or 0)
+			end
+			if not C.JobHere and Refii ~= nil and Refii._job_asker ~= nil then
+				Refii._job_asker(0)
+			end
+			if not C.JobHere then
+				RefiiCoop.JobMusic()
+			end
+		end
+
+		-- The acceptance box, answered with its MESSAGE_EVENT_INFOBOX number (0 when the host took it down).
+		C.JobBoxGone = C.JobBoxGone or {}
+		C.JobBoxPoll = C.Permanent(function(state)
+			if C.JobBoxGone[state.name] then
+				C.JobBoxGone[state.name] = nil
+				return true, { n = 1, 0 }
+			end
+			local posted, message = MessageEvents.IsMessagePosted(EMessageEventType.MESSAGE_EVENT_INFOBOX, state.since)
+			if posted then
+				return true, { n = 1, message:GetExtraDataAsNumber() }
+			end
+			return false
+		end, "JobBoxPoll")
+		C.JobBoxAnswer = C.Permanent(function(state, values)
+			if Refii ~= nil and Refii._job_asker ~= nil then
+				Refii._job_asker(0)
+			end
+			return C.RouteUnpack(state, values)
+		end, "JobBoxAnswer")
+		function RefiiCoop.JobBox(params, ...)
+			local state = { name = type(params) == "table" and tostring(params.Name) or "", since = MessageEvents.GetMostRecentMessageID() }
+			C.JobBoxGone[state.name] = nil
+			if Refii ~= nil and Refii._job_asker ~= nil then
+				Refii._job_asker(2)
+			end
+			GUI.DisplayInfoBoxParams(params, ...)
+			return C.Call1(C.JobBoxAnswer, state, C.Wait1, C.JobBoxPoll, state, coroutine.yield)
+		end
+		function RefiiCoop.JobBoxRemove(name)
+			C.JobBoxGone[tostring(name)] = true
+			GUI.RemoveDisplayBox(name)
+		end
+
+		-- One meter round: waits while the meter is up, then its result (cancelled, hit, fill percent).
+		C.JobMeterPoll = C.Permanent(function(state)
+			if GUI.IsExpressionMeterActive() then
+				return false
+			end
+			return true, { n = 3, GUI.IsExpressionMeterCanceled() == true, GUI.IsExpressionHitTarget() == true, GUI.GetFillPercent() }
+		end, "JobMeterPoll")
+		function RefiiCoop.JobMeterRound()
+			return C.Call1(C.RouteUnpack, nil, C.Wait1, C.JobMeterPoll, nil, coroutine.yield)
+		end
+
+		-- The job's music (a tag starts it, none stops it).
+		function RefiiCoop.JobMusic(...)
+			if C.JobMusicHandle ~= nil and SoundTools ~= nil then
+				pcall(SoundTools.StopMusic, C.JobMusicHandle)
+				C.JobMusicHandle = nil
+			end
+			if select("#", ...) > 0 and (...) ~= nil and SoundTools ~= nil then
+				C.JobMusicHandle = SoundTools.PlayMusic(...)
+			end
+		end
+
+		-- PLAYER TWO'S "XP LOST" BOX IS PLAYER TWO'S. Both shipped death trackers (gameflow.lua) show
+		-- GUI_DEATH_XP with every orb on the level (ExperienceOrb.GetExperienceOnCurrentLevel, four
+		-- types summed); Henchman_DeathTracker shows it for player two 3 s after their knockout. The guest
+		-- states each hero's drop (Refii._xp_dropped, coop_knockout_xp.cpp), so the box is told by whose
+		-- drop is waiting: hero one's (their own tracker's box, as shipped), else hero two's — then it
+		-- shows hero two's own amount and is shown to player two (their half on split, the joiner online).
+		C.Wrap("GUI", "DisplayInfoBoxParams", "DeathXp", function(shipped)
+			return function(params, tag, value, ...)
+				local two = C.HeroTwo()
+				if tag ~= "GUI_DEATH_XP" or two == nil or Refii == nil or Refii._xp_dropped == nil then
+					return shipped(params, tag, value, ...)
+				end
+				if Refii._xp_dropped(1) > 0 then
+					return shipped(params, tag, value, ...)
+				end
+				local own = Refii._xp_dropped(2)
+				if own <= 0 then
+					return shipped(params, tag, value, ...)
+				end
+				return C.RunAsPlayer(two, shipped, params, tag, own, ...)
+			end
+		end)
 
 		-- ONLY PLAYER ONE CHOOSES THE PRIMARY QUEST. The one shipped question that asks, a guard's community
 		-- service (behaviourguard.lua: `GUI.AskSetQuestPrimaryQuestion("TEXT_QUEST_QRCS001_NAME", self)` then
@@ -6283,6 +7221,12 @@ public static class CoopHeroLua
 				if C.ChestWatch ~= nil then
 					pcall(C.ChestWatch)
 				end
+				if C.KnockoutTick ~= nil then
+					pcall(C.KnockoutTick)
+				end
+				if C.ServiceWatch ~= nil then
+					pcall(C.ServiceWatch)
+				end
 				if C.PendingStep ~= nil then
 					pcall(C.PendingStep)
 				end
@@ -6560,6 +7504,9 @@ public static class CoopHeroLua
 		if C.RouteWrapAll ~= nil then
 			C.RouteWrapAll("SACCamera")
 			C.RouteWrapAll("CannedActionCamera")
+		end
+		if C.JobWrapCamera ~= nil then
+			C.JobWrapCamera()
 		end
 
 		-- THE PAIR WALKS BACK INTO THE LEASH. The leash (sub_821A0298, disc sub_821A0340) zeroes every

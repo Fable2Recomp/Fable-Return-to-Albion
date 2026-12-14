@@ -149,6 +149,12 @@ public class PlayerTwoScreenPiecesTests
 		AssertThat(Engine_HudLayout.JobSeat(2, true, true)).IsEqual(2);
 		AssertThat(Engine_HudLayout.JobSeat(1, true, true)).IsEqual(-1);
 		AssertThat(Engine_HudLayout.JobSeat(0, true, true)).IsEqual(0);
+		// The meter of this machine's own job is its own, online, whichever pip the job arms.
+		AssertThat(Engine_HudLayout.OwnJobMeter(2, true, true)).IsTrue();
+		AssertThat(Engine_HudLayout.OwnJobMeter(1, true, false)).IsTrue();
+		AssertThat(Engine_HudLayout.OwnJobMeter(-1, true, false)).IsFalse();
+		AssertThat(Engine_HudLayout.OwnJobMeter(0, true, true)).IsFalse();
+		AssertThat(Engine_HudLayout.OwnJobMeter(2, false, false)).IsFalse();
 		AssertThat(Engine_HudLayout.JobSeat(7, false, false)).IsEqual(0);
 	}
 

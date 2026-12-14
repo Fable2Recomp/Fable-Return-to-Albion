@@ -5,10 +5,10 @@ using System.Globalization;
 using Refii.Ui;
 
 /// <summary>
-/// What the front end's own entries STATE: the load fan's cards from StampSaveCard (TU1
-/// `sub_826E1408`, disc `sub_826C9828`) and the dialog from OpenDialog (TU1 `sub_826E40E0`, disc
-/// `sub_826CB158`) (gui_headless_presentation.cpp), and the enumerated saves from the card text
-/// builder (TU1 `sub_826E14F8`, disc `sub_826C9918`; frontend_stated.cpp). Each statement carries
+/// What the front end's own entries STATE: the load fan's cards from the Load Game lever's portrait
+/// calls (TU1 `sub_824714E8`, disc `sub_8283D088`; gui_screen_stub_frontend_load.cpp), the warnings
+/// (hooks/frontend_warning.cpp), and the enumerated saves from the card text builder (TU1 `sub_826E14F8`, disc `sub_826C9918`;
+/// frontend_stated.cpp). Each statement carries
 /// a sequence, so a reader takes only what was stated after a point it names.
 /// </summary>
 public sealed class Engine_FrontEndStated
@@ -22,15 +22,6 @@ public sealed class Engine_FrontEndStated
 	public readonly record struct Card(int Slot, uint Texture, ulong Sequence);
 
 	/// <summary>
-	/// The dialog as OpenDialog was called: r3 the owner, r4 the OK text, r5 the body, r6
-	/// allow-cancel; with it the cancel caption's tag `GUI_BUTTONS_CANCEL` and the Y glyph
-	/// `abyx.tex` (`dword_8349B694`), without it an empty caption and `blank.tex`
-	/// (`dword_8349B690`) — the guest's own pick (0x826e41d4).
-	/// </summary>
-	public readonly record struct Dialog(
-		uint Owner, string Ok, string Body, bool AllowCancel, string CancelTag, uint Glyph, ulong Sequence);
-
-	/// <summary>
 	/// One enumerated save, in the guest's own order (the index `LoadSave` commits by):
 	/// <paramref name="File"/> the file name the builder handed its header reader (`sub_82447160`
 	/// r5), <paramref name="Text"/> the finished, localised card text it pushed (`sub_8243BE88`) —
@@ -38,11 +29,56 @@ public sealed class Engine_FrontEndStated
 	/// </summary>
 	public readonly record struct Save(string File, string Text);
 
+	/// <summary>
+	/// A warning a ported front-end slot STATED instead of opening the guest's dialog
+	/// (hooks/frontend_warning.cpp): <paramref name="Id"/> what the answer lever names
+	/// (<see cref="Fable2FrontEndLevers.WarningAnswer"/>), <paramref name="Title"/> raised over the title
+	/// (else the main menu), the accept caption and the message as the guest's own text lookup gave them,
+	/// whether 37 cancels it and whether 38 offers the marketplace, and what Godot's front end does after
+	/// an accept and after a cancel (<c>stay</c>, <c>list</c>, <c>card</c>, <c>fan</c>, <c>fan-closed</c>,
+	/// <c>guest</c> — the guest leaves the screen itself).
+	/// </summary>
+	public readonly record struct Warning(
+		int Id, bool Title, string Ok, string Body, bool Cancel, bool Offer, string OnAccept, string OnCancel,
+		ulong Sequence);
+
+	/// <summary>The warnings stated and not yet answered, oldest first.</summary>
+	public IReadOnlyList<Warning> Warnings => _warnings;
+
+	private readonly List<Warning> _warnings = new();
+
+	/// <summary>`@FrontEnd.Warning`: id, title|menu, OK, body, cancel, offer, after accept, after cancel.</summary>
+	public void RaiseWarning(Engine_UiModel.GuiNativeCall call)
+	{
+		if (!int.TryParse(call.Argument(0).Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ||
+			id <= 0)
+		{
+			return;
+		}
+
+		_warnings.RemoveAll(w => w.Id == id);
+		_warnings.Add(new Warning(id, call.Argument(1).Text == "title", call.Argument(2).Text ?? string.Empty,
+			call.Argument(3).Text ?? string.Empty, call.Argument(4).Text == "1", call.Argument(5).Text == "1",
+			call.Argument(6).Text ?? "stay", call.Argument(7).Text ?? "stay", ++Sequence));
+	}
+
+	/// <summary>
+	/// Warning <paramref name="id"/> was answered with <paramref name="code"/> (36, 37 or 38): forgotten,
+	/// except on 38, which opens the marketplace and leaves it up (hooks/frontend_warning.cpp).
+	/// </summary>
+	public void Answered(int id, int code)
+	{
+		if (code != 38)
+		{
+			_warnings.RemoveAll(w => w.Id == id);
+		}
+	}
+
+	/// <summary>The front-end GUI went: no warning it raised can be answered.</summary>
+	public void ForgetWarnings() => _warnings.Clear();
+
 	/// <summary>The last statement's sequence, 0 before any.</summary>
 	public ulong Sequence { get; private set; }
-
-	/// <summary>The last dialog stated, or null.</summary>
-	public Dialog? LastDialog { get; private set; }
 
 	private readonly Dictionary<int, Card> _cards = new();
 	private readonly List<Save> _building = new();
@@ -85,19 +121,6 @@ public sealed class Engine_FrontEndStated
 		{
 			_cards[save] = new Card(slot, texture, ++Sequence);
 		}
-	}
-
-	/// <summary>`@FrontEnd.Dialog`: owner (hex), OK, body, allow-cancel, cancel tag, glyph hash (hex).</summary>
-	public void OpenDialog(Engine_UiModel.GuiNativeCall call)
-	{
-		if (Hex(call.Argument(0).Text) is not { } owner)
-		{
-			return;
-		}
-
-		LastDialog = new Dialog(owner, call.Argument(1).Text ?? string.Empty, call.Argument(2).Text ?? string.Empty,
-			call.Argument(3).Text == "1", call.Argument(4).Text ?? string.Empty,
-			Hex(call.Argument(5).Text) ?? 0u, ++Sequence);
 	}
 
 	/// <summary>

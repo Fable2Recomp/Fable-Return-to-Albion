@@ -185,4 +185,89 @@ public class SlidePlaybackTests
 		play.Step(slides, null, 9000);
 		AssertThat(play.Values[x]).IsEqual(405f);
 	}
+
+	/// <summary>
+	/// `lhGuiElement_GoToSlideAndRestart` (TU1 `sub_82426CA8`): the entry, then a play — the told
+	/// record holds the slide and an unpause stated after it, so the playback applies both.
+	/// </summary>
+	[TestCase]
+	public void GotoSlideAndRestartTellsTheEntryThenAPlay()
+	{
+		const uint presentation = 0x5EED0001u;
+		const uint root = 0x0BADF00Du;
+		Engine_UiSlideStatements.GotoSlideAndRestart(presentation, root, 0, 3);
+		Engine_UiSlideStatements.Told? told = Engine_UiSlideStatements.Of(presentation, root, 0);
+		AssertThat(told).IsNotNull();
+		AssertThat(told!.Value.Slide).IsEqual(3);
+		AssertThat(told.Value.Paused == false).IsTrue();
+		AssertThat(told.Value.PauseSequence > told.Value.Sequence).IsTrue();
+	}
+
+	private static Engine_UiScreen? Shipped(string file)
+	{
+		string? bank = ShippedBank();
+		if (bank is null || !BnkArchive.TryOpen(bank, out BnkArchive? archive, out _))
+		{
+			return null;
+		}
+
+		using (archive)
+		{
+			foreach (BnkEntry entry in archive!.Entries)
+			{
+				if (entry.RelativePath.EndsWith(file + ".bgf", StringComparison.OrdinalIgnoreCase))
+				{
+					return Engine_UiScreen.Parse(file, archive.ReadEntryBytes(entry), null);
+				}
+			}
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// The main menu's B at the list root (FE-B5-1): `Outro` (root slide 3, flags 13 — one pass,
+	/// ping-pong, authored PAUSED, 0..500 ms) under `GoToSlideAndRestart(root, 3)` (TU1 0x826DFBA8 /
+	/// disc 0x826C7FFC). `BehaviorOutroFinished` (`timeoffset` 0, `endtime` 445) is live while the
+	/// clock is inside its window; the walk (`sub_822849A0` 0x82284AA4 `bgt` / disc 0x8228460C) drops
+	/// it once the time passes 445, and its `onDeactivate` fires OUTRO_FINISHED — exactly once. Told
+	/// the entry without the play, the clock waits at 0 and the behaviour never deactivates.
+	/// </summary>
+	[TestCase]
+	public void TheMenuOutroEndsItsBehaviourOnlyWhenPlayed()
+	{
+		if (Shipped("frontendmainmenu") is not { } screen)
+		{
+			Console.WriteLine("[playback] no packaged install beside the tree; the menu outro is not run here");
+			return;
+		}
+
+		int outro = Array.FindIndex(screen.Nodes, n => n.Name == "BehaviorOutroFinished");
+		AssertThat(outro).IsGreater(0);
+
+		int Fires(bool restart)
+		{
+			int[] slides = Engine_UiRestState.Slides(screen);
+			var play = new Engine_UiSlidePlayback(screen);
+			var events = new Engine_UiBehaviourEvents(new[]
+			{
+				new Engine_UiBehaviourEvents.Behaviour(outro, "OUTRO_FINISHED", 0, string.Empty),
+			});
+			play.Reset(10);
+			play.Step(slides, null, 0, _ => false, null, _ => null, 10);
+			var told = new Engine_UiSlideStatements.Told(3, 11, restart ? false : null, restart ? 12UL : 0UL);
+			int count = 0;
+			foreach (long now in new long[] { 100, 200, 300, 440, 460, 600, 2000, 9000 })
+			{
+				int[] shown = play.Step(slides, null, now, _ => false, null, i => i == 0 ? told : null, 12);
+				bool live = shown[0] == 3 && !play.Closed[outro];
+				count += events.Observe(i => i == outro && live)?.Count ?? 0;
+			}
+
+			return count;
+		}
+
+		AssertThat(Fires(restart: true)).IsEqual(1);
+		AssertThat(Fires(restart: false)).IsEqual(0);
+	}
 }

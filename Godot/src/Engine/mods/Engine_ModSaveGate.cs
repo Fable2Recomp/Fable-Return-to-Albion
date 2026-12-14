@@ -9,9 +9,10 @@ using Refii.Ui;
 namespace Refii.Mods;
 
 /// <summary>
-/// Mod filtering on the save system: every save is stamped with the mod set it was written under and
-/// its mods' records are held out of the game's files into the sidecar (a save holds no mod record), an
-/// enabled mod's put back when the save is loaded, a missing mod's kept held until it is enabled again.
+/// Mods on the save system: every save is stamped with the mod set it was written under, a save made
+/// with mods that are not enabled now is told about before it loads, and a missing mod's player-store
+/// keys are held beside the save until it is enabled again. The game's own files are never opened for
+/// writing: the game writes and reads them, and what is ours lives in our files beside them.
 /// </summary>
 /// <remarks>
 /// THE SEAMS, all the guest's own statements:
@@ -19,34 +20,31 @@ namespace Refii.Mods;
 ///   `WriteHeroPackage`, r4 the package name, r5 the player), the player-state hooks post
 ///   `REFII_MOD_HOST_SAVE_KIND` with the name and player; <see cref="OnSaveWritten"/> writes the
 ///   sidecar (<see cref="SaveSidecar"/>) beside it: the `refii` layer and the `mods` layer with the
-///   running set (<see cref="ModSaveStamp.Current"/>), then every running mod's records are held out of
-///   the files the guest just wrote (<see cref="HoldOnSave"/>; the running game keeps the items). Every
-///   save path — manual, autosave, checkpoint, co-op, player two's own package — goes through those two
-///   writers.
+///   running set (<see cref="ModSaveStamp.Current"/>). Every save path — manual, autosave, checkpoint,
+///   co-op, player two's own package — goes through those two writers.
 /// - THE GATE: the front end's own start call (`rex_lhFrontEnd_SetStartGameTarget`, event 99
 ///   `start_game`, r4 the save name) runs this class's verdict on the guest thread. A save
 ///   stamped with mods of its own is REFUSED once (the event's cancel) and the player is told
 ///   on the host page book (<see cref="Engine_UiHostBoxes.AskPage"/>) which mods it was made
-///   with and which are not enabled now; on Continue held records of mods enabled again are
-///   put back, the save is filtered when any are missing, and the event's own `commit` — the
+///   with and which are not enabled now; on Continue held keys of mods enabled again are put
+///   back into the player store, a missing mod's keys are held out of it, and the event's own `commit` — the
 ///   pump action the start ran under: `LoadSave:N` from the fan, or "Load Game" when the one
 ///   save commits directly — is posted again and let through once, by (save, commit). Back
 ///   leaves the front end where it was — the fan — and the save's files untouched.
-/// - THE FILTER (<see cref="ModSaveFilter"/>) rewrites `mainsave.bin` in the save's folder with
-///   the missing mods' records out, the player store without their keys, and keeps everything it
-///   removed under `mods.held` in the sidecar; the unfiltered main save is kept beside it
-///   (<see cref="UnfilteredName"/>) until the next save replaces both. A mod enabled again gets
-///   its held records put back on the next load, before the guest reads the file.
-/// - RefiiModSave keys of a missing mod are dropped in the game VM once the save's Lua table is
-///   loaded (`save_loaded`, event 4), through the host's `run_lua` command.
+/// - THE KEYS (<see cref="ModSaveFilter.FilterPlayerStore"/>): a missing mod's keys leave the player
+///   store (<c>refii_player.txt</c>, ours) into `mods.held` in the sidecar, and come back on a load
+///   with the mod enabled again. RefiiModSave keys of a missing mod are dropped in the game VM once
+///   the save's Lua table is loaded (`save_loaded`, event 4), through the host's `run_lua` command.
+/// - RECORDS an earlier build took out of the game's files (`mods.held` items, worn modifiers, weapon
+///   ids, other entities') are in no game file: they stay held in the sidecar as they are, never
+///   dropped, for the stage that gives a mod's records back through the game's own calls.
 ///
-/// Player two's hero from a picked save is read host-side (<c>CoopHeroKit</c>) and filtered with
-/// the same record sets by the title; online, a joiner's own save loads through
+/// Player two's hero from a picked save is read host-side (<c>CoopHeroKit</c>) and a missing mod's
+/// records are left out of that kit by the title; online, a joiner's own save loads through
 /// this gate on the joiner's machine.
 ///
 /// What the guest does with a record it cannot resolve was read in the binary: it tolerates
-/// one (see <see cref="ModSaveStamp.NoticeText"/>), so the filter is what keeps dead entries out
-/// of a save, not what keeps the game up; it is not optional either way.
+/// one (see <see cref="ModSaveStamp.NoticeText"/>), so a save made under a missing mod loads.
 /// </remarks>
 public static class ModSaveGate
 {
@@ -59,7 +57,7 @@ public static class ModSaveGate
 	/// <summary>A save's Lua table loaded (`save_loaded`), where RefiiModSave keys are dropped.</summary>
 	public const int SaveLoadedKind = 4;
 
-	/// <summary>The unfiltered `mainsave.bin` kept beside a filtered one until the next save.</summary>
+	/// <summary>An earlier build's unfiltered copy of `mainsave.bin` (ours), removed at the next save.</summary>
 	public const string UnfilteredName = "refii_mainsave_unfiltered.bin";
 
 	/// <summary>The active save profile (the guest's user_data_root), by convention; the title's folder is below it.</summary>
@@ -96,8 +94,8 @@ public static class ModSaveGate
 
 	/// <summary>
 	/// The verdict on <c>start_game</c>, on the guest thread: true to refuse the start. A save
-	/// stamped with mods of its own is refused once and the player told; one with held records
-	/// for mods enabled again has them restored here, before the guest reads the file.
+	/// stamped with mods of its own is refused once and the player told; one with held keys for
+	/// mods enabled again has them put back into its player store here, before the guest reads it.
 	/// </summary>
 	public static bool Verdict(int kind, IReadOnlyList<KeyValuePair<string, object>> fields)
 	{
@@ -128,9 +126,6 @@ public static class ModSaveGate
 		{
 			return false;
 		}
-
-		// What an earlier build of the title left in the game's own files is converted before they are read.
-		Refii.Core.Engine_TitleGame.Active.PrepareSaveForLoad(directory);
 
 		SaveSidecar sidecar = SaveSidecar.Read(directory);
 		if (!sidecar.Modded)
@@ -174,9 +169,9 @@ public static class ModSaveGate
 		int externalOwn = externalLayer is null ? 0 : external!.ModCount(externalLayer);
 		if (own == 0 && externalOwn == 0)
 		{
-			// Nothing to ask, so held records of mods enabled again go back here, inside the
-			// start call, before the guest reads the file. A save that is asked about has them
-			// put back on Continue instead (never before the answer).
+			// Nothing to ask, so held keys of mods enabled again go back here, inside the start
+			// call, before the guest reads the save. A save that is asked about has them put back
+			// on Continue instead (never before the answer).
 			RestoreHeldQuietly(save, directory, sidecar, current);
 			return false;
 		}
@@ -186,8 +181,8 @@ public static class ModSaveGate
 			GD.Print($"[mod-save] '{save}': {diff.Added.Count} mod(s) new since it was saved, {diff.Changed.Count} changed — loads as it is, re-stamped on the next save");
 		}
 
-		// A TITLE THAT CANNOT ASK (no host page book) loads it as Continue would: held records of mods
-		// enabled again back, the missing mods' values held out of the save, and the start let through.
+		// A TITLE THAT CANNOT ASK (no host page book) loads it as Continue would: held keys of mods
+		// enabled again back, the missing mods' keys held out of the player store, and the start let through.
 		if (!Refii.Core.Engine_TitleGame.Active.AsksHostQuestions)
 		{
 			RestoreHeldQuietly(save, directory, sidecar, current);
@@ -196,11 +191,12 @@ public static class ModSaveGate
 			{
 				try
 				{
-					FilterSave(directory, diff);
+					int keys = HoldMissingKeys(directory, diff);
+					GD.Print($"[mod-save] '{save}': {keys} store key(s) held for {diff.Missing.Count} missing mod(s)");
 				}
 				catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
 				{
-					GD.PushError($"[mod-save] '{save}' could not be filtered: {e.Message} — loads as it is");
+					GD.PushError($"[mod-save] '{save}': the missing mods' keys could not be held: {e.Message} — loads as it is");
 				}
 
 				lock (Lock)
@@ -224,11 +220,14 @@ public static class ModSaveGate
 			// commit to post again, and once more on its own tick with none. Taking the second as
 			// the pending load replaced `LoadSave:N` with "", so Yes on the box had nothing to
 			// post and the player was told to choose once more instead of loading (2026-10-26).
-			// The refusal stands; the box already up is the one answered.
+			// The refusal stands; the box already up is the one answered. The same start posted twice
+			// (two LoadSave:N before the first ran) is the same question: asking it again left a second
+			// box queued that outlived the load and came up in game (2026-12-14).
 			if (_pending is { } asked && string.Equals(asked.Save, save, StringComparison.Ordinal) &&
-				pending.Commit.Length == 0 && asked.Commit.Length != 0)
+				(pending.Commit.Length == 0 && asked.Commit.Length != 0 ||
+				 string.Equals(pending.Commit, asked.Commit, StringComparison.Ordinal)))
 			{
-				GD.Print($"[mod-save] '{save}' stated again with no commit while its box is up — keeping '{asked.Commit}'");
+				GD.Print($"[mod-save] '{save}' stated again while its box is up — keeping '{asked.Commit}'");
 				return true;
 			}
 			_pending = pending;
@@ -304,27 +303,28 @@ public static class ModSaveGate
 			}
 		}
 
-		// The answer is in: first held records of mods enabled again go back, then the save is
-		// filtered of the missing ones; a save whose mods are all enabled loads as it is.
+		// The answer is in: first held keys of mods enabled again go back, then the missing mods'
+		// keys are held out of the player store; a save whose mods are all enabled loads as it is.
 		RestoreHeldQuietly(pending.Save, pending.Directory, SaveSidecar.Read(pending.Directory), pending.Current);
 		bool filter = pending.Diff.Missing.Count != 0;
 		if (filter)
 		{
 			try
 			{
-				FilterSave(pending.Directory, pending.Diff);
+				int keys = HoldMissingKeys(pending.Directory, pending.Diff);
+				GD.Print($"[mod-save] '{pending.Save}': {keys} store key(s) held for {pending.Diff.Missing.Count} missing mod(s)");
 			}
 			catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
 			{
-				GD.PushError($"[mod-save] '{pending.Save}' could not be filtered: {e.Message} — not loaded");
-				Engine_UiHostBoxes.Tell("The save could not be filtered:\n" + e.Message);
+				GD.PushError($"[mod-save] '{pending.Save}': the missing mods' keys could not be held: {e.Message} — not loaded");
+				Engine_UiHostBoxes.Tell("The save could not be prepared:\n" + e.Message);
 				return;
 			}
 		}
 
 		if (pending.Commit.Length == 0)
 		{
-			GD.PushWarning($"[mod-save] '{pending.Save}' filtered, but no commit to post again — choose it once more");
+			GD.PushWarning($"[mod-save] '{pending.Save}' answered, but no commit to post again — choose it once more");
 			return;
 		}
 
@@ -335,23 +335,23 @@ public static class ModSaveGate
 		}
 
 		HostBridge.PostFrontEndAction(pending.Commit);
-		GD.Print($"[mod-save] '{pending.Save}' {(filter ? "filtered" : "unchanged")} — '{pending.Commit}' posted again");
+		GD.Print($"[mod-save] '{pending.Save}' {(filter ? "missing mods' keys held" : "unchanged")} — '{pending.Commit}' posted again");
 	}
 
-	// ---------------------------------------------------------------- the files
+	// ---------------------------------------------------------------- the keys
 
 	/// <summary>
-	/// Filters the save in <paramref name="directory"/> of the missing mods' records: the main
-	/// save rewritten (the unfiltered one kept beside it), the player store without their keys,
-	/// everything removed held in the sidecar for restore.
+	/// Holds the missing mods' keys of the save in <paramref name="directory"/> out of its player store
+	/// (<c>refii_player.txt</c>) into the sidecar, each under the mod whose prefix it carries. Only our
+	/// files are written; the game's are not opened. Returns how many keys were held.
 	/// </summary>
-	public static void FilterSave(string directory, ModSaveStamp.Diff diff)
+	public static int HoldMissingKeys(string directory, ModSaveStamp.Diff diff)
 	{
 		// A LOAD IS NOT A SAVE: the slot keeps its times, so it keeps its place in the load list.
 		Engine_SaveSlotTimes? times = Engine_SaveSlotTimes.Capture(directory);
 		try
 		{
-			FilterSaveFiles(directory, diff);
+			return HoldMissingKeysIn(directory, diff);
 		}
 		finally
 		{
@@ -359,14 +359,11 @@ public static class ModSaveGate
 		}
 	}
 
-	private static void FilterSaveFiles(string directory, ModSaveStamp.Diff diff)
+	private static int HoldMissingKeysIn(string directory, ModSaveStamp.Diff diff)
 	{
 		List<string> keys = diff.MissingKeys();
 		SaveSidecar sidecar = SaveSidecar.Read(directory);
 		sidecar.Mods ??= new SaveSidecar.ModsLayer();
-		SaveSidecar.HeldRecords held = Refii.Core.Engine_TitleGame.Active.FiltersSaveRecords
-			? HoldRecords(directory, sidecar, diff.Missing, keepUnfiltered: true)
-			: new SaveSidecar.HeldRecords();
 
 		string store = Path.Combine(directory, SaveSidecar.PlayerStateFiles[0]);
 		Dictionary<string, string> storeHeld = new();
@@ -413,129 +410,8 @@ public static class ModSaveGate
 		}
 
 		sidecar.Write(directory);
-		GD.Print($"[mod-save] filtered '{Path.GetFileName(directory)}': {held.Inventory.Count} item(s), {held.Worn.Count} worn, " +
-			$"{(held.Melee != 0 ? 1 : 0) + (held.Ranged != 0 ? 1 : 0)} weapon id(s), {storeHeld.Count} store key(s) held for {diff.Missing.Count} mod(s)");
+		return storeHeld.Count;
 	}
-
-	/// <summary>The game's files that carry the world's entities, so the records a mod added.</summary>
-	private static readonly string[] EntityFiles = { "mainsave.bin", "failquestsave.bin" };
-
-	/// <summary>
-	/// Holds every record of <paramref name="mods"/> out of the game's files in <paramref name="directory"/>
-	/// (<see cref="ModSaveFilter.Filter"/>: inventory items, the worn modifiers on them, weapon ids — the
-	/// hero's, and every other entity's by UniqueID), each mod's share into <paramref name="sidecar"/>'s held
-	/// set, an earlier hold of the same mod kept. The caller writes the sidecar. Returns all that was taken.
-	/// </summary>
-	public static SaveSidecar.HeldRecords HoldRecords(string directory, SaveSidecar sidecar,
-		IReadOnlyList<SaveSidecar.ModEntry> mods, bool keepUnfiltered)
-	{
-		var all = new SaveSidecar.HeldRecords();
-		var records = new HashSet<uint>();
-		foreach (SaveSidecar.ModEntry mod in mods) records.UnionWith(mod.Records);
-		if (records.Count == 0)
-		{
-			return all;
-		}
-
-		foreach (string file in EntityFiles)
-		{
-			string path = Path.Combine(directory, file);
-			if (!File.Exists(path))
-			{
-				continue;
-			}
-
-			SaveStream stream = SaveStream.ReadFile(path);
-			if (!ModSaveFilter.RecordsIn(stream).Overlaps(records))
-			{
-				continue;
-			}
-
-			SaveSidecar.HeldRecords taken = ModSaveFilter.Filter(stream, records);
-			string unfiltered = Path.Combine(directory, UnfilteredName);
-			if (keepUnfiltered && file == EntityFiles[0] && !File.Exists(unfiltered))
-			{
-				File.Copy(path, unfiltered);
-			}
-
-			stream.WriteFile(path);
-			if (file == EntityFiles[0]) all = taken;
-			else all.FailQuest = taken;
-		}
-
-		sidecar.Mods ??= new SaveSidecar.ModsLayer();
-		foreach (SaveSidecar.ModEntry mod in mods)
-		{
-			SaveSidecar.HeldRecords own = ModSaveFilter.Part(all, new HashSet<uint>(mod.Records));
-			if (own.IsEmpty)
-			{
-				continue;
-			}
-
-			own.Title = mod.Title;
-			own.Version = mod.Version;
-			if (sidecar.Mods.Held.TryGetValue(mod.Name, out SaveSidecar.HeldRecords? before))
-			{
-				ModSaveFilter.Merge(own, before);
-			}
-
-			sidecar.Mods.Held[mod.Name] = own;
-		}
-
-		return all;
-	}
-
-	/// <summary>
-	/// THE SAVE HOLDS NO MOD RECORD. After the guest wrote the save in <paramref name="directory"/>, every
-	/// running mod's records are held out of its files into the sidecar exactly as a missing mod's are at a
-	/// load (<see cref="HoldRecords"/>): the running game keeps the items, the next load of the save puts an
-	/// enabled mod's back before the guest reads it (<see cref="RestoreHeld"/>), and a stock game loads a
-	/// save without them. <paramref name="previous"/> is the mods layer before this save's stamp (which drops
-	/// an enabled mod's hold: the game wrote its items again): the game writes <c>failquestsave.bin</c> only
-	/// at a quest's start, so while that file is as the last hold left it, its part of the hold is kept.
-	/// Returns what was held now.
-	/// </summary>
-	public static SaveSidecar.HeldRecords HoldOnSave(string directory, IReadOnlyList<SaveSidecar.ModEntry> running,
-		SaveSidecar.ModsLayer? previous)
-	{
-		Engine_SaveSlotTimes? times = Engine_SaveSlotTimes.Capture(directory);
-		try
-		{
-			SaveSidecar sidecar = SaveSidecar.Read(directory);
-			string failQuest = Path.Combine(directory, EntityFiles[1]);
-			bool failQuestAsLeft = previous is { FailQuestDigest.Length: > 0 } && File.Exists(failQuest) &&
-				Digest(failQuest) == previous.FailQuestDigest;
-			SaveSidecar.HeldRecords held = HoldRecords(directory, sidecar, running, keepUnfiltered: false);
-			sidecar.Mods ??= new SaveSidecar.ModsLayer();
-			if (failQuestAsLeft)
-			{
-				foreach (SaveSidecar.ModEntry mod in running)
-				{
-					if (previous!.Held.TryGetValue(mod.Name, out SaveSidecar.HeldRecords? before) && before.FailQuest is { IsEmpty: false } kept)
-					{
-						if (!sidecar.Mods.Held.TryGetValue(mod.Name, out SaveSidecar.HeldRecords? own))
-						{
-							sidecar.Mods.Held[mod.Name] = own = new SaveSidecar.HeldRecords { Title = mod.Title, Version = mod.Version };
-						}
-
-						if (own.FailQuest is null) own.FailQuest = kept;
-						else ModSaveFilter.Merge(own.FailQuest, kept);
-					}
-				}
-			}
-
-			sidecar.Mods.FailQuestDigest = File.Exists(failQuest) ? Digest(failQuest) : string.Empty;
-			sidecar.Write(directory);
-			return held;
-		}
-		finally
-		{
-			times?.Restore();
-		}
-	}
-
-	private static string Digest(string path) =>
-		Convert.ToHexString(Refii.Core.Engine_Hash.Sha256(File.ReadAllBytes(path)));
 
 	/// <summary><see cref="RestoreHeld"/> with a file failure reported, not thrown.</summary>
 	private static void RestoreHeldQuietly(string save, string directory, SaveSidecar sidecar, ModFingerprint current)
@@ -546,13 +422,14 @@ public static class ModSaveGate
 		}
 		catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
 		{
-			GD.PushWarning($"[mod-save] held records of '{save}' could not be restored: {e.Message}");
+			GD.PushWarning($"[mod-save] held keys of '{save}' could not be put back: {e.Message}");
 		}
 	}
 
 	/// <summary>
-	/// Puts back the held records of every mod in <paramref name="current"/>, into the main save, the
-	/// fail-quest save and the player store, and drops the hold.
+	/// Puts the held keys of every mod in <paramref name="current"/> back into the player store and drops
+	/// them from the hold. Records an earlier build took out of the game's files stay held: they are in no
+	/// game file, and nothing here writes one.
 	/// </summary>
 	private static void RestoreHeld(string directory, SaveSidecar sidecar, ModFingerprint current)
 	{
@@ -571,7 +448,11 @@ public static class ModSaveGate
 		Engine_SaveSlotTimes? times = Engine_SaveSlotTimes.Capture(directory);
 		try
 		{
-			PutHeldBack(directory, sidecar, mods, enabled);
+			List<string> restored = PutHeldKeysBack(directory, sidecar, mods, enabled);
+			if (restored.Count != 0)
+			{
+				GD.Print($"[mod-save] '{Path.GetFileName(directory)}': held keys of {string.Join(", ", restored)} put back");
+			}
 		}
 		finally
 		{
@@ -579,69 +460,25 @@ public static class ModSaveGate
 		}
 	}
 
-	private static void PutHeldBack(string directory, SaveSidecar sidecar, SaveSidecar.ModsLayer mods, HashSet<string> enabled)
-	{
-		List<string> restored = PutHeldBackFiles(directory, sidecar, mods, enabled, out List<string> heroless);
-		foreach (string name in heroless)
-		{
-			GD.PushWarning($"[mod-save] '{Path.GetFileName(directory)}' has no hero to give {name}'s held records back to");
-		}
-
-		if (restored.Count != 0)
-		{
-			GD.Print($"[mod-save] '{Path.GetFileName(directory)}': held records of {string.Join(", ", restored)} put back");
-		}
-	}
-
 	/// <summary>
-	/// <see cref="RestoreHeld"/>'s files: every held record of a mod in <paramref name="enabled"/> back where it
-	/// was taken from, the hold dropped and the sidecar written. Returns the mods put back; a mod whose
-	/// main save has no hero stays held (<paramref name="heroless"/>).
+	/// <see cref="RestoreHeld"/>'s files: every held key of a mod in <paramref name="enabled"/> back in the
+	/// player store, those keys dropped from the hold (an entry with nothing else held goes) and the sidecar
+	/// written. Returns the mods whose keys went back.
 	/// </summary>
-	public static List<string> PutHeldBackFiles(string directory, SaveSidecar sidecar, SaveSidecar.ModsLayer mods,
-		ISet<string> enabled, out List<string> heroless)
+	public static List<string> PutHeldKeysBack(string directory, SaveSidecar sidecar, SaveSidecar.ModsLayer mods,
+		ISet<string> enabled)
 	{
 		var restored = new List<string>();
-		heroless = new List<string>();
-		SaveStream? stream = null;
-		SaveStream? failQuestStream = null;
-		string main = Path.Combine(directory, EntityFiles[0]);
-		string failQuestFile = Path.Combine(directory, EntityFiles[1]);
 		string store = Path.Combine(directory, SaveSidecar.PlayerStateFiles[0]);
 		string storeText = File.Exists(store) ? File.ReadAllText(store) : string.Empty;
-		bool storeChanged = false;
 		foreach ((string name, SaveSidecar.HeldRecords held) in mods.Held)
 		{
-			if (!enabled.Contains(name))
-			{
-				continue;
-			}
-
-			if ((held.Inventory.Count != 0 || held.Worn.Count != 0 || held.Melee != 0 || held.Ranged != 0 || held.Entities.Count != 0) &&
-				File.Exists(main) && Refii.Core.Engine_TitleGame.Active.FiltersSaveRecords)
-			{
-				stream ??= SaveStream.ReadFile(main);
-				if (!ModSaveFilter.Restore(stream, held))
-				{
-					heroless.Add(name);
-					continue;
-				}
-			}
-
-			if (held.FailQuest is { IsEmpty: false } failQuest && File.Exists(failQuestFile) &&
-				Refii.Core.Engine_TitleGame.Active.FiltersSaveRecords)
-			{
-				failQuestStream ??= SaveStream.ReadFile(failQuestFile);
-				ModSaveFilter.Restore(failQuestStream, failQuest);
-			}
-
-			if (held.Player.TryGetValue("1", out Dictionary<string, string>? values) && values.Count != 0)
+			if (enabled.Contains(name) && held.Player.TryGetValue("1", out Dictionary<string, string>? values) && values.Count != 0)
 			{
 				storeText = ModSaveFilter.RestorePlayerStore(storeText, values);
-				storeChanged = true;
+				held.Player.Remove("1");
+				restored.Add(name);
 			}
-
-			restored.Add(name);
 		}
 
 		if (restored.Count == 0)
@@ -649,17 +486,13 @@ public static class ModSaveGate
 			return restored;
 		}
 
-		stream?.WriteFile(main);
-		failQuestStream?.WriteFile(failQuestFile);
-
-		if (storeChanged)
-		{
-			File.WriteAllText(store, storeText);
-		}
-
+		File.WriteAllText(store, storeText);
 		foreach (string name in restored)
 		{
-			mods.Held.Remove(name);
+			if (mods.Held[name].IsEmpty)
+			{
+				mods.Held.Remove(name);
+			}
 		}
 
 		sidecar.Write(directory);
@@ -670,7 +503,7 @@ public static class ModSaveGate
 
 	/// <summary>
 	/// A written package (`player=N,name='X'`, `,partner=1` for the couch partner's): the sidecar beside it
-	/// re-stamped with the running set and the hero it now holds (player N's).
+	/// re-stamped with the running set and the hero it now holds (player N's). The game's files are not opened.
 	/// </summary>
 	public static void OnSaveWritten(string fields)
 	{
@@ -701,18 +534,8 @@ public static class ModSaveGate
 
 		try
 		{
-			SaveSidecar.ModsLayer? previous = SaveSidecar.Read(directory).Mods;
 			SaveSidecar stamped = Stamp(directory, player, name, partner);
 			GD.Print($"[mod-save] '{name}' (player {player}) stamped{(stamped.Refii?.PartnerSave == true ? " as the couch partner's save" : string.Empty)}");
-			if (stamped.Mods is { Set.Count: > 0 } running && Refii.Core.Engine_TitleGame.Active.FiltersSaveRecords)
-			{
-				SaveSidecar.HeldRecords held = HoldOnSave(directory, running.Set, previous);
-				if (!held.IsEmpty)
-				{
-					GD.Print($"[mod-save] '{name}': mod records held beside the save ({held.Inventory.Count} item(s), {held.Worn.Count} worn, " +
-						$"{held.Entities.Count} other holder(s){(held.FailQuest is { IsEmpty: false } ? ", the fail-quest save's too" : string.Empty)})");
-				}
-			}
 		}
 		catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
 		{
@@ -760,7 +583,7 @@ public static class ModSaveGate
 		}
 		sidecar.Write(directory);
 
-		// The guest wrote a new main save: the unfiltered copy of the old one is stale.
+		// An earlier build's unfiltered copy of the main save is stale once the guest wrote a new one.
 		string unfiltered = Path.Combine(directory, UnfilteredName);
 		if (File.Exists(unfiltered))
 		{

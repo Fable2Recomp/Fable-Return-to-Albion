@@ -24,9 +24,14 @@ REX_EXTERN(rex_D3DDevice_InitializeRingBuffer) {
   const uint32_t device = ctx.r3.u32;
   __imp__rex_D3DDevice_InitializeRingBuffer(ctx, base);
 
+  // The ring is initialised more than once per boot (device create, its resize, the first frame's
+  // resize). The latch is set on every call and logged once, when it is first set.
   if (device != 0u) {
     const uint8_t before = base[device + kDeviceNoGpuByte];
     base[device + kDeviceNoGpuByte] = static_cast<uint8_t>(before | kDeviceNoGpuBit);
+    if ((before & kDeviceNoGpuBit) != 0u) {
+      return;
+    }
     REXLOG_INFO("Refii boot: no-GPU latch armed after ring-buffer init (device=0x{:08X}, 0x{:02X} -> 0x{:02X})",
                 device, before, before | kDeviceNoGpuBit);
   }

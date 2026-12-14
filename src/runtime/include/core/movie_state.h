@@ -34,4 +34,8 @@ uint32_t Finish();
 /// The rect the guest stated for the live player; 0 when none is stated yet.
 uint32_t Rect(float* out_x0, float* out_y0, float* out_x1, float* out_y1);
 
+/// The caption line the guest draws over its movie now (refii_bridge_movie_caption), UTF-8, and a
+/// counter that changes whenever it does. Returns the length written; 0 when it draws none.
+uint32_t Caption(char* out, uint32_t capacity, uint32_t* out_generation);
+
 }  // namespace refii::movie

@@ -31,6 +31,16 @@
 
 PPC_EXTERN_FUNC(__imp__rex_lhCutsceneMoviePlayer_StartMovie);
 PPC_EXTERN_FUNC(__imp__rex_lhCutsceneMoviePlayer_Stop);
+PPC_EXTERN_FUNC(__imp__rex_lhCutsceneMoviePlayer_CaptionPlace);
+
+namespace refii::vfs {
+std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle);
+}  // namespace refii::vfs
+
+namespace {
+/// Whether the render update now running placed a caption (rex_lhCutsceneMoviePlayer_CaptionPlace).
+bool g_caption_placed = false;
+}  // namespace
 
 REX_EXTERN(rex_lhCutsceneMoviePlayer_StartMovie) {
   REX_FUNC_PROLOGUE();
@@ -67,5 +77,32 @@ REX_EXTERN(rex_lhCutsceneMoviePlayer_Stop) {
     REXLOG_INFO("Refii cutscene movie: the player 0x{:08X} stopped its movie (bink 0x{:08X}) from 0x{:08X}",
                 player, bink, caller);
     refii_bridge_movie_stopped(bink);
+  }
+}
+
+// THE STORY MOVIES' CAPTIONS. StartMovie's caption setup `sub_823C1F90` (TU1; called at 0x823C13FC)
+// queues timed text lines for the fresco movies by name ("marriage", "newbeginnings", "historyalbion",
+// "childbirth", "herospire", …: `sub_823C14B8(player, "TEXT_QUEST_QC000_FRESCO_…")`, each line the text
+// manager's string). In state 3 the render update draws the queue's front line every frame
+// (`lhCutsceneMoviePlayer_RenderUpdate` 0x823C1658, while the count player+104 is nonzero) and pops it
+// when its share of the movie's length has run (`sub_823C2A48` 0x823C1808). The line is placed by
+// `sub_823C1EC0(out, player, line)` (TU1 `bl` 0x823C1874; disc `sub_824F8508`, `bl` 0x824F7EBC), r5 the
+// front entry's wide string (entry+8, `addi r5,r11,8` 0x823C1848), and handed to the text draw
+// (`bl sub_82B67B10` 0x823C1894). That placement is the caption stated: the line it is called with is
+// the one the 360 draws this frame; a render update that places none draws none.
+REX_EXTERN(rex_lhCutsceneMoviePlayer_CaptionPlace) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t line = ctx.r5.u32;
+  __imp__rex_lhCutsceneMoviePlayer_CaptionPlace(ctx, base);
+  g_caption_placed = true;
+  refii_bridge_movie_caption(refii::vfs::ReadStatedWideLhString(base, line).c_str());
+}
+
+REX_EXTERN(rex_lhCutsceneMoviePlayer_RenderUpdate) {
+  REX_FUNC_PROLOGUE();
+  g_caption_placed = false;
+  __imp__rex_lhCutsceneMoviePlayer_RenderUpdate(ctx, base);
+  if (!g_caption_placed) {
+    refii_bridge_movie_caption("");
   }
 }

@@ -1,6 +1,7 @@
-// refii - Fable 2 host bridge HUD map markers, meter/pulser/text callbacks, and spell assignment feed.
+// refii - Fable 2 host bridge HUD map markers, meter/pulser/text callbacks, and the stated spell slots.
 
 #include "fable2_bridge_internal.h"
+#include "core/players_state.h"
 
 using namespace refii::hostcore;
 using namespace refii::fable2::bridge;
@@ -56,111 +57,41 @@ uint32_t Fable2GetHudTexts(uint32_t* /*out_hashes*/, uint32_t /*capacity*/, char
 
 extern "C" {
 
-/// The WILL ASSIGNMENT state, for a Godot-owned spell widget.
+/// A player's five d-pad will slots as the guest's validator last left them (spell_slots_stated.cpp).
 ///
-/// `out` receives 14 words:
-///   [0]  the CECSpellManager, 0 when the hero has none yet
-///   [1..5]   the will on d-pad slot 0..4, or 0xFFFFFFFF for an empty slot
-///   [6..10]  per slot, a bitmask of the wills that slot may be given
-///   [11] the abilities screen's assignment-mode byte, or 0xFFFFFFFF when that screen is down
-///   [12] player 1's quick-wheel assigner flag
-///   [13] player 2's
-/// Returns 1 when the manager resolved, 0 otherwise. The tail is zeroed either way.
-///
-/// The offering matrix is the only validation — `sub_82541F30` stores whatever byte it is
-/// handed. `sub_826B4848` builds each row's list from two parallel byte planes, admitting a
-/// will only when BOTH are set:
-///
-///     0x826b4ae4  v27 = mgr + 128 + row + 68;          // mgr + 196 + row
-///     0x826b4af4  if ( *(v27 - 40) && *v27 )           // mgr + 156 + 5*s + row
-///     0x826b4b14      spells[row][count++] = s;
-///
-/// with the loop bounds `while (v23 < 40)` stepping 8 (five rows) and `while (v26 - 2 < 8)`
-/// (eight wills). The same `5*spell + row + 156/196` expression appears in the standalone
-/// accessors `sub_825410C8` / `sub_82540EE8` / `sub_82541118`, from the same base.
-///
-/// The hero is NOT the player entity: the manager hangs off a sub-object two dereferences past
-/// it. Chain from `sub_823B96E0` (0x823B970C..0x823B9730): the global at 0x83496AB8, `+12` the
-/// game, `+88` then `+4`, one more load, `+108`, one more load. Read, never called.
-REFII_HOST_ABI_EXPORT int RefiiHostGetSpellAssign(uint32_t* out) {
-    constexpr uint32_t kWords = 14u;
+/// `player` 1 or 2, 0 the local player. `out` receives 6 words: [0] the CECSpellManager, 0 before
+/// the hero's first statement; [1..5] the will on slot 0..4, or 0xFFFFFFFF for an empty slot.
+/// Returns 1 when stated. What each slot may be given is the open widget's own statement
+/// (`@Spell.Widget`), not this.
+REFII_HOST_ABI_EXPORT int RefiiHostGetSpellSlots(int32_t player, uint32_t* out) {
     constexpr uint32_t kSlots = 5u;
     constexpr uint32_t kSpells = 8u;
     constexpr uint32_t kNone = 0xFFFFFFFFu;
-
-    if (out != nullptr) {
-        for (uint32_t i = 0; i < kWords; ++i) {
-            out[i] = (i >= 1u && i <= kSlots) || i == 11u ? kNone : 0u;
-        }
-    }
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
+    if (out == nullptr) {
         return 0;
     }
-
-    const uint8_t* base = memory->virtual_membase();
-    if (base == nullptr || out == nullptr) {
-        return 0;
+    out[0] = 0u;
+    for (uint32_t i = 1u; i <= kSlots; ++i) {
+        out[i] = kNone;
     }
 
-    const auto read32 = [base](uint32_t at) -> uint32_t { return GuestWordAt(base, at); };
-    const auto read8 = [base](uint32_t at) -> uint8_t { return GuestByteAt(base, at); };
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-
-    out[11] = refii_bridge_stated_value_now(1u);
-
-    const uint32_t hero = ResolvePlayerHero(base);
-    // The callee's own two guards, so a half-built hero reports "no manager".
-    if (!plausible(hero) || (read8(hero + 144u) & 0x40u) == 0u ||
-        (read8(hero + 40u) & 0x01u) == 0u) {
-        return 0;
+    uint32_t hero = 0u;
+    if (player == 1 || player == 2) {
+        hero = refii_bridge_player_hero(player);
+    } else if (auto* memory = SafeKernelMemory(); memory != nullptr && memory->virtual_membase() != nullptr) {
+        hero = ResolvePlayerHero(memory->virtual_membase());
     }
 
-    // Component 56, by the guest's own two routes: the cached slot at `hero+140` first, then
-    // the binary search over the sorted {id, pointer} pairs at `hero+72 .. hero+76`.
-    constexpr uint32_t kSpellManagerComponent = 56u;
     uint32_t manager = 0u;
-
-    const uint32_t cache = read32(hero + 140u);
-    const uint32_t table = read32(hero + 72u);
-    if (plausible(cache) && plausible(table)) {
-        manager = read32(table + (static_cast<uint32_t>(read8(cache + 56u)) << 3) + 4u);
-    } else if (plausible(table)) {
-        const uint32_t end = read32(hero + 76u);
-        if (end > table && (end - table) <= 0x2000u) {
-            for (uint32_t at = table; at < end; at += 8u) {
-                if (read32(at) == kSpellManagerComponent) {
-                    manager = read32(at + 4u);
-                    break;
-                }
-            }
-        }
-    }
-
-    if (!plausible(manager)) {
+    int8_t slots[kSlots] = {};
+    if (hero == 0u || refii_bridge_spell_slots(hero, &manager, slots) == 0 || manager == 0u) {
         return 0;
     }
-
     out[0] = manager;
-
     for (uint32_t row = 0; row < kSlots; ++row) {
-        const uint8_t assigned = read8(manager + 128u + row);
-
-        // 0xFF is the guest's empty slot; anything past the will table has no icon.
+        const uint8_t assigned = static_cast<uint8_t>(slots[row]);
         out[1u + row] = assigned < kSpells ? assigned : kNone;
-
-        uint32_t offered = 0u;
-        for (uint32_t spell = 0; spell < kSpells; ++spell) {
-            const uint32_t index = (5u * spell) + row;
-            if (read8(manager + 156u + index) != 0u && read8(manager + 196u + index) != 0u) {
-                offered |= 1u << spell;
-            }
-        }
-
-        out[6u + row] = offered;
     }
-
     return 1;
 }
 

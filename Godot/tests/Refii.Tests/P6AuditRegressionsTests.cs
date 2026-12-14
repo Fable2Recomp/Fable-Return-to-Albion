@@ -214,7 +214,7 @@ public sealed class P6AuditRegressionsTests
         AssertThat(snapshotSrc.Contains("(address & 3u) == 0u", StringComparison.Ordinal)).IsTrue();
 
         string feSrc = RepoSourceHelper.ReadRepoFile("Fable2/src/hostbridge/src/frontend_feed.cpp");
-        AssertThat(feSrc.Contains("RefiiHostGetSaveState(", StringComparison.Ordinal)).IsTrue();
+        AssertThat(feSrc.Contains("RefiiHostGetSaveState(", StringComparison.Ordinal)).IsFalse();
         AssertThat(feSrc.Contains("RefiiHostFrontEndPresentation(", StringComparison.Ordinal)).IsFalse();
         AssertThat(feSrc.Contains("RefiiHostGetFrontEnd(", StringComparison.Ordinal)).IsFalse();
     }

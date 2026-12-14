@@ -100,7 +100,7 @@ bool TryHandleRefiiResourceWrapperWait(PPCContext& ctx,
                       FormatTextureOwnerWords(base, owner_texture)));
   }
   const bool trace_parser_boundary =
-      VfsTracingEnabled() && IsParserBoundaryTextureWrapperCaller(ctx.lr) &&
+      VfsTracingEnabled() &&
       owner_texture != 0;
   if ((log_wait && VfsVerboseIoTracingEnabled()) || trace_menu_texture ||
       trace_parser_boundary) {
@@ -179,7 +179,7 @@ bool TryHandleRefiiResourceWrapperGetBytes(PPCContext& ctx,
   const uint32_t owner_hash =
       owner_texture == 0 ? 0 : LoadGuestU32(base, owner_texture + 4);
   const bool trace_parser_boundary =
-      VfsTracingEnabled() && IsParserBoundaryTextureWrapperCaller(ctx.lr) &&
+      VfsTracingEnabled() &&
       owner_texture != 0;
   if (trace_parser_boundary && IsMainMenuTextureResourceHash(owner_hash)) {
     RecordRefiiMainMenuBlockerEvent(
@@ -283,7 +283,7 @@ bool TryHandleRefiiResourceWrapperGetSize(PPCContext& ctx,
   const uint32_t owner_hash =
       owner_texture == 0 ? 0 : LoadGuestU32(base, owner_texture + 4);
   const bool trace_parser_boundary =
-      VfsTracingEnabled() && IsParserBoundaryTextureWrapperCaller(ctx.lr) &&
+      VfsTracingEnabled() &&
       owner_texture != 0;
   if (trace_parser_boundary && IsMainMenuTextureResourceHash(owner_hash)) {
     RecordRefiiMainMenuBlockerEvent(
@@ -483,32 +483,25 @@ bool TryHandleRefiiHostDiskStreamDirectRead(PPCContext& ctx,
     return false;
   }
 
-  const bool uses_stream_reader_destination =
-      ctx.lr == refii::guest::Address(0x82B4E89Cu) ||
-      ctx.lr == refii::guest::Address(0x82C8EC80u) ||
-      ctx.lr == refii::guest::Address(0x82C6E950u) ||
-      ctx.lr == refii::guest::Address(0x82C6E9CCu);
+  // Slot +0xC is `LHVFS::IFile::Read(LHVFS::CMemSpec const &, unsigned __int64, uint, uint)`
+  // (`LHVFS::CCompositeFile::Read` names the signature; `CBankFile`'s own body TU1 0x82C72E60 /
+  // disc 0x82C6C5C0 hands r4 on to the inner file's +0xC untouched): r4 is always a CMemSpec.
   const bool trace_bik_slot12 =
       ShouldTraceBikPpcShape(base, stream_guest, "BIKPpcSlot12", 16);
   const std::string destination_before =
       trace_bik_slot12 ? FormatGuestWordsIfPointer(base, buffer_guest, 4)
                        : std::string{};
-  const uint32_t bytes_read =
-      uses_stream_reader_destination
-          ? ReadRefiiHostStreamToDestination(
-                ctx, base, stream_guest, buffer_guest, offset, requested_bytes)
-          : ReadRefiiHostStreamBytes(
-                base, stream_guest, buffer_guest, offset, requested_bytes);
+  const uint32_t bytes_read = ReadRefiiHostStreamToDestination(
+      ctx, base, stream_guest, buffer_guest, offset, requested_bytes);
   ctx.r3.u32 = bytes_read == requested_bytes ? 0 : 0x80004005;
   if (ShouldLogLooseStreamOperation("RefiiHostStream_DirectRead",
                                     stream_guest,
                                     16)) {
     REXLOG_INFO("Refii host loose stream direct read stream=0x{:08X} "
-                "buffer=0x{:08X} destination={} offset={} requested={} "
+                "buffer=0x{:08X} offset={} requested={} "
                 "read={} status=0x{:08X} caller_lr=0x{:08X}",
                 stream_guest,
                 buffer_guest,
-                uses_stream_reader_destination,
                 offset,
                 requested_bytes,
                 bytes_read,
@@ -519,7 +512,7 @@ bool TryHandleRefiiHostDiskStreamDirectRead(PPCContext& ctx,
     REXLOG_INFO("VFS trace BIK PPC slot12 direct read lr=0x{:08X} "
                 "ctr=0x{:08X} stream=0x{:08X} destination_pair=0x{:08X} "
                 "offset={} requested={} read={} status=0x{:08X} "
-                "uses_destination_pair={} pair_before={} pair_after={} "
+                "pair_before={} pair_after={} "
                 "generated_shape=sub_82C6E8F0:r4_stack_pair_dst_zero "
                 "stream_summary=[{}]",
                 ctx.lr,
@@ -530,7 +523,6 @@ bool TryHandleRefiiHostDiskStreamDirectRead(PPCContext& ctx,
                 requested_bytes,
                 bytes_read,
                 ctx.r3.u32,
-                uses_stream_reader_destination,
                 destination_before,
                 FormatGuestWordsIfPointer(base, buffer_guest, 4),
                 FormatBikPpcStreamSummary(base, stream_guest));

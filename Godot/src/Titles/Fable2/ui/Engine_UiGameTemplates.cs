@@ -887,8 +887,7 @@ public static class Engine_UiGameTemplates
       "entries": [
         {
           "name": "New Game",
-          "tag": "GUI_SCREEN_FRONT_END_NEW_GAME",
-          "opens": "HeroCard"
+          "tag": "GUI_SCREEN_FRONT_END_NEW_GAME"
         },
         {
           "name": "Load Game",
@@ -2075,6 +2074,23 @@ public static class Engine_UiGameTemplates
       "presentation": "queryscreen",
       "chrome": [
         "elements"
+      ],
+      "ownedElsewhere": [
+        "elements.line2",
+        "elements.line4",
+        "elements.character",
+        "elements.characterdescription",
+        "elements.Likes",
+        "elements.LikesType1",
+        "elements.Likes1",
+        "elements.LikesType2",
+        "elements.Likes2",
+        "elements.LikesType3",
+        "elements.Likes3",
+        "elements.Dislikes",
+        "elements.DislikesType1",
+        "elements.Dislikes1",
+        "elements.Opinion"
       ]
     },
     "1010": {

@@ -141,13 +141,9 @@ uint32_t Qm(uint8_t* base) {
   return Heap(gui) ? LoadU32(base, gui + 28u) : 0u;
 }
 
-/// The in-game screen up is the shop: `*(GUI+56)` +4 (as coop_hero_hooks.cpp ShopScreenUp reads it).
-bool ShopScreenUp(uint8_t* base) {
-  const uint32_t gui = stub::Gui(base);
-  const uint32_t screens = Heap(gui) ? LoadU32(base, gui + 56u) : 0u;
-  const uint32_t id = Heap(screens) ? LoadU32(base, screens + 4u) : 0xFFFFFFFFu;
-  return id != 0xFFFFFFFFu && refii::guest::ScreenIdToTu1(id) == 22u;
-}
+/// The in-game screen up is the shop (22), as the GUI manager's screen setter states it
+/// (rex_lhGuiManager_SetScreen: `stw r28,4(r9)` into `*(GUI+0x38)`, TU1 0x8236EB20 / disc 0x82336D28).
+bool ShopScreenUp() { return refii_bridge_stated_screen_now() == 22u; }
 
 /// Scratch under a screen stub's own (the joiner's calls are made from inside its slots, whose scratch is live).
 stub::Scratch Below(const PPCContext& ctx) {
@@ -356,7 +352,7 @@ void End(const char* why) {
 /// is (`QM+40 == 1`: the answer helpers close the question up, `sub_8236FEC8(QM, 3)`).
 bool HostReady(uint8_t* base) {
   const uint32_t qm = Qm(base);
-  return !ShopScreenUp(base) && Heap(qm) && LoadU32(base, qm + 40u) == 1u;
+  return !ShopScreenUp() && Heap(qm) && LoadU32(base, qm + 40u) == 1u;
 }
 
 /// The keeper, its comp27 and the handler; false when any is gone.
@@ -1017,7 +1013,7 @@ void OpenOnJoiner(PPCContext& ctx, uint8_t* base, double seconds) {
     return;
   }
   const uint32_t qm = Qm(base);
-  if (ShopScreenUp(base) || !Heap(qm) || LoadU32(base, qm + 40u) != 1u) {
+  if (ShopScreenUp() || !Heap(qm) || LoadU32(base, qm + 40u) != 1u) {
     return;  // a shop or a box is up here: wait
   }
   const uint32_t keeper = refii_household_resolve_uid(&ctx, base, g_joiner.pending_keeper);
@@ -1043,7 +1039,7 @@ void DriveJoiner(PPCContext& ctx, uint8_t* base, double seconds) {
   if (!g_joiner.active) {
     return;
   }
-  if (ShopScreenUp(base)) {
+  if (ShopScreenUp()) {
     g_joiner.seen_up = true;
     return;
   }

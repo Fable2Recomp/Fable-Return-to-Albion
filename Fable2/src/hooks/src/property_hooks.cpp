@@ -356,16 +356,24 @@ void Purchase(PPCContext& ctx, uint8_t* base, Body buy) {
   PurchaseStatement statement(base, props);
   const uint64_t uid = Heap(building) ? Uid(base, building + 20u) : 0u;
   const bool owned = uid != 0u && RecordOf(base, props, uid) != 0u;
+  // An absent visitor's building stays theirs (core/mpsave_marks_rule.h, decision D7).
+  if (!owned && uid != 0u && refii_mpsave_absent_claimant(uid, 0) != 0u) {
+    return;
+  }
   int32_t price = -1;
   if (!owned && uid != 0u && refii_mod_raise_property_trade(&ctx, base, 0, Load32(base, props + 4u), building, &price) != 0) {
     return;  // a mod kept it unbought
   }
+  const uint32_t money = Heap(props) ? refii_mod_component(base, Load32(base, props + 4u), 81u) : 0u;
+  const int32_t before = money != 0u ? static_cast<int32_t>(Load32(base, money + 12u)) : 0;
   PriceOverride override_price(price);
   buy(ctx, base);
   if (uid == 0u || owned || RecordOf(base, props, uid) == 0u || !KeepsBooks()) {
     return;
   }
   const int32_t player = refii_mod_player_of(base, Load32(base, props + 4u));
+  const int32_t paid = money != 0u ? before - static_cast<int32_t>(Load32(base, money + 12u)) : 0;
+  refii_mpsave_property_changed(player, uid, 1, paid > 0 ? paid : 0);
   const uint64_t partner = player != 0 && refii_bridge_partnership() > 0 ? refii_bridge_hero_id(3 - player) : 0u;
   if (partner != 0u) {
     refii_bridge_coowner_set(uid, partner);
@@ -413,6 +421,7 @@ REX_EXTERN(rex_CECPlayerProperties_Sell) {
   if (uid == 0u || RecordOf(base, props, uid) != 0u || !KeepsBooks()) {
     return;
   }
+  refii_mpsave_property_changed(player, uid, 0, 0);
   if (partner != 0u && money != 0u) {
     const int32_t half = (static_cast<int32_t>(Load32(base, money + 12u)) - before) / 2;
     if (half > 0 && Gold(entry, base, owner, -half)) {

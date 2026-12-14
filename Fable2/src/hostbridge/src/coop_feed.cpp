@@ -154,42 +154,6 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetPlayerTwoPrompts(uint32_t* out, int capaci
     return refii_bridge_prompts_two(out, capacity);
 }
 
-/// THE CO-OP SCREEN'S STATE (screen 24) — see `CoopScreen` in hero_derived.h. Twenty words:
-/// known, session, online client, right signed in, peer ready, flags
-/// 297/298, child, child level, right save user, save chosen, three pickboxes' selected /
-/// enabled / frame state, then the two profile widgets' states.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopState(uint32_t* out_words, uint32_t word_capacity) {
-    const refii::vfs::CoopScreen coop = refii::vfs::CoopScreenSnapshot();
-    const uint32_t words[] = {
-        coop.known ? 1u : 0u,
-        static_cast<uint32_t>(coop.session),
-        coop.online_client ? 1u : 0u,
-        coop.right_signed_in ? 1u : 0u,
-        coop.peer_ready ? 1u : 0u,
-        coop.flag297 ? 1u : 0u,
-        coop.flag298 ? 1u : 0u,
-        coop.child ? 1u : 0u,
-        coop.child_level ? 1u : 0u,
-        static_cast<uint32_t>(coop.user_right_save),
-        coop.save_chosen ? 1u : 0u,
-        static_cast<uint32_t>(coop.pick_selected[0]),
-        static_cast<uint32_t>(coop.pick_selected[1]),
-        static_cast<uint32_t>(coop.pick_selected[2]),
-        (coop.pick_enabled[0] ? 1u : 0u) | (coop.pick_enabled[1] ? 2u : 0u) | (coop.pick_enabled[2] ? 4u : 0u),
-        static_cast<uint32_t>(coop.pick_state[0]),
-        static_cast<uint32_t>(coop.pick_state[1]),
-        static_cast<uint32_t>(coop.pick_state[2]),
-        static_cast<uint32_t>(coop.profile_left),
-        static_cast<uint32_t>(coop.profile_right),
-    };
-    if (out_words != nullptr) {
-        for (uint32_t i = 0; i < word_capacity && i < sizeof(words) / sizeof(words[0]); ++i) {
-            out_words[i] = words[i];
-        }
-    }
-    return coop.known ? 1u : 0u;
-}
-
 /// The chosen co-op hero save's name, or 0 bytes when none is chosen.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopHeroSaveName(char* out, uint32_t capacity) {
     if (out != nullptr && capacity != 0) out[0] = '\0';
@@ -382,102 +346,23 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroStateApplied(uint32_t player) {
 
 
 
-/// PLAYER TWO'S TARGETED READOUT on split screen. The guest keeps ONE readout, for the local hero
-/// (`sub_82176808` on the block at `*(*(GUI+32)+112)`, its target set from hero one's targeting
-/// only, `sub_8218FC60`), so player two's is built here from the SAME reads the guest's driver
-/// makes, for hero two's own focus target (component 77, `GetFocusTarget` `sub_82843C40`:
-/// `*(*(comp77 + 0xC8))`):
-///   raised       — the target alive (+144 & 0x40) and a citizen (+36 bit 26 or +48 bit 1);
-///   gift / axis  — component 131's first pending record (0x82176c4c..0x82176cd8): `axis = rec+4`,
-///                  value `(rec+8 ± 1) × ±0.5`, behind the driver's one gate, the bytes +73/+75 of
-///                  `*(*(*(game+88)+4)+104)` (0x82176c10) — read as the driver reads it; the button
-///                  (`sub_825DD3C8`, a call) is not stated here;
-///   opinion      — the opinion component's current axis (+44 + 4·axis), from the VILLAGER'S
-///                  OPINION OF PLAYER TWO (core/coop_opinion.cpp); the constructor's 0 on the
-///                  axis until a set is kept (mod_events.cpp OpinionFirstBlock; a henchman has none);
-///   marry/divorce— the guest asks hero one's family and eligibility only; not stated.
-/// The title is the guest's own composition, called for this target in the pump
-/// (RefiiHostGetPlayerTwoHud). Words as RefiiHostGetTargetedQuery's; returns 12.
+/// PLAYER TWO'S TARGETED READOUT on split screen, as the guest's own driver `sub_82176808` published it
+/// for hero two's focus target inside player two's opinion scope (Fable2/src/vfs/src/hooks/
+/// p2_targeted_stated.cpp). Words as RefiiHostGetTargetedQuery's; returns 12, or 0 off split screen.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPlayerTwoTargetedQuery(uint32_t* out_words, uint32_t capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr || out_words == nullptr || capacity < 12u) {
-        return 0u;
-    }
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
+    if (out_words == nullptr || capacity < 12u) {
         return 0u;
     }
     for (uint32_t i = 0; i < 12u; ++i) {
         out_words[i] = 0u;
     }
-    const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-    const auto word = [base](uint32_t at) { return GuestWordAt(base, at); };
-    const auto f32 = [&](uint32_t at) {
-        const uint32_t bits = word(at);
-        float value = 0.0f;
-        std::memcpy(&value, &bits, sizeof(value));
-        return value;
-    };
-    const auto bits = [](float value) {
-        uint32_t out = 0u;
-        std::memcpy(&out, &value, sizeof(out));
-        return out;
-    };
-
-    const uint32_t hero = PlayerEntityForKey(base, 2u);
-    const uint32_t targeting = plausible(hero) ? EntityComponent(base, hero, 77u) : 0u;
-    const uint32_t holder = plausible(targeting) ? word(targeting + 0xC8u) : 0u;
-    const uint32_t target = plausible(holder) ? word(holder) : 0u;
-    const bool alive = plausible(target) && (GuestByteAt(base, target + 144u) & 0x40u) != 0u;
-    const bool citizen = alive && (((word(target + 36u) >> 26) & 1u) != 0u || ((word(target + 48u) >> 1) & 1u) != 0u);
-    if (!citizen) {
-        return 12u;
-    }
-    out_words[0] = 1u;
-    out_words[1] = target;
-    out_words[2] = target;
-
-    // Gift and axis, behind the driver's gate (0x82176c10..0x82176c28).
-    uint32_t axis = 0u;
-    const uint32_t game = word(word(refii::guest::Address(0x83496AB8u)) + 12u);
-    const uint32_t players = plausible(game) ? word(word(game + 88u) + 4u) : 0u;
-    const uint32_t gate_object = plausible(players) ? word(players + 104u) : 0u;
-    const bool gate = plausible(gate_object) && GuestByteAt(base, gate_object + 75u) == 0u &&
-                      GuestByteAt(base, gate_object + 73u) != 0u;
-    const uint32_t wants = EntityComponent(base, target, 131u);
-    if (gate && plausible(wants) && GuestByteAt(base, wants + 32u) != 0u && word(wants + 20u) != 0u) {
-        const uint32_t list = word(wants + 16u);
-        const uint32_t node = plausible(list) ? word(list) : 0u;
-        const uint32_t record = plausible(node) && node != list ? word(node + 8u) : 0u;
-        if (plausible(record)) {
-            axis = word(record + 4u);
-            const float raw = f32(record + 8u);
-            out_words[3] = 1u;
-            out_words[4] = bits(axis == 1u ? (raw - 1.0f) * -0.5f : (raw + 1.0f) * 0.5f);
-        }
-    }
-    out_words[6] = axis + 1u;
-
-    // Opinion: the villager's opinion of player two.
-    const uint32_t opinion = EntityComponent(base, target, 47u);
-    if (plausible(opinion) && axis < 5u) {
-        uint8_t two[REFII_OPINION_BLOCK_BYTES];
-        float value = 0.0f;
-        if (refii_bridge_opinion_two_load(opinion, two) != 0) {
-            uint32_t raw = 0u;
-            std::memcpy(&raw, two + 20u + (4u * axis), sizeof(raw));
-            raw = __builtin_bswap32(raw);
-            std::memcpy(&value, &raw, sizeof(value));
-        }
-        out_words[11] = bits(axis == 1u ? (value - 1.0f) * -0.5f : (value + 1.0f) * 0.5f);
-    }
-    return 12u;
+    return refii_bridge_player_two_targeted(out_words, capacity);
 }
 
-/// PLAYER TWO'S D-PAD AND TARGETED TITLE on split screen, from the guest's own builders called
+/// PLAYER TWO'S D-PAD AND TARGETED TITLE in local co-op, from the guest's own builders called
 /// for hero two each tick (guest_tick_pump.cpp, SamplePlayerTwoHud). `out` takes the title, then
 /// the four d-pad icon paths (up, left, down, right), newline-separated; `out_target` the entity
-/// the title is for (0 when none). Returns 1 when stated, 0 off split screen.
+/// the title is for (0 when none). Returns 1 when stated, 0 when not (SamplePlayerTwoHud says when).
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPlayerTwoHud(uint32_t* out_target, char* out, uint32_t capacity) {
     return refii_bridge_player_two_hud(out_target, out, capacity);
 }

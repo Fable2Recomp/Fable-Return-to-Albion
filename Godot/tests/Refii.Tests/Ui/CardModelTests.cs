@@ -67,10 +67,60 @@ public class CardModelTests
 			AssertThat(record.OwnedElsewhere.Count).IsGreater(0);
 		}
 
-		foreach (uint screen in new uint[] { 8, 10, 13, 21, 29 })
+		foreach (uint screen in new uint[] { 8, 13, 21, 29 })
 		{
 			AssertThat(Fable2CardLayouts.For(screen)).IsNull();
 		}
+	}
+
+	[TestCase]
+	public void TheVillagerCardKeepsItsMetersAndButtonsAndHandsEveryPieceToTheCard()
+	{
+		Engine_UiScreenTemplate record = Fable2UiTemplates.AuthoredDefaults().Screens[10];
+		Engine_UiCardLayout? layout = Fable2CardLayouts.For(10);
+		AssertThat(layout).IsNotNull();
+		AssertThat(layout!.Presentation).IsEqual(record.Presentation);
+		AssertThat(record.ChromeUnits).ContainsExactly("elements");
+
+		// Every piece the card draws is suppressed in the book, and nothing else is.
+		var pieces = new List<string>();
+		foreach (Engine_UiCardPiece piece in layout.Pieces)
+		{
+			pieces.Add(piece.Art);
+		}
+
+		var owned = new List<string>(record.OwnedElsewhere);
+		pieces.Sort(System.StringComparer.Ordinal);
+		owned.Sort(System.StringComparer.Ordinal);
+		AssertThat(string.Join("|", owned)).IsEqual(string.Join("|", pieces));
+		foreach (string kept in new[] { "elements.sliders", "elements.buttons", "elements.paperbox" })
+		{
+			AssertThat(owned.Contains(kept)).IsFalse();
+		}
+	}
+
+	[TestCase]
+	public void TheVillagerCardIsTheQueryRegistryStatements()
+	{
+		Engine_UiCardLayout layout = Fable2CardLayouts.Villager;
+		uint name = Engine_GameHash.Fnv1("QueryName");
+		uint row = Engine_GameHash.Fnv1("QueryLikes3");
+		Engine_UiCardModel model = Engine_UiCardModel.Of(layout, new Engine_UiCardStatements
+		{
+			RegistryText = hash => hash == name ? "Hal" : hash == row ? string.Empty : null,
+		});
+
+		AssertThat(PartOf(layout, model, "elements.character", string.Empty).Text).IsEqual("Hal");
+
+		// An unused row is published empty (`sub_826CDB88`), never left to the file's placeholder.
+		AssertThat(PartOf(layout, model, "elements.Likes3", string.Empty).Text).IsEqual(string.Empty);
+		AssertThat(PartOf(layout, model, "elements.Opinion", string.Empty).Text).IsNull();
+
+		// The pieces stand at the file's numbers, in `elements`' frame.
+		Engine_UiCardModel.Piece likes2 = PieceOf(layout, model, "elements.Likes2");
+		AssertThat(likes2.X).IsEqual(-118f);
+		AssertThat(likes2.Y).IsEqual(85f);
+		AssertThat(PieceOf(layout, model, "elements.line4").Y).IsEqual(-19f);
 	}
 
 	[TestCase]

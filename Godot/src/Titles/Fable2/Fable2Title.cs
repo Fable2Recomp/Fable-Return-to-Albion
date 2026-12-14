@@ -15,14 +15,15 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override Engine_Title Title => Engine_Title.Fable2;
 
-	/// <summary>The save stream and the guest's tolerance of unknown records are proven (ModSaveFilter).</summary>
-	public override bool FiltersSaveRecords => true;
-
 	/// <summary>The host page book (Engine_UiHostBoxPage) presents the mod save gate's question.</summary>
 	public override bool AsksHostQuestions => true;
 
 	/// <summary>The front-end dialog, the page book and the query paper present them.</summary>
 	public override bool PresentsHostBoxes => true;
+
+	/// <summary>The title takes A: Godot's title flow is past its ready point, starting nothing, playing no attract.</summary>
+	public override bool FrontEndTitleReady =>
+		Engine_FrontEndTitleFlow.Active is { Ready: true, Current: not Engine_FrontEndTitleFlow.Mode.Attract };
 
 	private static readonly ArchonModManager Archon = new();
 
@@ -30,58 +31,6 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override System.Collections.Generic.IReadOnlyList<Refii.Mods.ModGuideCard> ModGuideCards(string page, bool closing) =>
 		Fable2ModGuideCards.For(page, closing);
-
-	// ---------------------------------------------------------------- an earlier build's save, loaded
-
-	private static Engine_SaveLuaCheck.Names? _saveNames;
-	private static readonly object SaveCheckLock = new();
-
-	private static Engine_SaveLuaCheck.Names SaveNames()
-	{
-		lock (SaveCheckLock)
-		{
-			if (_saveNames == null)
-			{
-				string? mods = null;
-				try
-				{
-					mods = Refii.Mods.ModWorkspace.GetDefaultModsRoot(Refii.Core.Engine_Title.Active.AssetsDirectory);
-				}
-				catch (System.Exception e) when (e is System.IO.IOException or System.InvalidOperationException
-					or System.UnauthorizedAccessException or System.ArgumentException)
-				{
-				}
-
-				_saveNames = Engine_SaveLuaCheck.RunningNames(mods);
-			}
-
-			return _saveNames;
-		}
-	}
-
-	/// <summary>
-	/// Before the guest reads a save (the load gate): what an earlier build left in the game's own files is
-	/// converted once (Engine_SaveLuaCheck.ConvertForLoad). A save of this build is not touched; the game's
-	/// own code writes every save as it always has.
-	/// </summary>
-	public override void PrepareSaveForLoad(string directory)
-	{
-		lock (SaveCheckLock)
-		{
-			try
-			{
-				foreach (string line in Engine_SaveLuaCheck.ConvertForLoad(directory, SaveNames()))
-				{
-					Godot.GD.Print($"[save-compat] {System.IO.Path.GetFileName(directory)}/{line}");
-				}
-			}
-			catch (System.Exception e) when (e is System.IO.IOException or System.IO.InvalidDataException
-				or System.UnauthorizedAccessException)
-			{
-				Godot.GD.PushWarning($"[save-compat] {System.IO.Path.GetFileName(directory)} could not be read before the load: {e.Message}");
-			}
-		}
-	}
 
 	protected override void Install()
 	{
@@ -341,9 +290,6 @@ public sealed class Fable2Title : Engine_TitleGame
 	public override System.Collections.Generic.IReadOnlyList<string> HudPipBindings => Pips;
 
 	public override bool IsFrontEndPresentation(string presentation) => Engine_UiFrontEndScreens.Is(presentation);
-
-	public override (bool Guards, string? Refusal) FrontEndOpenGuard(Refii.Ui.Engine_FrontEndMenu menu,
-		Refii.Ui.Engine_UiExpandableMenu.Item item) => Fable2FrontEndRoot.OpenGuard(menu, item);
 
 	public override string ScreenMovie(uint screenId, Refii.Ui.Engine_UiExpandableMenu.Item? row,
 		Refii.Host.HostBridge.HeroVitals vitals) =>

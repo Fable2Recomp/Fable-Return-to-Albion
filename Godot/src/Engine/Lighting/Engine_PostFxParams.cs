@@ -704,7 +704,7 @@ public static class Engine_PostFxParams
     /// </summary>
     public static bool IsSaturationMaskActive =>
         RequiresSaturationMask(
-            _themeHasSaturationMask ? 1.0f : 0.0f,
+            _themeHasSaturationMask || _viewHasSaturationMask ? 1.0f : 0.0f,
             0.0f,
             ChainActive,
             Refii.Game.GameWorld.CoverHeld);
@@ -838,6 +838,52 @@ public static class Engine_PostFxParams
         lock (Gate)
         {
             into.CopyFrom(Derived);
+        }
+    }
+
+    private static readonly Engine_PostFxModel.Derived[] ViewDerived =
+        { new Engine_PostFxModel.Derived(), new Engine_PostFxModel.Derived() };
+
+    private static readonly bool[] ViewOwn = new bool[Engine_PostFxViewThemes.Views];
+
+    private static volatile bool _viewHasSaturationMask;
+
+    /// <summary>
+    /// Each view's own theme, after <see cref="Publish"/> (Engine_PostFxViewThemes): entry v, when not
+    /// null, is what view v's chain draws instead of the one published theme. Null, or an entry null:
+    /// that view draws the published theme, exactly as with one view.
+    /// </summary>
+    public static void PublishViews(IReadOnlyList<ToneMapTheme?>? themes)
+    {
+        lock (Gate)
+        {
+            bool masked = false;
+            for (int view = 0; view < ViewOwn.Length; view++)
+            {
+                ToneMapTheme? theme = themes is not null && view < themes.Count ? themes[view] : null;
+                ViewOwn[view] = theme is not null;
+                if (theme is null)
+                {
+                    continue;
+                }
+
+                Engine_PostFxModel.Derived into = ViewDerived[view];
+                Engine_PostFxModel.Derive(theme, Tonemap, SunUvScratch, Darkening, DarkeningParam, UserGamma, into);
+                masked |= theme.HasAny &&
+                    (MathF.Abs(into.SaturationMasked) > 0.01f || MathF.Abs(into.BrightnessMasked) > 0.01f);
+            }
+
+            _viewHasSaturationMask = masked;
+        }
+    }
+
+    /// <summary>What view <paramref name="view"/>'s chain draws: its own theme when one is published
+    /// (<see cref="PublishViews"/>), else the one theme.</summary>
+    public static void Snapshot(Engine_PostFxModel.Derived into, int view)
+    {
+        lock (Gate)
+        {
+            into.CopyFrom(view >= 0 && view < ViewOwn.Length && ViewOwn[view] ? ViewDerived[view] : Derived);
         }
     }
 

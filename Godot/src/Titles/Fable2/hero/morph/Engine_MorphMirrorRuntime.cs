@@ -206,9 +206,11 @@ public static class Engine_MorphMirrorRuntime
                     local raiseCombat = Dog and Dog.RaiseCombatLevelTo
                     if raiseCombat then Dog.RaiseCombatLevelTo = function() end end
                     local function change() OnCarriedActionUseBase:ApplyDogChange(old, record) end
+                    if Refii._dog_restoring then Refii._dog_restoring(true) end
                     local ok, err = pcall(function()
                         if RefiiCoop and RefiiCoop.WithDogOf and owner then RefiiCoop.WithDogOf(owner, change) else change() end
                     end)
+                    if Refii._dog_restoring then Refii._dog_restoring(false) end
                     if raiseCombat then Dog.RaiseCombatLevelTo = raiseCombat end
                     if not ok then error(err, 0) end
                     local _, newHandle = dogOf(heroPlayer)

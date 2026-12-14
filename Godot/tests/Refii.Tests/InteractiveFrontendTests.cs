@@ -117,9 +117,14 @@ public sealed class InteractiveFrontendTests
         menu.Add(new Engine_UiExpandableMenu.Item("New Game", "new")
             { Opens = Fable2FrontEndRoot.HeroCardScreen });
         menu.Add(new Engine_UiExpandableMenu.Item("Load Game", "load"));
-        Fable2FrontEndRoot.ApplyAvailability(menu, 1, new Engine_UiModel.SaveState(true, -1, 6));
+        var spawned = new[]
+        {
+            new Engine_UiModel.MenuRow("New Game", "Root", 0, 2, 0, "New Game"),
+            new Engine_UiModel.MenuRow("Load Game", "Root", 0, 2, 0, "Load Game"),
+        };
+        Fable2FrontEndRoot.ApplySpawned(menu, System.Array.Empty<Engine_UiModel.MenuRow>());
         AssertThat(menu.Visible.Count).IsEqual(1);
-        Fable2FrontEndRoot.ApplyAvailability(menu, 1, new Engine_UiModel.SaveState(true, 1, 6));
+        Fable2FrontEndRoot.ApplySpawned(menu, spawned);
         AssertThat(menu.Visible.Count).IsEqual(2);
         AssertThat(menu.Highlighted!.Name).IsEqual("New Game");
         // Idle polling cannot choose a save or turn the initial New Game highlight into a dispatch.
@@ -130,7 +135,7 @@ public sealed class InteractiveFrontendTests
         AssertThat(menu.Highlighted!.Name).IsEqual("Load Game");
         AssertThat(menu.Activate()).IsEqual("Load Game");
         AssertThat(menu.Back()).IsFalse();
-        Fable2FrontEndRoot.ApplyAvailability(menu, 1, new Engine_UiModel.SaveState(true, 0, 6));
+        Fable2FrontEndRoot.ApplySpawned(menu, new[] { spawned[0] });
         AssertThat(menu.Visible.Count).IsEqual(1);
         AssertThat(menu.Highlighted!.Name).IsEqual("New Game");
     }

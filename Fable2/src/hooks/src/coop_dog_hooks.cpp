@@ -162,6 +162,9 @@ void Destroy(PPCContext* ctx, uint8_t* base, uint32_t dog) {
 /// Set while Spawn teaches player two's new dog the tricks it already knew (RefiiCoopDogTrickRestored).
 bool g_restoring_tricks = false;
 
+/// The breed record Spawn made player two's dog as (RefiiCoopPartnerDogMadeAs).
+uint32_t g_partner_dog_made_as = 0u;
+
 /// Creates player two's dog near them from their HeroState's dog. The breed must be one of the
 /// game's own hero dogs; anything else (or none) makes the plain one.
 void Spawn(PPCContext* ctx, uint8_t* base) {
@@ -204,16 +207,14 @@ void Spawn(PPCContext* ctx, uint8_t* base) {
   // with a number is never true and every breed came out the plain dog (seen live 2026-10-20).
   // The match is made against the game's own record table and Lua is handed the breed's name,
   // whose `GetID()` goes to CreateEntityFromIDAtPosition as the game's breed change passes it.
-  static constexpr const char* kBreeds[] = {
-      "CreatureDogHero", "CreatureDogHeroBloodhound", "CreatureDogHeroDalmation", "CreatureDogHeroHusky",
-  };
-  const char* breed = kBreeds[0];
-  for (const char* candidate : kBreeds) {
+  const char* breed = refii::coop::kHeroDogBreeds[0];
+  for (const char* candidate : refii::coop::kHeroDogBreeds) {
     if (definition != 0u && RefiiGdbRecordId(ctx, base, candidate) == definition) {
       breed = candidate;
       break;
     }
   }
+  g_partner_dog_made_as = RefiiGdbRecordId(ctx, base, breed);
   const std::string chunk =
       "local hero = GetPlayerHenchman and GetPlayerHenchman()\n"
       "if hero == nil or not hero:IsAlive() then return end\n"
@@ -474,4 +475,23 @@ REX_EXTERN(rex_CECDog_IsMasterInsideBuilding) {
 // appended (and the mod event raised, mod_events.cpp rex_CECDog_UnlockTrick), nothing else.
 bool RefiiCoopDogTrickRestored() {
   return g_restoring_tricks;
+}
+
+// The same restore for a level: after Dog.RaiseSniffingLevelTo / RaiseCombatLevelTo store the level
+// (`stw r4,0xB8(r31)` / `stw r4,0xBC(r31)`, TU1 0x828152C4 / 0x82815434, disc 0x8278B29C / 0x8278B40C),
+// true jumps to the function's own no-raise exit (TU1 0x828153EC / 0x8281555C, disc 0x8278B3C4 /
+// 0x8278B534), past DogLearningFX and the GUI_DOG_* message, which state a level learnt.
+bool RefiiCoopDogLevelRestored() {
+  return g_restoring_tricks;
+}
+
+// The same for a hero's own dog given the tricks it learned on a visit (hooks/mpsave_dog.cpp): on while it gives.
+extern "C" void RefiiCoopDogTrickRestoring(int on) {
+  g_restoring_tricks = on != 0;
+}
+
+// The breed record player two's dog was made as at the join (hooks/mpsave_dog.cpp takes a breed only when the dog
+// now stands as another), 0 before any.
+extern "C" uint32_t RefiiCoopPartnerDogMadeAs(void) {
+  return g_partner_dog_made_as;
 }

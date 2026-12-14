@@ -317,12 +317,11 @@ public static class GameCodeBuild
 	private const string UseAllCoresKey = "BuildUseAllCores";
 
 	/// <summary>
-	/// Whether to compile with every logical thread rather than leaving two threads for desktop UI.
+	/// Whether to compile with every logical thread rather than half of them.
 	/// </summary>
 	/// <remarks>
-	/// DEFAULTS OFF. By default <see cref="JobCount"/> runs <c>ProcessorCount - 2</c> workers at
-	/// <c>BelowNormal</c> OS priority (bounded by free RAM) so the machine stays responsive while
-	/// utilizing nearly the full CPU; turning this on targets all logical threads.
+	/// DEFAULTS OFF. Off, <see cref="JobCount"/> runs half the logical threads at <c>BelowNormal</c>
+	/// OS priority (bounded by free RAM), the "PC stays usable" choice; on targets all of them.
 	/// </remarks>
 	public static bool UseAllCores
 	{

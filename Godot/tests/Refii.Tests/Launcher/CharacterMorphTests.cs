@@ -701,6 +701,70 @@ public class CharacterMorphTests
     }
 
     [TestCase]
+    public void MirrorQuestSaveCardNamesTheAlbionScreenImageOnlyWhenTheGameLacksIt()
+    {
+        uint shot = Engine_GameHash.Fnv1("ScreenShot");
+        uint picture = Engine_GameHash.ResourcePath(Engine_MorphMirrorQuest.ScreenImagePath);
+        AssertThat(picture).IsEqual(0xFE563B5Cu);
+        AssertThat(Engine_MorphMirrorQuest.ScreenImage).IsEqual(Engine_GameHash.Fnv1("albion_Epilogue_Screen_Image"));
+        const uint screenBase = 0x29FBE605, quest = 0x93F848BC, questPicture = 0x867B1BAE;
+        GdbPatchDatabase Shipped(uint? albionPicture)
+        {
+            var source = new GdbPatchDatabase();
+            var root = new GdbPatchEntry(screenBase);
+            root.Properties.Add(new GdbPatchProperty(shot, GdbFieldType.String, GdbHash.Null));
+            source.Entries.Add(root);
+            var child = new GdbPatchEntry(quest);
+            child.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, screenBase));
+            child.Properties.Add(new GdbPatchProperty(shot, GdbFieldType.String, questPicture));
+            source.Entries.Add(child);
+            source.Aliases.Add((Engine_GameHash.Fnv1("QC070_Epilogue_Screen_Image"), quest));
+            if (albionPicture is uint albionStated)
+            {
+                var albion = new GdbPatchEntry(Engine_MorphMirrorQuest.ScreenImage);
+                albion.Properties.Add(new GdbPatchProperty(GdbView.HashParent, GdbFieldType.Reference, screenBase));
+                if (albionStated != 0) albion.Properties.Add(new GdbPatchProperty(shot, GdbFieldType.String, albionStated));
+                source.Entries.Add(albion);
+            }
+            return source;
+        }
+        uint CardPicture(byte[] original, GdbPatchDatabase patch)
+        {
+            var multi = GdbMulti.Build(new[] { original, GdbWriter.Serialize(patch) });
+            AssertThat(multi.TryLookup(Engine_MorphMirrorQuest.ScreenImage, out var record)).IsTrue();
+            AssertThat(multi.TryFindInherited(record, shot, (int)GdbFieldType.String, out _, out uint raw, out _)).IsTrue();
+            return raw;
+        }
+
+        byte[] lacking = GdbWriter.Serialize(Shipped(null));
+        var patch = new GdbPatchDatabase();
+        AssertThat(Engine_MorphMirrorQuest.AddScreenImage(patch, GdbMulti.Build(new[] { lacking }))).IsTrue();
+        AssertThat(Engine_MorphMirrorQuest.AddScreenImage(patch, GdbMulti.Build(new[] { lacking }))).IsTrue();
+        AssertThat(patch.Entries.Count(entry => entry.Id == Engine_MorphMirrorQuest.ScreenImage)).IsEqual(1);
+        AssertThat(CardPicture(lacking, patch)).IsEqual(picture);
+        var kept = GdbMulti.Build(new[] { lacking, GdbWriter.Serialize(patch) });
+        AssertThat(kept.TryLookup(Engine_GameHash.Fnv1("QC070_Epilogue_Screen_Image"), out var shippedQuest)).IsTrue();
+        AssertThat(kept.InheritedFields(shippedQuest).Single(field => field.Hash == shot).Raw).IsEqual(questPicture);
+
+        byte[] blank = GdbWriter.Serialize(Shipped(0));
+        var filled = new GdbPatchDatabase();
+        AssertThat(Engine_MorphMirrorQuest.AddScreenImage(filled, GdbMulti.Build(new[] { blank }))).IsTrue();
+        AssertThat(filled.Entries.Count).IsEqual(1);
+        AssertThat(CardPicture(blank, filled)).IsEqual(picture);
+
+        byte[] stated = GdbWriter.Serialize(Shipped(questPicture));
+        var untouched = new GdbPatchDatabase();
+        AssertThat(Engine_MorphMirrorQuest.AddScreenImage(untouched, GdbMulti.Build(new[] { stated }))).IsTrue();
+        AssertThat(untouched.Entries.Count).IsEqual(0);
+
+        var unrelated = new GdbPatchDatabase();
+        unrelated.Entries.Add(new GdbPatchEntry(0x00000050));
+        var none = new GdbPatchDatabase();
+        AssertThat(Engine_MorphMirrorQuest.AddScreenImage(none, GdbMulti.Build(new[] { GdbWriter.Serialize(unrelated) }))).IsFalse();
+        AssertThat(none.Entries.Count).IsEqual(0);
+    }
+
+    [TestCase]
     public void MirrorPreviewsRemainSeparateFromTheStoredLookAndResetRestoresIt()
     {
         var stored = LookOf(false, (HeroMorphInput.Strength, 0.35f));

@@ -22,7 +22,9 @@
 #ifndef REFII_CORE_PLAYER_STORE_RULE_H
 #define REFII_CORE_PLAYER_STORE_RULE_H
 
+#include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace refii::players {
 
@@ -41,6 +43,73 @@ enum class StoreMoment : uint8_t {
 /// values start empty there: player one at the New Game commit, nothing else.
 constexpr bool StoreStartsEmpty(StoreMoment moment, int32_t player) {
   return moment == StoreMoment::kNewGameCommitted && player == 1;
+}
+
+/// WHOSE A KEY IS. Every key of the store (a value or a blob) belongs to the hero, wherever they play; to
+/// the world of the save it sits beside; or to the session, a statement never written. One prefix table
+/// decides it; a key no prefix names is the hero's. The entity sections are kept by it (world sections
+/// written with a full save, hero sections with that hero's package); the store's own load and write go
+/// by it at the scopes stage.
+enum class StoreScope : uint8_t { kHero, kWorld, kSession };
+
+struct ScopePrefix {
+  std::string_view prefix;
+  StoreScope scope;
+};
+
+inline constexpr ScopePrefix kScopePrefixes[] = {
+    // This save's world.
+    {"refii.condition.", StoreScope::kWorld},
+    {"refii.claim.", StoreScope::kWorld},
+    {"refii.spouse.", StoreScope::kWorld},
+    {"refii.took.", StoreScope::kWorld},
+    {"refii.coowned.", StoreScope::kWorld},
+    {"refii.owed.", StoreScope::kWorld},
+    {"refii.hop.", StoreScope::kWorld},
+    {"refii.visitor.", StoreScope::kWorld},
+    {"refii.household.", StoreScope::kWorld},
+    {"refii.lua.", StoreScope::kWorld},
+    {"refii.mods.", StoreScope::kWorld},  // the entity sections (core/entity_save_sections.h)
+    // Statements of the session.
+    {"refii.properties.", StoreScope::kSession},
+    {"refii.followers.", StoreScope::kSession},
+    {"refii.estate.", StoreScope::kSession},
+    {"refii.world.", StoreScope::kSession},
+    {"refii.shop", StoreScope::kSession},
+    {"refii.card", StoreScope::kSession},
+};
+
+constexpr StoreScope ScopeOf(std::string_view key) {
+  for (const ScopePrefix& entry : kScopePrefixes) {
+    if (key.starts_with(entry.prefix)) {
+      return entry.scope;
+    }
+  }
+  return StoreScope::kHero;
+}
+
+/// PLAYER TWO'S FOLLOWERS as the host states them to an online joiner (household_persist.cpp
+/// PublishFollowers, mod_events.cpp refii_household_follower_two): a session blob in player one's store
+/// keyed by the hero player two brought (`refii.followers.<hero id, 12 hex digits>`), so a list stated for
+/// one hero is never read for another; the plain henchman (no hero id) is `refii.followers.henchman`.
+inline constexpr size_t kFollowersKeyBytes = 32;
+inline void FollowersKey(uint64_t hero_id, char (&out)[kFollowersKeyBytes]) {
+  constexpr char kHex[] = "0123456789ABCDEF";
+  constexpr std::string_view kPrefix = "refii.followers.";
+  size_t at = 0;
+  for (const char c : kPrefix) {
+    out[at++] = c;
+  }
+  if (hero_id == 0u) {
+    for (const char c : std::string_view("henchman")) {
+      out[at++] = c;
+    }
+  } else {
+    for (int shift = 44; shift >= 0; shift -= 4) {
+      out[at++] = kHex[(hero_id >> shift) & 0xFu];
+    }
+  }
+  out[at] = '\0';
 }
 
 }  // namespace refii::players

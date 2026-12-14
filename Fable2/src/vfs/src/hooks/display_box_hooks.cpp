@@ -28,6 +28,7 @@
 #include "core/guest_build.h"
 #include "core/guest_state.h"
 #include "core/gui_native_calls.h"
+#include "hooks/menu_box_stated.h"
 #include "hooks/ppc_externs.h"
 
 namespace refii::vfs {
@@ -593,6 +594,7 @@ REX_EXTERN(rex_lhMenuBox_Populate) {
     const uint32_t box = ctx.r3.u32;
     __imp__rex_lhMenuBox_Populate(ctx, base);
     if ((ctx.r3.u32 & 0xFFu) != 0u) {
+        refii::vfs::MenuBoxOpened(box);
         refii::vfs::StatedMenuBoxOpened();
         StateMenuBoxOpen(base, box);
     }
@@ -631,6 +633,7 @@ REX_EXTERN(rex_lhGuiGamerCard_SetName) {
 namespace refii::vfs {
 
 void StateMenuBoxClose(uint8_t* base, uint32_t box) {
+    refii::vfs::MenuBoxClosing(box);
     const bool open = refii::vfs::LoadGuestU32(base, box + 8u) != 0u &&
                       refii::vfs::LoadGuestU8(base, box + 12u) != 0u;
     if (!open) {
@@ -658,103 +661,69 @@ void StateMenuBoxClose(uint8_t* base, uint32_t box) {
 
 // ---------------------------------------------------------------------------------------------
 // A BOX FOR ONE PLAYER (local split screen). The box classes name no player: `GUI.DisplayMessageBox`
-// (`sub_823027B0`) and `GUI.DisplayYesNoQuestion` (`sub_823044A8`) build their box and push it on the
+// (`sub_823027B0`) and `GUI.DisplayYesNoQuestion` (`sub_823044A8`) build their box and queue it on the
 // owner's +4 queue (`sub_826B99D8(owner + 4, box)` at 0x82302824 / 0x82304520), the menu boxes on the
 // +0x20 one, and the queue's tick opens it later. The core co-op Lua states whose a box is around the
 // one guest call that builds it (Refii._ui_seat): every box that call queued is that player's, stated
 // on the GUI call feed as `@Box.Seat <address> <player>` so the host seats it in their half and gives
-// it their pad. A queue `{vtable, ?, begin +8, end +12, capacity +16, current +20}` holds 8-byte
-// elements whose first word is the box (`sub_822F5948`); the current box is +20.
+// it their pad.
+//
+// THE QUEUEING. Every box reaches either queue through `sub_826B99D8(queue r3, &box r4)` / disc
+// `sub_8240D440` (42 / 40 callers): it asks the box its kind (vf+0x1C), drops a duplicate of kind 6/7/8
+// by name (`sub_826B9D00`, released at 0x826B9A64 / 0x8240D4CC), and otherwise pushes, TU1
+// `0x826B9A78 mr r4,r31; 0x826B9A7C addi r3,r30,4; 0x826B9A80 bl sub_822F5948` / disc 0x8240D4E0..
+// 0x8240D4E8 `bl sub_827F18F0`. RefiiBoxQueued sits on the `addi` (not the branch target before it):
+// r31 holds the caller's box reference, its first word the box.
 // ---------------------------------------------------------------------------------------------
 
 namespace {
 
-constexpr uint32_t kGuiGlobal = 0x83496B08u;
-constexpr uint32_t kQueues[] = {4u, 0x20u};
-constexpr uint32_t kMaxQueued = 64u;
+/// The seat scopes open on this thread: a box queued from another thread (a partner's packet,
+/// `lhNetManager_ProcessInboundGamePacket` through `sub_826B9810`) is never seated by them.
+thread_local std::vector<int32_t> t_seat_scopes;
 
-bool PlausibleBox(uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; }
-
-uint32_t BoxOwner(uint8_t* base) {
-    const uint32_t gui = refii::vfs::LoadGuestU32(base, refii::guest::Address(kGuiGlobal));
-    const uint32_t holder = PlausibleBox(gui) ? refii::vfs::LoadGuestU32(base, gui + 28u) : 0u;
-    const uint32_t owner = PlausibleBox(holder) ? refii::vfs::LoadGuestU32(base, holder + 52u) : 0u;
-    return PlausibleBox(owner) ? owner : 0u;
+void PostSeat(uint32_t box, int32_t player) {
+    refii::vfs::GuiNativeCall call;
+    call.name = "@Box.Seat";
+    refii::vfs::GuiNativeArgument address;
+    address.kind = refii::vfs::GuiNativeArgument::Kind::kString;
+    char hex[9];
+    std::snprintf(hex, sizeof hex, "%08X", box);
+    address.text = hex;
+    call.arguments.push_back(std::move(address));
+    refii::vfs::GuiNativeArgument seat;
+    seat.kind = refii::vfs::GuiNativeArgument::Kind::kString;
+    seat.text = std::to_string(player);
+    call.arguments.push_back(std::move(seat));
+    refii::vfs::PostGuiNativeCall(std::move(call));
 }
-
-/// Every box the two queues hold now, current ones included.
-std::vector<uint32_t> QueuedBoxes(uint8_t* base) {
-    std::vector<uint32_t> boxes;
-    const uint32_t owner = BoxOwner(base);
-    if (owner == 0u) {
-        return boxes;
-    }
-    for (const uint32_t queue : kQueues) {
-        const uint32_t begin = refii::vfs::LoadGuestU32(base, owner + queue + 8u);
-        const uint32_t end = refii::vfs::LoadGuestU32(base, owner + queue + 12u);
-        if (PlausibleBox(begin) && end > begin && (end - begin) / 8u <= kMaxQueued) {
-            for (uint32_t at = begin; at < end; at += 8u) {
-                const uint32_t box = refii::vfs::LoadGuestU32(base, at);
-                if (PlausibleBox(box)) {
-                    boxes.push_back(box);
-                }
-            }
-        }
-        const uint32_t current = refii::vfs::LoadGuestU32(base, owner + queue + 20u);
-        if (PlausibleBox(current)) {
-            boxes.push_back(current);
-        }
-    }
-    return boxes;
-}
-
-struct SeatScope {
-    int32_t player = 0;
-    std::vector<uint32_t> before;
-};
-
-/// Guest tick thread only (the Lua natives run there).
-std::vector<SeatScope> g_seat_scopes;
 
 }  // namespace
 
 namespace refii::vfs {
 
-void BoxSeatEnter(uint8_t* base, int32_t player) {
-    if (g_seat_scopes.size() >= 8u) {
+void BoxSeatEnter(uint8_t* /*base*/, int32_t player) {
+    if (t_seat_scopes.size() >= 8u) {
         return;
     }
-    g_seat_scopes.push_back(SeatScope{player, QueuedBoxes(base)});
+    t_seat_scopes.push_back(player);
 }
 
-void BoxSeatLeave(uint8_t* base) {
-    if (g_seat_scopes.empty()) {
-        return;
-    }
-    const SeatScope scope = std::move(g_seat_scopes.back());
-    g_seat_scopes.pop_back();
-    for (const uint32_t box : QueuedBoxes(base)) {
-        bool known = false;
-        for (const uint32_t was : scope.before) {
-            known = known || was == box;
-        }
-        if (known) {
-            continue;
-        }
-        refii::vfs::GuiNativeCall call;
-        call.name = "@Box.Seat";
-        refii::vfs::GuiNativeArgument address;
-        address.kind = refii::vfs::GuiNativeArgument::Kind::kString;
-        char hex[9];
-        std::snprintf(hex, sizeof hex, "%08X", box);
-        address.text = hex;
-        call.arguments.push_back(std::move(address));
-        refii::vfs::GuiNativeArgument player;
-        player.kind = refii::vfs::GuiNativeArgument::Kind::kString;
-        player.text = std::to_string(scope.player);
-        call.arguments.push_back(std::move(player));
-        refii::vfs::PostGuiNativeCall(std::move(call));
+void BoxSeatLeave(uint8_t* /*base*/) {
+    if (!t_seat_scopes.empty()) {
+        t_seat_scopes.pop_back();
     }
 }
 
 }  // namespace refii::vfs
+
+void RefiiBoxQueued(PPCRegister& r31) {
+    uint8_t* base = RefiiGuestBase();
+    if (t_seat_scopes.empty() || base == nullptr || r31.u32 < 0x10000u) {
+        return;
+    }
+    const uint32_t box = refii::vfs::LoadGuestU32(base, r31.u32);
+    if (box != 0u) {
+        PostSeat(box, t_seat_scopes.back());
+    }
+}

@@ -50,7 +50,6 @@
 #include "core/guest_build.h"
 #include "core/headless_presentation.h"
 #include "gui/gui_told_statements.h"
-#include "hooks/frontend_stated.h"
 #include "hooks/ppc_externs.h"
 
 namespace {
@@ -240,7 +239,6 @@ REX_EXTERN(rex_lhGuiAnimation_GotoSlide) {
         }
     }
     if (notify) {
-        refii::vfs::FrontEndGotoSlide(static_cast<uint32_t>(slide));
         refii::headless::TellGotoSlide(element, static_cast<uint32_t>(slide));
     }
 }

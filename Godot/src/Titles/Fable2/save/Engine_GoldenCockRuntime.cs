@@ -120,13 +120,12 @@ public static class Engine_GoldenCockRuntime
         return $$"""
             if not RefiiGoldenCockInstalled then
                 RefiiGoldenCockInstalled = true
-                rawset(_G, "RefiiGoldenCockInteraction", 0)
                 OnActionUseGoldenCock = OnActionUseBase:new()
                 function OnActionUseGoldenCock:Update()
                     if self.ItemBeingUsed:IsAlive() and self.ItemBeingUsed:GetName() == "TheGoldenCock"
                         and self.EntityUsingItem == GetPlayerHero() and Gameflow and Gameflow.Childhood
                         and not Gameflow.Childhood.Terminated and not RefiiNewGameStarted then
-                        RefiiGoldenCockInteraction = (RefiiGoldenCockInteraction + 1) % 1000000
+                        Refii._golden_cock_used()
                     end
                 end
                 local update = QuestManager.Update

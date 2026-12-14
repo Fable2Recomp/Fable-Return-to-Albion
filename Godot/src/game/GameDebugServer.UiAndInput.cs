@@ -397,19 +397,16 @@ public partial class GameDebugServer
 
 			bool met = wait.Until switch
 			{
-				// The title's armed byte — the press that "does not land" is this being false — outside
-				// its idle attract: in mode 8 the title's input slot takes A as the movie's skip alone
-				// (TU1 0x826E301C `cmpwi r11,8` .. 0x826E3064, disc 0x826C62B0 .. 0x826C62F8).
+				// The title takes A to start — the press that "does not land" is this being false — outside
+				// its idle attract, where A only skips the movie (Godot's title flow, FrontEndTitleReady).
 				// A title whose front end is its own (Fable 3's splash) answers for it.
 				"frontend-armed" => TitleFrontEnd() is { } titleArmed ? titleArmed.Armed :
-					Refii.Host.HostBridge.TryGetFrontEnd(
-					out Engine_UiModel.FrontEndScreen armedScreen, out uint armedState, out bool canPressA, out _) &&
-					canPressA &&
-					!(armedScreen == Engine_UiModel.FrontEndScreen.Title && armedState == Refii.Host.HostBridge.TitleAttractMode),
+					Refii.Host.HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen armedScreen, out _, out _) &&
+					armedScreen == Engine_UiModel.FrontEndScreen.Title && Refii.Core.Engine_TitleGame.Active.FrontEndTitleReady,
 
 				// The front end exists at all (title or menu).
 				"frontend" => TitleFrontEnd() is { } titleUp ? titleUp.Up :
-					Refii.Host.HostBridge.TryGetFrontEnd(out _, out _, out _, out _),
+					Refii.Host.HostBridge.TryGetFrontEnd(out _, out _, out _),
 
 				// The guest states it is in game — the world is up.
 				"world" => HostBridgeUp() && Refii.Host.HostBridge.IsInGame,
@@ -457,8 +454,7 @@ public partial class GameDebugServer
 	private static Dictionary<string, object?> FrontEnd()
 	{
 		if (!Refii.Host.HostBridge.TryGetFrontEnd(
-				out Engine_UiModel.FrontEndScreen screen, out uint state, out bool canPressA,
-				out uint cursor))
+				out Engine_UiModel.FrontEndScreen screen, out uint state, out uint cursor))
 		{
 			return new Dictionary<string, object?> { ["up"] = false };
 		}
@@ -469,9 +465,9 @@ public partial class GameDebugServer
 			["screen"] = screen.ToString(),
 			["state"] = state,
 
-			// The title's A is gated by an armed byte; a press that "does not land" is usually
-			// this being false rather than the press being lost.
-			["canPressA"] = canPressA,
+			// The title takes A once its ready point passed (Godot's title flow); a press that "does
+			// not land" is usually this being false rather than the press being lost.
+			["canPressA"] = screen == Engine_UiModel.FrontEndScreen.Title && Refii.Core.Engine_TitleGame.Active.FrontEndTitleReady,
 			["cursor"] = cursor,
 		};
 	}

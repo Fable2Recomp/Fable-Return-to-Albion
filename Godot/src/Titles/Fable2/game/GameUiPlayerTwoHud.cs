@@ -7,7 +7,8 @@ namespace Refii.Titles.Fable2;
 using Refii.Game;
 
 /// <summary>
-/// PLAYER TWO'S TARGETED READOUT AND D-PAD on split screen. The guest's HUD holds one of each, for
+/// PLAYER TWO'S TARGETED READOUT AND D-PAD on split screen, and in a hero player two's corner of the
+/// shared couch screen (<see cref="PartnerCornerDrawn"/>). The guest's HUD holds one of each, for
 /// the local hero; player two's half draws player one's pieces (Engine_HudLayout.EachPlayerOnSplit)
 /// from the same reads and the same builders, called for hero two (host_bridge.cpp
 /// RefiiHostGetPlayerTwoTargetedQuery, guest_tick_pump.cpp SamplePlayerTwoHud), stated over the
@@ -60,6 +61,18 @@ public partial class GameUi
 	private static readonly Fable2Bridge.PlayerTwoHud NothingStatedTwo =
 		new(0u, string.Empty, new[] { string.Empty, string.Empty, string.Empty, string.Empty });
 
+	/// <summary>
+	/// Player two's own pieces stand in their corner of the shared couch screen (Engine_HudLayout.PartnerSide): local
+	/// co-op on one screen with a hero player two. A henchman keeps the shared screen as the 360 drew it — one d-pad,
+	/// experience counter and readout, the local hero's (`sub_822D1B48`).
+	/// </summary>
+	private static bool PartnerCornerDrawn =>
+		!Refii.Core.Engine_Views.Split && CoopSession.LocalCoop && Fable2PageProviders.CoopOwnHero;
+
+	/// <summary>Player two's own pieces are drawn: their half on split screen, or their corner of the shared screen.</summary>
+	private static bool PlayerTwoPiecesDrawn =>
+		(Refii.Core.Engine_Views.Split && CoopSession.LocalCoop) || PartnerCornerDrawn;
+
 	private void DrivePlayerTwoHud()
 	{
 		var overlay = _hudTwo?.Values;
@@ -68,7 +81,7 @@ public partial class GameUi
 		// guest's builders state hero two's d-pad and title only while it is told the screen is split.
 		// The half keeps its own last statement until it is parked; nothing in it falls back to the
 		// shared HUD's, which are player one's.
-		bool drawn = Refii.Core.Engine_Views.Split && CoopSession.LocalCoop && overlay?.Under is not null &&
+		bool drawn = PlayerTwoPiecesDrawn && overlay?.Under is not null &&
 			_hud?.Bindings is not null;
 		Fable2Bridge.PlayerTwoHud? hud = _twoHudHold.Take(drawn, drawn ? Fable2Bridge.GetPlayerTwoHud() : null);
 		if (!drawn || _hud?.Bindings is not { } bindings || overlay is null)

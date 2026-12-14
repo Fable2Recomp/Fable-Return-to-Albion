@@ -77,7 +77,7 @@ surface that has no row.
 | `Refii.charge_spell` | `charge_spell` |  |
 | `Refii.play_sound` · `Refii.play_sound_at` · `Refii.stop_sound` · `Refii.play_music` · `Refii.stop_music` | `play_sound` · `play_sound_at` · `stop_sound` · `play_music` · `stop_music` |  |
 | `Refii.play_animation` · `Refii.stop_animation` | `play_animation` · `stop_animation` |  |
-| `Refii.modify_opinion` · `Refii.add_deed` · `Refii.opinion` | `modify_opinion` · `add_deed` · `query opinion` |  |
+| `Refii.modify_opinion` · `Refii.add_deed` · `Refii.opinion` | `modify_opinion` · `add_deed` · `query opinion` · `query opinion_uid` |  |
 | `Refii.npc_follow` · `Refii.npc_go_to` · `Refii.npc_flee` · `Refii.npc_attack` · `Refii.npc_set_hostile` · `Refii.npc_stop` | `npc_follow` · `npc_go_to` · `npc_flee` · `npc_attack` · `npc_set_hostile` · `npc_stop` |  |
 | `Refii.set_time_of_day` · `Refii.time_of_day` · `Refii.set_weather` | `set_time_of_day` · `query time_of_day` · `set_weather` |  |
 | `Refii.gold` · `Refii.give_gold` | `query gold` · `give_gold` |  |

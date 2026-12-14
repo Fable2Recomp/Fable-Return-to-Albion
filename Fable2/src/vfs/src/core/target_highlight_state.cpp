@@ -12,7 +12,7 @@
 #include "core/seqlock_table.h"
 
 namespace refii::vfs {
-void ClearStatedAppearances();
+void CompactStatedAppearances();
 
 namespace {
 
@@ -224,7 +224,7 @@ uint32_t refii_bridge_fable2_stated_highlight_for(uint32_t component) {
 }
 
 void refii_bridge_fable2_clear_appearance_and_highlights(void) {
-  refii::vfs::ClearStatedAppearances();
+  refii::vfs::CompactStatedAppearances();
   refii::vfs::ClearStatedHighlights();
 }
 

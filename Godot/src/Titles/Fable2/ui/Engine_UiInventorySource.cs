@@ -227,22 +227,13 @@ public static partial class Engine_UiInventorySource
 	}
 
 	/// <summary>
-	/// What the hero carries in <paramref name="category"/>, by record with its label — the decorate mode's
-	/// furniture cards (GameDecorate), read from the hero's inventory (<see cref="Fable2Bridge.GetHeroInventory"/>),
-	/// not from a menu.
+	/// A decorate-mode furniture card's text, or null when the item is not listable: the record and count the
+	/// decorate runtime took from `Inventory.GetAllItemsOfCategory` (Engine_DecorateRuntime).
 	/// </summary>
-	public static List<(uint Record, string Label)> Carried(int category)
+	public static string? CardLabel(uint record, int count)
 	{
-		var carried = new List<(uint, string)>();
-		foreach (Fable2Bridge.InventoryRecord record in Fable2Bridge.GetHeroInventory())
-		{
-			if (record.Category == category && Listable(record, true))
-			{
-				carried.Add((record.RecordId, LabelOf(record, NameTagOf(record))));
-			}
-		}
-
-		return carried;
+		var item = new Fable2Bridge.InventoryRecord(record, count, Category.Furniture, false);
+		return Listable(item, true) ? LabelOf(item, NameTagOf(item)) : null;
 	}
 
 	/// <summary>`inventory:usable` — only what `use` acts on, as typed rows for a mod's menu.</summary>

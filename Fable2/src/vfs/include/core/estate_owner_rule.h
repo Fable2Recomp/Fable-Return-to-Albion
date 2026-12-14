@@ -1,11 +1,16 @@
 // refii — WHO MAY ACT ON A PROPERTY IN CO-OP (hooks/coop_estate_owner.cpp, mod_events.cpp decide with this).
 //
 // The user's rule (2026-11-27): both players see the real owner; a property's owner is the only one who
-// may change its rent, redecorate, move in, sell, evict, rent it out or upgrade its furniture — each
-// hero is their own — unless the two heroes are married or business partners (Fable 3's partnership,
-// core/hero_partners.cpp), when each may do everything on the other's. Both directions, local and
-// online. A building no hero owns is the guest's as shipped: whoever stands at its sign may buy it.
-// The plain henchman owns nothing (EstateOwnerPlayer never answers them).
+// may change its rent, move in, sell, evict or rent it out — each hero is their own — unless the two
+// heroes are married or business partners (Fable 3's partnership, core/hero_partners.cpp), when each may
+// do those on the other's. Both directions, local and online. A building no hero owns is the guest's as
+// shipped: whoever stands at its sign may buy it. The plain henchman owns nothing (EstateOwnerPlayer
+// never answers them).
+//
+// REDECORATING AND FURNITURE SWAPS ARE THE CURRENT OWNER'S ALONE (user 2026-12-14), partners included:
+// the Start / End Redecorate row, the swap prompt, the furniture screen and the swap itself, for local
+// player two and the online joiner alike, and a redecorating ends once its starter no longer owns the
+// building (EstateMayDecorate).
 
 #ifndef REFII_CORE_ESTATE_OWNER_RULE_H
 #define REFII_CORE_ESTATE_OWNER_RULE_H
@@ -47,6 +52,19 @@ constexpr bool EstateActionAllowed(bool purchase, int32_t viewer, int32_t owner,
   }
   const EstateAccess access = EstateAccessFor(viewer, owner, partnership);
   return access == EstateAccess::kOwner || access == EstateAccess::kPartner;
+}
+
+/// Whether `player` may redecorate the building `owner` owns (players 1, 2; owner 0 when no hero owns
+/// it) or swap its furniture: its current owner only, whatever the partnership. Also whether a
+/// redecorating `player` started still stands.
+constexpr bool EstateMayDecorate(int32_t player, int32_t owner) { return player != 0 && player == owner; }
+
+/// Whether a piece's swap prompt is raised for the players targeting it, `starter` the player whose
+/// redecorating of its building stands (0 none; EstateMayDecorate keeps that player its owner). The
+/// targeters are the CECTargeted's bytes, +0x21 a player other than hero two (`by_one`) and +0x22 hero two
+/// (`by_two`); with neither set the prompt's caller is the lock-on path, hero one's.
+constexpr bool EstateSwapPromptFor(bool by_one, bool by_two, int32_t starter) {
+  return ((by_one || !by_two) && starter == 1) || (by_two && starter == 2);
 }
 
 /// The partnership a machine decides by (`own` its own reading, refii_bridge_partnership: both heroes'

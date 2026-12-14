@@ -709,6 +709,14 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCoopPlayerEntities(uint32_t* out_one,
     return (one != 0u ? 1u : 0u) + (two != 0u ? 1u : 0u);
 }
 
+/// The local hero's entity, or 0: the shared shell's RefiiHostGetLocalHero, answered by the same
+/// resolver RefiiHostGetHeroVitals uses.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetLocalHero(void) {
+    const uint8_t* base = GuestBase();
+    const uint32_t em = base == nullptr ? 0u : EntityManager(base);
+    return em == 0u ? 0u : Hero(base, em, 0x80u);
+}
+
 /// The hero, which is what the shell asks this for; Fable 3's vitals are not stated yet, so the
 /// words and values are left zero.
 /// Player one's vitals in the shell's HeroVitals layout (HostBridge.GetHeroVitals), read from the

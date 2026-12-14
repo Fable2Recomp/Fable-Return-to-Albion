@@ -77,7 +77,10 @@
 #include "core/player_store_rule.h"
 #include "core/refii_mod.h"
 #include "core/refii_mod_events.h"
+#include "hooks/entity_save_takeout.h"
+#include "hooks/entity_save_wrap.h"
 #include "hooks/gui_screen_stub_support.h"
+#include "hooks/mpsave_dog.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
@@ -86,6 +89,10 @@ PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_WriteHeroPackage);
 PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_LoadFromDevice);
 PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_LoadCoopHero);
 PPC_EXTERN_FUNC(__imp__rex_lhFrontEnd_CommitNewGame);
+
+namespace refii::vfs {
+bool RaiseStartGame(PPCContext& ctx, uint8_t* base, const std::string& save, const std::string& level);
+}  // namespace refii::vfs
 PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_SignInPlayerTwo);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_ListPickerSaves);
 
@@ -140,6 +147,24 @@ void RaiseSaveWritten(PPCContext& ctx, uint8_t* base, const std::string& name, u
   refii::mods::Dispatch(e);
 }
 
+/// The store's scope rule (core/player_store_rule.h ScopeOf), registered before the first load or write.
+int32_t KeyScope(const char* key, size_t length) {
+  switch (refii::players::ScopeOf(std::string_view(key, length))) {
+    case refii::players::StoreScope::kWorld:
+      return REFII_PLAYER_SCOPE_WORLD;
+    case refii::players::StoreScope::kSession:
+      return REFII_PLAYER_SCOPE_SESSION;
+    case refii::players::StoreScope::kHero:
+      break;
+  }
+  return REFII_PLAYER_SCOPE_HERO;
+}
+
+void EnsureScopeRule() {
+  static const bool registered = (refii_bridge_player_set_scope_rule(&KeyScope), true);
+  (void)registered;
+}
+
 /// After a package write: player `player`'s saved values go beside it.
 void Written(PPCContext& ctx, uint8_t* base, uint32_t name_at, uint32_t player, bool ok) {
   const std::string name = LhText(base, name_at);
@@ -165,13 +190,13 @@ void Written(PPCContext& ctx, uint8_t* base, uint32_t name_at, uint32_t player, 
   RaiseSaveWritten(ctx, base, name, player, true);
 }
 
-/// Local co-op (`game+0x11C == 2`, the guest's IsLocalCoopGame; game = `*(dword_83496AB8 + 12)`): both
-/// heroes are this machine's and their saves one save set. An online joiner's SaveMgr+0 and +4 are its
-/// own hero's, which it does write back.
-bool LocalCoop(uint8_t* base) {
-  const uint32_t root = refii::mods::LoadU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? refii::mods::LoadU32(base, root + 12u) : 0u;
-  return Plausible(game) && refii::mods::LoadU32(base, game + 0x11Cu) == 2u;
+/// Local co-op, as Multiplayer.IsLocalCoopGame states it (TU1 0x82340300 / disc 0x82322AC0: `lwz
+/// r11,0x11C(game); addi r9,r11,-2; cntlzw; extrwi r3,r8,1,26`): both heroes are this machine's and
+/// their saves one save set. An online joiner's SaveMgr+0 and +4 are its own hero's, which it does
+/// write back.
+bool LocalCoop(PPCContext& ctx, uint8_t* base) {
+  PPCContext work = refii::mods::Frame(ctx);
+  return refii::mods::CallGuest(work, base, refii::guest::Address(0x82340300u)) && (work.r3.u32 & 0xFFu) != 0u;
 }
 
 /// Hero two re-reads its achievements: the guest's refresh sub_824DF018 / sub_824A5788 on hero two's
@@ -193,28 +218,42 @@ void RefreshPlayerTwoAchievements(PPCContext& ctx, uint8_t* base, const char* wh
 
 }  // namespace
 
-// The full write: r4 the package's name, r5 the player number. TU1 0x824457E8.
+// The full write: r4 the package's name, r5 the player number, r7 whether failquestsave.bin is written
+// too (WriteSave's second file: `mr r29,r7` 0x824457FC / disc 0x824E8DF4). TU1 0x824457E8. Our entity
+// sections go into the store before it is written beside the package (hooks/entity_save_wrap.h).
 REX_EXTERN(rex_lhSaveManager_WritePackage) {
   REX_FUNC_PROLOGUE();
+  EnsureScopeRule();
   const uint32_t name_at = ctx.r4.u32;
   const uint32_t player = ctx.r5.u32;
+  const bool fail_quest = (ctx.r7.u32 & 0xFFu) != 0u;
   if (player == 1u) {
     // The world is in this package: player two's household as it stands goes with it.
     PPCContext stash = ctx;
     refii::vfs::StashHouseholdForSave(stash, base);
   }
+  refii::saves::SaveWindow(true);
   __imp__rex_lhSaveManager_WritePackage(ctx, base);
-  Written(ctx, base, name_at, player, (ctx.r3.u32 & 0xFFu) != 0u);
+  refii::saves::SaveWindow(false);
+  const bool ok = (ctx.r3.u32 & 0xFFu) != 0u;
+  if (ok) {
+    refii::saves::PackageWritten(static_cast<int32_t>(player), fail_quest);
+    if (player == 1u) {
+      refii::mpsave::DogPackageWritten();
+    }
+  }
+  Written(ctx, base, name_at, player, ok);
 }
 
 // The hero save alone: the same arguments. TU1 0x82445A28. Player two's hero into the save player one
 // plays (SaveMgr+0) is not written (see the head note): r3 = 0, the writer's "not written".
 REX_EXTERN(rex_lhSaveManager_WriteHeroPackage) {
   REX_FUNC_PROLOGUE();
+  EnsureScopeRule();
   const uint32_t manager = ctx.r3.u32;
   const uint32_t name_at = ctx.r4.u32;
   const uint32_t player = ctx.r5.u32;
-  if (player == 2u && LocalCoop(base)) {
+  if (player == 2u && LocalCoop(ctx, base)) {
     const std::string target = LhText(base, name_at);
     if (!target.empty() && target == LhText(base, manager)) {
       REXLOG_WARN("Refii saves: player two's hero NOT written into '{}', the save player one plays", target);
@@ -224,13 +263,23 @@ REX_EXTERN(rex_lhSaveManager_WriteHeroPackage) {
     }
   }
   __imp__rex_lhSaveManager_WriteHeroPackage(ctx, base);
-  Written(ctx, base, name_at, player, (ctx.r3.u32 & 0xFFu) != 0u);
+  const bool ok = (ctx.r3.u32 & 0xFFu) != 0u;
+  if (ok) {
+    refii::saves::HeroPackageWritten(static_cast<int32_t>(player));
+    if (player == 2u && LocalCoop(ctx, base)) {
+      refii::mpsave::DogHeroPackageWritten(base);
+    }
+  }
+  Written(ctx, base, name_at, player, ok);
 }
 
-// Player one's save loaded: the name is in SaveMgr+0 (r3+0). TU1 0x82446B10.
+// Player one's save loaded: the name is in SaveMgr+0 (r3+0); r5 set reads failquestsave.bin instead of
+// mainsave.bin (`if (a3)` → g_SaveName_FailQuestSave, TU1 0x82446B10 / disc 0x824EA150). TU1 0x82446B10.
 REX_EXTERN(rex_lhSaveManager_LoadFromDevice) {
   REX_FUNC_PROLOGUE();
+  EnsureScopeRule();
   const uint32_t manager = ctx.r3.u32;
+  const bool fail_quest = (ctx.r5.u32 & 0xFFu) != 0u;
   const std::string asked = LhText(base, ctx.r4.u32);
   const uint32_t user = refii::mods::LoadU32(base, refii::guest::Address(kSignedInUser));
   if (!asked.empty() && user < 4u) {
@@ -240,13 +289,16 @@ REX_EXTERN(rex_lhSaveManager_LoadFromDevice) {
   // calls LoadScriptSave inside this call (TU1 0x82446E74 `bl SaveGame_DeserializeAndLoadLevel` → 0x82447E14
   // `bl lhLuaScriptSystem_LoadScriptSave`; disc 0x824EA4B4 → 0x824EB448), and our part of the script state lives beside the
   // save (player one's blob refii.lua.save, Engine_SaveCompatLua). Read again after it, as before.
+  // Our entity sections of the file the game reads are read with it, before the game builds an entity.
   if (!asked.empty()) {
     refii_bridge_player_load_saved(1, asked.c_str());
+    refii::saves::SaveLoading(fail_quest);
   }
   __imp__rex_lhSaveManager_LoadFromDevice(ctx, base);
   const std::string name = (ctx.r3.u32 & 0xFFu) != 0u ? LhText(base, manager) : std::string();
   if (!name.empty()) {
     refii_bridge_player_load_saved(1, name.c_str());
+    refii::mpsave::DogSaveLoaded();
     RefiiCoopSavedPickLoaded();  // guest_tick_pump.cpp: a pick kept by co-op play is equipped once
   }
 }
@@ -261,8 +313,16 @@ REX_EXTERN(rex_lhSaveManager_LoadFromDevice) {
 // directly (lhGui_FrontendRoot_HandleGuiEvent TU1 0x826E0E3C / disc 0x826C9264), never through
 // SetStartGameTarget's new-game bind; the commit itself passes that user on (TU1 0x823797FC reads
 // 0x83496AF8 / disc 0x8237A290 reads 0x83496934).
+// START_GAME: the commit names the new game's start itself — `g_StartLevelName = "BWSSlums"` (TU1
+// 0x823796F0..0x82379710 / disc 0x8237A190..0x8237A1B0), `g_PendingLoadSaveName = ""` (0x82379788..
+// 0x82379794), then `lhFrontEndGame_CreateInGameState` (0x82379814 / 0x8237A2B4) — and never calls
+// SetStartGameTarget, so the start is raised here, before it; a refusal leaves the front end where it is.
 REX_EXTERN(rex_lhFrontEnd_CommitNewGame) {
   REX_FUNC_PROLOGUE();
+  if (refii::vfs::RaiseStartGame(ctx, base, std::string(), "BWSSlums")) {
+    REXLOG_INFO("Refii player state: a new game's start was refused by a start_game handler");
+    return;
+  }
   const uint32_t user = refii::mods::LoadU32(base, refii::guest::Address(kSignedInUser));
   if (user < 4u) {
     RefiiAchievementBindUser(user, "");
@@ -273,6 +333,8 @@ REX_EXTERN(rex_lhFrontEnd_CommitNewGame) {
       REXLOG_INFO("Refii player state: a new game: player {} starts with no saved values", player);
     }
   }
+  refii::saves::NewGame();
+  refii::mpsave::DogNewGame();
   __imp__rex_lhFrontEnd_CommitNewGame(ctx, base);
 }
 
@@ -280,19 +342,23 @@ REX_EXTERN(rex_lhFrontEnd_CommitNewGame) {
 // stream was read; a failed open leaves SaveMgr+4 as it was. TU1 0x824482E0.
 REX_EXTERN(rex_lhSaveManager_LoadCoopHero) {
   REX_FUNC_PROLOGUE();
+  EnsureScopeRule();
   const uint32_t manager = ctx.r3.u32;
   const uint32_t content_user = ctx.r4.u32;
   const std::string asked = LhText(base, ctx.r5.u32);
   __imp__rex_lhSaveManager_LoadCoopHero(ctx, base);
   if (!asked.empty() && LhText(base, manager + 4u) == asked) {
     refii_bridge_player_load_saved(2, asked.c_str());
+    // Hero two's own section, beside the hero package the game just read (it carries stats only).
+    PPCContext work = ctx;
+    refii::saves::CoopHeroLoaded(work, base);
     // Hero two's user: its Player's +0x28 when hero two has one (local co-op), else the user the
     // save was opened as (an online joiner picks its own hero, as its own user, before it joins).
     const uint32_t player = refii::vfs::PlayerWithId(base, 2u);
     const uint32_t user = Plausible(player) ? refii::mods::LoadU32(base, player + 0x28u) : content_user;
     if (user < 4u) {
       // The save player one plays is never player two's character: that hero is one no save holds.
-      const bool players_one = LocalCoop(base) && asked == LhText(base, manager);
+      const bool players_one = LocalCoop(ctx, base) && asked == LhText(base, manager);
       RefiiAchievementBindUser(user, players_one ? "" : asked.c_str());
       if (players_one) {
         REXLOG_INFO("Refii achievements: player two picked '{}', the save player one plays: its hero is "
@@ -331,7 +397,7 @@ REX_EXTERN(rex_lhGuiCoopScreen_SignInPlayerTwo) {
 REX_EXTERN(rex_lhGuiCoopScreen_ListPickerSaves) {
   REX_FUNC_PROLOGUE();
   std::string omit;
-  if (LocalCoop(base)) {
+  if (LocalCoop(ctx, base)) {
     const uint32_t root = refii::mods::LoadU32(base, refii::guest::Address(0x83496AB8u));
     const uint32_t game = Plausible(root) ? refii::mods::LoadU32(base, root + 12u) : 0u;
     const uint32_t manager = Plausible(game) ? refii::mods::LoadU32(base, game + 0x94u) : 0u;

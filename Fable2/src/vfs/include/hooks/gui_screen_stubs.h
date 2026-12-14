@@ -127,6 +127,14 @@ bool DispatchTargetQuery(PPCContext& ctx, uint8_t* base, uint32_t player);
 /// `CreditsEnd` — Godot's credits roll ended: the quiet exit.
 bool DispatchCreditsEnd(PPCContext& ctx, uint8_t* base);
 
+/// `CoopPickSave:<N>` / `CoopPickCursor:<N>` (rest = N) — player two's co-op save picker by index: the cursor
+/// on save N, and with `commit` that save loaded and the picker closed (gui_screen_stub_coop.cpp).
+bool DispatchCoopPick(PPCContext& ctx, uint8_t* base, const std::string& rest, bool commit);
+
+/// `CoopSplit:<row>:<value>` / `CoopChoice:<row>:<index>` (name = the whole lever) — player one's share or player two's
+/// henchman row set by value through the guest's own setters (gui_screen_stub_coop.cpp).
+bool DispatchCoopValue(PPCContext& ctx, uint8_t* base, const std::string& name);
+
 }  // namespace refii::vfs
 
 #endif

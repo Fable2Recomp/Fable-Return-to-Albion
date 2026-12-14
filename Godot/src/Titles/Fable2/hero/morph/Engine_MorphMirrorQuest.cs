@@ -19,6 +19,9 @@ public static class Engine_MorphMirrorQuest
     public const int RewardGold = 100;
     public const int TrailMargin = 1;
     public static readonly uint Definition = Engine_GameHash.Fnv1(DefinitionName);
+    public const string ScreenImageName = "albion_Epilogue_Screen_Image";
+    public const string ScreenImagePath = @"art\GUI\questscreenshots\albion_Epilogue_Screen_Image.tex";
+    public static readonly uint ScreenImage = Engine_GameHash.Fnv1(ScreenImageName);
 
     /// <summary>Each tag's own-words key; each language's book gets the line in its own language.</summary>
     public static readonly IReadOnlyList<(string Tag, string Key)> Text = new[]
@@ -39,6 +42,7 @@ public static class Engine_MorphMirrorQuest
     private static readonly uint RewardMoneyField = Engine_GameHash.Fnv1("RewardMoney");
     private static readonly uint PriorityField = Engine_GameHash.Fnv1("DisplayPriority");
     private static readonly uint TypeField = Engine_GameHash.Fnv1("Type");
+    private static readonly uint ScreenShotField = Engine_GameHash.Fnv1("ScreenShot");
 
     public static bool AddDefinition(GdbPatchDatabase patch, GdbMulti multi)
     {
@@ -84,6 +88,57 @@ public static class Engine_MorphMirrorQuest
         patch.Entries.Add(entry);
         patch.Names[Definition] = DefinitionName;
         if (!patch.Aliases.Contains((Definition, Definition))) patch.Aliases.Add((Definition, Definition));
+        AddScreenImage(patch, multi);
+        return true;
+    }
+
+    /// <summary>
+    /// The save card picture is <c>&lt;prefix&gt;_Epilogue_Screen_Image</c>.ScreenShot for the saved quest name
+    /// (TU1 sub_824714E8, disc sub_8283D088); a name with no quest prefix, ours included, asks for "albion", and
+    /// a missing record leaves the card blank. States that record with the picture an empty-name card hashes,
+    /// shaped like a shipped screen image record; a shipped record that already states a picture is kept.
+    /// </summary>
+    public static bool AddScreenImage(GdbPatchDatabase patch, GdbMulti multi)
+    {
+        uint picture = Engine_GameHash.ResourcePath(ScreenImagePath);
+        bool Stated(uint raw) => raw != 0 && raw != GdbHash.Null;
+        uint id = ScreenImage;
+        GdbCursor template = default;
+        if (multi.TryLookup(ScreenImage, out GdbCursor shipped))
+        {
+            if (multi.TryFindInherited(shipped, ScreenShotField, (int)GdbFieldType.String, out _, out uint raw, out _) && Stated(raw))
+                return true;
+            id = shipped.View.RecordHash(shipped.Record);
+            template = shipped;
+        }
+        else
+        {
+            uint best = uint.MaxValue;
+            foreach (GdbView view in multi.Views)
+            {
+                for (int index = 0; index < view.RecordCount; index++)
+                {
+                    uint hash = view.RecordHash(index);
+                    if (hash >= best || !view.TryFindLocalRaw(index, ScreenShotField, (int)GdbFieldType.String, out uint raw, out _) || !Stated(raw))
+                        continue;
+                    best = hash;
+                    template = new GdbCursor(view, index);
+                }
+            }
+            if (!template.Valid) return false;
+        }
+        var entry = new GdbPatchEntry(id, template.View.RecordSchemaFlags(template.Record));
+        foreach (var field in multi.InheritedFields(template))
+            if (field.Hash != ScreenShotField) entry.Properties.Add(new GdbPatchProperty(field.Hash, field.Type, field.Raw));
+        entry.Properties.Add(new GdbPatchProperty(ScreenShotField, GdbFieldType.String, picture));
+        patch.Names[ScreenShotField] = "ScreenShot";
+        patch.Entries.RemoveAll(existing => existing.Id == id);
+        patch.Entries.Add(entry);
+        if (id == ScreenImage)
+        {
+            patch.Names[ScreenImage] = ScreenImageName;
+            if (!patch.Aliases.Contains((ScreenImage, ScreenImage))) patch.Aliases.Add((ScreenImage, ScreenImage));
+        }
         return true;
     }
 

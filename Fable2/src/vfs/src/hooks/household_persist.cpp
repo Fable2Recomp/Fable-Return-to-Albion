@@ -73,6 +73,7 @@
 
 #include "core/guest_build.h"
 #include "core/payload_bridge_fable2.h"
+#include "core/player_store_rule.h"
 #include "core/refii_mod.h"
 #include "vfs_hooks_private.h"
 
@@ -134,6 +135,8 @@ struct Scratch {
   uint32_t PropertiesTag() const { return area + 0x128u; }
   /// 0x100 bytes the body of a GuestArchiveSave / GuestArchiveLoad names its elements in.
   uint32_t Names2() const { return area + 0x140u; }
+  /// A building's UID pair at +20/+24, for the property calls that read nothing else of it.
+  uint32_t Building() const { return area + 0x280u; }
 
   void Names(uint8_t* base) const {
     std::memcpy(base + Top(), "RefiiHousehold", 15u);
@@ -236,6 +239,50 @@ uint64_t StashedHero(const std::vector<uint8_t>& blob) {
   return uid;
 }
 
+/// THE GAME'S FILE WINS (core/mpsave_marks_rule.h, decision D8). A building on the visitor's restored list that
+/// hero one's list holds too (bought for hero one in a stock game while the visitor was away) leaves the visitor's
+/// list before the post-load slot pays anyone for it, and the visitor is owed what they paid (the claim's price,
+/// refii_mpsave_absent_claimant with hero one the present owner). The list is comp69+24 (sentinel at +28, node+8
+/// the record, the record's +0/+4 the building's UID): the owned test `sub_828D14E8(props, building)` (disc
+/// `sub_828B0B38`) and the record erase `sub_828CFE08(props, building, price)` (disc `sub_828AF458`, 0x274 both)
+/// read the building only at +20/+24 (`*v6 != *(a2+20) || v6[1] != *(a2+24)`, TU1 0x828D1588 / 0x828CFEB0), so a
+/// UID pair stands in for a building whose region is not loaded. The erase unlocks achievement 38 when the
+/// record's +0x30 is at most half the price (`srawi r11,r29,1; lwz r10,0x30(r10); addze r9,r11; cmpw cr6,r10,r9;
+/// bgt` 0x828CFEE4..0x828CFEF4 / disc 0x828AF534..0x828AF544): the price given is INT_MIN, which no record's +0x30
+/// is at or below, since this is no sale. Returns the buildings dropped.
+uint32_t DropHeldByHeroOne(const Scratch& s, uint8_t* base, uint32_t properties) {
+  const uint32_t one = refii_mod_player_hero(base, 1);
+  const uint32_t ones = one != 0u ? refii_mod_component(base, one, kProperties) : 0u;
+  if (ones == 0u || ones == properties) {
+    return 0u;
+  }
+  std::vector<uint64_t> uids;
+  const uint32_t sentinel = LoadU32(base, properties + 28u);
+  uint32_t node = Heap(sentinel) ? LoadU32(base, sentinel) : 0u;
+  for (uint32_t n = 0; Heap(node) && node != sentinel && n < 256u; ++n, node = LoadU32(base, node)) {
+    const uint32_t record = LoadU32(base, node + 8u);
+    if (Heap(record)) {
+      uids.push_back((static_cast<uint64_t>(LoadU32(base, record)) << 32) | LoadU32(base, record + 4u));
+    }
+  }
+  const uint32_t building = s.Building();
+  uint32_t dropped = 0u;
+  for (const uint64_t uid : uids) {
+    refii::mods::StoreU32(base, building + 20u, static_cast<uint32_t>(uid >> 32));
+    refii::mods::StoreU32(base, building + 24u, static_cast<uint32_t>(uid));
+    if ((s.Call(base, 0x828D14E8u, ones, building) & 0xFFu) == 0u) {
+      continue;
+    }
+    s.Call(base, 0x828CFE08u, properties, building, 0x80000000u);
+    refii_mpsave_absent_claimant(uid, 1);
+    ++dropped;
+    REXLOG_INFO("Refii household: building {:016X} is hero one's now (the game's save says so); it leaves player "
+                "two's restored list",
+                uid);
+  }
+  return dropped;
+}
+
 bool Restore(const PPCContext& ctx, uint8_t* base, uint32_t hero, const std::vector<uint8_t>& blob,
              bool after_load = true) {
   const uint32_t family = refii_mod_component(base, hero, kFamily);
@@ -276,6 +323,9 @@ bool Restore(const PPCContext& ctx, uint8_t* base, uint32_t hero, const std::vec
     s.Call(base, 0x82C8B610u, reader);
   }
   s.Virtual(base, file, kRelease);
+  if (loaded && after_load) {
+    DropHeldByHeroOne(s, base, properties);
+  }
   for (const uint32_t component : {family, properties}) {
     if (loaded && after_load && component != 0u && base[component + 8u] == 0u) {
       s.Virtual(base, component, kAfterLoad);
@@ -388,6 +438,19 @@ void Reparent(const PPCContext& ctx, uint8_t* base, uint32_t child, uint64_t old
 }
 
 /// Each spouse married to this hero two again, and each member's feelings for them as kept.
+/// Whether hero one's family holds `entity` (Lua_PlayerFamily_IsFamilyMember TU1 0x827AFC90 / disc 0x828259A0:
+/// r3 the family, r4 the entity; its records' UIDs against entity+0x14).
+bool HeroOneHolds(const PPCContext& ctx, uint8_t* base, uint32_t entity) {
+  const uint32_t family = refii_mod_component(base, refii_mod_player_hero(base, 1), kFamily);
+  if (family == 0u) {
+    return false;
+  }
+  PPCContext work = Frame(ctx);
+  work.r3.u64 = family;
+  work.r4.u64 = entity;
+  return CallGuest(work, base, refii::guest::Address(0x827AFC90u)) && (work.r3.u32 & 0xFFu) != 0u;
+}
+
 /// Returns the spouses found in the world.
 uint32_t Remarry(PPCContext& ctx, uint8_t* base, uint32_t hero, uint64_t id, uint64_t old_uid) {
   uint32_t found = 0u;
@@ -399,7 +462,13 @@ uint32_t Remarry(PPCContext& ctx, uint8_t* base, uint32_t hero, uint64_t id, uin
       Reparent(ctx, base, member.entity, old_uid, hero);
     }
     const uint32_t villager = refii_mod_component(base, member.entity, kVillager);
-    if (member.spouse && villager != 0u) {
+    if (member.spouse && villager != 0u && HeroOneHolds(ctx, base, member.entity)) {
+      // The game's file wins (core/mpsave_marks_rule.h): hero one married them (a stock game's save); the
+      // visitor's mark goes and they are not married again here.
+      refii_mpsave_spouse_changed(1, member.uid, 0);
+      REXLOG_INFO("Refii household: player two's ({:012X}) spouse {:016X} is hero one's family now; not married again",
+                  id, member.uid);
+    } else if (member.spouse && villager != 0u) {
       PPCContext marry = Frame(ctx);
       marry.r3.u64 = villager;
       marry.r4.u64 = hero;
@@ -519,7 +588,8 @@ uint64_t HomeOf(uint8_t* base, uint32_t hero, int32_t* count) {
 /// sends who follows whom, and the villagers' AI is the host's, so the joiner's hero two lists
 /// nobody — and its bed (Follow.IsBeingFollowedBySexPartner), estate screen (the follow scans)
 /// and wedding ask exactly that. The host publishes hero two's follow list (comp94: sentinel
-/// *(follow+40), the follower's weak holder at node+12) as a world blob, `refii.followers.two`:
+/// *(follow+40), the follower's weak holder at node+12) as a session blob keyed by player two's hero
+/// (core/player_store_rule.h FollowersKey):
 /// per follower its UID and flags — 1 engaged and 2 following for sex in player two's own opinion
 /// set (block bytes 165 / 167: comp47 +771 / +775), 4 married to hero two (`sub_821C6DB0`).
 void PublishFollowers(const PPCContext& ctx, uint8_t* base, uint32_t two) {
@@ -554,10 +624,12 @@ void PublishFollowers(const PPCContext& ctx, uint8_t* base, uint32_t two) {
     }
     list.push_back(flags);
   }
+  char key[refii::players::kFollowersKeyBytes];
+  refii::players::FollowersKey(refii_bridge_hero_id(2), key);
   if (list.empty()) {
-    refii_bridge_player_blob_set(1, "refii.followers.two", nullptr, 0u);
+    refii_bridge_player_blob_set(1, key, nullptr, 0u);
   } else {
-    refii_bridge_player_blob_set(1, "refii.followers.two", list.data(), static_cast<uint32_t>(list.size()));
+    refii_bridge_player_blob_set(1, key, list.data(), static_cast<uint32_t>(list.size()));
   }
 }
 

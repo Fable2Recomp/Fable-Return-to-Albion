@@ -21,6 +21,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -151,6 +152,21 @@ struct State {
 /// `State::owned`, written under the mutex, so the guest's per-tick call that nearly always
 /// restates the same mask and the per-call readers skip the lock.
 std::atomic<uint32_t> g_owned_mirror{3u};
+
+/// The title's scope rule (refii_bridge_player_set_scope_rule), or none: every key the hero's.
+std::atomic<refii_player_scope_fn> g_scope_rule{nullptr};
+
+int32_t ScopeOf(std::string_view key) {
+  const refii_player_scope_fn rule = g_scope_rule.load(std::memory_order_acquire);
+  return rule != nullptr ? rule(key.data(), key.size()) : REFII_PLAYER_SCOPE_HERO;
+}
+
+/// Whether a key of the save's is player `index`'s to read from it or write into it: never a session key;
+/// player two (index 1) only the hero's.
+bool InScope(int index, std::string_view key) {
+  const int32_t scope = ScopeOf(key);
+  return scope == REFII_PLAYER_SCOPE_HERO || (scope == REFII_PLAYER_SCOPE_WORLD && index == 0);
+}
 
 uint32_t NewEpoch() {
   static uint32_t counter = 0;
@@ -897,6 +913,9 @@ extern "C" void refii_bridge_player_load_saved(int32_t player, const char* save_
         !ValidKey(std::string_view(line).substr(0, equals))) {
       continue;
     }
+    if (!InScope(index, std::string_view(line).substr(0, equals))) {
+      continue;
+    }
     const std::string_view value_text = std::string_view(line).substr(equals + 1);
     Entry entry;
     entry.saved = true;
@@ -930,7 +949,7 @@ extern "C" void refii_bridge_player_load_saved(int32_t player, const char* save_
         file_name.substr(kBlobPrefix.size(), file_name.size() - kBlobPrefix.size() - kBlobSuffix.size());
     std::error_code sized;
     const auto bytes = std::filesystem::file_size(item.path(), sized);
-    if (!ValidKey(key) || sized || bytes > kMaxBlobBytes) {
+    if (!ValidKey(key) || sized || bytes > kMaxBlobBytes || !InScope(index, key)) {
       continue;
     }
     std::ifstream blob_file(item.path(), std::ios::binary);
@@ -977,8 +996,23 @@ extern "C" int32_t refii_bridge_player_write_saved(int32_t player, const char* s
   std::ostringstream text;
   text << "# Refii: this save's hero's mod values (refii_mod_player_*), key=value (a text: key=t:<base64>)\n";
   size_t count = 0;
+  // Player two's write leaves the save's world lines as they are on disk.
+  if (index == 1) {
+    std::ifstream kept(folder / std::string(refii::players::kSaveFileName));
+    std::string line;
+    while (kept && std::getline(kept, line)) {
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
+      const size_t equals = line.find('=');
+      if (!line.empty() && line[0] != '#' && equals != std::string::npos &&
+          ScopeOf(std::string_view(line).substr(0, equals)) == REFII_PLAYER_SCOPE_WORLD) {
+        text << line << '\n';
+      }
+    }
+  }
   for (const auto& [key, entry] : s.stores[index].entries) {
-    if (entry.saved) {
+    if (entry.saved && InScope(index, key)) {
       text << key << '=' << (entry.is_text ? std::string(kTextSavePrefix) + TextBase64(entry.text) : Number(entry.value))
            << '\n';
       ++count;
@@ -1002,6 +1036,9 @@ extern "C" int32_t refii_bridge_player_write_saved(int32_t player, const char* s
   }
   const auto& blobs = s.stores[index].blobs;
   for (const auto& [key, data] : blobs) {
+    if (!InScope(index, key)) {
+      continue;
+    }
     const fs::path blob_target = folder / (std::string(kBlobPrefix) + key + std::string(kBlobSuffix));
     const fs::path blob_temporary = fs::path(blob_target.string() + ".tmp");
     {
@@ -1017,12 +1054,18 @@ extern "C" int32_t refii_bridge_player_write_saved(int32_t player, const char* s
       REXLOG_WARN("Refii player state: could not replace '{}': {}", blob_target.string(), error.message());
     }
   }
-  // A blob dropped since the last write goes from the save too.
+  // A blob dropped since the last write goes from the save too, and a session blob an earlier build wrote;
+  // player two's write leaves the save's world blobs as they are.
   for (const fs::directory_entry& item : fs::directory_iterator(folder, error)) {
     const std::string file_name = item.path().filename().string();
-    if (file_name.starts_with(kBlobPrefix) && file_name.ends_with(kBlobSuffix) &&
-        !blobs.contains(file_name.substr(kBlobPrefix.size(),
-                                         file_name.size() - kBlobPrefix.size() - kBlobSuffix.size()))) {
+    if (!file_name.starts_with(kBlobPrefix) || !file_name.ends_with(kBlobSuffix)) {
+      continue;
+    }
+    const std::string key =
+        file_name.substr(kBlobPrefix.size(), file_name.size() - kBlobPrefix.size() - kBlobSuffix.size());
+    const int32_t scope = ScopeOf(key);
+    if (scope == REFII_PLAYER_SCOPE_SESSION ||
+        (!blobs.contains(key) && !(index == 1 && scope == REFII_PLAYER_SCOPE_WORLD))) {
       std::error_code removed;
       fs::remove(item.path(), removed);
     }
@@ -1035,6 +1078,10 @@ extern "C" int32_t refii_bridge_player_write_saved(int32_t player, const char* s
   REXLOG_INFO("Refii player state: player {} wrote {} saved value(s) and {} blob(s) into save '{}'", player, count,
               blobs.size(), save_name);
   return 1;
+}
+
+extern "C" void refii_bridge_player_set_scope_rule(refii_player_scope_fn rule) {
+  g_scope_rule.store(rule, std::memory_order_release);
 }
 
 extern "C" int32_t refii_bridge_player_blob_get(int32_t player, const char* key, uint8_t* out, uint32_t capacity) {
@@ -1053,6 +1100,35 @@ extern "C" int32_t refii_bridge_player_blob_get(int32_t player, const char* key,
     std::memcpy(out, found->second.data(), found->second.size());
   }
   return size;
+}
+
+extern "C" int32_t refii_bridge_save_file_get(const char* save_name, const char* file, uint8_t* out,
+                                              uint32_t capacity) {
+  if (save_name == nullptr || file == nullptr || !SafeName(file)) {
+    return -1;
+  }
+  std::filesystem::path folder;
+  {
+    State& s = Tables();
+    std::lock_guard lock(s.mutex);
+    folder = SaveFolder(Root(s), save_name);
+  }
+  if (folder.empty()) {
+    return -1;
+  }
+  std::error_code sized;
+  const std::filesystem::path path = folder / std::string(file);
+  const auto bytes = std::filesystem::file_size(path, sized);
+  if (sized || bytes > static_cast<uintmax_t>(INT32_MAX)) {
+    return -1;
+  }
+  if (out != nullptr && capacity >= bytes) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(bytes))) {
+      return -1;
+    }
+  }
+  return static_cast<int32_t>(bytes);
 }
 
 extern "C" void refii_bridge_player_blob_set(int32_t player, const char* key, const uint8_t* data, uint32_t size) {

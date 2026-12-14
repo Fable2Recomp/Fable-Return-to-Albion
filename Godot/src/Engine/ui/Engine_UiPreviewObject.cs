@@ -315,10 +315,22 @@ public partial class Engine_UiPreviewObject : Node3D
 			Engine_UiSceneBuilder.CanvasHeight / Engine_UiSceneBuilder.PixelsPerUnit,
 			(Vector2I)viewport.GetVisibleRect().Size);
 
-		Transform3D placed = Engine_UiTheme.CanvasTransform(_mesh);
+		Transform3D placed = Placed(own);
 		placed.Origin = new Vector3(placed.Origin.X, placed.Origin.Y, placed.Origin.Z - own.Origin.Z);
 		return _stage.Mirror(0, _mesh, placed);
 	}
+
+	/// <summary>
+	/// The placement mesh on the canvas WITHOUT the anchor chain's rotation. The guest's preview
+	/// takes the chain's summed POSITION only (`sub_824253A0`), and the one rotation it reads is
+	/// the anchor's own, which its spinner overwrites every tick (`sub_829B5678` →
+	/// `sub_824254C8`, from 0.0 at `sub_829B4D80`) — that is the spin <see cref="Stated"/>
+	/// already applies. The authored `model.rotation.y` (3.14 in giftgivingscreen and
+	/// upgradefurniture, 3.84 with a 0.49 tilt in shopscreen) never reaches the guest's entity;
+	/// composing it here turned every item to show its back.
+	/// </summary>
+	private Transform3D Placed(Transform3D own) =>
+		new Transform3D(Basis.Identity.Scaled(own.Basis.Scale), own.Origin) * _mesh!.Transform;
 
 	public override void _Process(double delta)
 	{
@@ -343,7 +355,8 @@ public partial class Engine_UiPreviewObject : Node3D
 			return null;
 		}
 
-		Aabb box = _mesh.GlobalTransform * _mesh.GetAabb();
+		Transform3D own = Engine_UiTheme.CanvasTransform(this);
+		Aabb box = Placed(own) * _mesh.GetAabb();
 		return new Rect2(box.Position.X, box.Position.Y, box.Size.X, box.Size.Y);
 	}
 

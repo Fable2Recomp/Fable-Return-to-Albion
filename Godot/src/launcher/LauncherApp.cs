@@ -2828,10 +2828,10 @@ public partial class LauncherApp : Control
 
 	private void AskBuildSpeed(string heading, Action<bool> proceed)
 	{
-		// Nobody is here to choose. All threads is what an unattended run wants anyway.
+		// Nobody is here to choose: keep the stored choice (half the threads unless set otherwise).
 		if (Unattended)
 		{
-			proceed(true);
+			proceed(Recompile.GameCodeBuild.UseAllCores);
 			return;
 		}
 

@@ -10,73 +10,6 @@ REFII_HOST_ABI_EXPORT uint64_t RefiiHostGetNewGameState(uint32_t* generation) {
 }
 
 
-/// The front end's own storage criteria, so a host-drawn menu gates on what the guest gates on.
-///
-/// THREE NUMBERS, AND THEY COME FROM DIFFERENT PLACES ON PURPOSE.
-///
-/// `signed_in` is `(1 << *0x83496AF8) & *0x83496A70` — the active XAM user index against the
-/// signed-in bitmask that `sub_8230AEE8` rebuilds on notification 0xA. Pure memory, so it is
-/// read here rather than posted.
-///
-/// `limit` is `dword_83319620`. The image holds 150; `sub_82378618` — the front-end enter,
-/// vtable slot 0x820A9260 — unconditionally stores 6 over it before the menu can dispatch. So
-/// this is read live and is only meaningful once the front end has entered, which is the same
-/// moment the count below becomes meaningful.
-///
-/// `count` CANNOT be read. It is the return value of `sub_82443308`, a guest call, so it comes
-/// from the tick pump's sample — see SampleSavedGameCount in guest_tick_pump.cpp. -1 means the
-/// pump has not taken one yet, and a caller must not read that as "no saves": the front-end
-/// menu is drawn from this, and answering 0 too early is how Load Game goes missing on a
-/// profile that has six saves.
-///
-/// These are the exact inputs to the guest's two decisions. Load Game spawns when
-/// `signed_in && count > 0` (`sub_826E2220` at 0x826E2264..0x826E2278); New Game is refused
-/// with GUI_REACHED_SAVE_GAME_LIMIT_WARNING when `count >= limit` (0x826E0148).
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSaveState(uint32_t* out_signed_in, int32_t* out_count,
-                               uint32_t* out_limit) {
-    if (out_signed_in != nullptr) {
-        *out_signed_in = 0;
-    }
-    if (out_count != nullptr) {
-        *out_count = -1;
-    }
-    if (out_limit != nullptr) {
-        *out_limit = 0;
-    }
-
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    auto read32 = [base](uint32_t address) -> uint32_t { return GuestWordAt(base, address); };
-
-    const uint32_t kActiveUserIndex = refii::guest::Address(0x83496AF8u);
-    const uint32_t kSignedInMask = refii::guest::Address(0x83496A70u);
-    const uint32_t kSaveSlotLimit = refii::guest::Address(0x83319620u);
-
-    const uint32_t user = read32(kActiveUserIndex);
-    const uint32_t mask = read32(kSignedInMask);
-
-    if (out_signed_in != nullptr) {
-        // Guarded shift: the index is a 0..3 XAM user index, but it is guest memory and a
-        // shift by 32 or more is undefined rather than merely wrong.
-        *out_signed_in = (user < 32u && ((mask >> user) & 1u) != 0u) ? 1u : 0u;
-    }
-    if (out_count != nullptr) {
-        *out_count = refii::vfs::GuestSavedGameCount();
-    }
-    if (out_limit != nullptr) {
-        *out_limit = read32(kSaveSlotLimit);
-    }
-    return 1;
-}
-
 /// The guest's installed-language table, so a host drawing the language menu draws the real one.
 ///
 /// Base `dword_83319930`, stride 96, count `dword_83319934`, current index `dword_83319938`.
@@ -218,11 +151,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCurrentCulture(char* out, uint32_t ca
     return refii::vfs::StatedCultureCode(current - 1u, out, capacity);
 }
 
-
-/// Triggers a background save-count sample on the guest tick thread.
-REFII_HOST_ABI_EXPORT void RefiiHostRefreshSaveState(void) {
-    refii::vfs::RefreshGuestSavedGameCount();
-}
 
 /// Non-zero while the guest is IN its front end (title screen / main menu), stated value 18.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFrontEndState(void) {

@@ -9,8 +9,8 @@ namespace Refii.Titles.Fable2;
 using Refii.Save;
 
 /// <summary>
-/// The Lua section of a Fable 2 save: the Pluto stream of <c>GetSaveTable()</c>, read into objects and
-/// written back byte for byte.
+/// The Lua section of a Fable 2 save: the Pluto stream of <c>GetSaveTable()</c>, read into objects. Read
+/// only: nothing of ours writes the game's stream.
 /// </summary>
 /// <remarks>
 /// <para>WHERE IT IS. <c>mainsave.bin</c> (and <c>failquestsave.bin</c>) inflate to the Header and
@@ -310,93 +310,6 @@ public sealed class Engine_SaveLuaStream
 		}
 	}
 
-	// ---------------------------------------------------------------- writing
-
-	/// <summary>The stream with every object numbered in the order written, as Pluto numbers them.</summary>
-	public byte[] Write()
-	{
-		var output = new MemoryStream();
-		var renumbered = new Dictionary<int, int>();
-		int counter = 0;
-		Exception? failure = null;
-		var thread = new Thread(() =>
-		{
-			try
-			{
-				Emit(Root);
-			}
-			catch (InvalidDataException e)
-			{
-				failure = e;
-			}
-		}, 256 * 1024 * 1024);
-		thread.Start();
-		thread.Join();
-		if (failure != null)
-		{
-			throw failure;
-		}
-
-		return output.ToArray();
-
-		void Word(int value)
-		{
-			Span<byte> b = stackalloc byte[4];
-			WriteU32(b, (uint)value);
-			output.Write(b);
-		}
-
-		void Emit(Value value)
-		{
-			if (!value.IsObject)
-			{
-				Word(0);
-				if (value.Ref == 0)
-				{
-					Word(0);
-					return;
-				}
-
-				if (!renumbered.TryGetValue(value.Ref, out int to))
-				{
-					throw new InvalidDataException($"a back reference to {value.Ref} comes before the object");
-				}
-
-				Word(to);
-				return;
-			}
-
-			Word(1);
-			counter++;
-			if (value.Ref != 0)
-			{
-				renumbered[value.Ref] = counter;
-			}
-
-			Word(counter);
-			Word(value.Type);
-			foreach (object part in value.Parts)
-			{
-				if (part is byte[] bytes)
-				{
-					output.Write(bytes);
-				}
-				else
-				{
-					Emit((Value)part);
-				}
-			}
-		}
-	}
-
-	/// <summary>A light userdata object (a permanent's key).</summary>
-	public static Value LightUserdata(uint value)
-	{
-		var bytes = new byte[4];
-		WriteU32(bytes, value);
-		return new Value { IsObject = true, Type = TLight, Parts = { bytes } };
-	}
-
 	// ---------------------------------------------------------------- the section in a save
 
 	/// <summary>
@@ -449,12 +362,4 @@ public sealed class Engine_SaveLuaStream
 
 	private static uint ReadU32(byte[] b, int at) =>
 		(uint)((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]);
-
-	private static void WriteU32(Span<byte> at, uint value)
-	{
-		at[0] = (byte)(value >> 24);
-		at[1] = (byte)(value >> 16);
-		at[2] = (byte)(value >> 8);
-		at[3] = (byte)value;
-	}
 }

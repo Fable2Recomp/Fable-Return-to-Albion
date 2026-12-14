@@ -214,16 +214,6 @@ void refii_bridge_estate_intent_post(const char* text);
 uint32_t refii_bridge_estate_intent_take(char* out, uint32_t capacity);
 int32_t refii_bridge_menu_populating(void);
 
-// Saved-game count. The payload samples it by calling the guest's own probe on the tick
-// thread; the host reads the answer. Non-zero from _wants_ means "take a fresh sample".
-//
-// Clear and note are separate, and the pump clears BEFORE it probes: the probe runs guest
-// code, and a request the host makes during it has to survive. Clearing afterwards would
-// swallow that one and leave the host waiting on an answer that never refreshes.
-int32_t refii_bridge_guest_tick_pump_wants_save_count(void);
-void refii_bridge_guest_tick_pump_clear_save_count_request(void);
-void refii_bridge_guest_tick_pump_note_save_count(int32_t count);
-void refii_bridge_guest_tick_pump_request_save_count(void);
 
 // The in-game loading screen the guest stood up, or 0. Shared because the payload's own
 // finisher and the host's step finisher must not disagree about which object that is.
@@ -285,7 +275,6 @@ int32_t refii_bridge_staged_menu_attribute(const char* name, char* text, uint32_
 // Each POD goes over as const void* because its definition is in hero_derived.h, which is
 // C++; the host casts it back. "sell" is int32_t rather than bool for the reason the
 // contract gives at the top of this file.
-void refii_bridge_publish_coop_screen(const void* coop);
 
 /// The highlighted row Godot's list states for an in-game screen (screen 0 clears): what the
 /// guest's `g_Menu:GetHighlightedMenuItemData()` reader `sub_826C1B50` answers with instead of
@@ -396,12 +385,29 @@ void refii_bridge_coowner_set(uint64_t uid, uint64_t id);
 int32_t refii_bridge_owed(uint64_t id);
 void refii_bridge_owed_add(uint64_t id, int32_t gold);
 
+// THE OWNERSHIP MARKS of the multiplayer save (src/core/mpsave_marks.cpp, rules core/mpsave_marks_rule.h):
+// the game bought (owned 1, `price` paid) or sold (0) building `uid` for player `player`'s hero; the hero
+// who owns `uid` while not in the game (0 none) — `present_owner` the player whose property list holds it,
+// and 1 drops the claim (the game's file wins) with the visitor owed what they paid; the game married
+// (1) or parted (0) player `player`'s hero and villager `villager`; whether that hero may marry them; the name
+// kept in this world for hero `id` (its length into `out`, 0 none).
+void refii_mpsave_property_changed(int32_t player, uint64_t uid, int32_t owned, int32_t price);
+uint64_t refii_mpsave_absent_claimant(uint64_t uid, int32_t present_owner);
+int32_t refii_mpsave_visitor_name(uint64_t id, char* out, uint32_t capacity);
+void refii_mpsave_spouse_changed(int32_t player, uint64_t villager, int32_t married);
+int32_t refii_mpsave_may_marry(int32_t player, uint64_t villager);
+
 // ONE-TIME COLLECTABLES PER PLAYER (src/core/coop_collectables.cpp): silver keys by entity address and
-// UniqueID; a player's taking is a saved player value. The mask is bit 0 player one, bit 1 player two.
+// UniqueID; a player's taking is that hero's took mark in this world. The mask is bit 0 player one, bit 1
+// player two.
 void refii_bridge_collectable_track(uint32_t address, uint64_t uid);
 void refii_bridge_collectable_forget(uint32_t address);
 uint32_t refii_bridge_collectable_mask(uint64_t uid);
 void refii_bridge_collectable_take(int32_t player, uint64_t uid);
+// - THE TOOK MARKS (core/mpsave_marks_rule.h): whether `player`'s hero has opened the silver-key chest or taken
+//   the silver key with UniqueID `uid` in this world, and the mark that they have.
+int32_t refii_bridge_took(int32_t player, uint64_t uid);
+void refii_bridge_take(int32_t player, uint64_t uid);
 // - the host reads (address, mask) pairs of the tracked keys someone has taken; returns the pairs.
 uint32_t refii_bridge_collectable_masks(uint32_t* out, uint32_t capacity);
 
@@ -421,14 +427,19 @@ uint32_t refii_bridge_hero_one_holder(const uint8_t* base, uint32_t players);
 // Hero one's real holder while the calling thread has the slot lent, else 0.
 uint32_t refii_bridge_hero_slot_lent_here(void);
 
-// PLAYER TWO'S SPLIT-SCREEN HUD (src/core/coop_hud_two.cpp): their targeted title and d-pad
-// icons, from the guest's own builders called for hero two (hooks/guest_tick_pump.cpp).
-// - the pump states them each tick (known 0 off split screen; icons: up, left, down, right);
-void refii_bridge_player_two_hud_state(int32_t known, uint32_t target, const char* title,
-                                       const char* const* icons);
+// PLAYER TWO'S SPLIT-SCREEN HUD (src/core/coop_hud_two.cpp): their targeted readout and d-pad
+// icons, from the guest's own builders and driver called for hero two (hooks/guest_tick_pump.cpp,
+// hooks/p2_targeted_stated.cpp).
+// - the pump states the d-pad each tick (known 0 off split screen; icons: up, left, down, right);
+void refii_bridge_player_two_hud_state(int32_t known, const char* const* icons);
+// - the readout as the driver published it: 12 words in RefiiHostGetTargetedQuery's layout (null:
+//   no living citizen in focus) and the title the publisher composes; known 0 off split screen;
+void refii_bridge_player_two_targeted_state(int32_t known, const uint32_t* words, const char* title);
 // - the host reads the title then the four icon paths, newline-separated, and the targeted
 //   entity; returns 1 when stated.
 uint32_t refii_bridge_player_two_hud(uint32_t* target, char* out, uint32_t capacity);
+// - the host reads the readout's 12 words; returns 12 when stated, else 0.
+uint32_t refii_bridge_player_two_targeted(uint32_t* words, uint32_t capacity);
 // - nonzero while player two's d-pad fill runs (the shared tutorial calls are skipped); the
 //   payload's own (the pump sets it, coop_hero_hooks.cpp reads it).
 int32_t refii_bridge_dpad_query_two(void);
@@ -455,6 +466,56 @@ int32_t refii_bridge_loading_text_overlay(uint32_t manager, const char* text);
 void refii_bridge_loading_text_tip(uint32_t screen, uint32_t key, uint32_t index, uint32_t count);
 void refii_bridge_loading_text_spinner(uint32_t screen);
 int32_t refii_bridge_loading_text_read(uint32_t* out_words, char* text, uint32_t capacity);
+
+// EACH SPELL MANAGER'S D-PAD SLOTS (src/core/spell_slots_state.cpp), as the guest's validator leaves the
+// table (hooks/spell_slots_stated.cpp): keyed by the manager's owner entity (manager+4), five slots, -1
+// empty. A new manager is stated at once (its constructor's reset ends in the validator); the read
+// answers 0 before an owner's first statement.
+void refii_bridge_spell_slots_stated(uint32_t owner, uint32_t manager, const int8_t* slots);
+int32_t refii_bridge_spell_slots(uint32_t owner, uint32_t* manager, int8_t* slots);
+
+// WHAT EACH ENTITY WEARS, ITS GENDER AND ITS SCARS (src/core/worn_records_state.cpp), as the guest's own
+// calls consume them (hooks/worn_records_stated.cpp, hooks/scars_stated.cpp), keyed by the entity:
+// - a worn record is REFII_WORN_RECORD_WORDS words {record hash, open byte (component 15 +0x3D), dye
+//   flags (bit 0 slot 1 dyed, bit 1 slot 2), colour 1, brightness 1 bits, colour 2, brightness 2 bits},
+//   a colour packing its bytes in memory order from the low end;
+// - gender is CECGender +0xC as the hider tests it (1 female, 2 male), 0 before it has;
+// - a scar is REFII_SCAR_WORDS words {body area, record, permanent 0/1};
+// - the readers copy at most `capacity` records and return how many; `forget` at lhEntity_Destroy.
+#define REFII_WORN_RECORD_WORDS 7u
+#define REFII_SCAR_WORDS 3u
+void refii_bridge_worn_records_stated(uint32_t entity, const uint32_t* words, uint32_t items);
+void refii_bridge_gender_stated(uint32_t entity, uint32_t gender);
+void refii_bridge_scars_stated(uint32_t entity, const uint32_t* words, uint32_t scars);
+void refii_bridge_stated_looks_forget(uint32_t entity);
+uint32_t refii_bridge_worn_records(uint32_t entity, uint32_t* out_words, uint32_t capacity, uint32_t* gender);
+uint32_t refii_bridge_stated_gender(uint32_t entity);
+uint32_t refii_bridge_stated_scars(uint32_t entity, uint32_t* out_words, uint32_t capacity);
+
+// EACH CARRIED ITEM'S DYE (src/core/item_dye_state.cpp), as the guest's dye accessor answers it at each
+// inventory sample (hooks/item_dye_stated.cpp), keyed by the owner entity: REFII_ITEM_DYE_WORDS words per item
+// {item, record hash, flags (bit 0 slot 1 dyed, bit 1 slot 2), colour 1, brightness 1 bits, colour 2,
+// brightness 2 bits}. The read copies the six words after the item and names the owner; 0 when unstated.
+#define REFII_ITEM_DYE_WORDS 7u
+void refii_bridge_item_dyes_stated(uint32_t owner, const uint32_t* words, uint32_t items);
+uint32_t refii_bridge_item_dye(uint32_t item, uint32_t* out_words, uint32_t* owner);
+
+// EACH ENTITY'S LIGHTING ZONE (src/core/light_zone_state.cpp): its renderable's +0xD0 as the zone setter
+// leaves it (hooks/light_zone_stated.cpp). The read answers 0 before the setter has run for the entity.
+void refii_bridge_light_zone_stated(uint32_t entity, uint32_t zone);
+void refii_bridge_light_zone_forget(uint32_t entity);
+int32_t refii_bridge_light_zone(uint32_t entity, uint32_t* zone);
+
+// THE PAUSE BOOK'S MINIMAP TOKENS (src/core/pause_tokens_state.cpp), as the guest places them once per open
+// (hooks/pause_tokens_stated.cpp): `begin` from the ported OnEnter before the placer runs, with the dog to
+// plot instead of the guest's when the pause is player two's (their own co-op dog, 0 none); `note` per token
+// (0 hero, 1 dog) with its world point and the screen's extent; `turn` the hero token's. The read writes
+// REFII_PAUSE_TOKEN_FLOATS {has hero, x, y, z, turn, has dog, x, y, z, extent}; 0 before the first open.
+#define REFII_PAUSE_TOKEN_FLOATS 10u
+void refii_bridge_pause_tokens_begin(uint32_t dog_entity);
+void refii_bridge_pause_token_note(uint32_t token, float x, float y, float z, float extent);
+void refii_bridge_pause_token_turn(float turn);
+int32_t refii_bridge_pause_tokens(float* out, uint32_t capacity, uint32_t* dog_entity);
 
 // THE GAME LOOP'S CLOCK AND TICK (src/core/sim_clock_state.cpp, hooks/sim_clock_stated.cpp): loop+0x110
 // seconds at each of lhGameLoop_Tick's two stores, and loop+0xFC at lhEngine_FrameUpdate's increment.

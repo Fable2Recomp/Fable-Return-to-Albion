@@ -28,7 +28,10 @@ public sealed partial class Engine_UiSpellAssignSet
 	/// <summary>Whether the guest has either player's spell wheel open, as last sampled.</summary>
 	public static bool GuestWheelOpen { get; private set; }
 
-	/// <summary>The spell types the hero can cast at power level 0, or null while unknown.</summary>
+	/// <summary>
+	/// The spell types the hero can cast at power level 0 as the shown widget lists them, or null while
+	/// no widget states them: the guest's own open then decides.
+	/// </summary>
 	public static int? HeroSpellTypes { get; private set; }
 
 	/// <summary>
@@ -78,7 +81,7 @@ public sealed partial class Engine_UiSpellAssignSet
 	/// <summary>Publishes this frame's sample (<see cref="_spells"/>) and art host for the statics above.</summary>
 	private void PublishForTouch()
 	{
-		HeroSpellTypes = _spells.Known ? _spells.Choices(0).Count : null;
+		HeroSpellTypes = _spells.Known && _spells.Any ? _spells.Choices(0).Count : null;
 		HeroSpells = _spells;
 		GuestWheelOpen = _spells.WheelOpen || _spells.WheelOpenPlayerTwo;
 		_artHost = Host;

@@ -15,8 +15,8 @@ namespace Refii.Mods;
 /// A mod FUSES into a save through the records its GDB patch adds (inventory and equipment carry
 /// record ids), through the player store's keys and through <c>RefiiModSave</c>. The stamp carries,
 /// per mod, the added record ids (from the patch compositor at mount time) and the key prefixes
-/// the mod owns (its name and a dot), so a save can be filtered for a mod that is no longer
-/// installed without the mod's package.
+/// the mod owns (its name and a dot), so a mod that is no longer installed is known without the
+/// mod's package: its keys held out of the player store, its records left out of player two's kit.
 ///
 /// Presence is by NAME. A mod present at another version is not missing — its records are its
 /// own to keep stable — and the next save re-stamps the version. A mod the save never saw is
@@ -27,9 +27,20 @@ public static class ModSaveStamp
 {
 	/// <summary>
 	/// The GDB record ids each enabled mod ADDS, by mod name — set by the mount from
-	/// <see cref="Refii.Gdb.GdbPatchCompositor.AddedRecordsByMod"/>, read when a save is stamped.
+	/// <see cref="Refii.Gdb.GdbPatchCompositor.AddedRecordsByMod"/>, read when a save is stamped, and
+	/// stated to the payload's save take-out (<see cref="ModRecordStatement"/>).
 	/// </summary>
-	public static IReadOnlyDictionary<string, IReadOnlyCollection<uint>> RecordsByMod { get; set; } =
+	public static IReadOnlyDictionary<string, IReadOnlyCollection<uint>> RecordsByMod
+	{
+		get => _recordsByMod;
+		set
+		{
+			_recordsByMod = value;
+			ModRecordStatement.Set(value);
+		}
+	}
+
+	private static IReadOnlyDictionary<string, IReadOnlyCollection<uint>> _recordsByMod =
 		new Dictionary<string, IReadOnlyCollection<uint>>(StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>
@@ -91,7 +102,7 @@ public static class ModSaveStamp
 	{
 		public bool Same => Missing.Count == 0 && Changed.Count == 0 && Added.Count == 0;
 
-		/// <summary>The records every missing mod added: what the filter removes.</summary>
+		/// <summary>The records every missing mod added: what player two's kit leaves out.</summary>
 		public HashSet<uint> MissingRecords()
 		{
 			var records = new HashSet<uint>();
@@ -173,8 +184,8 @@ public static class ModSaveStamp
 	/// and one line about them when there are any. The guest TOLERATES an unknown record on load
 	/// (an inventory item becomes an unresolved entry, Category -1; a worn one contributes
 	/// nothing; a weapon id wields a component-less entity — TU1 `sub_82763F2C`, `sub_824C0678`,
-	/// `sub_824AC94C`), so the filter is what keeps those from ever reaching the guest, and the
-	/// notice says what is left out rather than threatening a crash.
+	/// `sub_824AC94C`), so such a save loads, and the notice says the mod's state is kept with the
+	/// save rather than threatening a crash. The game's files are never filtered.
 	///
 	/// AN EXTERNAL MANAGER'S MODS (<paramref name="external"/>, the title's sidecar layer — Fable 2's
 	/// Archon's Toolbox) follow under their own heading, written by that manager, and are NOT filtered: their
@@ -246,9 +257,9 @@ public static class ModSaveStamp
 	}
 
 	/// <summary>
-	/// The next stamp after a save is written: the running set, with the held records of mods
-	/// still missing carried over (a mod enabled again had its records restored on load, so its
-	/// hold is dropped).
+	/// The next stamp after a save is written: the running set, with every hold carried over — a
+	/// missing mod's keys, and the records an earlier build took out of the game's files, which are in
+	/// no game file (a mod enabled again had its keys put back at the load, so they are gone from it).
 	/// </summary>
 	public static SaveSidecar.ModsLayer Restamp(SaveSidecar.ModsLayer? previous, SaveSidecar.ModsLayer current)
 	{
@@ -259,7 +270,7 @@ public static class ModSaveStamp
 
 		foreach ((string name, SaveSidecar.HeldRecords held) in previous.Held)
 		{
-			if (current.Find(name) is null && !held.IsEmpty)
+			if (!held.IsEmpty)
 			{
 				current.Held[name] = held;
 			}

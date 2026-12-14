@@ -478,6 +478,12 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPartnerCameraAlphas(uint32_t known_se
     return refii_bridge_partner_camera_alphas_read(known_serial, out_entities, out_alphas, capacity, out_serial);
 }
 
+/// The owned entities whose alpha follows their owner's (the guest's OwnedEntity owner and OwnerEntity alpha message), and
+/// that owner: up to `capacity` {owned, owner} guest entity addresses; returns how many are held (may exceed it).
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAlphaOwners(uint32_t* out_owned, uint32_t* out_owners, uint32_t capacity) {
+    return refii_bridge_alpha_owners_read(out_owned, out_owners, capacity);
+}
+
 extern "C" uint32_t RefiiSystemMessageBoxFront(char* out, uint32_t capacity);
 extern "C" void RefiiXamNotePad(uint32_t user, int32_t connected);
 extern "C" int RefiiSystemMessageBoxAnswer(uint32_t id, int32_t button);
@@ -1071,6 +1077,12 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostFinishMovie(void) {
 REFII_HOST_ABI_EXPORT int RefiiHostGetMovieRect(float* out_x0, float* out_y0,
                                                 float* out_x1, float* out_y1) {
     return refii::movie::Rect(out_x0, out_y0, out_x1, out_y1) != 0 ? 1 : 0;
+}
+
+/// The caption line the guest draws over its movie now, UTF-8 (the story movies' timed lines):
+/// `out_generation` changes whenever it does. Returns the length written; 0 when it draws none.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetMovieCaption(char* out, uint32_t capacity, uint32_t* out_generation) {
+    return refii::movie::Caption(out, capacity, out_generation);
 }
 
 extern "C" void RefiiVfsSetGuestRender(int32_t on);

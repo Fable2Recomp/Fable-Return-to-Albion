@@ -124,6 +124,13 @@ public sealed class Engine_Title
 	/// </summary>
 	public bool SupportsClassicShaders { get; private init; } = true;
 
+	/// <summary>
+	/// Whether the guest decides the skip of the startup videos it asks for (<see cref="Refii.Game.GameVideo.GuestDecidesSkip"/>).
+	/// Fable 2: the startup object's own listener `lhApp_OnSkipMovieInput` (TU1 0x82377DC8 / disc 0x82378868)
+	/// takes any press once the logo has shown more than 300 frames (threshold 5.0 at 1/60 a frame).
+	/// </summary>
+	public bool GuestSkipsStartupVideos { get; private init; }
+
 	/// <summary>How the title's Gameface text element lays out: box canvas, font buckets, line advance.</summary>
 	public Refii.Ui.Engine_UiTextContract UiText { get; private init; } = Refii.Ui.Engine_UiTextContract.Fable2;
 
@@ -243,6 +250,7 @@ public sealed class Engine_Title
 	{
 		OwnWords = Refii.Text.Engine_OwnWords.Fable2,
 		SaveSlots = 10,
+		GuestSkipsStartupVideos = true,
 		TitleUpdateDataFiles = new[] { "tu1_data.bnk" },
 	};
 

@@ -36,28 +36,47 @@ namespace {
 
 bool Plausible(uint32_t value) { return value >= 0x10000u && value < 0xC0000000u; }
 
-/// The registry's index in the manager's vector, or -1 when it is not one of them.
-int RegistryIndex(uint8_t* base, uint32_t registry) {
-    const uint32_t gui = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496B08u));
-    if (!Plausible(gui)) return -1;
-    const uint32_t manager = refii::vfs::LoadGuestU32(base, gui + 0x20u);
-    if (!Plausible(manager)) return -1;
-    const uint32_t vector = refii::vfs::LoadGuestU32(base, manager + 0x20u);
-    if (!Plausible(vector)) return -1;
-    const uint32_t begin = refii::vfs::LoadGuestU32(base, vector + 28u);
-    const uint32_t end = refii::vfs::LoadGuestU32(base, vector + 32u);
-    if (!Plausible(begin) || end <= begin || (end - begin) > 0x400u) return -1;
-    for (uint32_t at = begin, index = 0; at < end; at += 4u, ++index) {
-        if (refii::vfs::LoadGuestU32(base, at) == registry) return static_cast<int>(index);
+// THE REGISTRIES' INDICES. The HUD's registries are made only by `rex_lhHudRegistries_Build` (TU1
+// `sub_827F0F00` / disc `sub_827CD8B8`, on `*(manager+0x20)`): it pushes 13 nulls, then stores each new
+// registry at a fixed index of its vector (`lwz r11,4(r31)` 0x827F1168 with r31 = this+24, then
+// `stw r9,0(r11)` 0x827F1188 .. `stw r9,0x30(r11)` 0x827F15A8; disc 0x827CDB40 .. 0x827CDF60). The guest
+// itself takes them by that index (`sub_823CA428` uses [7]). So the table is the build's own output,
+// taken as its call returns, and dropped by `rex_lhHudRegistries_Destroy`.
+constexpr uint32_t kHudRegistries = 13u;
+
+std::mutex g_index_lock;
+std::vector<uint32_t> g_index;
+
+/// The registry's index as the last build stored it, or -1 when it is not one of them.
+int RegistryIndex(uint32_t registry) {
+    std::lock_guard<std::mutex> lock(g_index_lock);
+    for (size_t i = 0; i < g_index.size(); ++i) {
+        if (g_index[i] == registry) return static_cast<int>(i);
     }
     return -1;
+}
+
+void NoteBuilt(uint8_t* base, uint32_t built) {
+    std::vector<uint32_t> index;
+    const uint32_t begin = Plausible(built) ? refii::vfs::LoadGuestU32(base, built + 28u) : 0u;
+    const uint32_t end = Plausible(built) ? refii::vfs::LoadGuestU32(base, built + 32u) : 0u;
+    if (Plausible(begin) && end - begin == kHudRegistries * 4u) {
+        for (uint32_t at = begin; at < end; at += 4u) index.push_back(refii::vfs::LoadGuestU32(base, at));
+    }
+    std::lock_guard<std::mutex> lock(g_index_lock);
+    g_index = std::move(index);
+}
+
+void ForgetBuilt() {
+    std::lock_guard<std::mutex> lock(g_index_lock);
+    g_index.clear();
 }
 
 std::mutex g_said_lock;
 std::unordered_map<uint64_t, uint32_t> g_said;
 
 void State(uint8_t* base, uint32_t registry, uint32_t hash, uint32_t slide, bool played) {
-    const int index = RegistryIndex(base, registry);
+    const int index = RegistryIndex(registry);
     if (index < 0) return;
     // A capture (refii_bridge_gui_capture_begin) takes every statement and leaves this machine's own
     // "said" record alone: what it captures is another machine's, not this screen's.
@@ -197,7 +216,7 @@ std::string Number(float value) {
 
 void PostValue(uint8_t* base, const char* name, uint32_t registry, uint32_t hash,
                std::vector<std::string> values) {
-    const int index = RegistryIndex(base, registry);
+    const int index = RegistryIndex(registry);
     if (index < 0) return;
     std::string said;
     for (const std::string& value : values) {
@@ -276,8 +295,14 @@ void ForgetWhatWasSaid() {
 // The targeted readout's publisher `sub_823FD410(f1 opinion, r3 block, r4 record)` (disc
 // `sub_8256CB40`): the record's first word is the entity it publishes (`sub_821B2390(*a3)`
 // 0x823fd478, `*(*a3 + 144) & 0x40` 0x823fd530). Everything else it publishes goes through the
-// registry writers above; the entity is stated here, when it is another one.
+// registry writers above; the entity is stated here, when it is another one. Player two's readout block
+// is answered by p2_targeted_stated.cpp and never reaches the guest's publisher.
+namespace refii::vfs {
+bool PlayerTwoTargetedPublish(PPCContext& ctx, uint8_t* base);
+}  // namespace refii::vfs
+
 REX_EXTERN(rex_lhHudTargeted_Publish) {
+    if (refii::vfs::PlayerTwoTargetedPublish(ctx, base)) return;
     const uint32_t record = ctx.r4.u32;
     const uint32_t entity = Plausible(record) ? refii::vfs::LoadGuestU32(base, record) : 0u;
     __imp__rex_lhHudTargeted_Publish(ctx, base);
@@ -408,6 +433,7 @@ REX_EXTERN(rex_lhHudRegistries_ResetBindings) {
 
 REX_EXTERN(rex_lhHudRegistries_Destroy) {
     __imp__rex_lhHudRegistries_Destroy(ctx, base);
+    ForgetBuilt();
     ForgetWhatWasSaid();
     PostWords("@Gui.RegistryReset", {});
 }
@@ -415,7 +441,9 @@ REX_EXTERN(rex_lhHudRegistries_Destroy) {
 REX_EXTERN(rex_lhHudRegistries_Build) {
     ForgetWhatWasSaid();
     PostWords("@Gui.RegistryReset", {});
+    const uint32_t built = ctx.r3.u32;
     __imp__rex_lhHudRegistries_Build(ctx, base);
+    NoteBuilt(base, built);
 }
 
 REX_EXTERN(rex_lhGuiRegistry_SetMeter) {

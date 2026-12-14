@@ -27,6 +27,7 @@ PPC_EXTERN_FUNC(rex_lhAudio_SetSfxVolume);
 PPC_EXTERN_FUNC(rex_lhAudio_SetMusicVolume);
 PPC_EXTERN_FUNC(rex_lhAudio_SetSpeechVolume);
 PPC_EXTERN_FUNC(rex_lhAudio_SetSpeakerMode);
+PPC_EXTERN_FUNC(rex_lhGuiPickBox_SetIndex);
 
 using namespace refii::vfs::stub;
 using refii::guest::Address;
@@ -80,7 +81,12 @@ REX_EXTERN(rex_lhGuiOptionsScreen_OnEnter) {
     Call(ctx, base, s.frame, 0x82B49750u, {pages, item});
   }
   MakeString(ctx, base, s.frame, text, text + 0x10u, "Foreground.Book");
-  Call(ctx, base, s.frame, 0x82990610u, {h + 28u, pages, text, pres, 1u});
+  {
+    // The pages' readers pick their hero inline (Game `sub_829BF088` 0x829BF0E8, Controls `sub_829BFF18`
+    // 0x829BFF74; disc 0x828D8540 / 0x828D94EC): player two's book states hero two's values.
+    OwnerScope owner(base, 18u, false);
+    Call(ctx, base, s.frame, 0x82990610u, {h + 28u, pages, text, pres, 1u});
+  }
   base[h + 69u] = 0u;
   Call(ctx, base, s.frame, 0x826B8348u, {LoadU32(base, g + 76u), 8u});
   StoreU32(base, h + 552u, LoadU32(base, h + 4u) != 0u ? 2u : 1u);
@@ -147,17 +153,14 @@ bool DispatchOptions(PPCContext& ctx, uint8_t* base, uint32_t player, const std:
     return true;
   }
 
-  // The local record and its entity, as every page commit inlines them (TU1 0x829BF6A4..0x829BF71C,
-  // disc 0x828D8AFC..): `sub_821C7CE0` / 0x821C7D38 (key 1 when NET+0x34 && NET+0x35, else 2), then
-  // the handle at record+0xC, `sub_8229EE78` / 0x82455F20. User = record+0x28 (0x829C0854).
+  // The local record, as the Video commit takes it (`sub_821C7CE0` / 0x821C7D38); its user is
+  // record+0x28 (0x829C0854).
   const uint32_t record = Call(ctx, base, s.frame, 0x821C7CE0u, {});
-  const uint32_t entity = Plausible(record) ? Call(ctx, base, s.frame, 0x8229EE78u, {record}) : 0u;
   const uint32_t user = Plausible(record) ? LoadU32(base, record + 0x28u) : 0u;
   const uint32_t game_root = LoadU32(base, Address(0x83496AB8u));
   const uint32_t game = Plausible(game_root) ? LoadU32(base, game_root + 0xCu) : 0u;
   const uint32_t profiles = Plausible(game) ? LoadU32(base, game + 0x94u) : 0u;  // SaveMgr, 0x829C0858
   const uint32_t audio = LoadU32(base, Address(0x83496D9Cu));                     // 0x829C1614
-  const uint32_t comp33 = Plausible(entity) ? refii_mod_component(base, entity, 33u) : 0u;
   const uint32_t index = static_cast<uint32_t>(value);
 
   const auto float_call = [&](void (*fn)(PPCContext&, uint8_t*), uint32_t r3, uint32_t r4, double f1) {
@@ -226,62 +229,81 @@ bool DispatchOptions(PPCContext& ctx, uint8_t* base, uint32_t player, const std:
     return true;
   }
 
-  if (setting == "subtitles") {
-    // Game commit 0x829BF85C..0x829BF8A4 / 0x828D8CB8..0x828D8CFC: SUBOBJ = *(*(G+0x20)+0x44); on a
-    // change SUBOBJ+4 = v, and turning off with a subtitle up (SUBOBJ+0x20) hides it now,
-    // `sub_827E8390(SUBOBJ, 1)` / 0x827CC6A8. Gated like the commit on comp33 (0x829BF834).
-    const uint32_t holder = LoadU32(base, g + 0x20u);
-    const uint32_t subtitles = Plausible(holder) ? LoadU32(base, holder + 0x44u) : 0u;
-    if (!Plausible(comp33) || !Plausible(subtitles)) {
-      REXLOG_INFO("Refii guest-tick pump: Options:subtitles — no hero or subtitle object, dropped");
-      return true;
+  // THE GAME AND CONTROLS PAGES COMMIT THEIR ROWS THEMSELVES. Each commit reads every row's pickbox
+  // index, `sub_829C18B8(&handle, page+0x1C, row)` / 0x828D9FE8 then `lwz 0x24(widget)` (Game 0x829BF848 /
+  // 0x829BF85C, disc 0x828D8CA0 / 0x828D8CB4; Controls 0x829C0294 / 0x829C02A8, disc 0x828D980C /
+  // 0x828D9820), and applies them: Game `sub_829BF698` / 0x828D8AF0 row 0 subtitles (SUBOBJ+4, and the
+  // showing line hidden when turned off), rows 1..4 on player one's book only (breadcrumbs `sub_829BF2F8`,
+  // tutorials comp33+0x28, orbs `sub_829BEAF8`, autojoin `sub_829BEEA8`); Controls `sub_829C00E0` /
+  // 0x828D9658 row 0 invert, comp33+0x2A (0x829C02B8 / 0x828D9830). The guest runs them from each page's
+  // accept (+16 on 36: 0x829BFAA0 / 0x828D8EF8, 0x829C0350 / 0x828D98C8) after left/right moved the row
+  // through `rex_lhGuiPickBox_SetIndex` (+0x24, 0x82882264 / 0x8288637C). So: the page's reader (+4)
+  // restates the committed values into every row, the one row is set, and the page commits.
+  struct PageRow {
+    const char* setting;
+    uint32_t page;
+    uint32_t vtable;
+    uint32_t commit;
+    uint32_t row;
+    uint32_t limit;
+    bool player_one_only;
+  };
+  static constexpr PageRow kRows[] = {
+      {"subtitles", kOptionsGamePage, 0x820F03ECu, 0x829BF698u, 0u, 1u, false},
+      {"breadcrumbs", kOptionsGamePage, 0x820F03ECu, 0x829BF698u, 1u, 4u, true},
+      {"tutorials", kOptionsGamePage, 0x820F03ECu, 0x829BF698u, 2u, 1u, true},
+      {"orbs", kOptionsGamePage, 0x820F03ECu, 0x829BF698u, 3u, 2u, true},
+      {"autojoin", kOptionsGamePage, 0x820F03ECu, 0x829BF698u, 4u, 1u, true},
+      {"invert", kOptionsControlsPage, 0x820F0440u, 0x829C00E0u, 0u, 1u, false},
+  };
+  for (const PageRow& r : kRows) {
+    if (setting != r.setting) {
+      continue;
     }
-    const uint8_t on = index == 1u ? 1u : 0u;
-    if (base[subtitles + 4u] != on) {
-      base[subtitles + 4u] = on;
-      if (on == 0u && LoadU32(base, subtitles + 0x20u) != 0u) {
-        Call(ctx, base, s.frame, 0x827E8390u, {subtitles, 1u});
-      }
-    }
-    restate(kOptionsGamePage);
-    REXLOG_INFO("Refii guest-tick pump: Options:subtitles {}", on);
-    return true;
-  }
-
-  if (setting == "invert") {
-    // Controls commit `sub_829C00E0` / 0x828D9658: comp33+0x2A = (idx == 1) (0x829C02B8 / 0x828D9830).
-    if (!Plausible(comp33)) {
-      REXLOG_INFO("Refii guest-tick pump: Options:invert — no hero, dropped");
-      return true;
-    }
-    base[comp33 + 0x2Au] = index == 1u ? 1u : 0u;
-    restate(kOptionsControlsPage);
-    REXLOG_INFO("Refii guest-tick pump: Options:invert {}", index == 1u ? 1 : 0);
-    return true;
-  }
-
-  if (setting == "breadcrumbs" || setting == "tutorials" || setting == "orbs" || setting == "autojoin") {
-    // The Game page's rows 1..4 exist only while the pause root's owner is player one
-    // (`FindScreenHandler(QM,0)+4 == 0`, 0x829BF8B4..0x829BF8C8 / 0x828D8D0C..).
+    // Rows 1..4 exist only while the pause root's owner is player one (`FindScreenHandler(QM,0)+4 == 0`,
+    // 0x829BF8B4..0x829BF8C8 / 0x828D8D0C..; the reader binds them under the same test).
     const uint32_t root = handler(0u);
-    if (player != 1u || (Plausible(root) && LoadU32(base, root + 4u) != 0u) || !Plausible(comp33)) {
+    if (r.player_one_only && (player != 1u || (Plausible(root) && LoadU32(base, root + 4u) != 0u))) {
       REXLOG_INFO("Refii guest-tick pump: Options:{} for player {} — player one's row, refused", setting, player);
       return true;
     }
-    if (setting == "breadcrumbs" && index <= 4u) {
-      Call(ctx, base, s.frame, 0x829BF2F8u, {0u, index});  // 0x829BF8F4 / 0x828D8750
-    } else if (setting == "tutorials") {
-      base[comp33 + 0x28u] = index == 1u ? 1u : 0u;  // 0x829BF934 / 0x828D8D8C
-    } else if (setting == "orbs" && index <= 2u) {
-      Call(ctx, base, s.frame, 0x829BEAF8u, {0u, index});  // 0x829BF954 / 0x828D7F50
-    } else if (setting == "autojoin") {
-      Call(ctx, base, s.frame, 0x829BEEA8u, {0u, index != 0u ? 1u : 0u});  // 0x829BF980 / 0x828D8300
-    } else {
+    const uint32_t chosen = r.limit == 1u ? (index == 1u ? 1u : 0u) : index;
+    if (chosen > r.limit) {
       REXLOG_INFO("Refii guest-tick pump: Options:{}:{} out of range — dropped", setting, index);
       return true;
     }
-    restate(kOptionsGamePage);
-    REXLOG_INFO("Refii guest-tick pump: Options:{} {}", setting, index);
+    const uint32_t page = options + r.page;
+    if (LoadU32(base, page) != Address(r.vtable)) {
+      REXLOG_INFO("Refii guest-tick pump: Options:{} — the page is not built, dropped", setting);
+      return true;
+    }
+    // The restate, SetIndex and the commit for the book's owner: the commits pick their hero inline
+    // (Game `sub_829BF698` 0x829BF6F0, Controls `sub_829C00E0` 0x829C0140; disc 0x828D8B48 / 0x828D96B8).
+    // Gamma and audio stay player one's (one display, one mixer, player one's profile).
+    OwnerScope owner(base, 18u, false);
+    restate(r.page);
+    const uint32_t handle = s.data + 0x40u;
+    StoreU32(base, handle, 0u);
+    StoreU32(base, handle + 4u, 0u);
+    Call(ctx, base, s.frame, 0x829C18B8u, {handle, page + 0x1Cu, r.row});
+    const uint32_t widget = LoadU32(base, handle);
+    Call(ctx, base, s.frame, 0x821B7B18u, {handle});
+    if (!Plausible(widget)) {
+      REXLOG_INFO("Refii guest-tick pump: Options:{} — the page has no row {}, dropped", setting, r.row);
+      return true;
+    }
+    PPCContext set = ctx;
+    set.r1.u32 = s.frame;
+    set.r3.u32 = widget;
+    set.r4.u32 = chosen;
+    rex_lhGuiPickBox_SetIndex(set, base);
+    if ((set.r3.u32 & 0xFFu) == 0u) {
+      // An unbound pickbox keeps its constructor's -1, which the commit would read as OFF.
+      REXLOG_INFO("Refii guest-tick pump: Options:{} — row {} is not bound, not committed", setting, r.row);
+      return true;
+    }
+    Call(ctx, base, s.frame, r.commit, {page});
+    REXLOG_INFO("Refii guest-tick pump: Options:{} {} — committed by the page (0x{:08X})", setting, chosen, r.commit);
     return true;
   }
 
