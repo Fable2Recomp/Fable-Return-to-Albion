@@ -123,7 +123,7 @@ public static class Engine_GameGdb
 			if (includeTu)
 			{
 				byte[]? tuBlob = resolver(path + ".tu") ?? resolver("data/" + path + ".tu");
-				if (tuBlob is not null)
+				if (tuBlob is not null && (blob is null || GdbMagic.ShouldApplyOverlay(blob, tuBlob)))
 				{
 					blobs.Add(tuBlob);
 				}

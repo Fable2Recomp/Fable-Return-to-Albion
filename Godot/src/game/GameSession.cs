@@ -312,6 +312,7 @@ public partial class GameSession : Node
 		// straight failed launches. The warm-up screen renders every shader first, overlapping
 		// the asset mount's worker; _Process starts the boot once both are done.
 		_bootDirectory = directory;
+		HostBridge.ArmEarlyCrashHandlers();
 		Refii.Models.Engine_ShaderWarmup.Begin(this, directory);
 	}
 

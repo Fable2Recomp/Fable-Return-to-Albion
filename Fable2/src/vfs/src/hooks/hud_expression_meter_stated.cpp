@@ -13,31 +13,64 @@
 // +14 latched, +16 position 0..100, +20 speed per second, +36 / +37 hit A / B, +38 live,
 // +40 band.
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
 
 #include "vfs_hooks_private.h"
 #include "core/gui_native_calls.h"
+#include "core/payload_bridge_fable2.h"
 #include "hooks/ppc_externs.h"
 
 namespace {
 
+constexpr int64_t kTickSyncHeartbeatMs = 500;
+
 std::mutex g_lock;
 std::array<uint32_t, 11> g_said{};
 bool g_said_any = false;
+int64_t g_last_post_ms = 0;
 
-void StateMeter(uint8_t* base, uint32_t meter) {
+int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void StateMeter(uint8_t* base, uint32_t meter, bool from_tick) {
     if (meter < 0x10000u) return;
     const auto word = [&](uint32_t at) { return refii::vfs::LoadGuestU32(base, meter + at); };
     const std::array<uint32_t, 11> now{base[meter],      word(4u),         base[meter + 12u], base[meter + 13u],
                                        base[meter + 14u], word(16u),        word(20u),         base[meter + 36u],
                                        base[meter + 37u], base[meter + 38u], word(40u)};
+    if (from_tick && (now[1] == 0u || now[4] == 0u)) {
+        refii_bridge_clear_expression_meter_press_latch();
+    }
+
+    const int64_t now_ms = NowMs();
     {
         std::lock_guard<std::mutex> lock(g_lock);
-        if (g_said_any && now == g_said) return;
+        if (g_said_any) {
+            if (now == g_said) return;
+            if (from_tick) {
+                bool non_pos_changed = false;
+                for (size_t i = 0; i < now.size(); ++i) {
+                    if (i != 5u && now[i] != g_said[i]) {
+                        non_pos_changed = true;
+                        break;
+                    }
+                }
+                // Let the host clock integrate position smoothly between guest ticks;
+                // only post on tick when lifecycle/speed/band changes or at the 2 Hz safety sync.
+                if (!non_pos_changed && (now_ms - g_last_post_ms) < kTickSyncHeartbeatMs) {
+                    return;
+                }
+            }
+        }
         g_said = now;
         g_said_any = true;
+        g_last_post_ms = now_ms;
     }
 
     refii::vfs::GuiNativeCall call;
@@ -58,33 +91,36 @@ REX_EXTERN(rex_lhHudExpressionMeter_Tick) {
     REX_FUNC_PROLOGUE();
     const uint32_t meter = ctx.r3.u32;
     __imp__rex_lhHudExpressionMeter_Tick(ctx, base);
-    StateMeter(base, meter);
+    StateMeter(base, meter, true);
 }
 
 REX_EXTERN(rex_lhHudExpressionMeter_ArmPip) {
     REX_FUNC_PROLOGUE();
     const uint32_t meter = ctx.r3.u32;
+    refii_bridge_clear_expression_meter_press_latch();
     __imp__rex_lhHudExpressionMeter_ArmPip(ctx, base);
-    StateMeter(base, meter);
+    StateMeter(base, meter, false);
 }
 
 REX_EXTERN(rex_lhHudExpressionMeter_Judge) {
     REX_FUNC_PROLOGUE();
     const uint32_t meter = ctx.r3.u32;
+    refii_bridge_clear_expression_meter_press_latch();
     __imp__rex_lhHudExpressionMeter_Judge(ctx, base);
-    StateMeter(base, meter);
+    StateMeter(base, meter, false);
 }
 
 REX_EXTERN(rex_lhHudExpressionMeter_Start) {
     REX_FUNC_PROLOGUE();
     const uint32_t meter = ctx.r3.u32;
     __imp__rex_lhHudExpressionMeter_Start(ctx, base);
-    StateMeter(base, meter);
+    StateMeter(base, meter, false);
 }
 
 REX_EXTERN(rex_lhHudExpressionMeter_TurnOff) {
     REX_FUNC_PROLOGUE();
     const uint32_t meter = ctx.r3.u32;
+    refii_bridge_clear_expression_meter_press_latch();
     __imp__rex_lhHudExpressionMeter_TurnOff(ctx, base);
-    StateMeter(base, meter);
+    StateMeter(base, meter, false);
 }

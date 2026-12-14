@@ -133,36 +133,13 @@ void ResolvePath() {
     if (g_path[0] != '\0') {
         return;
     }
-    std::error_code ec;
-#if defined(__ANDROID__)
-    // Android's /proc/self/exe is app_process64 under /system/bin, so an executable-relative
-    // crash path is unwritable. The host states its private root before initialization
-    // (RefiiHostSetAppRoot); stderr stays the fallback while it is unset.
-    std::filesystem::path dir = RefiiGetAppRoot();
-    if (dir.empty()) {
+    const std::filesystem::path path = RefiiResolveCrashLogPath();
+    if (path.empty()) {
         return;
     }
-#elif defined(__APPLE__)
-    char exe_buffer[4096] = {};
-    uint32_t exe_size = sizeof(exe_buffer);
-    std::filesystem::path dir = _NSGetExecutablePath(exe_buffer, &exe_size) == 0
-                                    ? std::filesystem::path(exe_buffer).parent_path()
-                                    : std::filesystem::current_path(ec);
-#else
-    std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-    std::filesystem::path dir = ec ? std::filesystem::current_path(ec) : exe.parent_path();
-#endif
-    // The title's own logs folder when the host stated one (RefiiHostSetLogDirectory).
-    const std::filesystem::path logs = RefiiGetLogDirectory().empty() ? dir / "logs" : RefiiGetLogDirectory();
-    std::filesystem::create_directories(logs, ec);
-    // Named by the title's config file (refii / refiii), so two titles' crashes do not interleave
-    // in one record; refii's when the host stated none.
-    std::string stem = RefiiGetConfigPath().stem().string();
-    if (stem.empty()) {
-        stem = "refii";
-    }
-    const std::string path = (logs / (stem + "_crash.log")).string();
-    std::snprintf(g_path, sizeof(g_path), "%s", path.c_str());
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::snprintf(g_path, sizeof(g_path), "%s", path.string().c_str());
 }
 
 void Append(int fd, const char* text) { refii_host_backtrace::WriteAll(fd, text); }
@@ -625,6 +602,7 @@ void ReportEmbeddedFailure(const char* kind, const std::string& detail) {
     crash::ResolvePath();
     crash::ReportFatal(line, 0);
 #else
+    RefiiWriteWindowsCrashRecord(kind, nullptr, detail.empty() ? nullptr : detail.c_str());
     std::fputs(line, stderr);
 #endif
 
@@ -796,6 +774,9 @@ void InstallEmbeddedFailureHandlers() {
 #endif
 
 #ifdef _WIN32
+    // Install the unified Windows crash record writer BEFORE chaining SaveTracyOnUnhandled
+    // so unhandled exceptions write refii_crash.log after saving Tracy, then chain cleanly.
+    RefiiInstallWindowsCrashRecorder();
     // Always on. A crash that prints nothing costs a whole test run to learn nothing from;
     // the handler is capped and only reports faults that were going to be fatal anyway.
     ::AddVectoredExceptionHandler(1, TraceThrowHandler);
@@ -859,6 +840,17 @@ void InstallEmbeddedFailureHandlers() {
         ReportEmbeddedFailure("CRT invalid parameter", {});
         std::abort();
     });
+#endif
+}
+
+/// Publishes the resolved crash path and arms native crash/abort/terminate handlers early
+/// before shader warmup and guest initialization.
+void ArmEarlyCrashHandlers() {
+    RefiiPrepareCrashLogPath();
+    InstallEmbeddedFailureHandlers();
+#ifndef _WIN32
+    crash::g_path[0] = '\0';
+    crash::ResolvePath();
 #endif
 }
 

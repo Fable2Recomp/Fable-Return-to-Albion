@@ -778,28 +778,19 @@ public sealed partial class Engine_ClipAnimator
 		_lastRunnerUid = runnerUid;
 		LastTopUid = topUid;
 
-		// Normalized crossfade ratio between runnerUid and topUid:
-		// Evaluated continuously as topWeight / (topWeight + runnerWeight), matching `sub_82232BF8`.
+		// Primary crossfade ratio between runner (partner) and top (winner).
+		// Fable 2's `sub_82211660` blends directly by `topWeight` (short-circuited at 0.98333 /
+		// 0.01667), NOT by `topWeight / (topWeight + runnerWeight)` (which belongs to `sub_82232BF8`,
+		// the same-group overlay combiner). Fable 3's `sub_821E9728` / `anim_walk.h` similarly
+		// weights top by `w` and partners by `(1 - w) * s_i / sum`.
 		float topWeight = 0f;
 		if (haveTop && top is not null)
 		{
 			topWeight = RecordWeightAt(top, pairAt);
 		}
 
-		topShare = 1f;
-		if (runnerWeight > 1e-4f)
-		{
-			float sum = topWeight + runnerWeight;
-			topShare = sum > 1e-4f ? Mathf.Clamp(topWeight / sum, 0f, 1f) : 1f;
-		}
-		else
-		{
-			topShare = 1f;
-		}
-
-		// The guest's short-circuits, the title's (Engine_TitleRig.CrossfadeTopAlone / PartnerAlone).
-		if (topShare >= _titleRig.CrossfadeTopAlone) topShare = 1f;
-		if (topShare <= _titleRig.CrossfadePartnerAlone) topShare = 0f;
+		topShare = ComputePrimaryTopShare(
+			topWeight, runnerWeight, _titleRig.CrossfadeTopAlone, _titleRig.CrossfadePartnerAlone);
 
 		// How far the crossfade ratio moved in one frame; a step moves every bone by that
 		// fraction of the distance between two clips. Reported.
@@ -1465,6 +1456,33 @@ public sealed partial class Engine_ClipAnimator
 		}
 
 		return applied;
+	}
+
+	/// <summary>
+	/// Primary crossfade factor between runner (partner) and top (winner), matching Fable 2's
+	/// <c>sub_82211660</c> (raw <c>topWeight</c>, short-circuited at <paramref name="crossfadeTopAlone"/>
+	/// and <paramref name="crossfadePartnerAlone"/>) and Fable 3's <c>sub_821E9728</c> (<c>top = w</c>).
+	/// </summary>
+	internal static float ComputePrimaryTopShare(
+		float topWeight, float runnerWeight, float crossfadeTopAlone, float crossfadePartnerAlone)
+	{
+		if (runnerWeight <= 1e-4f)
+		{
+			return 1f;
+		}
+
+		float share = Mathf.Clamp(topWeight, 0f, 1f);
+		if (share >= crossfadeTopAlone)
+		{
+			return 1f;
+		}
+
+		if (share <= crossfadePartnerAlone)
+		{
+			return 0f;
+		}
+
+		return share;
 	}
 
 }

@@ -43,6 +43,7 @@ set(REFII_VFS_RUNTIME_SOURCES
     # The game loop's clock, the installed languages' codes and the environment (time, themes,
     # precipitation), each stated by the guest's own calls in the payload and read by the host bridge.
     ${REFII_VFS_ROOT}/src/core/sim_clock_state.cpp
+    ${REFII_VFS_ROOT}/src/core/expression_meter_press_state.cpp
     ${REFII_VFS_ROOT}/src/core/culture_state.cpp
     ${REFII_VFS_ROOT}/src/core/environment_state.cpp
     # One-time collectables per player: silver keys each player takes for themselves.

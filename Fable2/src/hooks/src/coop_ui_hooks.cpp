@@ -57,6 +57,7 @@
 #include <rex/ppc/func.h>
 
 #include "core/guest_build.h"
+#include "core/guest_memory.h"
 #include "core/guest_state.h"
 #include "core/payload_bridge_fable2.h"
 #include "core/refii_coop_role.h"
@@ -130,9 +131,28 @@ void RefiiCoopTutorialHero(PPCRegister& r3) {
 }
 
 // The job meter's Player (`r3`, Player 1): player two's while player two works the job.
+// Also applies any host-captured press position latch into meter+16 before sub_823D21C0 runs.
 void RefiiCoopJobMeterPlayer(PPCRegister& r3) {
   uint8_t* base = RefiiGuestBase();
-  if (base == nullptr || RefiiCoopJobWorker() != 2 || RefiiCoopGetOwnHero() == 0) {
+  if (base == nullptr) {
+    return;
+  }
+
+  float latched_pos = 0.0f;
+  if (refii_bridge_peek_expression_meter_press_latch(&latched_pos) != 0) {
+    const uint32_t gui = refii::guestmem::LoadGuestU32(base, refii::guest::Address(0x83496B08u));
+    const uint32_t mgr = Plausible(gui) ? refii::guestmem::LoadGuestU32(base, gui + 0x20u) : 0u;
+    const uint32_t meter = Plausible(mgr) ? refii::guestmem::LoadGuestU32(base, mgr + 0x2Cu) : 0u;
+    if (Plausible(meter)) {
+      const uint32_t mode = refii::guestmem::LoadGuestU32(base, meter + 4u);
+      const uint8_t latched = base[meter + 14u];
+      if ((mode == 1u || mode == 2u) && latched != 0u) {
+        refii::guestmem::StoreGuestF32(base, meter + 16u, latched_pos);
+      }
+    }
+  }
+
+  if (RefiiCoopJobWorker() != 2 || RefiiCoopGetOwnHero() == 0) {
     return;
   }
   const uint32_t two = PlayerWithId(base, 2u);

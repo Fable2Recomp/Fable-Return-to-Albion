@@ -28,6 +28,28 @@ public static partial class Fable2Bridge
 	private static extern int RefiiHostGetLoadingScreenText(
 		uint[] outWords, byte[] text, uint capacity);
 
+	[DllImport("refii_hostbridge")]
+	private static extern void RefiiHostLatchExpressionMeterPress(float position);
+
+	/// <summary>
+	/// Latches the exact host timing-meter position at the instant the player pressed A/E
+	/// so the guest's 15 Hz judgment tests the displayed position rather than a stale poll.
+	/// </summary>
+	public static void LatchExpressionMeterPress(float position)
+	{
+		if (TryGetAbiVersion() is null || !IsGuestUp)
+		{
+			return;
+		}
+		try
+		{
+			RefiiHostLatchExpressionMeterPress(position);
+		}
+		catch (EntryPointNotFoundException)
+		{
+		}
+	}
+
 	/// <summary>
 	/// Which of the three ways the guest lays its loading art out. A normal level load packs the
 	/// 1280x720 image into a square texture in two pieces with the right-hand strip stored

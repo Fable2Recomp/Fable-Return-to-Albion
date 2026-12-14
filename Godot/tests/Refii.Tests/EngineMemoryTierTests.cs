@@ -119,4 +119,27 @@ public sealed class EngineMemoryTierTests
         AssertThat(Engine_MemoryTier.HeadroomBytes("MemTotal: 9 kB\nSwapFree: 24 kB\n")).IsEqual(-1L);
         AssertThat(Engine_MemoryTier.HeadroomBytes("MemAvailable: lots\n")).IsEqual(-1L);
     }
+
+    [TestCase]
+    public void UnifiedMemoryPlatformClassifiesEightGigabyteAndroidAsLowAndTriggersProactiveLoadGc()
+    {
+        // Exact AYN Thor 8 GB MemTotal reported in Issue #175 device.txt (7,363,580 kB).
+        long aynThorBytes = 7363580L * 1024L;
+        AssertThat(Engine_MemoryTier.ClassifyTotalMemoryBytes(aynThorBytes, unifiedMemoryPlatform: true)).IsEqual(MemoryTier.Low);
+        AssertThat(Engine_MemoryTier.ClassifyTotalMemoryBytes(aynThorBytes, unifiedMemoryPlatform: false)).IsEqual(MemoryTier.Medium);
+        AssertThat(Engine_MemoryTier.ClassifyTotalMemoryBytes(11L << 30, unifiedMemoryPlatform: true)).IsEqual(MemoryTier.Medium);
+
+        // Low-RAM collects at 100 MB steps (vs 200 MB on Medium) and when headroom falls below floor.
+        long baseline = 200L << 20;
+        long headroomOk = Engine_MemoryTier.LoadHeadroomFloorBytes + (256L << 20);
+        long headroomLow = Engine_MemoryTier.LoadHeadroomFloorBytes - 1;
+        AssertThat(Engine_MemoryTier.ShouldCollectForLoad(
+            baseline + (100L << 20), baseline, Engine_MemoryTier.LoadCollectionGapSeconds - 0.1, isLowRam: true, headroomLow)).IsFalse();
+        AssertThat(Engine_MemoryTier.ShouldCollectForLoad(
+            baseline + (100L << 20), baseline, Engine_MemoryTier.LoadCollectionGapSeconds, isLowRam: true, headroomOk)).IsTrue();
+        AssertThat(Engine_MemoryTier.ShouldCollectForLoad(
+            baseline + (100L << 20), baseline, Engine_MemoryTier.LoadCollectionGapSeconds, isLowRam: false, headroomOk)).IsFalse();
+        AssertThat(Engine_MemoryTier.ShouldCollectForLoad(
+            baseline, baseline, Engine_MemoryTier.LoadCollectionGapSeconds, isLowRam: true, headroomLow)).IsTrue();
+    }
 }

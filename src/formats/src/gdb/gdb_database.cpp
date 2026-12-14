@@ -44,6 +44,15 @@ void AppendBe16(std::vector<uint8_t>* out, uint16_t value) {
   out->push_back(static_cast<uint8_t>(value));
 }
 
+bool IsValidGdbVersionWord(uint32_t magic) {
+  const uint8_t b0 = static_cast<uint8_t>(magic >> 24);
+  const uint8_t b1 = static_cast<uint8_t>(magic >> 16);
+  const uint8_t b2 = static_cast<uint8_t>(magic >> 8);
+  const uint8_t b3 = static_cast<uint8_t>(magic);
+  return b0 == 'G' && b1 == 'D' && b2 >= 'A' && b2 <= 'Z' &&
+         (b3 == 0x00 || b3 == 0xFF);
+}
+
 bool Fail(std::string* error, std::string message) {
   if (error != nullptr) {
     *error = std::move(message);
@@ -374,6 +383,12 @@ const std::string* GdbDatabase::FindName(uint32_t hash) const {
   return &names[match->second].second;
 }
 
+bool IsValidGdbMagic(const uint8_t* data, size_t size) {
+  return data != nullptr && size >= 4 && data[0] == 'G' && data[1] == 'D' &&
+         data[2] >= 'A' && data[2] <= 'Z' &&
+         (data[3] == 0x00 || data[3] == 0xFF);
+}
+
 bool ParseGdb(const uint8_t* data, size_t size, GdbDatabase* out,
               std::string* error) {
   // These parsers run inside the game process on untrusted bytes; no
@@ -390,9 +405,10 @@ bool ParseGdb(const uint8_t* data, size_t size, GdbDatabase* out,
 static bool ParseGdbImpl(const uint8_t* data, size_t size, GdbDatabase* out,
               std::string* error) {
   *out = GdbDatabase{};
-  if (size < kHeaderSize || std::memcmp(data, "GDB\0", 4) != 0) {
+  if (size < kHeaderSize || !IsValidGdbMagic(data, size)) {
     return Fail(error, "not a GDB file (bad magic or truncated header)");
   }
+  out->magic = ReadBe32(data);
   const uint64_t entry_count = ReadBe32(data + 4);
   const uint64_t records_size = ReadBe32(data + 8);
   const uint64_t schemas_size = ReadBe32(data + 12);
@@ -525,6 +541,10 @@ bool SerializeGdb(const GdbDatabase& database, std::vector<uint8_t>* out,
 static bool SerializeGdbImpl(const GdbDatabase& database, std::vector<uint8_t>* out,
                   std::string* error) {
   out->clear();
+  const uint32_t magic = database.magic != 0 ? database.magic : kDefaultMagic;
+  if (!IsValidGdbVersionWord(magic)) {
+    return Fail(error, "invalid GDB magic word");
+  }
   std::vector<uint32_t> order(database.entries.size());
   std::iota(order.begin(), order.end(), 0u);
   std::stable_sort(order.begin(), order.end(),
@@ -605,7 +625,7 @@ static bool SerializeGdbImpl(const GdbDatabase& database, std::vector<uint8_t>* 
 
   out->reserve(kHeaderSize + records.size() + schemas.size() +
                8 * entry_count + 8 * aliases.size() + 64);
-  out->insert(out->end(), {'G', 'D', 'B', '\0'});
+  AppendBe32(out, magic);
   AppendBe32(out, static_cast<uint32_t>(entry_count));
   AppendBe32(out, static_cast<uint32_t>(records_size));
   AppendBe32(out, static_cast<uint32_t>(schemas.size()));

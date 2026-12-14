@@ -1315,6 +1315,7 @@ public partial class LauncherApp : Control
 			_launchDock.StopBuildRequested += OnStopBuildPressed;
 
 			_reinstallPanel.ReinstallRequested += StartInstallFlow;
+			_reinstallPanel.ManageDlcRequested += StartManageDlcFlow;
 			_reinstallPanel.BuildGameCodeRequested += StartGameCodeBuild;
 			_reinstallPanel.PauseBuildRequested += OnPauseBuildPressed;
 			_reinstallPanel.ResumeBuildRequested += OnPauseBuildPressed;
@@ -2614,14 +2615,24 @@ public partial class LauncherApp : Control
 		_artCredit.Modulate = new Color(1, 1, 1, alpha);
 	}
 
-	/// <summary>The whole install: the disc, the game code, and the classic shaders when asked.</summary>
-	private void StartInstall(Refii.Core.Engine_Title title, string isoPath, string xexpPath, bool classicShaders)
+	/// <summary>The whole install: the disc, optional DLCs, the game code, and the classic shaders when asked.</summary>
+	private void StartInstall(
+		Refii.Core.Engine_Title title,
+		string isoPath,
+		string xexpPath,
+		bool classicShaders,
+		IReadOnlyList<string>? dlcPaths = null)
 	{
 		var steps = new List<Install.InstallPipeline.Step>
 		{
 			new(Install.InstallPipeline.StepKind.GameData, isoPath, xexpPath),
-			new(Install.InstallPipeline.StepKind.GameCode),
 		};
+		if (dlcPaths is { Count: > 0 })
+		{
+			steps.Add(new(Install.InstallPipeline.StepKind.Dlc, DlcPaths: dlcPaths));
+		}
+
+		steps.Add(new(Install.InstallPipeline.StepKind.GameCode));
 		if (classicShaders)
 		{
 			steps.Add(new(Install.InstallPipeline.StepKind.ClassicShaders));
@@ -2681,15 +2692,17 @@ public partial class LauncherApp : Control
 		Recompile.GameCodeBuild.InvalidateStatus();
 
 		bool installed = false;
+		bool dlcChanged = false;
 		foreach (Install.InstallPipeline.Step step in steps)
 		{
 			installed |= step.Kind == Install.InstallPipeline.StepKind.GameData;
+			dlcChanged |= step.Kind == Install.InstallPipeline.StepKind.Dlc;
 		}
 
 		if (outcome.Ok)
 		{
 			Log(installed ? $"{title.Name} installation complete." : $"{title.Name}: Done.");
-			if (installed)
+			if (installed || dlcChanged)
 			{
 				MountGameAssets(title);
 			}
@@ -2721,12 +2734,33 @@ public partial class LauncherApp : Control
 
 		// ISO and title update, then the one build decision, then the whole pipeline runs unattended:
 		// extract, generate, compile.
-		dialog.InstallRequested += (iso, xexp, classicShaders) => AskBuildSpeed(
+		dialog.InstallRequested += (iso, xexp, classicShaders, dlcPaths) => AskBuildSpeed(
 			"Install " + title.Name,
 			useAllCores =>
 			{
 				Recompile.GameCodeBuild.UseAllCores = useAllCores;
-				StartInstall(title, iso, xexp, classicShaders);
+				StartInstall(title, iso, xexp, classicShaders, dlcPaths);
+			});
+
+		AddChild(dialog);
+	}
+
+	private void StartManageDlcFlow(Refii.Core.Engine_Title title)
+	{
+		if (_pipeline.Running || _launch.GameIsRunning)
+		{
+			return;
+		}
+
+		SetSelectedManageTitle(title);
+		var dialog = new DlcManageDialog(title, null, LauncherScale.Font(LauncherTokens.BodySize), _baseStyle);
+		dialog.ApplyRequested += (addPaths, removeIds) =>
+			StartSteps(title, new[]
+			{
+				new Install.InstallPipeline.Step(
+					Install.InstallPipeline.StepKind.Dlc,
+					DlcPaths: addPaths,
+					RemoveDlcIds: removeIds),
 			});
 
 		AddChild(dialog);

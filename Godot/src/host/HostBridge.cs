@@ -23,7 +23,7 @@ public static partial class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 286;
+	public const int ExpectedAbiVersion = 287;
 
 	/// <summary>Generation sentinel meaning "always read" / returned by C++ when unchanged.</summary>
 	public const uint StatedUnchangedSentinel = 0xFFFFFFFFu;
@@ -183,6 +183,27 @@ public static partial class HostBridge
 		RefiiHostNoteEngineState(text);
 	}
 
+	/// <summary>
+	/// Publishes app/config/log paths to the native bridge and arms native crash/abort/terminate
+	/// handlers before shader warmup and guest initialization. Safe to call in test hosts or
+	/// when the native library is absent.
+	/// </summary>
+	public static void ArmEarlyCrashHandlers()
+	{
+		if (Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		TryNative(() =>
+		{
+			RefiiHostSetAppRoot(Engine_AppRoot.Path);
+			RefiiHostSetConfigPath(Engine_AppRoot.ConfigPath);
+			RefiiHostSetLogDirectory(Engine_Title.Active.LogsDirectory);
+			RefiiHostArmCrashHandlers();
+		});
+	}
+
 	/// <summary>Outcome of <see cref="ProbeGuestMemory"/>.</summary>
 	public readonly struct ProbeResult
 	{
@@ -338,6 +359,11 @@ public static partial class HostBridge
 			"--content_title_folders=" + Refii.Save.Engine_SaveLayout.TitleFoldersArgument(),
 			"--cache_root=" + Refii.Core.Engine_AppRoot.CacheDirectory,
 		};
+		string dlcRoot = Refii.Core.Engine_GameData.DlcRootFor(gameDirectory);
+		if (!string.IsNullOrEmpty(dlcRoot))
+		{
+			stated.Add("--dlc_data_root=" + dlcRoot);
+		}
 		string packed = string.Join('\n', stated);
 
 		try
@@ -1206,6 +1232,9 @@ public static partial class HostBridge
 	[DllImport(Library)]
 	private static extern void RefiiHostSetLogDirectory(
 		[MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+	[DllImport(Library)]
+	private static extern void RefiiHostArmCrashHandlers();
 
 	[DllImport(Library)]
 	private static extern void RefiiHostNoteEngineError(

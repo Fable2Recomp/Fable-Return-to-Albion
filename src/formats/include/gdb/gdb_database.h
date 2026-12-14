@@ -49,6 +49,7 @@
 
 namespace refii::vfs::gdb {
 
+inline constexpr uint32_t kDefaultMagic = 0x47444200u;  // 'GDB\0'
 inline constexpr uint32_t kFnvBasis = 0x811C9DC5u;
 inline constexpr uint32_t kFnvPrime = 0x01000193u;
 
@@ -93,12 +94,15 @@ struct GdbDatabase {
   // Hash -> string name table in file/first-use order.
   std::vector<std::pair<uint32_t, std::string>> names;
   std::unordered_map<uint32_t, size_t> name_index;
+  uint32_t magic = kDefaultMagic;
 
   // Registers text under its FNV-1 hash; returns false on a hash collision
   // with a different string.
   bool AddName(std::string_view text);
   const std::string* FindName(uint32_t hash) const;
 };
+
+bool IsValidGdbMagic(const uint8_t* data, size_t size);
 
 bool ParseGdb(const uint8_t* data, size_t size, GdbDatabase* out,
               std::string* error);

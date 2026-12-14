@@ -108,7 +108,7 @@ using namespace refii::hostcore;
 extern "C" {
 /// ABI version. Bump on any breaking change so a stale library is detected rather than
 /// crashing the editor. Full version changelog lives in docs/host_abi_history.md.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 286; }
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 287; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
     refii_bridge_static_world_set_owned_records(record_hashes, count);
@@ -1276,6 +1276,12 @@ REFII_HOST_ABI_EXPORT void RefiiHostNoteEngineError(const char* text) {
 /// the newest replacing the last; the crash record carries it.
 REFII_HOST_ABI_EXPORT void RefiiHostNoteEngineState(const char* text) {
     RefiiNoteEngineState(text);
+}
+
+/// Arms native crash/abort/terminate handlers and resolves the title's crash log path early
+/// (before shader warmup and guest initialization). Safe to call multiple times.
+REFII_HOST_ABI_EXPORT void RefiiHostArmCrashHandlers(void) {
+    ArmEarlyCrashHandlers();
 }
 
 // ---------------------------------------------------------------------------------

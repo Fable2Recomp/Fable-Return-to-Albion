@@ -318,7 +318,7 @@ public static class Engine_Achievements
 
 		Texture2D? texture = null;
 		if (_byId.TryGetValue(id, out AchievementDefinition definition) &&
-			_database?.Image(definition.ImageId) is { Length: > 0 } png)
+			FindImageBytes(definition.ImageId) is { Length: > 0 } png)
 		{
 			var image = new Image();
 			if (image.LoadPngFromBuffer(png) == Error.Ok)
@@ -329,6 +329,24 @@ public static class Engine_Achievements
 
 		_icons[id] = texture;
 		return texture;
+	}
+
+	private static byte[]? FindImageBytes(uint imageId)
+	{
+		if (_database?.Image(imageId) is { Length: > 0 } primary)
+		{
+			return primary;
+		}
+
+		foreach (Engine_XdbfDatabase dlcDb in _dlcDatabases)
+		{
+			if (dlcDb.Image(imageId) is { Length: > 0 } extra)
+			{
+				return extra;
+			}
+		}
+
+		return null;
 	}
 
 	/// <summary>Ids unlocked since the last call — the toast's queue. Loaded unlocks are not news.</summary>
@@ -636,7 +654,7 @@ public static class Engine_Achievements
 					["when"] = UnlockedAt(definition.Id)?.ToString("yyyy-MM-dd HH:mm:ss"),
 					["playerOne"] = IsUnlocked(1, definition.Id),
 					["playerTwo"] = IsUnlocked(2, definition.Id),
-					["hasIcon"] = _database?.Image(definition.ImageId) is { Length: > 0 },
+					["hasIcon"] = FindImageBytes(definition.ImageId) is { Length: > 0 },
 				});
 			}
 
@@ -658,27 +676,92 @@ public static class Engine_Achievements
 		return state;
 	}
 
+	private static readonly List<Engine_XdbfDatabase> _dlcDatabases = new();
+
 	private static void BuildDefinitions(Engine_XdbfDatabase database)
 	{
 		_definitions.Clear();
 		_byId.Clear();
 		_icons.Clear();
+		_dlcDatabases.Clear();
 
-		uint language = database.DefaultLanguage;
-		if (!database.HasLanguage(language))
-		{
-			language = Engine_XdbfDatabase.LanguageEnglish;
-		}
+		string dlcRoot = Refii.Core.Engine_GameData.DlcRootFor(Refii.Core.Engine_GameData.Resolve());
+		_dlcDatabases.AddRange(LoadDlcDatabases(dlcRoot));
 
-		foreach (Engine_XdbfDatabase.Achievement entry in database.Achievements)
+		foreach (AchievementDefinition definition in BuildMergedDefinitions(database, _dlcDatabases))
 		{
-			var definition = new AchievementDefinition(
-				entry.Id, entry.ImageId, entry.Gamerscore, entry.Flags,
-				database.String(language, entry.LabelId),
-				database.String(language, entry.DescriptionId),
-				database.String(language, entry.UnachievedId));
 			_definitions.Add(definition);
-			_byId[entry.Id] = definition;
+			_byId[definition.Id] = definition;
 		}
+	}
+
+	internal static List<Engine_XdbfDatabase> LoadDlcDatabases(string? dlcRoot)
+	{
+		var loaded = new List<Engine_XdbfDatabase>();
+		foreach (string packageId in Refii.Core.Engine_DlcCollection.ListPackageIds(dlcRoot))
+		{
+			string packageDir = System.IO.Path.Combine(dlcRoot!, packageId);
+			try
+			{
+				foreach (string file in System.IO.Directory.EnumerateFiles(packageDir, "*", System.IO.SearchOption.TopDirectoryOnly))
+				{
+					if (!string.Equals(System.IO.Path.GetFileName(file), "spa.bin", StringComparison.OrdinalIgnoreCase))
+					{
+						continue;
+					}
+
+					byte[] bytes = System.IO.File.ReadAllBytes(file);
+					if (Engine_XdbfDatabase.TryParse(bytes) is { } dlcDb)
+					{
+						loaded.Add(dlcDb);
+					}
+					break;
+				}
+			}
+			catch
+			{
+			}
+		}
+
+		return loaded;
+	}
+
+	internal static List<AchievementDefinition> BuildMergedDefinitions(
+		Engine_XdbfDatabase baseDatabase,
+		IReadOnlyList<Engine_XdbfDatabase> dlcDatabases)
+	{
+		var merged = new List<AchievementDefinition>();
+		var seenIds = new HashSet<uint>();
+
+		void AppendFrom(Engine_XdbfDatabase source)
+		{
+			uint language = source.DefaultLanguage;
+			if (!source.HasLanguage(language))
+			{
+				language = Engine_XdbfDatabase.LanguageEnglish;
+			}
+
+			foreach (Engine_XdbfDatabase.Achievement entry in source.Achievements)
+			{
+				if (!seenIds.Add(entry.Id))
+				{
+					continue;
+				}
+
+				merged.Add(new AchievementDefinition(
+					entry.Id, entry.ImageId, entry.Gamerscore, entry.Flags,
+					source.String(language, entry.LabelId),
+					source.String(language, entry.DescriptionId),
+					source.String(language, entry.UnachievedId)));
+			}
+		}
+
+		AppendFrom(baseDatabase);
+		foreach (Engine_XdbfDatabase dlcDb in dlcDatabases)
+		{
+			AppendFrom(dlcDb);
+		}
+
+		return merged;
 	}
 }

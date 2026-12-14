@@ -277,6 +277,10 @@ void ReportEmbeddedFailure(const char* kind, const std::string& detail);
 
 void InstallEmbeddedFailureHandlers();
 
+/// Publishes the resolved crash path and arms native crash/abort/terminate handlers early
+/// before shader warmup and guest initialization.
+void ArmEarlyCrashHandlers();
+
 /// Applies the switches that make the guest a simulation server rather than an app.
 /// Shared by both entry points so they cannot drift.
 void ApplyEmbeddedEnvironment();

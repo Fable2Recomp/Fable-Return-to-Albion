@@ -199,4 +199,46 @@ public class Fable3SaveRoomPagingTests
 		GdbPatchEntry read = GdbPatchBuilder.LoadOrCreatePatchDatabase(GdbWriter.Serialize(db)).Entries.Single(e => e.Id == 0x0000E001u);
 		AssertThat(Declared(read)).IsEqual(new List<uint> { GdbView.HashParent, H("Zeta"), H("Alpha"), H("Mid") });
 	}
+
+	[TestCase]
+	public void IgnoresStaleTuBelowDlcGlobalsAndEmitsMatchingMagic()
+	{
+		const uint gdeMagic = 0x474445FFu; // GDE\xff (Traitor's Keep)
+		const uint gdcMagic = 0x474443FFu; // GDC\xff (Title Update 3)
+
+		byte[] globalsGde = GdbWriter.Serialize(Shipped(), gdeMagic);
+		var staleMod = new GdbPatchDatabase();
+		Entry(staleMod, 0x0000D001u, ("ModValue", GdbFieldType.Int, 7u));
+		byte[] staleUpdate = GdbWriter.Serialize(staleMod, gdcMagic);
+
+		byte[] layer = Fable3SaveRoomPaging.Build(globalsGde, staleUpdate, out string outcome)!;
+		AssertThat(layer).IsNotNull();
+		AssertThat(GdbMagic.ReadVersionWord(layer)).IsEqual(gdeMagic);
+		AssertThat(outcome).NotContains("over the mounted");
+
+		GdbPatchDatabase read = GdbPatchBuilder.LoadOrCreatePatchDatabase(layer);
+		AssertThat(read.Entries.Any(e => e.Id == 0x0000D001u)).IsFalse();
+		AssertThat(read.Entries.Select(e => e.Id).OrderBy(id => id).ToList())
+			.IsEqual(new List<uint> { Actions, SaveList, Results });
+	}
+
+	[TestCase]
+	public void PreservesVersionedUpdateOverDlcGlobals()
+	{
+		const uint gdeMagic = 0x474445FFu; // GDE\xff
+
+		byte[] globalsGde = GdbWriter.Serialize(Shipped(), gdeMagic);
+		var validMod = new GdbPatchDatabase();
+		Entry(validMod, 0x0000D001u, ("ModValue", GdbFieldType.Int, 9u));
+		byte[] validUpdate = GdbWriter.Serialize(validMod, gdeMagic);
+
+		byte[] layer = Fable3SaveRoomPaging.Build(globalsGde, validUpdate, out string outcome)!;
+		AssertThat(layer).IsNotNull();
+		AssertThat(GdbMagic.ReadVersionWord(layer)).IsEqual(gdeMagic);
+		AssertThat(outcome).Contains("over the mounted");
+
+		GdbPatchDatabase read = GdbPatchBuilder.LoadOrCreatePatchDatabase(layer);
+		AssertThat(read.Entries.Select(e => e.Id).OrderBy(id => id).ToList())
+			.IsEqual(new List<uint> { 0x0000D001u, Actions, SaveList, Results });
+	}
 }

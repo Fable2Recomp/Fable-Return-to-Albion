@@ -55,6 +55,9 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace {
@@ -416,28 +419,60 @@ void WriteGuestThread(FILE* crashLog) {
     }
 }
 
+char g_crash_log_path[4096] = {};
+
+void InitializeCrashSymbols(HANDLE process) {
+    static std::once_flag symbolsOnce;
+    std::call_once(symbolsOnce, [process] {
+        SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
+        SymInitialize(process, nullptr, TRUE);
+    });
+}
+
+void WriteWindowsFrame(FILE* crashLog,
+                       HANDLE process,
+                       SYMBOL_INFO* symbol,
+                       int depth,
+                       uintptr_t pc) {
+    HMODULE owner = nullptr;
+    char ownerName[MAX_PATH] = "?";
+    uintptr_t rva = 0;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(pc), &owner) &&
+        owner != nullptr) {
+        char path[MAX_PATH] = {};
+        if (GetModuleFileNameA(owner, path, MAX_PATH) != 0) {
+            const char* slash = std::strrchr(path, '\\');
+            std::snprintf(ownerName, sizeof(ownerName), "%s",
+                          slash != nullptr ? slash + 1 : path);
+        }
+        rva = pc - reinterpret_cast<uintptr_t>(owner);
+    }
+
+    DWORD64 displacement = 0;
+    const char* name =
+        SymFromAddr(process, static_cast<DWORD64>(pc), &displacement, symbol) ? symbol->Name : "";
+    char guestFunction[64];
+    if (name[0] == '\0' && DescribeGuestFunction(pc, guestFunction, sizeof(guestFunction))) {
+        name = guestFunction;
+    }
+    std::fprintf(crashLog, "  #%02d\t%s+0x%llX\t%s\n", depth, ownerName,
+                 static_cast<unsigned long long>(rva), name);
+}
+
 void WriteWindowsCrashRecord(const char* source,
-                             EXCEPTION_POINTERS* exceptionPointers) {
-    char modulePath[MAX_PATH] = {};
-    const DWORD modulePathLength =
-        GetModuleFileNameA(nullptr, modulePath, static_cast<DWORD>(sizeof(modulePath)));
-    if (modulePathLength == 0 || modulePathLength >= sizeof(modulePath)) {
+                             EXCEPTION_POINTERS* exceptionPointers,
+                             const char* detail = nullptr) {
+    if (g_crash_log_path[0] == '\0') {
+        RefiiPrepareCrashLogPath();
+    }
+    if (g_crash_log_path[0] == '\0') {
         return;
     }
 
-    char* lastSlash = std::max(std::strrchr(modulePath, '\\'),
-                               std::strrchr(modulePath, '/'));
-    if (lastSlash == nullptr) {
-        return;
-    }
-    *lastSlash = '\0';
-
-    std::string logsDirectory = std::string(modulePath) + "\\logs";
-    CreateDirectoryA(logsDirectory.c_str(), nullptr);
-
-    const std::string crashLogPath = logsDirectory + "\\refii-crash.log";
     FILE* crashLog = nullptr;
-    if (fopen_s(&crashLog, crashLogPath.c_str(), "ab") != 0 || crashLog == nullptr) {
+    if (fopen_s(&crashLog, g_crash_log_path, "ab") != 0 || crashLog == nullptr) {
         return;
     }
 
@@ -476,6 +511,9 @@ void WriteWindowsCrashRecord(const char* source,
 
     std::fprintf(crashLog, "=== refii unhandled exception ===\n");
     std::fprintf(crashLog, "source\t%s\n", source != nullptr ? source : "unknown");
+    if (detail != nullptr && detail[0] != '\0') {
+        std::fprintf(crashLog, "detail\t%s\n", detail);
+    }
     // Which build wrote this. The record file is append-only and lives beside the exe, so it
     // carries records across upgrades; without this line a beta-5 fault reads as a beta-6 one.
     std::fprintf(crashLog, "build\t%s\n", REFII_BUILD_ID);
@@ -581,6 +619,13 @@ void WriteWindowsCrashRecord(const char* source,
     //
     // StackWalk64 MUTATES the context it walks, so it gets a copy: the real one belongs to the
     // exception dispatcher and corrupting it would turn a diagnosable fault into a mystery.
+    const HANDLE process = GetCurrentProcess();
+    InitializeCrashSymbols(process);
+    alignas(SYMBOL_INFO) char symbolStorage[sizeof(SYMBOL_INFO) + 512] = {};
+    auto* symbol = reinterpret_cast<SYMBOL_INFO*>(symbolStorage);
+    symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+    symbol->MaxNameLen = 511;
+
     if (exceptionPointers != nullptr && exceptionPointers->ContextRecord != nullptr) {
         CONTEXT walkContext = *exceptionPointers->ContextRecord;
         STACKFRAME64 frame = {};
@@ -605,18 +650,6 @@ void WriteWindowsCrashRecord(const char* source,
         frame.AddrStack.Mode = AddrModeFlat;
 #endif
 
-        const HANDLE process = GetCurrentProcess();
-        static std::once_flag symbolsOnce;
-        std::call_once(symbolsOnce, [process] {
-            SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
-            SymInitialize(process, nullptr, TRUE);
-        });
-
-        alignas(SYMBOL_INFO) char symbolStorage[sizeof(SYMBOL_INFO) + 512] = {};
-        auto* symbol = reinterpret_cast<SYMBOL_INFO*>(symbolStorage);
-        symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-        symbol->MaxNameLen = 511;
-
         std::fprintf(crashLog, "stack\n");
         for (int depth = 0; depth < 24; ++depth) {
             if (!StackWalk64(kStackWalkMachine, process, GetCurrentThread(), &frame,
@@ -625,36 +658,15 @@ void WriteWindowsCrashRecord(const char* source,
                 frame.AddrPC.Offset == 0) {
                 break;
             }
-
-            const auto pc = static_cast<uintptr_t>(frame.AddrPC.Offset);
-            HMODULE owner = nullptr;
-            char ownerName[MAX_PATH] = "?";
-            uintptr_t rva = 0;
-            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   reinterpret_cast<LPCSTR>(pc), &owner) &&
-                owner != nullptr) {
-                char path[MAX_PATH] = {};
-                if (GetModuleFileNameA(owner, path, MAX_PATH) != 0) {
-                    const char* slash = std::strrchr(path, '\\');
-                    std::snprintf(ownerName, sizeof(ownerName), "%s",
-                                  slash != nullptr ? slash + 1 : path);
-                }
-                rva = pc - reinterpret_cast<uintptr_t>(owner);
-            }
-
-            DWORD64 displacement = 0;
-            const char* name =
-                SymFromAddr(process, frame.AddrPC.Offset, &displacement, symbol) ? symbol->Name
-                                                                                : "";
-            // A frame in the recompiled module has no export to be named by; the payload's
-            // table names it.
-            if (name[0] == '\0' &&
-                DescribeGuestFunction(pc, guestFunction, sizeof(guestFunction))) {
-                name = guestFunction;
-            }
-            std::fprintf(crashLog, "  #%02d\t%s+0x%llX\t%s\n", depth, ownerName,
-                         static_cast<unsigned long long>(rva), name);
+            WriteWindowsFrame(crashLog, process, symbol, depth, static_cast<uintptr_t>(frame.AddrPC.Offset));
+        }
+    } else {
+        void* frames[32] = {};
+        const USHORT captured = CaptureStackBackTrace(0, 32, frames, nullptr);
+        std::fprintf(crashLog, "stack\n");
+        for (USHORT depth = 0; depth < captured; ++depth) {
+            WriteWindowsFrame(crashLog, process, symbol, static_cast<int>(depth),
+                              reinterpret_cast<uintptr_t>(frames[depth]));
         }
     }
     std::fflush(crashLog);
@@ -688,12 +700,16 @@ void NoteRecorded(const EXCEPTION_POINTERS* exceptionPointers) {
         record->NumberParameters >= 2 ? record->ExceptionInformation[1] : 0;
 }
 
+LPTOP_LEVEL_EXCEPTION_FILTER g_windows_previous_filter = nullptr;
+
 LONG WINAPI RefiiWindowsUnhandledExceptionFilter(
     EXCEPTION_POINTERS* exceptionPointers) {
-    if (!AlreadyRecorded(exceptionPointers)) {
+    if (exceptionPointers != nullptr && !AlreadyRecorded(exceptionPointers)) {
         WriteWindowsCrashRecord("unhandled_exception_filter", exceptionPointers);
+        NoteRecorded(exceptionPointers);
     }
-    return EXCEPTION_EXECUTE_HANDLER;
+    return g_windows_previous_filter != nullptr ? g_windows_previous_filter(exceptionPointers)
+                                                : EXCEPTION_CONTINUE_SEARCH;
 }
 
 /// A read or write of the guest arena that the runtime declined to handle, seen in its
@@ -717,12 +733,13 @@ void RecordUnhandledGuestFault(uint32_t /*guestAddress*/, bool /*isWrite*/,
 void InstallWindowsCrashRecorder() {
     static std::once_flag once;
     std::call_once(once, [] {
+        RefiiPrepareCrashLogPath();
         // Guest-memory probes and MMIO can handle access violations normally. A vectored
         // handler runs before those handlers, so walking and logging every fault here
         // turns normal reads into synchronous crash reports. Record only unhandled faults:
         // the runtime names them in its own vectored handler, and the filter takes the rest.
         rex::runtime::SetUnhandledGuestFaultObserver(RecordUnhandledGuestFault);
-        SetUnhandledExceptionFilter(RefiiWindowsUnhandledExceptionFilter);
+        g_windows_previous_filter = SetUnhandledExceptionFilter(RefiiWindowsUnhandledExceptionFilter);
     });
 }
 
@@ -874,13 +891,83 @@ void RefiiSetAppRoot(const std::filesystem::path& root) { g_refii_app_root = roo
 
 const std::filesystem::path& RefiiGetAppRoot() { return g_refii_app_root; }
 
-void RefiiSetConfigPath(const std::filesystem::path& path) { g_refii_config_path = path; }
+void RefiiSetConfigPath(const std::filesystem::path& path) {
+    g_refii_config_path = path;
+    RefiiPrepareCrashLogPath();
+}
 
 const std::filesystem::path& RefiiGetConfigPath() { return g_refii_config_path; }
 
-void RefiiSetLogDirectory(const std::filesystem::path& path) { g_refii_log_directory = path; }
+void RefiiSetLogDirectory(const std::filesystem::path& path) {
+    g_refii_log_directory = path;
+    RefiiPrepareCrashLogPath();
+}
 
 const std::filesystem::path& RefiiGetLogDirectory() { return g_refii_log_directory; }
+
+std::filesystem::path RefiiResolveCrashLogPath() {
+    std::error_code ec;
+    std::filesystem::path logs = RefiiGetLogDirectory();
+    if (logs.empty()) {
+#if defined(_WIN32)
+        char modulePath[MAX_PATH] = {};
+        const DWORD len = GetModuleFileNameA(nullptr, modulePath, static_cast<DWORD>(sizeof(modulePath)));
+        std::filesystem::path dir =
+            (len > 0 && len < sizeof(modulePath))
+                ? std::filesystem::path(modulePath).parent_path()
+                : std::filesystem::current_path(ec);
+        logs = dir / "logs";
+#elif defined(__ANDROID__)
+        const std::filesystem::path& root = RefiiGetAppRoot();
+        if (root.empty()) {
+            return {};
+        }
+        logs = root / "logs";
+#elif defined(__APPLE__)
+        char exe_buffer[4096] = {};
+        uint32_t exe_size = sizeof(exe_buffer);
+        std::filesystem::path dir =
+            _NSGetExecutablePath(exe_buffer, &exe_size) == 0
+                ? std::filesystem::path(exe_buffer).parent_path()
+                : std::filesystem::current_path(ec);
+        logs = dir / "logs";
+#else
+        std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+        std::filesystem::path dir = ec ? std::filesystem::current_path(ec) : exe.parent_path();
+        logs = dir / "logs";
+#endif
+    }
+
+    std::string stem = RefiiGetConfigPath().stem().string();
+    if (stem.empty()) {
+        stem = "refii";
+    }
+    return logs / (stem + "_crash.log");
+}
+
+void RefiiPrepareCrashLogPath() {
+    const std::filesystem::path path = RefiiResolveCrashLogPath();
+    if (path.empty()) {
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+#if defined(_WIN32)
+    std::snprintf(g_crash_log_path, sizeof(g_crash_log_path), "%s", path.string().c_str());
+#endif
+}
+
+#if defined(_WIN32)
+void RefiiInstallWindowsCrashRecorder() {
+    InstallWindowsCrashRecorder();
+}
+
+void RefiiWriteWindowsCrashRecord(const char* source,
+                                  void* exception_pointers,
+                                  const char* detail) {
+    WriteWindowsCrashRecord(source, static_cast<EXCEPTION_POINTERS*>(exception_pointers), detail);
+}
+#endif
 
 namespace {
 

@@ -81,6 +81,11 @@ public partial class GameAchievementOverlay : Engine_UiCanvasContainer
 			_toast.Canvas = window;
 		}
 
-		Engine_UiSceneBuilder.SetViewportActive(CanvasViewport, _idle.Renders(GameWorld.CoverHeld, _toast.Visible));
+		Engine_UiSceneBuilder.SetViewportActive(
+			CanvasViewport,
+			_idle.Renders(
+				GameWorld.CoverHeld || Refii.Core.Engine_RdHealth.IsDeviceLost,
+				_toast.Visible,
+				CanvasViewport.Size));
 	}
 }

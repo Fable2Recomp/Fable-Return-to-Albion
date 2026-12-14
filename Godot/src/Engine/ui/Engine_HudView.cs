@@ -11,9 +11,7 @@ public interface IEvaluatedExpressionHud
     Engine_HudValues Values { get; }
     int ExpressionBand { get; set; }
     (string Binding, float Degrees)? ExpressionPip { get; set; }
-    float PipLastPosition { get; set; }
-    ulong PipLastUsec { get; set; }
-    float PipDrawn { get; set; }
+    Engine_TimingMeterClock PipClock { get; }
 }
 
 /// <summary>
@@ -775,6 +773,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         _built.Clear();
+        _expressionMeterBuilt = null;
+        _lastSteppedFrame = ulong.MaxValue;
         ClearAndroidCutoutClearance();
         _builtOnce = true;
         ++_builds;
@@ -1739,6 +1739,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             }
 
             BindTracks(built);
+            if (built.Piece.Id == "group.ExpressionMeter.ExpressionMeter")
+            {
+                _expressionMeterBuilt = built;
+            }
             _built.Add(built);
             _wantedDirty = true;
             return built;
@@ -1897,14 +1901,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// </summary>
     public (string Binding, float Degrees)? ExpressionPip { get; set; }
 
-    /// <summary>Last stated pip position for smooth extrapolation between guest ticks.</summary>
-    public float PipLastPosition { get; set; } = float.NaN;
-
-    /// <summary>Timestamp (usec) of last stated pip position change.</summary>
-    public ulong PipLastUsec { get; set; }
-
-    /// <summary>Smoothly rendered pip position along the 0..100 track.</summary>
-    public float PipDrawn { get; set; } = float.NaN;
+    /// <summary>Host-owned timing clock integrating the active expression/job pip at display Hz.</summary>
+    public Engine_TimingMeterClock PipClock { get; } = new();
 
     /// <summary>Which pip elements the built HUD actually contains, and which it does not.</summary>
     public static readonly System.Collections.Generic.HashSet<string> PipAnchorsFound = new();
@@ -3597,6 +3595,9 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>The live HUD, for the debug channel.</summary>
     public static Engine_HudView? Current { get; private set; }
 
+    /// <summary>Player two's live HUD view in split screen, if built.</summary>
+    public static Engine_HudView? CurrentTwo { get; private set; }
+
     /// <summary>Debug lever: false parks the HUD walk entirely. See <see cref="_Process"/>.</summary>
     public static bool Enabled = true;
 
@@ -3746,16 +3747,39 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         return tracks;
     }
 
-    public override void _Process(double delta)
+    /// <summary>
+    /// Fallback after GameUi (875): Fable 2 invokes <see cref="StepNow"/> directly right before
+    /// <c>DriveHudRate</c> so same-frame <c>VisualGeneration</c> updates land cleanly; Fable 3 relies
+    /// on this priority-880 pass.
+    /// </summary>
+    public override void _Ready() => ProcessPriority = 880;
+
+    public override void _Process(double delta) => StepNow(delta);
+
+    /// <summary>Updates the HUD view once per process frame.</summary>
+    public void StepNow(double delta)
     {
         // Player one's view is the one the debug channel reads.
         if (Seat != Engine_UiSeats.Seat.PlayerTwo)
         {
             Current = this;
         }
+        else
+        {
+            CurrentTwo = this;
+        }
 
+        ulong frameIndex = Engine.GetProcessFrames();
+        if (frameIndex == _lastSteppedFrame)
+        {
+            return;
+        }
+        _lastSteppedFrame = frameIndex;
+
+        ulong statedVersion = Values.EffectiveStatedVersion;
         if (Enabled && Suppressed && _refreshed && _placedSuppressed && !Visible && !ReadsValues &&
             _modPieces is null && !_lifting && !Values.Seeking &&
+            statedVersion == _placedStatedVersion &&
             ExpressionPip == _placedPip && ExpressionPlayers == _placedExpression &&
             NoticeSeat == _placedNotice && JobPlayer == _placedJob &&
             Window == _placedWindow && Seat == _placedSeat && SeatFrame == _placedFrame)
@@ -3811,6 +3835,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // below crosses into every piece's node.
         // A resized window re-places every piece even while the guest is not stepping.
         if (_refreshed && !Refii.Core.Engine_GuestFrame.Changed && !Values.Seeking && !_lifting &&
+            statedVersion == _placedStatedVersion &&
             ExpressionPip == _placedPip &&
             Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame && NoticeSeat == _placedNotice &&
             JobPlayer == _placedJob &&
@@ -3823,11 +3848,36 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // The guest's channels change only on its frames; between them the walk re-places the
         // pieces from the values gliding on Godot's clock (Engine_HudValues.Advance).
         bool read = !_refreshed || Refii.Core.Engine_GuestFrame.Changed;
+
+        // Zero-allocation pip-only fast path: between guest frames, when only the timing-meter
+        // pip advanced on the host clock, update the cached ExpressionMeter piece alone rather
+        // than walking all 69 HUD pieces.
+        if (_refreshed && !read && !Values.Seeking && !_lifting &&
+            statedVersion == _placedStatedVersion &&
+            Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame &&
+            NoticeSeat == _placedNotice && JobPlayer == _placedJob &&
+            Suppressed == _placedSuppressed && ExpressionPlayers == _placedExpression &&
+            Visible && ExpressionPip != _placedPip &&
+            (_modPieces is null || _modPieces.Pieces.Count == 0) &&
+            _expressionMeterBuilt is { } pipBuilt &&
+            GodotObject.IsInstanceValid(pipBuilt.Node) && pipBuilt.Node.Visible)
+        {
+            _placedPip = ExpressionPip;
+            _walkMutated = false;
+            DrivePip(pipBuilt);
+            if (_walkMutated)
+            {
+                ++VisualGeneration;
+            }
+            return;
+        }
+
         _walkMutated = !_refreshed ||
             Window != _placedWindow ||
             Seat != _placedSeat ||
             frame != _placedFrame ||
             Values.Seeking ||
+            statedVersion != _placedStatedVersion ||
             Suppressed != _placedSuppressed ||
             ExpressionPlayers != _placedExpression ||
             ExpressionPip != _placedPip ||
@@ -3840,6 +3890,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         _placedSuppressed = Suppressed;
         _placedExpression = ExpressionPlayers;
         _placedPip = ExpressionPip;
+        _placedStatedVersion = statedVersion;
         _refreshed = true;
         ++Walks;
         long walkMark = Engine_UiCloneBinding.Mark();
@@ -4428,6 +4479,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private int _placedExpression = 1;
 
     private (string Binding, float Degrees)? _placedPip;
+
+    private ulong _placedStatedVersion = ulong.MaxValue;
+
+    private ulong _lastSteppedFrame = ulong.MaxValue;
+
+    private Built? _expressionMeterBuilt;
 
     /// <summary>The log tag: player two's view says so, or its lines read as player one's.</summary>
     private string Tag => Seat == Engine_UiSeats.Seat.PlayerTwo ? "[hud p2]" : "[hud]";

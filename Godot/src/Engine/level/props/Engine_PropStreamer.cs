@@ -90,6 +90,8 @@ public partial class Engine_PropStreamer : Node3D
     /// </remarks>
     private readonly List<string> _remainingPaths = new();
 
+    private readonly Dictionary<string, int> _remainingModelRefs = new(StringComparer.Ordinal);
+
     private readonly Stopwatch _watch = new();
 
     private int _scan;
@@ -411,10 +413,54 @@ public partial class Engine_PropStreamer : Node3D
             return;
         }
 
+        string path = node.GetMeta(ModelPathMeta).AsString();
         _remaining.Insert(0, node);
-        _remainingPaths.Insert(0, node.GetMeta(ModelPathMeta).AsString());
+        _remainingPaths.Insert(0, path);
+        IncrementModelRef(path);
         _scan = 0;
         SetProcess(true);
+    }
+
+    private void IncrementModelRef(string path)
+    {
+        if (path.Length == 0)
+        {
+            return;
+        }
+
+        _remainingModelRefs.TryGetValue(path, out int count);
+        _remainingModelRefs[path] = count + 1;
+    }
+
+    private void ReleaseModelRef(string path, ArrayMesh? mesh)
+    {
+        if (path.Length == 0 || !_remainingModelRefs.TryGetValue(path, out int remaining))
+        {
+            return;
+        }
+
+        if (remaining > 1)
+        {
+            _remainingModelRefs[path] = remaining - 1;
+            return;
+        }
+
+        _remainingModelRefs.Remove(path);
+        if (!Refii.Core.Engine_MemoryTier.IsLowRam || !Refii.Core.Engine_MemoryTier.Wanted())
+        {
+            return;
+        }
+
+        ArrayMesh? target = mesh;
+        if (target is null && TryPeek(path, out ArrayMesh? cached, out bool knownFailure) && !knownFailure)
+        {
+            target = cached;
+        }
+
+        if (target is not null && GodotObject.IsInstanceValid(target))
+        {
+            Refii.Core.Engine_MemoryHygiene.TryForgetStaticMesh(target);
+        }
     }
 
     /// <summary>Prefetch rounds before a missing model is loaded on the main thread.</summary>
@@ -475,7 +521,7 @@ public partial class Engine_PropStreamer : Node3D
     private static Refii.Lighting.LightingFrame? RegionLighting() =>
         Engine_SkyEnvironmentNode.Current?.Lighting;
 
-    private readonly System.Collections.Concurrent.ConcurrentQueue<(ulong NodeId, Refii.Lighting.LightmapContainer? Container, ulong Key, ArrayMesh Mesh, Color[][]? Baked)> _bakeCompletions = new();
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(ulong NodeId, Refii.Lighting.LightmapContainer? Container, ulong Key, ArrayMesh Mesh, Color[][]? Baked, string Path)> _bakeCompletions = new();
 
     private int _bakesInFlight;
 

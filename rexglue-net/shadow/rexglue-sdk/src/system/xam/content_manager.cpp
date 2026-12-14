@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
@@ -37,6 +38,9 @@ REXCVAR_DEFINE_STRING(content_title_folders, "", "Runtime",
                       "Each title's content folder in the profile, as TITLEID=Folder pairs separated "
                       "by ';'. A title not named uses its id.");
 
+REXCVAR_DEFINE_STRING(dlc_data_root, "", "Runtime",
+                      "Host directory holding extracted Marketplace DLC packages for the running title.");
+
 namespace rex {
 namespace system {
 namespace xam {
@@ -60,6 +64,10 @@ static int content_device_id_ = 0;
 // content types, <title folder>/refii-pending/<type>/<name>, where no listing looks.
 static const char* kPendingDirName = "refii-pending";
 static const char* kCreatedMarkerName = ".refii-created";
+
+// Layout verified at compile time with clang: XCONTENT_DATA (0x134) + 4B align pad,
+// xuid @ 0x138, title_id @ 0x140, trailing 4B pad -> sizeof(XCONTENT_AGGREGATE_DATA) == 0x148.
+static_assert(sizeof(XCONTENT_AGGREGATE_DATA) == 0x148);
 
 // REFII SHADOW: ONE PACKAGE LEFT OUT OF THE LISTINGS ON THIS THREAD. A title's own list is what the
 // enumeration hands it (Fable 2's co-op picker pushes each entry straight into its vectors), so a
@@ -288,6 +296,12 @@ bool ContentManager::IsOtherTitle(uint32_t title_id) const {
 
 std::filesystem::path ContentManager::ResolvePackageRoot(uint64_t xuid, XContentType content_type,
                                                          uint32_t title_id) {
+  if (content_type == XContentType::kMarketplaceContent && !IsOtherTitle(title_id)) {
+    const std::string dlc_root = REXCVAR_GET(dlc_data_root);
+    if (!dlc_root.empty()) {
+      return rex::to_path(dlc_root);
+    }
+  }
   // content_root/<title folder>/content_type/
   return ResolveTitleRoot(xuid, title_id) / fmt::format("{:08X}", uint32_t(content_type));
 }
@@ -310,11 +324,18 @@ std::filesystem::path ContentManager::ResolvePackagePath(uint64_t xuid,
 std::filesystem::path ContentManager::ResolvePackageHeaderPath(const std::string_view file_name,
                                                                uint64_t xuid, uint32_t title_id,
                                                                XContentType content_type) const {
+  std::string final_name = std::string(file_name) + ".header";
+
+  if (content_type == XContentType::kMarketplaceContent && !IsOtherTitle(title_id)) {
+    const std::string dlc_root = REXCVAR_GET(dlc_data_root);
+    if (!dlc_root.empty()) {
+      return rex::to_path(dlc_root) / kGameContentHeaderDirName / rex::to_path(final_name);
+    }
+  }
+
   if (title_id == kCurrentlyRunningTitleId) {
     title_id = kernel_state_->title_id();
   }
-
-  std::string final_name = std::string(file_name) + ".header";
 
   // content_root/<title folder>/Headers/content_type/filename.header
   return ResolveTitleRoot(xuid, title_id) / kGameContentHeaderDirName /
@@ -355,6 +376,14 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(uint32_t device
     if (file_info.type != rex::filesystem::FileInfo::Type::kDirectory) {
       // Directories only.
       continue;
+    }
+    const std::string entry_name = rex::path_to_utf8(file_info.name);
+    if (content_type == XContentType::kMarketplaceContent) {
+      if (rex::string::string_key_case(std::string_view(entry_name)) ==
+              rex::string::string_key_case(std::string_view(kGameContentHeaderDirName)) ||
+          rex::string::utf8_starts_with(entry_name, ".")) {
+        continue;
+      }
     }
     if (content_type != XContentType::kMarketplaceContent && !t_listing_omit.empty() &&
         rex::path_to_utf8(file_info.name) == t_listing_omit) {
@@ -515,7 +544,8 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name, uint64_t 
   }
 
   auto package_path = ResolvePackagePath(xuid, data);
-  const bool read_only = IsOtherTitle(data.title_id);
+  const bool is_marketplace = data.content_type == XContentType::kMarketplaceContent;
+  const bool read_only = IsOtherTitle(data.title_id) || is_marketplace;
   if (!read_only) {
     RestorePending(package_path);
   }
@@ -528,12 +558,13 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name, uint64_t 
   // Another title's content mounts read-only: open-existing is all XAM grants it (F2 TU1
   // lhXam_XamContentCreateInternal 0x82cc4138: an alternate title with a disposition other
   // than 3 returns 5; F3 sub_822FA998 opens Fable 2's packages with 3 and reads HeroSave.bin).
+  // Marketplace DLC also mounts read-only so huge packages never copy into refii-pending.
   auto package = std::make_unique<ContentPackage>(kernel_state_, root_name, data, package_path,
-                                                  IsOtherTitle(data.title_id));
+                                                  read_only);
   // The record's own title: a cross-title open reads that title's header, not the running one's.
   package->LoadPackageLicenseMask(
       ResolvePackageHeaderPath(data.file_name(), xuid, data.title_id, data.content_type));
-  content_license = package->GetPackageLicense();
+  content_license = is_marketplace ? 0xFFFFFFFFu : package->GetPackageLicense();
 
   {
     auto global_lock = global_critical_region_.Acquire();
@@ -557,8 +588,12 @@ X_RESULT ContentManager::CloseContent(const std::string_view root_name) {
     package = DetachPackage(it);
   }
   const auto package_path = package->package_path();
+  const bool is_marketplace =
+      package->GetPackageContentData().content_type == XContentType::kMarketplaceContent;
   delete package;
-  EndPending(package_path);
+  if (!is_marketplace) {
+    EndPending(package_path);
+  }
   return X_ERROR_SUCCESS;
 }
 
@@ -612,7 +647,9 @@ X_RESULT ContentManager::DeleteContent(uint64_t xuid, const XCONTENT_AGGREGATE_D
   }
 
   auto package_path = ResolvePackagePath(xuid, data);
-  EndPending(package_path);
+  if (data.content_type != XContentType::kMarketplaceContent) {
+    EndPending(package_path);
+  }
   std::error_code ec;
   auto dir_removed = std::filesystem::remove_all(package_path, ec);
   if (ec) {
@@ -642,8 +679,12 @@ X_RESULT ContentManager::UnmountContent(uint64_t xuid, const XCONTENT_AGGREGATE_
     package = DetachPackage(it);
   }
   const auto package_path = package->package_path();
+  const bool is_marketplace =
+      package->GetPackageContentData().content_type == XContentType::kMarketplaceContent;
   delete package;
-  EndPending(package_path);
+  if (!is_marketplace) {
+    EndPending(package_path);
+  }
   return X_ERROR_SUCCESS;
 }
 
@@ -665,7 +706,9 @@ X_RESULT ContentManager::UnmountAndDeleteContent(uint64_t xuid,
 
   // Delete phase: remove package directory and .header file
   auto package_path = ResolvePackagePath(xuid, data);
-  EndPending(package_path);
+  if (data.content_type != XContentType::kMarketplaceContent) {
+    EndPending(package_path);
+  }
 
   uint64_t used_xuid = (data.xuid != uint64_t(-1) && data.xuid != 0) ? uint64_t(data.xuid) : xuid;
   auto header_path =

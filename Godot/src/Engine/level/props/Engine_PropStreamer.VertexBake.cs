@@ -134,8 +134,10 @@ public partial class Engine_PropStreamer
 
             if (settled)
             {
+                string settledPath = _remainingPaths[_scan];
                 _remaining.RemoveAt(_scan);
                 _remainingPaths.RemoveAt(_scan);
+                ReleaseModelRef(settledPath, null);
                 _done++;
                 untouched = 0;
             }
@@ -262,7 +264,9 @@ public partial class Engine_PropStreamer
         // node shows the shared mesh unbaked until they land; the fallbacks and the accounting
         // run in the completion on the main thread.
         ulong nodeId = node.GetInstanceId();
+        string bakePath = node.GetMeta(ModelPathMeta, string.Empty).AsString();
         ++_bakesInFlight;
+        IncrementModelRef(bakePath);
         _retirementWorkers.TryQueue(() =>
         {
             Color[][]? built = null;
@@ -278,7 +282,7 @@ public partial class Engine_PropStreamer
                 GD.PushWarning($"[props] vertex bake failed: {e.GetType().Name}: {e.Message}");
             }
 
-            _retirementWorkers.TryPublish(() => _bakeCompletions.Enqueue((nodeId, container, key, mesh, built)));
+            _retirementWorkers.TryPublish(() => _bakeCompletions.Enqueue((nodeId, container, key, mesh, built, bakePath)));
         });
     }
 
@@ -299,7 +303,7 @@ public partial class Engine_PropStreamer
         }
 
         int held = 0, queued = _bakeCompletions.Count;
-        while (held < queued && _bakeCompletions.TryDequeue(out (ulong NodeId, Refii.Lighting.LightmapContainer? Container, ulong Key, ArrayMesh Mesh, Color[][]? Baked) done))
+        while (held < queued && _bakeCompletions.TryDequeue(out (ulong NodeId, Refii.Lighting.LightmapContainer? Container, ulong Key, ArrayMesh Mesh, Color[][]? Baked, string Path) done))
         {
             if (!Refii.Models.Engine_ClassicMaterial.MeshSettled(done.Mesh))
             {
@@ -312,6 +316,7 @@ public partial class Engine_PropStreamer
             if (GodotObject.InstanceFromId(done.NodeId) is not MeshInstance3D node ||
                 !GodotObject.IsInstanceValid(node))
             {
+                ReleaseModelRef(done.Path, done.Mesh);
                 continue;
             }
 
@@ -319,6 +324,7 @@ public partial class Engine_PropStreamer
             TimeSpan itemPause = GC.GetTotalPauseDuration();
             _finishSwapMs = _finishAmbientMs = 0;
             FinishVertexBake(node, done.Container, done.Key, done.Mesh, done.Baked);
+            ReleaseModelRef(done.Path, done.Mesh);
             double finishMs = Ms(itemFrom);
 
             // The bake mode the shader reads rides the instance parameters, which were set

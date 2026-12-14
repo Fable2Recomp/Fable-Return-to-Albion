@@ -36,6 +36,61 @@ public sealed class Fable2Input : GameTitleInput
 			published = new(new GameControllerPacket(pad, connected, 0u, 0u, 0u, 0, 0, 0, 0), guest.Buttons, 0u, 0u);
 		}
 
+		// Latch the exact host pip position at the OS press instant when the job worker presses A,
+		// freezing the visual marker on the same display frame and letting the guest's 15 Hz poll
+		// judge what the player saw on screen.
+		if ((uint)pad < (uint)_jobAWasDown.Length)
+		{
+			bool aDown = (published.Packet.Buttons & ButtonA) != 0;
+			if (aDown && !_jobAWasDown[pad])
+			{
+				uint worker = HostBridge.Stated(HostBridge.StatedValue.JobWorker);
+				int workerPad = worker >= 2u && !CoopSession.IsClient && PlayerTwoPad >= 0 ? PlayerTwoPad : 0;
+				if (pad == workerPad)
+				{
+					HostBridge.ExpressionMeter meter = HostBridge.GetExpressionMeter();
+					if (meter.Up && meter.PipRunning && (meter.Mode is 1 or 2))
+					{
+						ulong frameNow = Refii.Entities.Engine_DrawnFrame.NowUsec;
+						ulong worldNow = Refii.Entities.Engine_DrawnFrame.WorldWallUsec != 0UL
+							? Refii.Entities.Engine_DrawnFrame.WorldWallUsec
+							: frameNow;
+						ulong pressWorldUsec = worldNow;
+						ulong lastA = GameInput.LastAPressNowUsec;
+						if (lastA != 0UL && System.Math.Abs((long)lastA - (long)frameNow) <= 50_000L)
+						{
+							pressWorldUsec = (ulong)System.Math.Max(0L, (long)worldNow + ((long)lastA - (long)frameNow));
+						}
+
+						Engine_HudView? primaryHud = (Engine_Views.Split && worker >= 2u && Engine_HudView.CurrentTwo is not null)
+							? Engine_HudView.CurrentTwo
+							: Engine_HudView.Current;
+						Engine_HudView? secondaryHud = ReferenceEquals(primaryHud, Engine_HudView.CurrentTwo)
+							? Engine_HudView.Current
+							: (Engine_Views.Split ? Engine_HudView.CurrentTwo : null);
+
+						if (Engine_UiHudExpressionMeter.TryLatchJobPress(
+							primaryHud, meter, pressWorldUsec, worldNow, out float latchedPos))
+						{
+							if (secondaryHud is not null)
+							{
+								Engine_UiHudExpressionMeter.TryLatchJobPress(
+									secondaryHud, meter, pressWorldUsec, worldNow, out _);
+							}
+							Fable2Bridge.LatchExpressionMeterPress(latchedPos);
+						}
+						else if (secondaryHud is not null &&
+							Engine_UiHudExpressionMeter.TryLatchJobPress(
+								secondaryHud, meter, pressWorldUsec, worldNow, out latchedPos))
+						{
+							Fable2Bridge.LatchExpressionMeterPress(latchedPos);
+						}
+					}
+				}
+			}
+			_jobAWasDown[pad] = aDown;
+		}
+
 		if (pad == 0)
 		{
 			PublishHolds(seen.Buttons);
@@ -211,6 +266,9 @@ public sealed class Fable2Input : GameTitleInput
 
 	/// <summary>Per pad: Start was down last frame — its press edge posts `Start:`.</summary>
 	private static readonly bool[] _startWasDown = new bool[MaxControllers];
+
+	/// <summary>Per pad: unmasked A was down last frame, for job timing-meter press latching.</summary>
+	private static readonly bool[] _jobAWasDown = new bool[MaxControllers];
 
 	private Published SetMasked(int pad, bool connected, PadState state)
 	{

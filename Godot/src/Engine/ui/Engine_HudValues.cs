@@ -29,6 +29,12 @@ public sealed class Engine_HudValues
     /// </summary>
     public Engine_HudValues? Under { get; init; }
 
+    /// <summary>Monotonically increments whenever any host-stated UI field changes.</summary>
+    public ulong StatedVersion { get; private set; }
+
+    /// <summary>Combined stated version including any underlying feed.</summary>
+    public ulong EffectiveStatedVersion => unchecked(StatedVersion + (Under?.EffectiveStatedVersion ?? 0ul));
+
     /// <summary>States a text field on this overlay (null withdraws it, reading through again).</summary>
     public void Override(Handle handle, string? text)
     {
@@ -40,6 +46,8 @@ public sealed class Engine_HudValues
         {
             _texts[handle.Hash] = text;
         }
+
+        ++StatedVersion;
     }
 
     /// <summary>
@@ -63,6 +71,8 @@ public sealed class Engine_HudValues
                 _meters.Remove(handle.Hash);
             }
         }
+
+        ++StatedVersion;
     }
 
     /// <summary>The meters stated over this feed's reads (<see cref="OverrideMeter"/>).</summary>
@@ -91,13 +101,32 @@ public sealed class Engine_HudValues
         _slideSets.Clear();
         DpadCentered = null;
         PlayerIconsDrawn = null;
+        ++StatedVersion;
     }
 
     /// <summary>`GUI.SetGUIText(element, tag)` — the call, already resolved.</summary>
-    public void StateText(uint elementHash, string display) => _stated[elementHash] = display;
+    public void StateText(uint elementHash, string display)
+    {
+        if (_stated.TryGetValue(elementHash, out string? was) && was == display)
+        {
+            return;
+        }
+
+        _stated[elementHash] = display;
+        ++StatedVersion;
+    }
 
     /// <summary>`GUI.ToggleElement(element, visible)`.</summary>
-    public void StateVisible(uint elementHash, bool visible) => _toggled[elementHash] = visible;
+    public void StateVisible(uint elementHash, bool visible)
+    {
+        if (_toggled.TryGetValue(elementHash, out bool was) && was == visible)
+        {
+            return;
+        }
+
+        _toggled[elementHash] = visible;
+        ++StatedVersion;
+    }
 
     /// <summary>
     /// The slide each registry name was last played to, by `(registry, name hash)` — the guest's
@@ -122,6 +151,7 @@ public sealed class Engine_HudValues
 
         _registrySlides[(registry, hash)] = slide;
         ++RegistryGeneration;
+        ++StatedVersion;
     }
 
     private readonly Dictionary<(int Registry, uint Hash), bool> _registryPlayed = new();
@@ -149,6 +179,7 @@ public sealed class Engine_HudValues
 
         _registryImages[hash] = texture;
         ++RegistryGeneration;
+        ++StatedVersion;
     }
 
     /// <summary>The texture an image name was last given, or null when the guest never has.</summary>
@@ -220,11 +251,30 @@ public sealed class Engine_HudValues
         }
 
         seek.Target = target;
-        seek.Rate = seconds <= 0f ? 0f : (target - seek.Current) / seconds;
+        if (seconds <= 0f)
+        {
+            seek.Current = target;
+            seek.Rate = 0f;
+        }
+        else
+        {
+            seek.Rate = (target - seek.Current) / seconds;
+        }
+
+        if (!_meterOverrides.ContainsKey(elementHash))
+        {
+            _meters[elementHash] = seek.Current;
+        }
+
+        ++StatedVersion;
     }
 
     /// <summary>The guest destroyed or rebuilt its registries: no meter it stated stands.</summary>
-    public void ForgetMeters() => _statedMeters.Clear();
+    public void ForgetMeters()
+    {
+        _statedMeters.Clear();
+        ++StatedVersion;
+    }
 
     /// <summary>The meter stops where it stands: its target becomes its current value.</summary>
     public void FreezeMeter(uint elementHash)
@@ -233,6 +283,7 @@ public sealed class Engine_HudValues
         {
             seek.Target = seek.Current;
             seek.Rate = 0f;
+            ++StatedVersion;
         }
     }
 
@@ -253,6 +304,12 @@ public sealed class Engine_HudValues
         seek.Polled = _meters.TryGetValue(elementHash, out float polled) ? polled : seek.Polled;
         seek.Target = System.Math.Clamp(target, 0f, 100f);
         seek.Rate = rate;
+        if (!_meterOverrides.ContainsKey(elementHash))
+        {
+            _meters[elementHash] = seek.Current;
+        }
+
+        ++StatedVersion;
     }
 
     /// <summary>The meter a name was last stated at, current as the seek stands, or null when none was.</summary>
@@ -276,7 +333,16 @@ public sealed class Engine_HudValues
     private bool? _dpadCentered;
 
     /// <summary>`GUI.SetDPadCenter(bool)`.</summary>
-    public void StateDpadCentered(bool centered) => DpadCentered = centered;
+    public void StateDpadCentered(bool centered)
+    {
+        if (DpadCentered == centered)
+        {
+            return;
+        }
+
+        DpadCentered = centered;
+        ++StatedVersion;
+    }
 
     /// <summary>
     /// `GUI.SetShouldDrawPlayerIcons(bool)`: the two offscreen player markers only
@@ -292,7 +358,16 @@ public sealed class Engine_HudValues
     private bool? _playerIconsDrawn;
 
     /// <summary>`GUI.SetShouldDrawPlayerIcons(bool)`.</summary>
-    public void StatePlayerIconsDrawn(bool drawn) => PlayerIconsDrawn = drawn;
+    public void StatePlayerIconsDrawn(bool drawn)
+    {
+        if (PlayerIconsDrawn == drawn)
+        {
+            return;
+        }
+
+        PlayerIconsDrawn = drawn;
+        ++StatedVersion;
+    }
 
     /// <summary>
     /// Elements the guest faded, by name hash, carrying the slide asked for. The fade natives are
@@ -304,7 +379,16 @@ public sealed class Engine_HudValues
 
     /// <summary>`GUI.FadeElementIn` / `FadeElementOutFast` / `FadeElementOutSlow`.</summary>
     /// <param name="slide">1 in, 2 out fast, 3 out slow — the `SlideFaderName` index.</param>
-    public void StateFade(uint elementHash, int slide) => _faded[elementHash] = slide;
+    public void StateFade(uint elementHash, int slide)
+    {
+        if (_faded.TryGetValue(elementHash, out int was) && was == slide)
+        {
+            return;
+        }
+
+        _faded[elementHash] = slide;
+        ++StatedVersion;
+    }
 
     /// <summary>Every stated toggle, for the view to fold as slides (true → 2, false → 1, as `sub_823FE848`).</summary>
     public IEnumerable<(uint Hash, bool Visible)> Toggles
@@ -341,7 +425,16 @@ public sealed class Engine_HudValues
     private readonly Dictionary<uint, int> _slideSets = new();
 
     /// <summary>The `SlideSetName` publish — the index as stated, never shifted.</summary>
-    public void StateSlideSet(uint elementHash, int slide) => _slideSets[elementHash] = slide;
+    public void StateSlideSet(uint elementHash, int slide)
+    {
+        if (_slideSets.TryGetValue(elementHash, out int was) && was == slide)
+        {
+            return;
+        }
+
+        _slideSets[elementHash] = slide;
+        ++StatedVersion;
+    }
 
     /// <summary>Every stated slide set, as the verbatim `SlideSetName` index.</summary>
     public IEnumerable<(uint Hash, int Slide)> SlideSets

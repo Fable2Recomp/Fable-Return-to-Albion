@@ -39,6 +39,21 @@ const std::filesystem::path& RefiiGetConfigPath();
 void RefiiSetLogDirectory(const std::filesystem::path& path);
 const std::filesystem::path& RefiiGetLogDirectory();
 
+/// Resolves `<RefiiGetLogDirectory()>/<stem>_crash.log` (or `<exe_dir>/logs/<stem>_crash.log`
+/// when unset), where `<stem>` comes from `RefiiGetConfigPath().stem()` defaulting to `"refii"`.
+std::filesystem::path RefiiResolveCrashLogPath();
+
+/// Pre-creates the crash log directory and caches the resolved path in a fixed buffer so
+/// fault handlers can open it without allocating.
+void RefiiPrepareCrashLogPath();
+
+#if defined(_WIN32)
+void RefiiInstallWindowsCrashRecorder();
+void RefiiWriteWindowsCrashRecord(const char* source,
+                                  void* exception_pointers,
+                                  const char* detail = nullptr);
+#endif
+
 /// The host engine's most recent errors, which a crash record carries: a fault inside the
 /// engine is usually the second half of an allocation it reported failing a moment earlier,
 /// and that report is otherwise only in a log the player rarely sends.

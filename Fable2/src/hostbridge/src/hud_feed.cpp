@@ -164,8 +164,10 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetSpellAssign(uint32_t* out) {
     return 1;
 }
 
-
-
-
+/// Latches the host-computed timing meter pip position at the exact OS press timestamp
+/// so the guest's next 15 Hz input dispatch judges what the player saw on screen.
+REFII_HOST_ABI_EXPORT void RefiiHostLatchExpressionMeterPress(float position) {
+    refii_bridge_latch_expression_meter_press(position);
+}
 
 }  // extern "C"

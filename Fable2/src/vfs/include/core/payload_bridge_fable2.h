@@ -473,6 +473,13 @@ void refii_bridge_environment_weather_stated(const float* values);
 void refii_bridge_environment_themes_stated(const uint32_t* stack, uint32_t stack_count, const uint32_t* blends,
                                             uint32_t blend_count);
 
+// HOST-CAPTURED TIMING METER PRESS LATCH (src/core/expression_meter_press_state.cpp):
+// Host writes exact displayed pip position at OS press time; RefiiCoopJobMeterPlayer applies it
+// to meter+16 before sub_823D21C0 judges the hit, eliminating 15 Hz poll-phase desync.
+void refii_bridge_latch_expression_meter_press(float position);
+int32_t refii_bridge_peek_expression_meter_press_latch(float* out_position);
+void refii_bridge_clear_expression_meter_press_latch(void);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
