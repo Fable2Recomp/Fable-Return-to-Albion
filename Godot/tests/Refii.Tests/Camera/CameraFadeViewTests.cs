@@ -54,6 +54,80 @@ public class CameraFadeViewTests
 	}
 
 	[TestCase]
+	public void AnOwnedEntityTakesItsOwnersFadeInEachHalf()
+	{
+		const uint door = 0x40001000u, house = 0x40002000u, crate = 0x40003000u;
+		var owners = new System.Collections.Generic.Dictionary<uint, uint> { [door] = house };
+		var ownerAlphas = new System.Collections.Generic.Dictionary<uint, float> { [house] = 1f };
+		var book = new System.Collections.Generic.Dictionary<uint, float>();
+
+		// Player one's camera faded the house to 0.3: the guest set the door's alpha to 0.3 too. Player one's half
+		// draws that; player two's half draws the house's own alpha, 1.
+		float partner = Engine_ViewFade.PartnerAlpha(door, 0.3f, owners, ownerAlphas, book);
+		AssertThat(partner).IsEqual(1f);
+		(float one, float two) = Engine_ViewFade.Opacities(Look(0.3f, 1f), null, partner);
+		AssertThat(one).IsEqual(0.3f);
+		AssertThat(two).IsEqual(1f);
+
+		// Player two's camera fades the house to 0.4 and player one's does not: the door fades in player two's half.
+		book[house] = 0.4f;
+		partner = Engine_ViewFade.PartnerAlpha(door, 1f, owners, ownerAlphas, book);
+		(one, two) = Engine_ViewFade.Opacities(Look(1f, 1f), null, partner);
+		AssertThat(one).IsEqual(1f);
+		AssertThat(two).IsEqualApprox(0.4f, 1e-6f);
+
+		// The owner's own gameplay alpha reaches both, and player two's camera's fade of the door itself multiplies.
+		ownerAlphas[house] = 0.5f;
+		partner = Engine_ViewFade.PartnerAlpha(door, 0.5f, owners, ownerAlphas, book);
+		(_, two) = Engine_ViewFade.Opacities(Look(0.5f, 1f), 0.5f, partner);
+		AssertThat(two).IsEqualApprox(0.1f, 1e-6f);
+
+		// Not owned, or an owner not in this walk: its own alpha.
+		AssertThat(Engine_ViewFade.PartnerAlpha(crate, 0.7f, owners, ownerAlphas, book)).IsEqual(0.7f);
+		owners[crate] = 0x40009000u;
+		AssertThat(Engine_ViewFade.PartnerAlpha(crate, 0.7f, owners, ownerAlphas, book)).IsEqual(0.7f);
+	}
+
+	[TestCase]
+	public void AnOwnersChainIsFollowedAndEnds()
+	{
+		const uint hammer = 1u, anvil = 2u, forge = 3u;
+		var owners = new System.Collections.Generic.Dictionary<uint, uint> { [hammer] = anvil, [anvil] = forge };
+		var ownerAlphas = new System.Collections.Generic.Dictionary<uint, float> { [anvil] = 0.2f, [forge] = 0.9f };
+		var book = new System.Collections.Generic.Dictionary<uint, float> { [anvil] = 0.5f, [forge] = 0.8f };
+		// hammer <- anvil's player-two value (forge 0.9 x 0.8) x the anvil's fade 0.5; the anvil's stated 0.2 is
+		// player one's value and is not used.
+		AssertThat(Engine_ViewFade.PartnerAlpha(hammer, 0.1f, owners, ownerAlphas, book)).IsEqualApprox(0.36f, 1e-6f);
+
+		// A loop in the owners (a stale pairing) stops at the depth limit instead of spinning.
+		var loop = new System.Collections.Generic.Dictionary<uint, uint> { [1u] = 2u, [2u] = 1u };
+		var loopAlphas = new System.Collections.Generic.Dictionary<uint, float> { [1u] = 1f, [2u] = 1f };
+		AssertThat(Engine_ViewFade.PartnerAlpha(1u, 1f, loop, loopAlphas, new System.Collections.Generic.Dictionary<uint, float>())).IsEqual(1f);
+	}
+
+	[TestCase]
+	public void TheOwnersAreStatedFromTheGuestsOwnCalls()
+	{
+		string? root = RepoRoot();
+		AssertThat(root).IsNotNull();
+		string hooks = File.ReadAllText(Path.Combine(root!, "Fable2", "src", "vfs", "src", "hooks", "entity_appearance.cpp"));
+		AssertThat(hooks.Contains("REX_EXTERN(rex_CECOwnedEntity_SetOwner)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(hooks.Contains("REX_EXTERN(rex_CECOwnedEntity_Detach)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(hooks.Contains("REX_EXTERN(rex_CECOwnerEntity_OnChangedAlpha)", StringComparison.Ordinal)).IsTrue();
+		foreach (string config in new[] { "Fable2TU1", "Fable2" })
+		{
+			string toml = File.ReadAllText(Path.Combine(root!, "Fable2", "versions", config, "refii_config.toml"));
+			foreach (string name in new[] { "rex_CECOwnedEntity_SetOwner", "rex_CECOwnedEntity_Detach", "rex_CECOwnerEntity_OnChangedAlpha" })
+			{
+				AssertThat(toml.Contains($"name = \"{name}\"", StringComparison.Ordinal)).IsTrue();
+			}
+		}
+
+		string exports = File.ReadAllText(Path.Combine(root!, "src", "hostcore", "src", "host_exports.cpp"));
+		AssertThat(exports.Contains("REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAlphaOwners(", StringComparison.Ordinal)).IsTrue();
+	}
+
+	[TestCase]
 	public void AlikeWithinOneStepOfTheBlendIsOneDrawing()
 	{
 		AssertThat(Engine_ViewFade.Differs(1f, 1f)).IsFalse();

@@ -414,6 +414,22 @@ public partial class GameUi
 			}
 		});
 
+		// The point the reticule setter projects (or our mouse look moved), with the object it is
+		// for (hooks/reticule_hooks.cpp). Arguments: player 0/1, the object's address, x, y, z.
+		_guiNatives.Register("@Reticule.Point", call =>
+		{
+			var invariant = System.Globalization.CultureInfo.InvariantCulture;
+			if (call.Argument(0).Text is "0" or "1" &&
+				uint.TryParse(call.Argument(1).Text, System.Globalization.NumberStyles.HexNumber, invariant, out uint aiming) &&
+				float.TryParse(call.Argument(2).Text, System.Globalization.NumberStyles.Float, invariant, out float x) &&
+				float.TryParse(call.Argument(3).Text, System.Globalization.NumberStyles.Float, invariant, out float y) &&
+				float.TryParse(call.Argument(4).Text, System.Globalization.NumberStyles.Float, invariant, out float z))
+			{
+				int player = call.Argument(0).Text == "0" ? 0 : 1;
+				_reticulePoint[player] = new StatedReticulePoint(aiming, new Vector3(x, y, z), Refii.Host.HostBridge.GetMouseLook()?.Sequence);
+			}
+		});
+
 		// A scene's camera on a hero (Player.SetOverrideCameraMode, hooks/camera_override_stated.cpp): a
 		// scripted shot on player one's draws the couch screen as one view (Fable2Title.OneScreen).
 		Refii.Camera.Engine_CutsceneShot.Register(_guiNatives);

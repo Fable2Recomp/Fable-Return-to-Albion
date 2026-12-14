@@ -128,8 +128,8 @@ void ItemsScreenOnEnter(PPCContext& ctx, uint8_t* base) {
 // h+85 = that handle is set (0x826D1764 / 0x826D1770), the page fills `sub_829B5160(h+96)` and
 // `sub_829B6B50(h+336)` (0x826D1778 / 0x826D1780; disc 0x828CF168 / 0x828D0AA0) — the description, the
 // price and A-prompt, the preview's Set (`sub_828C3B30`), the stats, and the item's "viewed" byte (`stb
-// r25, 0(r30)` 0x829B55BC) — h+416 = the id; h+368 = the row's type is not 301 (0x826D17B0), and on a
-// category row the preview's Hide `sub_828C3FD8(h+128)` (0x826D17C0 / 0x82834DA0). Dropped: the child tick
+// r25, 0(r30)` 0x829B55BC, stated by RefiiItemMarkedViewed, item_rows_stated.cpp) — h+416 = the id; h+368 =
+// the row's type is not 301 (0x826D17B0), and on a category row the preview's Hide `sub_828C3FD8(h+128)` (0x826D17C0 / 0x82834DA0). Dropped: the child tick
 // `sub_826D5D00` (0x826D16A8), the book's slide `sub_82990A98` (0x826D17DC) and tick `sub_82990730`
 // (0x826D17E4: the page's spin and the 3D view's draw — Godot turns and draws the preview).
 void ItemsScreenUpdate(PPCContext& ctx, uint8_t* base) {
@@ -144,7 +144,6 @@ void ItemsScreenUpdate(PPCContext& ctx, uint8_t* base) {
     Call(ctx, base, s.frame, 0x82880BC0u, {LoadU32(base, qm + 60u) + 4u, id, h + 0x18Cu});
     const uint32_t item = LoadU32(base, h + 0x18Cu);
     base[h + 0x55u] = item != 0u ? 1u : 0u;
-    const bool unviewed = Plausible(item) && base[item + 0x14u] == 0u;
     // Stated as screen 15's "row" fill for the row's ticket (page_fills_stated.cpp): the name, the info line,
     // the dye swatch (shown, its tint), the A prompt's text and shown, the stars, the value line, the
     // description with its augment lines.
@@ -153,9 +152,6 @@ void ItemsScreenUpdate(PPCContext& ctx, uint8_t* base) {
     Call(ctx, base, s.frame, 0x829B6B50u, {h + 0x150u});
     ClosePageFill(id);
     StoreU32(base, h + 0x1A0u, id);
-    if (unviewed && base[item + 0x14u] != 0u) {
-      refii_bridge_ui_data_changed();  // the fill marked the item viewed: Godot restates its row
-    }
   }
   base[h + 0x170u] = type != 301u ? 1u : 0u;
   if (type == 301u) {

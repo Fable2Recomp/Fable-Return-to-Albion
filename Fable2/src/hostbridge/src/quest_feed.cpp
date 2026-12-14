@@ -1,5 +1,6 @@
 #include "fable2_bridge_internal.h"
 #include "core/hero_feed.h"
+#include "core/players_state.h"
 
 using namespace refii::hostcore;
 using namespace refii::fable2::bridge;
@@ -34,7 +35,6 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetHeroDerived(uint32_t* words, uint32_t word
                                                   float* values, uint32_t value_capacity,
                                                   char* title_tag, uint32_t title_capacity,
                                                   char* dog_name, uint32_t dog_capacity,
-                                                  int32_t* stats, uint32_t stats_capacity,
                                                   uint32_t* trick_ids, uint32_t trick_capacity) {
     const refii::vfs::HeroDerived hero = refii::vfs::HeroDerivedSnapshot();
 
@@ -56,8 +56,7 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetHeroDerived(uint32_t* words, uint32_t word
     real(1, hero.morality_min);
     real(2, hero.morality_max);
     real(3, hero.purity);
-    real(4, hero.purity_min);
-    real(5, hero.purity_max);
+    real(4, hero.purity_fraction);
 
     for (uint32_t i = 0; i < 11u; ++i) {
         real(6u + i, hero.attractiveness[i]);
@@ -68,24 +67,12 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetHeroDerived(uint32_t* words, uint32_t word
     word(5, static_cast<uint32_t>(hero.dog_combat));
     word(6, static_cast<uint32_t>(hero.dog_searching));
     word(7, hero.dog_trick_count);
-    word(8, hero.stats_known ? 1u : 0u);
     word(9, hero.dog_name_key);
     word(10, hero.dog_definition);
     word(11, hero.dog_entity);
 
     for (uint32_t i = 0; i < 6u; ++i) {
         real(20u + i, hero.spell_damage[i]);
-    }
-
-    // Fixed-size char arrays in the store, already NUL-terminated by the sampler.
-    if (stats != nullptr) {
-        const uint32_t count =
-            stats_capacity < refii::vfs::HeroDerived::kStatCount
-                ? stats_capacity
-                : refii::vfs::HeroDerived::kStatCount;
-        for (uint32_t i = 0; i < count; ++i) {
-            stats[i] = hero.stats[i];
-        }
     }
 
     if (trick_ids != nullptr) {
@@ -96,6 +83,7 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetHeroDerived(uint32_t* words, uint32_t word
         }
     }
 
+    // Fixed-size char arrays in the store, already NUL-terminated by the sampler.
     WriteOut(hero.title_tag, title_tag, title_capacity);
     WriteOut(hero.dog_name, dog_name, dog_capacity);
     return hero.known ? 1 : 0;
@@ -124,6 +112,28 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHeroVitals(uint32_t* words, uint32_t 
     for (uint32_t i = 0; words != nullptr && i < word_capacity && i < REFII_HERO_VITAL_WORDS; ++i) words[i] = 0u;
     for (uint32_t i = 0; values != nullptr && i < value_capacity && i < REFII_HERO_VITAL_VALUES; ++i) values[i] = 0.0f;
     refii_bridge_hero_vitals_snapshot(hero, words, word_capacity, values, value_capacity);
+    return hero;
+}
+
+/// The local player's hero entity, or 0 — the hero the entity manager's Add stated for the player
+/// the guest's own local-player rule names (ResolvePlayerHero). One word; no vitals copied.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetLocalHero(void) {
+    auto* memory = SafeKernelMemory();
+    uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
+    return base != nullptr ? ResolvePlayerHero(base) : 0u;
+}
+
+/// Player `player`'s (1 or 2) vitals block as the pump last sampled it — RefiiHostGetHeroVitals'
+/// words and values, for that player's hero (the entity manager's Add). Returns the hero, with the
+/// buffers zeroed when no block was published for it yet; 0 for no such hero.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPlayerVitals(int32_t player, uint32_t* words, uint32_t word_capacity,
+                                                       float* values, uint32_t value_capacity) {
+    for (uint32_t i = 0; words != nullptr && i < word_capacity && i < REFII_HERO_VITAL_WORDS; ++i) words[i] = 0u;
+    for (uint32_t i = 0; values != nullptr && i < value_capacity && i < REFII_HERO_VITAL_VALUES; ++i) values[i] = 0.0f;
+    const uint32_t hero = refii_bridge_player_hero(player);
+    if (hero != 0u) {
+        refii_bridge_hero_vitals_snapshot(hero, words, word_capacity, values, value_capacity);
+    }
     return hero;
 }
 
@@ -191,59 +201,6 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetQuestLog(uint32_t* words, uint32_t wo
         return 0;
     }
     return refii_bridge_quest_log_snapshot(ResolvePlayerHero(base), words, word_capacity);
-}
-
-/// One quest's task lines' COMPLETED bytes, in the order of the task vector: the
-/// 8-byte entry at `quest+104..+108` is {+0 tag, +4 completed}, set by the Lua native
-/// "SetObjectiveAsCompleted" (`sub_8251E400`). The pause root's objective line (`sub_82522E48`)
-/// is the LAST entry whose byte is clear. Returns the entries written.
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetQuestTaskStates(uint32_t record_id, uint8_t* out,
-                                                           uint32_t capacity) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr || out == nullptr || capacity == 0u) {
-        return 0;
-    }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    const uint32_t hero = ResolvePlayerHero(base);
-    const uint32_t log = hero != 0u ? EntityComponent(base, hero, 102u) : 0u;
-    if (log == 0u) {
-        return 0;
-    }
-
-    const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
-    const uint32_t begin = GuestWordAt(base, log + 0x10u);
-    const uint32_t end = GuestWordAt(base, log + 0x14u);
-    if (!plausible(begin) || !plausible(end) || end < begin || ((end - begin) % 12u) != 0u) {
-        return 0;
-    }
-
-    for (uint32_t at = begin; at < end; at += 12u) {
-        const uint32_t quest = GuestWordAt(base, at + 4u);
-        if (!plausible(quest) || GuestWordAt(base, quest + 4u) != record_id) {
-            continue;
-        }
-
-        const uint32_t tasks = GuestWordAt(base, quest + 104u);
-        const uint32_t tasks_end = GuestWordAt(base, quest + 108u);
-        if (!plausible(tasks) || tasks_end <= tasks || ((tasks_end - tasks) % 8u) != 0u ||
-            (tasks_end - tasks) > 0x400u) {
-            return 0;
-        }
-
-        uint32_t count = 0;
-        for (uint32_t entry = tasks; entry < tasks_end && count < capacity; entry += 8u) {
-            out[count++] = base[entry + 4u] != 0u ? 1u : 0u;
-        }
-
-        return count;
-    }
-
-    return 0;
 }
 
 }  // extern "C"

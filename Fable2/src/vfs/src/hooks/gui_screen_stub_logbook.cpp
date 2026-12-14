@@ -21,6 +21,9 @@
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
+extern "C" int RefiiCoopGetOwnHero(void);
+extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
+
 using namespace refii::vfs::stub;
 using refii::guest::Address;
 using refii::mods::LoadU32;
@@ -103,7 +106,12 @@ REX_EXTERN(rex_lhGuiLogbookScreen_OnEnter) {
   base[h + 93u] = 0u;
   CallSlot(ctx, base, s.frame, h + 32u, 1u, {});
   MakeString(ctx, base, s.frame, text, text + 0x10u, "Dog");
-  const uint32_t dog = Call(ctx, base, s.frame, 0x826D99C8u, {h}) & 0xFFu;
+  // The ghost's reader `sub_826D99C8` asks only whether the global dog (players+0xC0/+0xC4, TU1
+  // 0x826D99E8..0x826D99F0) lives. Player two's logbook (h+4 == 1: hero two, `GetRenderObject` 0x826D8EB8)
+  // of a hero player two asks about player two's own dog.
+  const bool two_book = LoadU32(base, h + 4u) == 1u && RefiiCoopGetOwnHero() != 0;
+  const uint32_t dog =
+      two_book ? (RefiiCoopPlayerDog(base, 2) != 0u ? 1u : 0u) : Call(ctx, base, s.frame, 0x826D99C8u, {h}) & 0xFFu;
   Call(ctx, base, s.frame, 0x823DF660u, {refii::guest::ScreenId(17u), text, dog == 0u ? 1u : 0u, 0u});
   DropString(ctx, base, s.frame, text);
   Call(ctx, base, s.frame, 0x8246B5E8u, {pres, Address(0x8349B458u), 1u});

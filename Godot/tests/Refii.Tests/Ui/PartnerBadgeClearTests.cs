@@ -12,14 +12,18 @@ using static GdUnit4.Assertions;
 /// guest's clamp `sub_82824BD0` reads no other element). Fixtures are the int24 survey's shots of B34
 /// (int7/shots/b34_badge_*.jpg, 1100 px wide, 16:9): the badge circle's centre and each piece's drawn rectangle in
 /// shot pixels, carried to 21:9 and 4:3 by each piece's anchor (its half's corner or edge, or the window's centre
-/// line for the shared top box and map) at the HUD's seat units. Player two's half side by side is the mirrored
+/// line for the shared top box and map) at the HUD's seat units. The shots are a 2560x1440 window shown at 1100 px
+/// (int7 STATE.md, B34): a half's layout depends on its pixels (Engine_HudLayout.SeatExtent, A14), so a shot pixel is
+/// read on that window's seat frame, scaled. Player two's half side by side is the mirrored
 /// one (its HUD on the right); player one's half (the '2' badge) is its mirror. Pure: no Godot object is built.
 /// </summary>
 [TestSuite]
 public class PartnerBadgeClearTests
 {
-	/// <summary>The survey's shot size: 1100 px across a 16:9 window.</summary>
-	private static readonly Vector2 Shot = new(1100f, 618.75f);
+	/// <summary>The window the survey's shots were taken in, and the shots' scale: 1100 px across.</summary>
+	private static readonly Vector2 Capture = new(2560f, 1440f);
+
+	private const float ShotScale = 1100f / 2560f;
 
 	/// <summary>16:9, 21:9 and 4:3.</summary>
 	private static readonly Vector2[] Windows = { new(1920f, 1080f), new(3440f, 1440f), new(1024f, 768f) };
@@ -63,26 +67,26 @@ public class PartnerBadgeClearTests
 		// Player two's half side by side: the point is held to x 629..1028, y 64..582 of the shot.
 		Run(false, () =>
 		{
-			Engine_UiSeats.Frame frame = Engine_UiSeats.Of(Shot, Engine_UiSeats.Seat.PlayerTwo);
-			Rect2 bounds = BoundsOf(frame, Shot);
-			Vector2 low = WindowPixel(frame, bounds.Position);
-			Vector2 high = WindowPixel(frame, bounds.End);
+			Engine_UiSeats.Frame frame = ShotFrame(Engine_UiSeats.Seat.PlayerTwo);
+			Rect2 bounds = BoundsOf(frame, Capture);
+			Vector2 low = WindowPixel(frame, bounds.Position) * ShotScale;
+			Vector2 high = WindowPixel(frame, bounds.End) * ShotScale;
 			AssertThat(low.X).IsEqualApprox(629f, 2f);
 			AssertThat(high.X).IsEqualApprox(1028f, 2f);
 			AssertThat(high.Y).IsEqualApprox(64f, 2f);
 			AssertThat(low.Y).IsEqualApprox(582f, 2f);
 			// The circle stands 16 shot pixels above its point.
-			AssertThat(Lift / frame.UnitsPerPixel).IsEqualApprox(16f, 0.5f);
+			AssertThat(Lift / frame.UnitsPerPixel * ShotScale).IsEqualApprox(16f, 0.5f);
 		});
 
 		// Stacked: left 58, bottom 591, the circle 12 pixels up.
 		Run(true, () =>
 		{
-			Engine_UiSeats.Frame frame = Engine_UiSeats.Of(Shot, Engine_UiSeats.Seat.PlayerTwo);
-			Rect2 bounds = BoundsOf(frame, Shot);
-			AssertThat(WindowPixel(frame, bounds.Position).X).IsEqualApprox(58f, 2f);
-			AssertThat(WindowPixel(frame, bounds.Position).Y).IsEqualApprox(591f, 2f);
-			AssertThat(Lift / frame.UnitsPerPixel).IsEqualApprox(12f, 0.5f);
+			Engine_UiSeats.Frame frame = ShotFrame(Engine_UiSeats.Seat.PlayerTwo);
+			Rect2 bounds = BoundsOf(frame, Capture);
+			AssertThat(WindowPixel(frame, bounds.Position).X * ShotScale).IsEqualApprox(58f, 2f);
+			AssertThat(WindowPixel(frame, bounds.Position).Y * ShotScale).IsEqualApprox(591f, 2f);
+			AssertThat(Lift / frame.UnitsPerPixel * ShotScale).IsEqualApprox(12f, 0.5f);
 		});
 	}
 
@@ -446,9 +450,9 @@ public class PartnerBadgeClearTests
 		Vector2 window, bool mirror, Badge badge, Piece[] pieces, Engine_UiSeats.Seat seat)
 	{
 		Engine_UiSeats.Frame frame = Engine_UiSeats.Of(window, seat);
-		Engine_UiSeats.Frame shot = Engine_UiSeats.Of(Shot, Engine_UiSeats.Seat.PlayerTwo);
+		Engine_UiSeats.Frame shot = ShotFrame(Engine_UiSeats.Seat.PlayerTwo);
 		int ax = mirror ? -badge.AX : badge.AX;
-		Vector2 at = Carry(shot, frame, SeatCanvas(shot, badge.Circle) - new Vector2(0f, Lift), badge.AX, badge.AY, mirror);
+		Vector2 at = Carry(shot, frame, ShotCanvas(shot, badge.Circle) - new Vector2(0f, Lift), badge.AX, badge.AY, mirror);
 		var guest = new Vector2(badge.PinX ? ax * 1e5f : at.X, badge.PinY ? badge.AY * 1e5f : at.Y);
 		Vector2 screen = Engine_HudLayout.CanvasExtent(window);
 		Vector2 pinned = Engine_HudMarkerBounds.Clamp(guest, frame.Extent, screen);
@@ -473,10 +477,10 @@ public class PartnerBadgeClearTests
 	/// anchor kept in its seat's units, on <paramref name="seat"/>'s half (or the whole window), mirrored if asked.</summary>
 	private static Rect2 WindowRect(Piece piece, Vector2 window, Engine_UiSeats.Seat seat, bool mirror)
 	{
-		Engine_UiSeats.Frame shot = Engine_UiSeats.Of(Shot, piece.Seat);
+		Engine_UiSeats.Frame shot = ShotFrame(piece.Seat);
 		Engine_UiSeats.Frame to = Engine_UiSeats.Of(window, piece.Seat == Engine_UiSeats.Seat.Whole ? piece.Seat : seat);
-		Vector2 a = WindowPixel(to, Carry(shot, to, SeatCanvas(shot, piece.Rect.Position), piece.AX, piece.AY, mirror));
-		Vector2 b = WindowPixel(to, Carry(shot, to, SeatCanvas(shot, piece.Rect.End), piece.AX, piece.AY, mirror));
+		Vector2 a = WindowPixel(to, Carry(shot, to, ShotCanvas(shot, piece.Rect.Position), piece.AX, piece.AY, mirror));
+		Vector2 b = WindowPixel(to, Carry(shot, to, ShotCanvas(shot, piece.Rect.End), piece.AX, piece.AY, mirror));
 		return new Rect2(new Vector2(Mathf.Min(a.X, b.X), Mathf.Min(a.Y, b.Y)), (a - b).Abs());
 	}
 
@@ -490,6 +494,12 @@ public class PartnerBadgeClearTests
 	}
 
 	private static Vector2 Anchor(Vector2 extent, int ax, int ay) => new(ax * extent.X * 0.5f, ay * extent.Y * 0.5f);
+
+	/// <summary>A seat's frame in the window the shots were taken in.</summary>
+	private static Engine_UiSeats.Frame ShotFrame(Engine_UiSeats.Seat seat) => Engine_UiSeats.Of(Capture, seat);
+
+	/// <summary>A shot pixel on a seat's canvas (<paramref name="frame"/> a <see cref="ShotFrame"/>).</summary>
+	private static Vector2 ShotCanvas(Engine_UiSeats.Frame frame, Vector2 shotPixel) => SeatCanvas(frame, shotPixel / ShotScale);
 
 	/// <summary>A window pixel on a seat's canvas.</summary>
 	private static Vector2 SeatCanvas(Engine_UiSeats.Frame frame, Vector2 pixel) => frame.FromPixel(pixel - frame.Origin);

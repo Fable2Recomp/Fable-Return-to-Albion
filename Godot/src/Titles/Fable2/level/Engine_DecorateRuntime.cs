@@ -157,6 +157,18 @@ public static class Engine_DecorateRuntime
                 publish("stored"..i..".id",tonumber(entry.id))
                 publish("stored"..i..".kind",entry.item.kind or 0)
             end
+            local hero,carried=GetPlayerHero(),{}
+            if alive(hero) then
+                for _,item in ipairs(Inventory.GetAllItemsOfCategory(hero,15) or {}) do
+                    local id=Refii._item_record(item)
+                    if id and RefiiDecorateCatalog[id] and not carried[id] then carried[id]=true carried[#carried+1]=id end
+                end
+            end
+            publish("carriedcount",#carried)
+            for i,id in ipairs(carried) do
+                words(id,"carried"..i..".record")
+                publish("carried"..i..".count",Refii.item_count(Refii.handle(hero),id) or 0)
+            end
             publish("count",#room)
             for i,e in ipairs(room) do
                 words(uid(e),"room" .. i .. ".uid")

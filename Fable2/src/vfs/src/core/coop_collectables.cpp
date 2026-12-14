@@ -1,7 +1,8 @@
 // refii — ONE-TIME COLLECTABLES PER PLAYER (Fable 3's CECOneTimeCollectable, `sub_82948D70`):
 // a silver key one player has taken stays in the world for the other, shown only to whoever still
-// needs it, and goes once both have it. Which player has taken a key is a SAVED player value,
-// `refii.key.<UniqueID>` (core/player_state.h), so it goes home with each hero's own save.
+// needs it, and goes once both have it. Which hero has taken a key is a fact of THIS world: the took mark
+// `refii.took.<hero id>.<UniqueID>` in player one's store, written beside the host's save
+// (core/mpsave_marks_rule.h). The same marks answer for the silver-key chests (refii_bridge_took).
 //
 // The payload (coop_world_hooks.cpp) tracks the live key entities by address and UniqueID;
 // the host bridge reads each one's taken mask for Godot, which hides the key in the view of the
@@ -11,8 +12,10 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
+#include "core/mpsave_marks_rule.h"
 #include "core/payload_bridge_fable2.h"
 
 namespace {
@@ -27,17 +30,10 @@ State& Tables() {
   return state;
 }
 
-void KeyName(uint64_t uid, char* out, size_t size) {
-  std::snprintf(out, size, "refii.key.%016llx", static_cast<unsigned long long>(uid));
-}
-
 uint32_t MaskOf(uint64_t uid) {
-  char key[48];
-  KeyName(uid, key, sizeof(key));
   uint32_t mask = 0u;
   for (int32_t player = 1; player <= 2; ++player) {
-    float value = 0.0f;
-    if (refii_bridge_player_get(player, key, std::strlen(key), &value) != 0 && value > 0.5f) {
+    if (refii_bridge_took(player, uid) != 0) {
       mask |= 1u << (player - 1);
     }
   }
@@ -60,10 +56,28 @@ extern "C" void refii_bridge_collectable_forget(uint32_t address) {
 
 extern "C" uint32_t refii_bridge_collectable_mask(uint64_t uid) { return MaskOf(uid); }
 
-extern "C" void refii_bridge_collectable_take(int32_t player, uint64_t uid) {
-  char key[48];
-  KeyName(uid, key, sizeof(key));
-  refii_bridge_player_write(player, key, std::strlen(key), 1.0f, 0, 1);
+extern "C" void refii_bridge_collectable_take(int32_t player, uint64_t uid) { refii_bridge_take(player, uid); }
+
+extern "C" int32_t refii_bridge_took(int32_t player, uint64_t uid) {
+  if ((player != 1 && player != 2) || uid == 0u) {
+    return 0;
+  }
+  const uint64_t id = refii_bridge_hero_id(player);
+  const std::string key = refii::mpsave::TookKey(id, uid);
+  float value = 0.0f;
+  return refii_bridge_player_get(refii::mpsave::TookStore(player, id), key.c_str(), key.size(), &value) != 0 &&
+                 value > 0.5f
+             ? 1
+             : 0;
+}
+
+extern "C" void refii_bridge_take(int32_t player, uint64_t uid) {
+  if ((player != 1 && player != 2) || uid == 0u) {
+    return;
+  }
+  const uint64_t id = refii_bridge_hero_id(player);
+  const std::string key = refii::mpsave::TookKey(id, uid);
+  refii_bridge_player_write(refii::mpsave::TookStore(player, id), key.c_str(), key.size(), 1.0f, 0, 1);
 }
 
 extern "C" uint32_t refii_bridge_collectable_masks(uint32_t* out, uint32_t capacity) {

@@ -215,10 +215,12 @@
 #include "core/guest_build.h"
 #include "core/mod_values.h"
 #include "core/refii_mod.h"
+#include "core/inventory_items.h"
 
 // guest_tick_pump.cpp: a player's dog (Refii.player_dog's answer), and local co-op drawn as halves.
 extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
 extern "C" int RefiiCoopSplitScreen(void);
+extern "C" uint32_t refii_household_resolve_uid(PPCContext* ctx, uint8_t* base, uint64_t uid);
 
 namespace refii::vfs {
 // particle_dress.cpp
@@ -354,7 +356,7 @@ constexpr const char* kReadOnlyVerbs[] = {
     "inventory", "expressions", "spells_known", "sprinting", "locomotion", "parry", "selected_expression",
     "record_string", "record_int", "record_number", "record_bool", "record_exists", "record_ref", "creature_tier",
     "near", "line_of_sight", "local_hero", "coop_mode", "menu_player", "coop_state", "player_value", "player_text",
-    "player_here", "player_dog", "focus", "opinion", "discovered_crime", "perceived_renown", "uid", "appearance",
+    "player_here", "player_dog", "focus", "opinion", "opinion_uid", "discovered_crime", "perceived_renown", "uid", "appearance",
     "morph",
 };
 
@@ -579,46 +581,41 @@ bool Answer(PPCContext& ctx, uint8_t* base, const std::vector<std::string>& w, c
     ok = refii_mod_equipped(base, E(w, 3), &melee, &ranged) != 0;
     std::snprintf(fields, sizeof(fields), "melee='0x%08x',ranged='0x%08x'", melee, ranged);
   } else if (what == "inventory_stack") {
-    uint32_t definition = 0;
-    int32_t count = 0;
-    ok = refii_mod_inventory_stack(base, E(w, 3), I(w, 4), &definition, &count) != 0;
-    std::snprintf(fields, sizeof(fields), "definition='0x%08x',count=%d", definition, count);
+    const uint32_t inventory = refii_mod_component(base, E(w, 3), 13);
+    const std::vector<uint32_t> items = refii::vfs::InventoryItems(ctx, base, inventory);
+    const int32_t index = I(w, 4);
+    const uint32_t item = index >= 0 && static_cast<size_t>(index) < items.size() ? items[static_cast<size_t>(index)] : 0u;
+    ok = item != 0u;
+    std::snprintf(fields, sizeof(fields), "definition='0x%08x',count=%d", ok ? refii::mods::LoadU32(base, item + 0x04u) : 0u,
+                  ok ? static_cast<int32_t>(refii::mods::LoadU32(base, item + 0x0Cu)) : 0);
   } else if (what == "inventory") {
-    // query ID inventory P [OFFSET]: component 13's list (+0x10 the sentinel, node+8 the item) read
-    // as the pump's SampleHeroInventory reads player one's — item +4 record, +0xC count, +0x10
-    // category, +0x14 viewed — for either player's hero.
+    // query ID inventory P [OFFSET]: either player's hero's items as the guest's enumerator lists
+    // them (core/inventory_items.h) — item +4 record, +0xC count, +0x10 category, +0x14 viewed.
     using refii::mods::LoadU32;
-    const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
     constexpr int32_t kInventoryPage = 40;
     const int32_t player = I(w, 3);
     const uint32_t hero = player >= 1 && player <= 2 ? refii_mod_player_hero(base, player) : 0u;
     const uint32_t inventory = hero != 0u ? refii_mod_component(base, hero, 13) : 0u;
-    const uint32_t sentinel = inventory != 0u ? LoadU32(base, inventory + 0x10u) : 0u;
-    ok = plausible(sentinel);
+    ok = inventory != 0u;
+    const std::vector<uint32_t> items = refii::vfs::InventoryItems(ctx, base, inventory);
     const int32_t offset = I(w, 4) < 0 ? 0 : I(w, 4);
-    int32_t total = 0, next = -1, count = 0;
+    const int32_t total = static_cast<int32_t>(items.size());
+    int32_t next = -1, count = 0;
     char list[1700] = {0};
     int at = 0;
-    for (uint32_t node = ok ? LoadU32(base, sentinel) : 0u; plausible(node) && node != sentinel && total < 4096;
-         node = LoadU32(base, node), ++total) {
-      if (total < offset || next >= 0) {
-        continue;
-      }
+    for (int32_t index = offset; index < total; ++index) {
       if (count >= kInventoryPage || static_cast<size_t>(at) >= sizeof(list) - 64) {
-        next = total;
-        continue;
+        next = index;
+        break;
       }
-      const uint32_t item = LoadU32(base, node + 8u);
-      if (!plausible(item)) {
-        continue;
-      }
+      const uint32_t item = items[static_cast<size_t>(index)];
       ++count;
       // u: the item's own UsableFromInventory test, what Refii.inventory's `usable` answers.
       at += std::snprintf(list + at, sizeof(list) - static_cast<size_t>(at), ",d%d='0x%08x',n%d=%d,c%d=%d,v%d=%d,u%d=%d", count,
                           LoadU32(base, item + 0x04u), count, static_cast<int32_t>(LoadU32(base, item + 0x0Cu)), count,
                           static_cast<int32_t>(LoadU32(base, item + 0x10u)), count,
                           refii::mods::LoadU8(base, item + 0x14u) != 0u ? 1 : 0, count,
-                          refii_mod_inventory_usable(&ctx, base, hero, total) != 0 ? 1 : 0);
+                          refii::vfs::InventoryItemUsable(ctx, base, item) ? 1 : 0);
     }
     std::snprintf(fields, sizeof(fields), "total=%d,offset=%d,next=%d,count=%d%s", total, offset, next >= 0 ? next : total,
                   count, list);
@@ -782,6 +779,15 @@ bool Answer(PPCContext& ctx, uint8_t* base, const std::vector<std::string>& w, c
   } else if (what == "opinion") {
     float axes[5] = {0, 0, 0, 0, 0};
     ok = refii_mod_opinion(base, E(w, 3), I(w, 4), axes) != 0;
+    std::snprintf(fields, sizeof(fields), "love=%.9g,fear=%.9g,attractiveness=%.9g,morality=%.9g,respect=%.9g",
+                  static_cast<double>(axes[0]), static_cast<double>(axes[1]), static_cast<double>(axes[2]),
+                  static_cast<double>(axes[3]), static_cast<double>(axes[4]));
+  } else if (what == "opinion_uid") {
+    // query ID opinion_uid UID P: the opinion above of the villager the guest's own UID lookup finds
+    // (`sub_82264488`, refii_household_resolve_uid) — what an online joiner's readout asks the host.
+    float axes[5] = {0, 0, 0, 0, 0};
+    const uint32_t villager = w.size() > 3u ? refii_household_resolve_uid(&ctx, base, std::strtoull(w[3].c_str(), nullptr, 0)) : 0u;
+    ok = villager != 0u && refii_mod_opinion(base, villager, I(w, 4), axes) != 0;
     std::snprintf(fields, sizeof(fields), "love=%.9g,fear=%.9g,attractiveness=%.9g,morality=%.9g,respect=%.9g",
                   static_cast<double>(axes[0]), static_cast<double>(axes[1]), static_cast<double>(axes[2]),
                   static_cast<double>(axes[3]), static_cast<double>(axes[4]));

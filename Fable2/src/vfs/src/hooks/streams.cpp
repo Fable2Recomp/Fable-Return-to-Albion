@@ -30,46 +30,6 @@ REX_EXTERN(rex_lhStream_DiskStream_GetSize) {
       "DiskStream_GetSize", base, stream_guest, ctx);
 }
 
-REX_EXTERN(rex_lhFontGlyphVector_Resize) {
-  REX_FUNC_PROLOGUE();
-
-  // Diagnostic capture of the glyph-vector resize the .bft font parse dies in. r4 is the count
-  // the parse decoded; the caller's reader struct sits at fixed offsets in its frame
-  // (sub_82B70908, frame 0x110): +0x7C the count's 4-byte staging slot, +0xC0 the reader
-  // {vtbl, consumed, size, ptr, _, remaining, swap, base}.
-  {
-    static std::atomic<uint32_t> logged{0};
-    if (logged.fetch_add(1, std::memory_order_relaxed) < 8u) {
-      const uint32_t vec = ctx.r3.u32;
-      const uint32_t count = ctx.r4.u32;
-      const uint32_t lr = static_cast<uint32_t>(ctx.lr);
-      const uint32_t sp = ctx.r1.u32;
-      const uint32_t kFontParseReturn = refii::guest::Address(0x82B70E08u);
-      if (lr == kFontParseReturn) {
-        const uint32_t staged = refii::vfs::LoadGuestU32(base, sp + 0x7Cu);
-        const uint32_t rd_consumed = refii::vfs::LoadGuestU32(base, sp + 0xC4u);
-        const uint32_t rd_size = refii::vfs::LoadGuestU32(base, sp + 0xC8u);
-        const uint32_t rd_ptr = refii::vfs::LoadGuestU32(base, sp + 0xCCu);
-        const uint32_t rd_remaining = refii::vfs::LoadGuestU32(base, sp + 0xD4u);
-        const uint32_t rd_swap = refii::vfs::LoadGuestU32(base, sp + 0xD8u);
-        const uint32_t rd_base = refii::vfs::LoadGuestU32(base, sp + 0xDCu);
-        REXLOG_INFO("Refii font glyph resize: vec=0x{:08X} count={} (0x{:08X}) staged=0x{:08X} "
-                    "reader consumed={} size={} ptr=0x{:08X} remaining={} swap=0x{:08X} "
-                    "base=0x{:08X} ptr_bytes={:08X} {:08X}",
-                    vec, count, count, staged,
-                    rd_consumed, rd_size, rd_ptr, rd_remaining, rd_swap, rd_base,
-                    rd_ptr != 0 ? refii::vfs::LoadGuestU32(base, rd_ptr) : 0u,
-                    rd_ptr != 0 ? refii::vfs::LoadGuestU32(base, rd_ptr + 4u) : 0u);
-      } else {
-        REXLOG_INFO("Refii glyph resize (other caller): vec=0x{:08X} count={} lr=0x{:08X}",
-                    vec, count, lr);
-      }
-    }
-  }
-
-  __imp__rex_lhFontGlyphVector_Resize(ctx, base);
-}
-
 REX_EXTERN(rex_lhStream_ReturnENotImpl) {
   REX_FUNC_PROLOGUE();
 

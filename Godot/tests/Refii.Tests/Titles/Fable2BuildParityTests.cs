@@ -20,7 +20,6 @@ public class Fable2BuildParityTests
 	/// </summary>
 	private static readonly (string File, uint Value, string Why)[] NotAddresses =
 	{
-		("Fable2/src/hostbridge/src/entity_feed.cpp", 0x83000000u, "upper bound of a code-pointer sanity range"),
 		("Fable2/src/vfs/src/core/internal_state_guest.cpp", 0x82A7A000u, "TU1 trace span bound"),
 		("Fable2/src/vfs/src/core/internal_state_guest.cpp", 0x82A7C000u, "TU1 trace span bound"),
 		("Fable2/src/vfs/src/core/internal_state_guest.cpp", 0x82B6D000u, "TU1 trace span bound"),
@@ -59,6 +58,10 @@ public class Fable2BuildParityTests
 			"screen 13, the Next Episode advert: TU1 only — the disc has no TurnOnNextEpisode, NextEpisode.bgf or GUI_SCREEN_EPISODE_BUY_* string"),
 		("rex_lhGuiNextEpisodeScreen_HandleAction", true,
 			"screen 13, the Next Episode advert: TU1 only (see its Update)"),
+		("rex_lhContent_EpisodesChanged", true,
+			"TU1's second content probe sub_82362EC0 (the episodes, byte_83496B04): the disc's title activate and Update test sub_82368C30 alone (0x826C6394, 0x826C6478)"),
+		("rex_lhGuiFrontEndRoot_DlcAdvert", true,
+			"TU1's main-menu DLC advert sub_826E27F0 (GUI_SCREEN_DLC_ADVERT_*, raising +209 for the Update's advert block): the disc's main menu has no advert and its activate calls none"),
 		("rex_lhGuiNextEpisodeScreen_Close", true,
 			"screen 13, the Next Episode advert: TU1 only (see its Update)"),
 		("RefiiNextEpisodeNoPresentation", true,

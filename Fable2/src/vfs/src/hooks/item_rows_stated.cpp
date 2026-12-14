@@ -29,12 +29,20 @@
 // (`lwz r11, 0x6C(r11)` of the players record, 0x826D08CC / 0x8240A404). For the length of this call the
 // slot holds the listed record's holder (Player record + 12 + 4) when that is another entity — local
 // player two, and an online joiner, whose populates pick key 2 — so the list and its marks are one hero's.
+//
+// THE VIEWED MARK. The item pages' fills set an item's viewed byte, `+0x14`, only when it is clear (`lbz
+// r10,0x14(r11)` / `addi r30,r11,0x14` / `bne` past the store: items `sub_829B5160` 0x829B5470..0x829B547C,
+// disc `sub_828CF168` 0x828CF478..0x828CF484; clothing `sub_829B6310` 0x829B668C..0x829B6698 with r27, disc
+// `sub_828D0220` 0x828D059C..0x828D05A8), storing r25 = 1 (`li r25,1` 0x829B52F8 / 0x829B65DC, disc
+// 0x828CF300 / 0x828D04EC): `stb r25,0(r30)` 0x829B55BC / disc 0x828CF5C4 and `stb r25,0(r27)` 0x829B67D8 /
+// disc 0x828D06E8. Each store is an item turning viewed, so its row restates (RefiiItemMarkedViewed).
 #include <cstdint>
 
 #include <rex/logging.h>
 
 #include "core/guest_build.h"
 #include "core/guest_state.h"
+#include "core/payload_bridge.h"
 #include "core/payload_bridge_fable2.h"
 #include "hooks/item_rows_stated.h"
 #include "hooks/ppc_externs.h"
@@ -141,6 +149,11 @@ void NoteItemRowEmphasis(int32_t level) {
 }
 
 }  // namespace refii::vfs
+
+// The item pages' viewed-byte store (see the file note).
+void RefiiItemMarkedViewed() {
+    refii_bridge_ui_data_changed();
+}
 
 REX_EXTERN(rex_lhGuiItemRow_Build) {
     REX_FUNC_PROLOGUE();

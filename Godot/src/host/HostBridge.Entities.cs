@@ -1129,24 +1129,15 @@ public static partial class HostBridge
 	}
 
 	/// <summary>
-	/// The hero's text suffix as `sub_8230FC40` states it: component 12's word at +12, 2 for
-	/// <c>_HM</c> and 1 for <c>_HF</c> (0x8230FDD8..0x8230FE14); empty without a hero or a value.
+	/// The hero's text suffix as the guest's own getter `sub_8230FC40` answers it (<c>_HM</c>, <c>_HF</c> or
+	/// empty), called by the pump (hero_text_suffix_sample.cpp) and stated as <see cref="StatedValue.HeroTextSuffix"/>.
 	/// </summary>
-	public static string HeroTextSuffix()
+	public static string HeroTextSuffix() => Stated(StatedValue.HeroTextSuffix) switch
 	{
-		uint record = EntityComponentAddress(HeroEntityAddress(), 12);
-		if (record == 0 || !TryPeekWord(record + 12, out uint sex))
-		{
-			return string.Empty;
-		}
-
-		return sex switch
-		{
-			2 => "_HM",
-			1 => "_HF",
-			_ => string.Empty,
-		};
-	}
+		2u => "_HM",
+		1u => "_HF",
+		_ => string.Empty,
+	};
 
 	[ThreadStatic]
 	private static uint[]? _unlockIds, _unlockUsers;
@@ -1316,23 +1307,19 @@ public static partial class HostBridge
 	public readonly record struct HeroDerived(
 		bool Known,
 		float Morality, float MoralityMin, float MoralityMax,
-		float Purity, float PurityMin, float PurityMax,
+		float Purity, float PurityFraction,
 		int Renown,
 		string TitleTag,
 		float[] Attractiveness, float AttractivenessFraction,
 		bool DogKnown, int DogCombat, int DogSearching, int DogState, string DogName,
 		uint DogNameKey,
 		uint[] DogTrickIds,
-		int[] Stats, bool StatsKnown,
 		float[] SpellDamage,
 		uint DogDefinition = 0u,
 		uint DogEntity = 0u)
 	{
 		/// <summary>Morality as a 0..1 position in its own range — what the bands are tested on.</summary>
 		public float MoralityFraction => Span(Morality, MoralityMin, MoralityMax);
-
-		/// <summary>Purity as a 0..1 position in its own range.</summary>
-		public float PurityFraction => Span(Purity, PurityMin, PurityMax);
 
 		/// <summary>
 		/// Whether the dog has learned the trick with this GDB record id — a RECORD ID, not a
@@ -1356,10 +1343,6 @@ public static partial class HostBridge
 			return false;
 		}
 
-		/// <summary>One logbook stat counter by id, or 0 when out of range.</summary>
-		public int Stat(int id) =>
-			Stats is not null && id >= 0 && id < Stats.Length ? Stats[id] : 0;
-
 		/// <summary>
 		/// A degenerate range answers 0.5, not a divide-by-zero.
 		/// </summary>
@@ -1377,7 +1360,7 @@ public static partial class HostBridge
 
 	/// <summary>
 	/// The player hero's entity address, or 0 — the handle every hero read resolves first.
-	/// Cached per frame and uses the native null-buffer fast path to skip component reads.
+	/// Cached per frame; the bridge answers the hero the entity manager stated for the local player.
 	/// </summary>
 	public static uint HeroEntityAddress()
 	{
@@ -1396,7 +1379,7 @@ public static partial class HostBridge
 
 		try
 		{
-			uint hero = RefiiHostGetHeroVitals(null, 0u, null, 0u);
+			uint hero = RefiiHostGetLocalHero();
 			_heroEntityFrame = frame;
 			_heroEntityCached = hero;
 			return hero;
@@ -1526,6 +1509,9 @@ public static partial class HostBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetCollectedKeys(uint[] outPairs, uint capacity);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostGetLocalHero();
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetHeroVitals(

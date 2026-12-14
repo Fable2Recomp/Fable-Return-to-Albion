@@ -26,6 +26,11 @@ namespace Refii.Entities;
 /// <see cref="Refii.Models.Engine_ClassicViews.OnlyIn"/> gives so it is lit as the body. A rig whose hidden bones
 /// already stand twins (<see cref="Engine_ViewTwin.Narrows"/>) keeps them: each twin, and the body in the one view
 /// it still draws, takes that view's fade (<see cref="TransparencyIn"/>).</para>
+/// <para>AN OWNED ENTITY. The guest sets an owned entity's alpha (a building's door, an anvil's hammer) to its
+/// owner's alpha times its camera alpha whenever that changes (Fable 2's OwnerEntity alpha message), so player one's
+/// camera's fade of the owner is in it. Player two's half draws such an entity, while its alpha follows its owner's
+/// (<see cref="HostBridge.AlphaOwners"/>), at the owner's own alpha and player two's camera's fade of the owner
+/// (<see cref="PartnerAlpha"/>), up the owners' chain.</para>
 /// <para>One view (shared, hybrid while together, single player): player two's camera is not drawn, nothing here
 /// acts, every node is as <see cref="Engine_EntityAppearance.Apply"/> left it.</para>
 /// </remarks>
@@ -56,6 +61,17 @@ public static class Engine_ViewFade
 	private static readonly HashSet<MeshInstance3D> Overridden = new(ReferenceEqualityComparer.Instance);
 
 	private static readonly Dictionary<uint, float> Book = new();
+
+	/// <summary>Owned entity → owner, for the owned entities whose alpha follows their owner's.</summary>
+	private static readonly Dictionary<uint, uint> Owners = new();
+
+	/// <summary>Each owner's own (gameplay) alpha this walk.</summary>
+	private static readonly Dictionary<uint, float> OwnerAlphas = new();
+
+	private static readonly HashSet<uint> OwnerSet = new();
+
+	/// <summary>How deep an owners' chain is followed.</summary>
+	private const int MaxOwnerDepth = 8;
 	private static readonly List<MeshInstance3D> Stale = new();
 	private static bool _split;
 
@@ -80,7 +96,41 @@ public static class Engine_ViewFade
 	/// two's camera has not faded it): player one's, player two's. Pure.
 	/// </summary>
 	public static (float First, float Second) Opacities(in HostBridge.EntityAppearance look, float? second) =>
-		(Math.Clamp(look.Opacity, 0f, 1f), Math.Clamp(look.Alpha * (second ?? 1f), 0f, 1f));
+		Opacities(look, second, look.Alpha);
+
+	/// <summary>
+	/// <see cref="Opacities(in HostBridge.EntityAppearance, float?)"/> with player two's half taking
+	/// <paramref name="partnerAlpha"/> for the entity's own alpha (<see cref="PartnerAlpha"/>). Pure.
+	/// </summary>
+	public static (float First, float Second) Opacities(in HostBridge.EntityAppearance look, float? second, float partnerAlpha) =>
+		(Math.Clamp(look.Opacity, 0f, 1f), Math.Clamp(partnerAlpha * (second ?? 1f), 0f, 1f));
+
+	/// <summary>
+	/// The alpha player two's half gives the entity at <paramref name="address"/> in place of its own
+	/// (<paramref name="own"/>): while its alpha follows its owner's (<paramref name="owners"/>), the owner's own
+	/// alpha (<paramref name="ownerAlphas"/>) times player two's camera's fade of the owner (<paramref name="book"/>),
+	/// and so on up the chain — the guest's value with player two's camera in place of player one's. Pure.
+	/// </summary>
+	public static float PartnerAlpha(uint address, float own, IReadOnlyDictionary<uint, uint> owners,
+		IReadOnlyDictionary<uint, float> ownerAlphas, IReadOnlyDictionary<uint, float> book)
+	{
+		uint entity = address;
+		float current = own;
+		float fade = 1f;
+		for (int depth = 0; depth < MaxOwnerDepth; ++depth)
+		{
+			if (!owners.TryGetValue(entity, out uint owner) || !ownerAlphas.TryGetValue(owner, out float ownerAlpha))
+			{
+				break;
+			}
+
+			fade *= book.TryGetValue(owner, out float bookAlpha) ? bookAlpha : 1f;
+			entity = owner;
+			current = ownerAlpha;
+		}
+
+		return current * fade;
+	}
 
 	/// <summary>Whether the two halves draw an entity differently enough to need a drawing each. Pure.</summary>
 	public static bool Differs(float first, float second) => MathF.Abs(first - second) >= Step;
@@ -126,7 +176,8 @@ public static class Engine_ViewFade
 	/// </summary>
 	private static uint _partnerFadeSerial;
 
-	public static void BeginWalk()
+	/// <param name="alphaOf">An entity's stated alpha by guest address, or null when it is not in the feed.</param>
+	public static void BeginWalk(System.Func<uint, float?> alphaOf)
 	{
 		_split = Refii.Core.Engine_Views.Split;
 		if (!_split)
@@ -134,6 +185,8 @@ public static class Engine_ViewFade
 			_reportedAny = false;
 			_partnerFadeSerial = 0u;
 			Book.Clear();
+			Owners.Clear();
+			OwnerAlphas.Clear();
 			if (PerView.Count > 0 || Twins.Count > 0 || Overridden.Count > 0)
 			{
 				DropAll();
@@ -145,7 +198,22 @@ public static class Engine_ViewFade
 		if (Refii.Core.Engine_GuestFrame.Changed || _partnerFadeSerial == 0u)
 		{
 			HostBridge.PartnerCameraAlphas(Book, ref _partnerFadeSerial);
+			HostBridge.AlphaOwners(Owners);
 		}
+		OwnerAlphas.Clear();
+		if (Owners.Count > 0)
+		{
+			OwnerSet.Clear();
+			OwnerSet.UnionWith(Owners.Values);
+			foreach (uint owner in OwnerSet)
+			{
+				if (alphaOf(owner) is float alpha)
+				{
+					OwnerAlphas[owner] = alpha;
+				}
+			}
+		}
+
 		Purge();
 		bool any = PerView.Count > 0;
 		if (any != _reportedAny)
@@ -173,7 +241,8 @@ public static class Engine_ViewFade
 
 		HostBridge.EntityAppearance visual = look.VisualOnly;
 		float? second = Book.TryGetValue(address, out float alpha) ? alpha : null;
-		(float first, float two) = Opacities(visual, second);
+		float partner = Owners.Count == 0 ? visual.Alpha : PartnerAlpha(address, visual.Alpha, Owners, OwnerAlphas, Book);
+		(float first, float two) = Opacities(visual, second, partner);
 		bool drawnTwo = visual.Drawable && (two > 1e-4f || (principal && visual.Alpha >= 1e-4f));
 		bool was = PerView.ContainsKey(node);
 		(bool perView, int alike) = node.Visible ? Hold(was, AlikeWalks.GetValueOrDefault(node), first, two) : (false, 0);
@@ -252,9 +321,10 @@ public static class Engine_ViewFade
 
 	/// <summary>
 	/// Whether the entity at <paramref name="address"/> needs a node of its own this walk: player two's camera fades
-	/// it while two views are drawn, so its halves may differ (a batch or a married twin draws every view alike).
+	/// it, or its alpha follows an owner's, while two views are drawn, so its halves may differ (a batch or a married
+	/// twin draws every view alike).
 	/// </summary>
-	public static bool WantsOwnNode(uint address) => _split && Book.ContainsKey(address);
+	public static bool WantsOwnNode(uint address) => _split && (Book.ContainsKey(address) || Owners.ContainsKey(address));
 
 	/// <summary>
 	/// The Transparency view <paramref name="view"/> draws <paramref name="body"/> at: its half's camera's fade while

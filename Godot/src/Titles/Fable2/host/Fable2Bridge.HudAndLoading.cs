@@ -22,7 +22,7 @@ public static partial class Fable2Bridge
 	private static byte[]? _playerTwoHudText;
 
 	[System.ThreadStatic]
-	private static uint[]? _minimapWords;
+	private static readonly float[] _pauseTokenFloats = new float[10];
 
 	[DllImport("refii_hostbridge")]
 	private static extern int RefiiHostGetLoadingScreenText(
@@ -123,19 +123,13 @@ public static partial class Fable2Bridge
 			: null;
 
 	/// <summary>
-	/// What the world map's minimap page plots from live state — see RefiiHostGetMinimapLive.
-	/// <see cref="Known"/> is false before a level stands.
+	/// The pause book's minimap tokens as the guest placed them this open (RefiiHostGetPauseTokens):
+	/// guest world points, the hero token's turn in radians, the screen's projection extent, and the dog
+	/// to plot instead of the guest's one (<see cref="DogEntity"/>, player two's own co-op dog on their
+	/// pause). <see cref="Known"/> is false before the first pause opens.
 	/// </summary>
-	public readonly record struct MinimapLive(
-		uint LevelKey, int MinX, int MinY, int MaxX, int MaxY,
-		uint Dog, bool HasTrailTarget, Vector3 TrailTarget, bool PrimaryQuestHere, uint Hero,
-		uint[] Merchants)
-	{
-		public bool Known => LevelKey != 0u || MaxX != MinX;
-
-		/// <summary>`max(maxX − minX, maxY − minY)` — the page's projection divisor.</summary>
-		public float Extent => System.Math.Max(MaxX - MinX, MaxY - MinY);
-	}
+	public readonly record struct PauseTokens(
+		bool Known, bool HasHero, Vector3 Hero, float Turn, bool HasDog, Vector3 Dog, float Extent, uint DogEntity);
 
 	public static uint GetCompanionEntity()
 	{
@@ -153,17 +147,18 @@ public static partial class Fable2Bridge
 		}
 	}
 
-	public static MinimapLive GetMinimapLive()
+	public static PauseTokens GetPauseTokens()
 	{
 		if (TryGetAbiVersion() is null || !IsGuestUp)
 		{
 			return default;
 		}
 
-		uint[] words = _minimapWords ??= new uint[13 + 32];
+		float[] f = _pauseTokenFloats;
+		uint dog;
 		try
 		{
-			if (RefiiHostGetMinimapLive(words, (uint)words.Length) == 0u)
+			if (RefiiHostGetPauseTokens(f, (uint)f.Length, out dog) == 0u)
 			{
 				return default;
 			}
@@ -173,15 +168,9 @@ public static partial class Fable2Bridge
 			return default;
 		}
 
-		static float F(uint word) => System.BitConverter.Int32BitsToSingle(unchecked((int)word));
-		int merchantCount = (int)System.Math.Min(words[12], 32u);
-		var merchants = new uint[merchantCount];
-		System.Array.Copy(words, 13, merchants, 0, merchantCount);
-		return new MinimapLive(
-			words[0], unchecked((int)words[1]), unchecked((int)words[2]),
-			unchecked((int)words[3]), unchecked((int)words[4]),
-			words[5], words[6] != 0u, new Vector3(F(words[7]), F(words[8]), F(words[9])),
-			words[10] != 0u, words[11], merchants);
+		return new PauseTokens(
+			true, f[0] != 0f, new Vector3(f[1], f[2], f[3]), f[4],
+			f[5] != 0f, new Vector3(f[6], f[7], f[8]), f[9], dog);
 	}
 
 	/// <summary>
@@ -230,7 +219,7 @@ public static partial class Fable2Bridge
 			Bits(words[10]), Bits(words[11]));
 	}
 
-	/// <summary>Player two's split-screen HUD as the guest's own builders state it for hero two.</summary>
+	/// <summary>Player two's own HUD pieces (their split half, a hero's shared-screen corner) as the guest's own builders state them for hero two.</summary>
 	/// <param name="Target">The entity the title names, 0 when none.</param>
 	/// <param name="Title">The targeted readout's title (`sub_823C87B0`).</param>
 	/// <param name="Icons">The d-pad's four icon paths: up, left, down, right; empty for none.</param>

@@ -61,14 +61,6 @@ public abstract class Engine_TitleGame
 	public virtual bool MorphedModelsKeepCloth => false;
 
 	/// <summary>
-	/// The mod save filter may rewrite this title's <c>mainsave.bin</c> (a missing mod's records out,
-	/// held for restore): only where the save stream's layout and the guest's tolerance of a record it
-	/// cannot resolve were read in the binary. Fable 2's were; elsewhere a stamped save loads with its
-	/// records as they are and only the player store is filtered.
-	/// </summary>
-	public virtual bool FiltersSaveRecords => false;
-
-	/// <summary>
 	/// The title presents a host question on a page (Engine_UiHostBoxes.AskPage, the host page book).
 	/// Where it cannot, the mod save gate does not refuse a start to ask: a save made with mods that are
 	/// not enabled loads with their values held out, as Continue on the question would.
@@ -177,6 +169,12 @@ public abstract class Engine_TitleGame
 	public virtual bool? GuestVibrationEnabled => null;
 
 	// ---------------------------------------------------------------- the session's players
+
+	/// <summary>
+	/// The title screen takes A to start the game: its ready point has passed, no start is under way and
+	/// no attract movie plays. False for a title that has no such screen.
+	/// </summary>
+	public virtual bool FrontEndTitleReady => false;
 
 	/// <summary>Two players share this machine's screen.</summary>
 	public virtual bool LocalCoop => false;
@@ -504,14 +502,6 @@ public abstract class Engine_TitleGame
 
 	/// <summary>The folder of a named save under a save root, as the title lays its saves out; null when it has none.</summary>
 	public virtual string? FindSaveDirectory(string saveRoot, string save) => null;
-
-	/// <summary>
-	/// The save in <paramref name="directory"/> is about to be read by the guest (the load gate, on the guest
-	/// thread): the title converts what an earlier build of it left there, before the game reads it.
-	/// </summary>
-	public virtual void PrepareSaveForLoad(string directory)
-	{
-	}
 
 	/// <summary>The title's string book in the running culture, for shared consumers resolving a Babel tag; null before it is read.</summary>
 	public virtual Refii.Text.Engine_BabelDatabase? Strings => null;

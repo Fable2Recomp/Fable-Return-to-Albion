@@ -6,7 +6,12 @@
 //            in f1 (0x824436fc, 0.5 when the profile has none) to the front end's entry, the
 //            profile loads and the Video page's load `sub_829C0730`; the setter
 //            `sub_82443A08(profiles, user, f1)` (disc `sub_824E7000`) is the Video page's commit
-//            `sub_829C07D0` (0x829c0860).
+//            `sub_829C07D0` (0x829c0860). The Video page's live preview `sub_829C0AB0` and its revert
+//            `sub_829C09F0` (disc `sub_828D9E90` / `sub_828D9DD0`) write the camera's brightness from a
+//            slider value they load into f31 and pass to no call: the gamma slider's `+0x28`
+//            (`lfs f31,0x28(r31)` TU1 0x829C0B00 / disc 0x828D9EE0) and the page's value at open `+0x34`
+//            (`lfs f31,0x34(r31)` TU1 0x829C0A54 / disc 0x828D9E34). A midasm at the next instruction
+//            states each. Every brightness write uses G = 1.4 − 0.8·level (0x829C0890 `fnmsubs` …).
 //   sfx      `sub_829FD678(audio, f1)` (disc `sub_829F88B0`): clamps to 0..1 and sets category 0
 //            (`li r4,0` 0x829fd6d0).
 //   music    `sub_829FD888(audio, f1)` (disc `sub_829F8AC0`): the same for category 1 (0x829fd8e0).
@@ -64,6 +69,10 @@ REX_EXTERN(rex_lhProfile_SetGamma) {
     __imp__rex_lhProfile_SetGamma(ctx, base);
     StateLevel(kGamma, gamma);
 }
+
+// After the preview's / revert's `lfs f31` (TU1 0x829C0B04 / 0x829C0A58, disc 0x828D9EE4 / 0x828D9E38).
+void RefiiVideoGammaPreview(PPCRegister& f31) { StateLevel(kGamma, f31.f64); }
+void RefiiVideoGammaRevert(PPCRegister& f31) { StateLevel(kGamma, f31.f64); }
 
 REX_EXTERN(rex_lhAudio_SetSfxVolume) {
     REX_FUNC_PROLOGUE();

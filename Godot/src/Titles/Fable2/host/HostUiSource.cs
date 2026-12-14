@@ -35,9 +35,6 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override Engine_UiModel.MenuBoxState? GetMenuBox() => Engine_UiDisplayBoxes.MenuState();
 
-	public override FrontEndDialogState? GetFrontEndDialog() =>
-		HostBridge.TryGetFrontEndDialog(out bool accepting, out bool title) ? new FrontEndDialogState(accepting, title) : null;
-
 	/// <summary>
 	/// The screen the showing box stands on, by the guest's own mapping — the class's type (vtable
 	/// slot 7, `li r3,N`, the kind its Open stated) through `sub_823D0B90`: 0 → 3, 2 → 19, 3 → 4,
@@ -63,7 +60,11 @@ public sealed class HostUiSource : Fable2UiSource
 
 	public override List<Engine_UiModel.MapMarker> GetMapMarkers() => HostBridge.GetMapMarkers();
 
-	public override Engine_UiModel.SpellAssignState GetSpellAssign() => HostBridge.GetSpellAssign();
+	/// <summary>The open quick wheel's player, else the acting player: whose slots and offers the widget shows.</summary>
+	public override Engine_UiModel.SpellAssignState GetSpellAssign() =>
+		HostBridge.GetSpellAssign(HostBridge.GetSpellWheel(1).Known ? 1
+			: HostBridge.GetSpellWheel(2).Known ? 2
+			: ActingPlayer);
 
 	public override Engine_UiModel.SpellWheelState GetSpellWheel(int player) => HostBridge.GetSpellWheel(player);
 
@@ -87,9 +88,9 @@ public sealed class HostUiSource : Fable2UiSource
 		return true;
 	}
 
-	public override Engine_UiModel.SaveState GetSaveState() => HostBridge.GetSaveState();
-
-	public override List<Engine_UiModel.Language> GetLanguages() => HostBridge.GetLanguages();
+	/// <summary>The languages the main menu's population spawned (<see cref="Fable2FrontEndRoot.Languages"/>).</summary>
+	public override List<Engine_UiModel.Language> GetLanguages() =>
+		Fable2FrontEndRoot.Languages(Engine_UiMenuSources.SpawnedRows());
 
 	public override Engine_UiModel.AchievementUnlock[] GetAchievementUnlocks(
 		ulong afterSequence, int max = 16) =>

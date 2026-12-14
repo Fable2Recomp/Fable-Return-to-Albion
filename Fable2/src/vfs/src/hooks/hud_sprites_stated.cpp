@@ -21,7 +21,7 @@
 // `sub_82293568`) passes `*(hud+0x48)` and `*(hud+0x48)+0x40` (0x82293B60 / 0x82293B70, disc 0x82293718 /
 // 0x82293728); the setter picks the same record for player one, `*(*(GUI+0x20)+0x48)`, and +0x40 for
 // player two (`lwz r10,0x20(r11)` / `lwz r31,0x48(r10)` / `addi r31,r11,0x40` 0x8287C6DC..0x8287C6F0,
-// disc 0x827B9534..0x827B9548). In HudReticule_Draw, r31 is the record and r30 = (i + 9)*4 (`addi
+// disc 0x827B9534..0x827B9548), and states which it chose at its store (reticule_hooks.cpp). In HudReticule_Draw, r31 is the record and r30 = (i + 9)*4 (`addi
 // r5,r29,9` / `slwi r30,r5,2` 0x82179A64 / 0x82179A74, disc 0x82179834 / 0x82179844); a petal whose
 // handle `*(record + r30)` is -1 is created, else messaged:
 //   create  0x82179AD4 `bl lhRenderCommandStream_PostCreateCommand`, r3 = the command   disc 0x821798A4
@@ -34,7 +34,11 @@
 // (+4 + (int)(width*0.5), (int)(height*0.5) - +8): Godot places the point (its camera owns it), and each
 // petal is drawn where the guest put it relative to that point.
 //
-// THE DIAL (owner kOwnerTimeDial, key the dial record D = comp118 + 484). `sub_8260BA60(D)` (disc
+// THE DIAL (owner kOwnerTimeDial, key the player: 0 player one, 1 player two). The record is D = comp118 +
+// 484 (the dial tick `sub_822B5150` takes component 118 by the entity's fast index `lbz r10,0x76(r10)`
+// 0x822B51CC and hands `addi r3,r10,0x1E4` 0x822B52D4); the component's +4 is its entity, as every
+// component's is (`lhHeroStats_GetMorality` 0x8223D364 `lwz r11,4(r30)` then the entity's +0x24 flags), and
+// the entity is matched to the players' heroes as the entity manager's Add stated them. `sub_8260BA60(D)` (disc
 // `sub_82613290`), called by the dial's tick only while D+4 stands, posts each built segment i = 0, 1
 // (handle `D + 0x20 + 0x28*i`; a -1 is skipped, 0x8260BAB0): `RenderObject_PostMessage_p(handle, cmd, 1)`
 // at 0x8260BB6C (disc 0x8261339C), r4 = the command, r26 = D, r31 = D + 0x2C + 0x28*i (`addi r31,r26,0x2C`
@@ -49,9 +53,15 @@
 #include "core/guest_build.h"
 #include "core/guest_state.h"
 #include "core/payload_bridge.h"
+#include "core/players_state.h"
+#include "hooks/backbuffer_stated.h"
 #include "hooks/ppc_externs.h"
 
 extern "C" uint8_t* RefiiGuestBase(void);
+
+namespace refii::vfs {
+int ReticuleRecordPlayer(uint32_t record);
+}  // namespace refii::vfs
 
 namespace {
 
@@ -59,8 +69,9 @@ namespace {
 constexpr uint32_t kOwnerReticule = 1u;
 constexpr uint32_t kOwnerTimeDial = 2u;
 
-const refii::guest::Addr kGui{0x83496B08u};
-const refii::guest::Addr kBackbuffer{0x834A5FE8u};
+/// The backbuffer's size as its writers stated it (backbuffer_stated.cpp).
+uint32_t BackbufferWidth() { return refii_bridge_stated_value_now(refii::vfs::kStatedBackbufferWidth); }
+uint32_t BackbufferHeight() { return refii_bridge_stated_value_now(refii::vfs::kStatedBackbufferHeight); }
 
 bool Plausible(uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; }
 
@@ -103,8 +114,8 @@ void Begin(uint8_t* base, uint32_t kind, uint32_t key, uint32_t record, float or
     g_pass.record = record;
     g_pass.values[0] = origin_x;
     g_pass.values[1] = origin_y;
-    g_pass.values[2] = static_cast<float>(refii::vfs::LoadGuestU32(base, kBackbuffer));
-    g_pass.values[3] = static_cast<float>(refii::vfs::LoadGuestU32(base, kBackbuffer + 4u));
+    g_pass.values[2] = static_cast<float>(BackbufferWidth());
+    g_pass.values[3] = static_cast<float>(BackbufferHeight());
 }
 
 /// The command `cmd` the pass's record posts as its sprite `index`.
@@ -154,7 +165,7 @@ void Say(const Pass& pass) {
     }
     *slot = {true, pass.kind, pass.key, pass.count, texture};
 
-    const char* owner = pass.kind == kOwnerReticule ? "reticule player" : "time dial";
+    const char* owner = pass.kind == kOwnerReticule ? "reticule player" : "time dial player";
     if (pass.count == 0u) {
         REXLOG_INFO("[hud-sprites] {} {:X}: 0 sprites stated (frame {})", owner, pass.key, refii_bridge_guest_frame());
         return;
@@ -177,15 +188,11 @@ void End() {
                                     g_pass.words, g_pass.sprites);
 }
 
-/// The player whose reticule record `record` is, as the setter picks it; -1 for neither.
-int ReticulePlayer(uint8_t* base, uint32_t record) {
-    const uint32_t gui = refii::vfs::LoadGuestU32(base, kGui);
-    if (!Plausible(gui)) return -1;
-    const uint32_t hud = refii::vfs::LoadGuestU32(base, gui + 0x20u);
-    if (!Plausible(hud)) return -1;
-    const uint32_t first = refii::vfs::LoadGuestU32(base, hud + 0x48u);
-    if (!Plausible(first)) return -1;
-    return record == first ? 0 : record == first + 0x40u ? 1 : -1;
+/// The player whose Time Control dial record `dial` is (0 or 1); -1 for neither.
+int DialPlayer(uint8_t* base, uint32_t dial) {
+    const uint32_t owner = refii::vfs::LoadGuestU32(base, dial - 484u + 4u);
+    if (owner == 0u) return -1;
+    return owner == refii_bridge_player_hero(1) ? 0 : owner == refii_bridge_player_hero(2) ? 1 : -1;
 }
 
 }  // namespace
@@ -194,10 +201,10 @@ int ReticulePlayer(uint8_t* base, uint32_t record) {
 REX_EXTERN(rex_lhHudReticule_DrawRecord) {
     REX_FUNC_PROLOGUE();
     const uint32_t record = ctx.r3.u32;
-    const int player = ReticulePlayer(base, record);
+    const int player = refii::vfs::ReticuleRecordPlayer(record);
     if (player >= 0) {
-        const float width = static_cast<float>(refii::vfs::LoadGuestU32(base, kBackbuffer));
-        const float height = static_cast<float>(refii::vfs::LoadGuestU32(base, kBackbuffer + 4u));
+        const float width = static_cast<float>(BackbufferWidth());
+        const float height = static_cast<float>(BackbufferHeight());
         Begin(base, kOwnerReticule, static_cast<uint32_t>(player), record,
               F32(base, record + 4u) + static_cast<float>(static_cast<int32_t>(width * 0.5f)),
               static_cast<float>(static_cast<int32_t>(height * 0.5f)) - F32(base, record + 8u));
@@ -226,9 +233,14 @@ void RefiiHudReticuleSpriteMessage(PPCRegister& r4, PPCRegister& r30, PPCRegiste
 REX_EXTERN(rex_lhSlowTimeDial_Draw) {
     REX_FUNC_PROLOGUE();
     const uint32_t dial = ctx.r3.u32;
-    const uint32_t width = refii::vfs::LoadGuestU32(base, kBackbuffer);
-    const uint32_t height = refii::vfs::LoadGuestU32(base, kBackbuffer + 4u);
-    Begin(base, kOwnerTimeDial, dial, dial, static_cast<float>(static_cast<int32_t>(width) / 2),
+    const int player = DialPlayer(base, dial);
+    if (player < 0) {
+        __imp__rex_lhSlowTimeDial_Draw(ctx, base);
+        return;
+    }
+    const uint32_t width = BackbufferWidth();
+    const uint32_t height = BackbufferHeight();
+    Begin(base, kOwnerTimeDial, static_cast<uint32_t>(player), dial, static_cast<float>(static_cast<int32_t>(width) / 2),
           static_cast<float>(static_cast<int32_t>(height) / 2));
     __imp__rex_lhSlowTimeDial_Draw(ctx, base);
     End();
@@ -246,9 +258,10 @@ REX_EXTERN(rex_lhSlowTimeDial_Close) {
     REX_FUNC_PROLOGUE();
     const uint32_t dial = ctx.r3.u32;
     const bool closing = refii::vfs::LoadGuestU8(base, dial + 6u) != 0u && refii::vfs::LoadGuestU8(base, dial + 5u) != 0u;
+    const int player = closing ? DialPlayer(base, dial) : -1;
     __imp__rex_lhSlowTimeDial_Close(ctx, base);
-    if (closing) {
-        Begin(base, kOwnerTimeDial, dial, dial, 0.0f, 0.0f);
+    if (player >= 0) {
+        Begin(base, kOwnerTimeDial, static_cast<uint32_t>(player), dial, 0.0f, 0.0f);
         End();
     }
 }

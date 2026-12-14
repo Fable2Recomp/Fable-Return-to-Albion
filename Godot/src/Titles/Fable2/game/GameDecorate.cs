@@ -679,9 +679,14 @@ public partial class GameDecorate : Node
         }
         if (!_room)
         {
-            foreach ((uint record, string label) in Engine_UiInventorySource.Carried(Engine_UiInventorySource.Category.Furniture))
-                if (Engine_DecorateCatalog.Current?.Items.ContainsKey(record) == true)
-                { _cards.Add(record); _stored.Add(0); _labels.Add(label); }
+            int carriedCount = Math.Clamp((int)Read("carriedcount"), 0, 1024);
+            for (int i = 1; i <= carriedCount; i++)
+            {
+                uint record = (uint)ReadUid("carried" + i + ".record");
+                if (Engine_DecorateCatalog.Current?.Items.ContainsKey(record) != true ||
+                    Engine_UiInventorySource.CardLabel(record, (int)Read("carried" + i + ".count")) is not { } label) continue;
+                _cards.Add(record); _stored.Add(0); _labels.Add(label);
+            }
             int storedCount = Math.Clamp((int)Read("storedcount"), 0, 4096);
             for (int i = 1; i <= storedCount; i++)
             {

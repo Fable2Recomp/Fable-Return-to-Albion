@@ -13,7 +13,7 @@ using refii::coop::JoinerWriteRefused;
 int main() {
   // Alone, in local co-op and on an online host nothing is refused, for either hero, either gate.
   for (int player = 0; player <= 2; ++player) {
-    for (const HeroWriteGate gate : {HeroWriteGate::kLocal, HeroWriteGate::kHostOnly}) {
+    for (const HeroWriteGate gate : {HeroWriteGate::kLocal, HeroWriteGate::kHostOnly, HeroWriteGate::kOwnHero}) {
       assert(!JoinerWriteRefused(false, player, gate, true));
       assert(!JoinerWriteRefused(false, player, gate, false));
     }
@@ -21,12 +21,16 @@ int main() {
   // On a joiner player one's hero is the host's: refused whatever the write.
   static_assert(JoinerWriteRefused(true, 1, HeroWriteGate::kLocal, false));
   static_assert(JoinerWriteRefused(true, 1, HeroWriteGate::kHostOnly, false));
-  // The joiner's own hero: a host-only write (gold, renown, morality, purity, experience given) is refused — the game
-  // would change nothing there; a local one (an item, experience spent) is not.
+  static_assert(JoinerWriteRefused(true, 1, HeroWriteGate::kOwnHero, false));
+  // The joiner's own hero: a host-only write (renown, morality, purity) is refused — the game would change nothing
+  // there; a local one (an item, experience spent) is not, nor an own-hero one (experience given: the game changes
+  // the joiner's own hero and sends it; gold: the host makes it).
   static_assert(JoinerWriteRefused(true, 2, HeroWriteGate::kHostOnly, false));
   static_assert(!JoinerWriteRefused(true, 2, HeroWriteGate::kLocal, false));
-  // Any other entity: only the host-only writes.
+  static_assert(!JoinerWriteRefused(true, 2, HeroWriteGate::kOwnHero, false));
+  // Any other entity: the host-only and the own-hero writes.
   static_assert(JoinerWriteRefused(true, 0, HeroWriteGate::kHostOnly, false));
+  static_assert(JoinerWriteRefused(true, 0, HeroWriteGate::kOwnHero, false));
   static_assert(!JoinerWriteRefused(true, 0, HeroWriteGate::kLocal, false));
   std::puts("joiner_write_rule: ok");
   return 0;

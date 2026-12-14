@@ -1430,14 +1430,15 @@ public class ModApiTests
         string modHeader = (File.ReadAllText(Path.Combine(root, "Fable2", "src", "vfs", "include", "core", "refii_mod.h")) + File.ReadAllText(Path.Combine(root, "src", "runtime", "include", "core", "refii_mod_requests.h")));
         AssertThat(modHeader.Contains("extern \"C\" int32_t refii_mod_in_cutscene(PPCContext* ctx, uint8_t* base, int32_t player);", StringComparison.Ordinal)).IsTrue();
 
-        // The three reads: the game's own full-cutscene query (row for the disc build), the two
-        // fields the Player setters write (the same offsets on both builds).
+        // The three reads: the game's own full-cutscene query (row for the disc build), the
+        // foreground byte, and the LOOK_AT scope through Player.GetOverrideCameraMode (row for the disc build).
         string api = (File.ReadAllText(Path.Combine(root, "Fable2", "src", "vfs", "src", "hooks", "mod_api.cpp")) + File.ReadAllText(Path.Combine(root, "src", "payload", "src", "core", "mod_requests.cpp")));
         AssertThat(api.Contains("constexpr uint32_t kForegroundCutscene = 0x3B;", StringComparison.Ordinal)).IsTrue();
-        AssertThat(api.Contains("constexpr uint32_t kLookAtCameraMode = 0xC8;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(api.Contains("constexpr uint32_t kPlayerGetOverrideCameraMode = 0x823E31E8u;", StringComparison.Ordinal)).IsTrue();
         AssertThat(api.Contains("constexpr uint32_t kIsFullCutscenePlaying = 0x823060E0u;", StringComparison.Ordinal)).IsTrue();
         string rows = File.ReadAllText(Path.Combine(root, "Fable2", "versions", "Fable2", "guest_addresses.inc"));
         AssertThat(rows.Contains("{0x823060E0u, 0x82907D08u},", StringComparison.Ordinal)).IsTrue();
+        AssertThat(rows.Contains("{0x823E31E8u, 0x823C1BB0u},", StringComparison.Ordinal)).IsTrue();
         foreach ((string build, string address) in new[] { ("Fable2TU1", "0x823060E0"), ("Fable2", "0x82907D08") })
         {
             string config = File.ReadAllText(Path.Combine(root, "Fable2", "versions", build, "refii_config.toml"));
@@ -1852,10 +1853,10 @@ public class ModApiTests
         AssertThat(commands.Contains("what == \"record_ref\"", StringComparison.Ordinal)).IsTrue();
         AssertThat(commands.Contains("what == \"creature_tier\"", StringComparison.Ordinal)).IsTrue();
         AssertThat(commands.Contains("op == \"charge_spell\"", StringComparison.Ordinal)).IsTrue();
-        // The type-6 value word is the named record's hash; the rank bytes the creature init writes.
+        // The type-6 value word is the named record's hash; the rank from Creature.IsLieutenant / IsElite.
         AssertThat(api.Contains("constexpr uint32_t kGdbTypeRef = 6;", StringComparison.Ordinal)).IsTrue();
-        AssertThat(api.Contains("constexpr uint32_t kCreatureIsLieutenant = 0x1C;", StringComparison.Ordinal)).IsTrue();
-        AssertThat(api.Contains("constexpr uint32_t kCreatureIsElite = 0x1D;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(api.Contains("constexpr uint32_t kCreatureIsLieutenant = 0x822D2948u;", StringComparison.Ordinal)).IsTrue();
+        AssertThat(api.Contains("constexpr uint32_t kCreatureIsElite = 0x82964A28u;", StringComparison.Ordinal)).IsTrue();
         // The lend writes with NOTIFY clear (no spell_pick); a real pick meanwhile is what comes back.
         AssertThat(api.Contains("work.r7.u32 = 0u;", StringComparison.Ordinal)).IsTrue();
         AssertThat(abilities.Contains("refii::vfs::ModChargeLendPicked(player, slot,", StringComparison.Ordinal)).IsTrue();

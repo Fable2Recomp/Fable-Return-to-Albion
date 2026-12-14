@@ -83,6 +83,10 @@ struct StatedRect {
   int32_t bottom = 0;
 };
 
+std::mutex g_caption_mutex;
+std::string g_caption;
+uint32_t g_caption_generation = 0;
+
 std::mutex g_rect_mutex;
 StatedRect g_rects[8];
 uint32_t g_rect_next = 0;
@@ -243,7 +247,38 @@ uint32_t Rect(float* out_x0, float* out_y0, float* out_x1, float* out_y1) {
   return 1;
 }
 
+uint32_t Caption(char* out, uint32_t capacity, uint32_t* out_generation) {
+  std::lock_guard<std::mutex> lock(g_caption_mutex);
+  if (out_generation != nullptr) {
+    *out_generation = g_caption_generation;
+  }
+  if (out == nullptr || capacity == 0) {
+    return 0;
+  }
+  const uint32_t length = static_cast<uint32_t>(std::min<size_t>(g_caption.size(), capacity - 1));
+  std::memcpy(out, g_caption.data(), length);
+  out[length] = '\0';
+  return length;
+}
+
 }  // namespace refii::movie
+
+extern "C" void refii_bridge_movie_caption(const char* utf8) {
+  const std::string line = utf8 != nullptr ? utf8 : "";
+  {
+    std::lock_guard<std::mutex> lock(g_caption_mutex);
+    if (line == g_caption) {
+      return;
+    }
+    g_caption = line;
+    ++g_caption_generation;
+  }
+
+  static std::atomic<uint32_t> seen{0};
+  if (seen.fetch_add(1, std::memory_order_relaxed) < 256u) {
+    REXLOG_INFO("Refii movie caption: '{}'", line);
+  }
+}
 
 extern "C" void refii_bridge_movie_requested(uint8_t* base, uint32_t data_guest) {
   if (base == nullptr || data_guest == 0) {

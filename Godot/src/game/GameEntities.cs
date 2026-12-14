@@ -84,6 +84,7 @@ public partial class GameEntities : Node3D
     public static int OracleMeshCulledCount { get; private set; }
 
     private uint _deltaWalkSeq;
+    private System.Func<uint, float?>? _viewFadeAlphaOf;
 
     /// <summary>Snapshots active dynamic entities into a reusable list for debug/trace tooling.</summary>
     public List<HostBridge.GuestEntity> SnapshotGuestEntities()
@@ -857,7 +858,8 @@ public partial class GameEntities : Node3D
         _attached.Clear();
         Refii.Entities.Engine_EntityHighlight.BeginWalk();
         Refii.Entities.Engine_EntityAppearance.BeginWalk();
-        Refii.Entities.Engine_ViewFade.BeginWalk();
+        Refii.Entities.Engine_ViewFade.BeginWalk(_viewFadeAlphaOf ??= address =>
+            _entities.TryGetValue(address, out DynamicEntityRecord? owner) ? owner.ToGuestEntity().Appearance.Alpha : null);
 
         // The half-res surface the highlight silhouettes are drawn into. Idempotent; builds
         // nothing until the post chain is up, since the layer reaches the screen only through it.

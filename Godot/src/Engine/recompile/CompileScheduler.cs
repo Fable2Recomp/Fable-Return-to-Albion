@@ -94,14 +94,12 @@ public static class CompileScheduler
     /// </summary>
     /// <param name="cores">Available logical processor count.</param>
     /// <param name="availableBytes">Available physical memory in bytes, or negative when unknown.</param>
-    /// <param name="useAllCores">When true, targets all logical cores; when false, leaves 2 logical threads for desktop UI.</param>
+    /// <param name="useAllCores">When true, targets all logical cores; when false, half of them, as the launcher's choice states.</param>
     /// <returns>Bounded job count of at least 1.</returns>
     public static int PlanDesktopJobs(int cores, long availableBytes, bool useAllCores)
     {
         int safeCores = Math.Max(1, cores);
-        int cpuTarget = useAllCores
-            ? safeCores
-            : safeCores <= 2 ? 1 : safeCores - 2;
+        int cpuTarget = useAllCores ? safeCores : Math.Max(1, safeCores / 2);
 
         if (availableBytes <= 0)
         {

@@ -138,7 +138,6 @@ PPC_EXTERN_FUNC(__imp__rex_lhSlowTimeDial_Close);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiCrimeScreen_Open);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiLogbookScreen_OpenOnPlayer);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiLogbookStatsPage_Fill);
-PPC_EXTERN_FUNC(__imp__rex_lhCoopScreen_Open);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiPreviewScene_FileRecord);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiPreviewScene_DestroyRecordEntity);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiShopScreen_Open);
@@ -217,7 +216,6 @@ PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndRoot_BuildSaveTexts);
 PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_ReadSaveHeader);
 PPC_EXTERN_FUNC(__imp__rex_lhWideStringVector_PushBack);
 // hooks/reticule_hooks.cpp.
-PPC_EXTERN_FUNC(__imp__rex_lhGui_Reticule_SetActiveForObject);
 PPC_EXTERN_FUNC(__imp__rex_lhLua_GcSliceStep);
 PPC_EXTERN_FUNC(__imp__rex_lhLuaScriptSystem_LoadStartupScripts);
 
@@ -283,12 +281,16 @@ PPC_EXTERN_FUNC(__imp__rex_lhFrontEndMode_Exit);
 PPC_EXTERN_FUNC(__imp__rex_lhSyncEvent_Wait);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderCommandStream_Drain); // the command-stream drain; headless it spins its whole budget
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_SetHighlightColour); // CECGraphicAppearance: states the highlight RGBA
+PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearanceStaticMesh_SetMesh); // component 4: states the model (static_mesh_stated.cpp)
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_ReplicateAppearance); // CECGraphicAppearance: every appearance setter ends here
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_Serialize); // CECGraphicAppearance: save/load of Alpha, TintColour, ...
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_Ctor); // CECGraphicAppearance: constructor
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_ScalarDtor); // CECGraphicAppearance: destructor
 PPC_EXTERN_FUNC(__imp__rex_CECCreature_Ctor); // CECCreature (component 20): constructor
 PPC_EXTERN_FUNC(__imp__rex_CECGraphicAppearance_ApplyDefinition); // CECGraphicAppearance vf8: the definition's flags (DisableAlphaDepthWrites +192)
+PPC_EXTERN_FUNC(__imp__rex_CECOwnerEntity_OnChangedAlpha); // CECOwnerEntity: an owner's alpha message, set on each owned entity
+PPC_EXTERN_FUNC(__imp__rex_CECOwnedEntity_SetOwner); // CECOwnedEntity: the guest sets an entity's owner
+PPC_EXTERN_FUNC(__imp__rex_CECOwnedEntity_Detach); // CECOwnedEntity slot +60: out of its owner's list
 PPC_EXTERN_FUNC(__imp__rex_lhGraphicAppearanceMorph_ApplyTextureLayers); // CECGraphicAppearanceMorph: the composite submit
 PPC_EXTERN_FUNC(__imp__rex_lhGraphicAppearanceMorph_RebuildParts); // CECGraphicAppearanceMorph: rebuilds the part records
 PPC_EXTERN_FUNC(__imp__rex_lhSetTextureLayersCommand_Ctor); // texture composite command: one original, its layers
@@ -543,11 +545,6 @@ PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreen_CtorMessage);
 PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreen_ChooseArt);
 PPC_EXTERN_FUNC(__imp__rex_lhLoadingScreen_Dtor);
 PPC_EXTERN_FUNC(__imp__rex_lhMenuBox_SetSelection);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_OnEnter);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_SetAccepted);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_Finish);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_SetPickerShown);
-PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_SetPickerCursor);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiWorldMapScreen_AskStopTravel);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_FrameBody);
 PPC_EXTERN_FUNC(__imp__rex_lhRenderer_ReleasePending);

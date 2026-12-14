@@ -406,7 +406,7 @@ void TestModelAttachmentsLayersDeadAndPublishStep() {
   const uint32_t owned[1] = {0xCAFE0001u};
   refii_bridge_static_world_set_owned_records(owned, 1u);
 
-  walk::PublishGuestStep(mem, em, wm, 1ull, 1u, e_dyn, 0u, false, translate);
+  walk::PublishGuestStep(mem, em, wm, 1ull, 1u, e_dyn, 0u, translate);
 
   RefiiStaticWorldEvent sw[8]{};
   const uint32_t swn = refii_bridge_static_world_drain(sw, 8u);
@@ -519,13 +519,13 @@ void TestPartitionDeadEvictionAndCountedReconcile() {
   auto identity = [](uint32_t a) { return a; };
 
   // Step 1: full reconcile adds e_dyn to StepPartitionState.dynamic_entities.
-  walk::PublishGuestStep(mem, em, wm, 1ull, 1u, e_dyn, 0u, false, identity, cb);
+  walk::PublishGuestStep(mem, em, wm, 1ull, 1u, e_dyn, 0u, identity, cb);
   Require(walk::StepPartitionState().dynamic_entities.size() == 1u,
           "partition tracks live dynamic entity");
 
   // Mark entity dead (!Live) without NotifyEntityDestroyed: Step 2 must evict it immediately.
   mem.Put8(e_dyn + 144u, 0x00u);
-  walk::PublishGuestStep(mem, em, wm, 2ull, 2u, e_dyn, 0u, false, identity, cb);
+  walk::PublishGuestStep(mem, em, wm, 2ull, 2u, e_dyn, 0u, identity, cb);
   Require(walk::StepPartitionState().dynamic_entities.empty() &&
               walk::StepPartitionState().dynamic_set.empty(),
           "StepPartitionState evicts dead !Live entities from dynamic_entities immediately");
@@ -533,12 +533,12 @@ void TestPartitionDeadEvictionAndCountedReconcile() {
   // Re-populate with 1 live dynamic entity, then simulate counted drop with an unrelated notify
   // so delta != adds - destroys triggers ClearPartition() full reconcile cleanly.
   mem.Put8(e_dyn + 144u, 0x40u);
-  walk::PublishGuestStep(mem, em, wm, 3ull, 3u, e_dyn, 0u, false, identity, cb);
+  walk::PublishGuestStep(mem, em, wm, 3ull, 3u, e_dyn, 0u, identity, cb);
   Require(walk::StepPartitionState().dynamic_entities.size() == 1u,
           "reconcile re-adds live entity when tracked_total == 0");
   walk::NotifyEntityAdded(0x10079000u);
   mem.Put32(em + 0x10u, 260u);  // +4 counted delta vs +1 net notify -> triggers full reconcile
-  walk::PublishGuestStep(mem, em, wm, 4ull, 4u, e_dyn, 0u, false, identity, cb);
+  walk::PublishGuestStep(mem, em, wm, 4ull, 4u, e_dyn, 0u, identity, cb);
   Require(walk::StepPartitionState().last_counted == 260u &&
               walk::StepPartitionState().dynamic_entities.size() == 1u,
           "counted delta mismatch triggers ClearPartition full reconcile");
@@ -554,15 +554,15 @@ bool MockStatedAppearance(uint32_t /*renderable*/, uint32_t* out_words) {
   if (!g_override_stated_appearance) {
     return false;
   }
-  constexpr uint32_t kOneBits = 0x3F800000u;
+  const float stated[7] = {0.75f, 0.5f, 1.25f, 0.5f, 0.25f, 0.75f, 1.0f};  // alpha, camera alpha, scale, tint
   for (int i = 0; i < 7; ++i) {
-    out_words[i] = kOneBits;
+    std::memcpy(&out_words[i], &stated[i], sizeof(float));
   }
-  out_words[7] = 1u;  // drawable
+  out_words[7] = 2u | 4u;  // saturation, no alpha depth; not drawable
   return true;
 }
 
-void TestAppearanceFallbackFromLookOnCacheMiss() {
+void TestAppearanceIsStatedOnly() {
   refii_bridge_static_world_clear();
   refii_bridge_entities_clear();
   walk::StepPartitionState().ClearPartition();
@@ -593,7 +593,7 @@ void TestAppearanceFallbackFromLookOnCacheMiss() {
   mem.PutF(place + 0x3Cu, 1.0f);
   mem.Put32(e_pistol + 0x7Cu, place);
 
-  // Persisted holstered weapon: +0xC5 == 0 (not drawable), custom alpha/scale/tint, +0xC4 and +0xC0 set.
+  // The renderable's own fields say something else entirely: the walk never reads them.
   InitConstructedLook(mem, look);
   mem.PutF(look + 0x50u, 0.50f);
   mem.PutF(look + 0x54u, 0.25f);
@@ -610,28 +610,29 @@ void TestAppearanceFallbackFromLookOnCacheMiss() {
   walk::HooksCallbacks cb{};
   cb.stated_appearance = &MockStatedAppearance;
 
-  // Cache miss (e.g. after ClearStatedAppearances on region unload) must fall back to RenderableFields look.
+  // Nothing stated: the constructor's look (CECGraphicAppearance_Ctor: tint, scale, alphas 1.0,
+  // drawable, no saturation; +0xC0 is the definition's, 0 until vf8 states it).
   g_override_stated_appearance = false;
-  walk::PublishGuestStep(mem, em, wm, 1ull, 1u, e_pistol, 0u, false, identity, cb);
+  walk::PublishGuestStep(mem, em, wm, 1ull, 1u, e_pistol, 0u, identity, cb);
   RefiiEntityFrameHeader hdr{};
   RefiiEntityDelta deltas[4]{};
   uint32_t count = refii_bridge_entities_drain(&hdr, deltas, 4u);
   Require(count == 1u, "pistol entity emitted on first step");
-  Require((deltas[0].appearance_flags & 1u) == 0u,
-          "cache miss reads comp3+0xC5==0 from look so holstered pistol stays hidden");
-  Require((deltas[0].appearance_flags & 2u) != 0u && (deltas[0].appearance_flags & 4u) != 0u,
-          "cache miss preserves saturation (+0xC4) and no-alpha-depth (+0xC0) from look");
-  Require(Near(deltas[0].alpha, 0.75f) && Near(deltas[0].camera_alpha, 0.50f) &&
-              Near(deltas[0].scale, 1.25f) && Near(deltas[0].tint[0], 0.50f) &&
-              Near(deltas[0].tint[1], 0.25f) && Near(deltas[0].tint[2], 0.75f),
-          "cache miss preserves alpha, camera_alpha, scale, and tint from look");
+  Require((deltas[0].appearance_flags & 7u) == 1u,
+          "unstated renderable is drawable with no saturation and no alpha-depth flag, whatever its fields hold");
+  Require(Near(deltas[0].alpha, 1.0f) && Near(deltas[0].camera_alpha, 1.0f) && Near(deltas[0].scale, 1.0f) &&
+              Near(deltas[0].tint[0], 1.0f) && Near(deltas[0].tint[1], 1.0f) && Near(deltas[0].tint[2], 1.0f),
+          "unstated renderable takes the constructor's alpha, camera alpha, scale and tint");
 
-  // Cache hit (stated_appearance returns true) takes precedence over look.
+  // Stated: exactly the statement.
   g_override_stated_appearance = true;
-  walk::PublishGuestStep(mem, em, wm, 2ull, 2u, e_pistol, 0u, false, identity, cb);
+  walk::PublishGuestStep(mem, em, wm, 2ull, 2u, e_pistol, 0u, identity, cb);
   count = refii_bridge_entities_drain(&hdr, deltas, 4u);
-  Require(count == 1u && (deltas[0].appearance_flags & 1u) == 1u && Near(deltas[0].alpha, 1.0f),
-          "stated_appearance hit overrides look when present");
+  Require(count == 1u && (deltas[0].appearance_flags & 7u) == 6u,
+          "stated flags are the statement's (hidden, saturation, no alpha depth)");
+  Require(Near(deltas[0].alpha, 0.75f) && Near(deltas[0].camera_alpha, 0.5f) && Near(deltas[0].scale, 1.25f) &&
+              Near(deltas[0].tint[0], 0.5f) && Near(deltas[0].tint[1], 0.25f) && Near(deltas[0].tint[2], 0.75f),
+          "stated alpha, camera alpha, scale and tint are the statement's");
 
   g_override_stated_appearance = false;
   walk::StepPartitionState().ClearPartition();
@@ -647,7 +648,7 @@ int main() {
   TestModelAttachmentsLayersDeadAndPublishStep();
   TestPlausibleGapAndAlignment();
   TestPartitionDeadEvictionAndCountedReconcile();
-  TestAppearanceFallbackFromLookOnCacheMiss();
+  TestAppearanceIsStatedOnly();
   if (g_failures != 0) {
     std::fprintf(stderr, "refii_entity_walk_test: %d failure(s)\n", g_failures);
     return 1;

@@ -68,9 +68,85 @@ public sealed class Engine_AchievementCharacters
 	public string CharacterPath(string characterId) =>
 		Path.Combine(_gameDirectory, FolderName, characterId + StoreExtension);
 
-	/// <summary>A character id is a lowercase hex Guid: safe as a file name, nothing else is taken.</summary>
+	/// <summary>
+	/// A character id is lowercase hex: a hero id (12 digits, <see cref="HeroIdOf"/>) or a Guid an earlier
+	/// build minted (32). Safe as a file name; nothing else is taken.
+	/// </summary>
 	public static bool IsCharacterId(string? id) =>
-		id is { Length: 32 } && id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+		id is { Length: 12 or 32 } && id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+	/// <summary>
+	/// ONE IDENTITY PER HERO: the hero id the save's own player store holds (<c>refii_player.txt</c>,
+	/// <c>refii.hero.idh</c> / <c>refii.hero.idl</c>, 24 bits each), as 12 lowercase hex digits; null when the
+	/// save holds none (a stock save, a title that keeps none, a hero not yet in the game).
+	/// </summary>
+	public static string? HeroIdOf(string directory)
+	{
+		string path = Path.Combine(directory, "refii_player.txt");
+		if (!File.Exists(path))
+		{
+			return null;
+		}
+
+		uint? high = null;
+		uint? low = null;
+		try
+		{
+			foreach (string line in File.ReadLines(path))
+			{
+				int equals = line.IndexOf('=');
+				if (equals <= 0)
+				{
+					continue;
+				}
+
+				string key = line[..equals];
+				if ((key == "refii.hero.idh" || key == "refii.hero.idl")
+					&& float.TryParse(line[(equals + 1)..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float value)
+					&& value >= 0f && value <= 0xFFFFFF)
+				{
+					if (key == "refii.hero.idh")
+					{
+						high = (uint)value;
+					}
+					else
+					{
+						low = (uint)value;
+					}
+				}
+			}
+		}
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+		{
+			return null;
+		}
+
+		if (high is null || low is null)
+		{
+			return null;
+		}
+
+		ulong id = ((ulong)high.Value << 24) | low.Value;
+		return id != 0 ? id.ToString("x12", CultureInfo.InvariantCulture) : null;
+	}
+
+	/// <summary>Every unlock of <paramref name="from"/> joins <paramref name="to"/>'s store (a hero taking its hero id).</summary>
+	private void Merge(string from, string to)
+	{
+		if (from == to)
+		{
+			return;
+		}
+
+		Engine_AchievementStore target = Character(to);
+		foreach (Engine_AchievementStore.Unlock unlock in Character(from).Unlocks.ToList())
+		{
+			if (!target.IsUnlocked(unlock.AchievementId) && target.Add(unlock.UserIndex, unlock.AchievementId, unlock.UnlockedUnixSeconds))
+			{
+				_dirtyCharacters.Add(to);
+			}
+		}
+	}
 
 	/// <summary>A character's store, loaded on first ask.</summary>
 	public Engine_AchievementStore Character(string characterId)
@@ -119,7 +195,25 @@ public sealed class Engine_AchievementCharacters
 		if (SaveDirectory(save) is { } directory)
 		{
 			SaveSidecar sidecar = SaveSidecar.Read(directory);
-			if (sidecar.Refii?.Character is { } held && IsCharacterId(held.Id))
+			string? hero = HeroIdOf(directory);
+			if (hero is not null)
+			{
+				// The hero id is the character; the label's unlocks (and an earlier build's Guid store) re-seed it.
+				character = hero;
+				if (sidecar.Refii?.Character is { } label && IsCharacterId(label.Id))
+				{
+					Merge(label.Id, hero);
+					Engine_AchievementStore store = Character(character);
+					foreach (uint id in label.Achievements)
+					{
+						if (!store.IsUnlocked(id) && store.Add(user, id, 0))
+						{
+							_dirtyCharacters.Add(character);
+						}
+					}
+				}
+			}
+			else if (sidecar.Refii?.Character is { } held && IsCharacterId(held.Id))
 			{
 				character = held.Id;
 				Engine_AchievementStore store = Character(character);
@@ -208,7 +302,25 @@ public sealed class Engine_AchievementCharacters
 		Bound bound = CurrentOf(user) ?? Resolve(0, user);
 		if (bound.Save.Length == 0 && bound.Serial != 0)
 		{
-			_bindings[bound.Serial] = bound with { Save = save };
+			bound = bound with { Save = save };
+			_bindings[bound.Serial] = bound;
+		}
+
+		// A hero that has its hero id now (a new game's, minted once it was in the game; a stock save played
+		// once) takes it as its character, with what it earned so far.
+		if (SaveDirectory(save) is { } directory && HeroIdOf(directory) is { } hero && hero != bound.Character)
+		{
+			Merge(bound.Character, hero);
+			if (bound.Serial != 0)
+			{
+				bound = bound with { Character = hero };
+				_bindings[bound.Serial] = bound;
+			}
+			else
+			{
+				_unboundCharacter[user] = hero;
+				bound = bound with { Character = hero };
+			}
 		}
 
 		sidecar.Refii ??= new SaveSidecar.RefiiLayer();

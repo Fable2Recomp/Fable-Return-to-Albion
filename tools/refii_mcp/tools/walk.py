@@ -3,7 +3,9 @@
 ai/interactivecutscenegroupmind.lua (both titles): Player.StartScriptControlMode(hero) ->
 Navigation.MoveToPosition(hero, {position, speed, radius}) -> each tick, done when not
 Navigation.IsPathfinding and not NavigatorControl.IsFacingTurningDirection ->
-Navigation.ResetNavigationConstraints + Player.StopScriptControlMode. Player input is off while the
+Navigation.ResetNavigationConstraints + Player.StopScriptControlMode. A release also calls
+Navigation.StopMoving: a timed-out walk otherwise keeps pathfinding after the script mode ends, and the
+navigator holds the hero against the pad. Player input is off while the
 script mode is up (F2 mode 24, F3 mode 28; research/playctl/act/SHEET.md 1a), so the release is
 never skipped: every path out of a wait releases.
 """
@@ -37,7 +39,7 @@ def start_body(args, radius, speed):
         "Player.StartScriptControlMode(h) "
         f"local ok = Navigation.MoveToPosition(h, {{position = pos, speed = ENavigationSpeed.{speed}, "
         f"radius = {float(radius)}}}) "
-        "if not ok then try(Navigation.ResetNavigationConstraints, h) Player.StopScriptControlMode(h) end "
+        "if not ok then try(Navigation.StopMoving, h) try(Navigation.ResetNavigationConstraints, h) Player.StopScriptControlMode(h) end "
         "return {ok = ok, target = v(pos), from = v(h:GetPosition())}"
     ), None
 
@@ -45,7 +47,7 @@ def start_body(args, radius, speed):
 POLL = ("return {path = Navigation.IsPathfinding(h), failed = try(Navigation.HasFailed, h), "
         "turning = try(NavigatorControl.IsFacingTurningDirection, h), pos = v(h:GetPosition())}")
 
-RELEASE = ("try(Navigation.ResetNavigationConstraints, h) Player.StopScriptControlMode(h) "
+RELEASE = ("try(Navigation.StopMoving, h) try(Navigation.ResetNavigationConstraints, h) Player.StopScriptControlMode(h) "
            "return {pos = v(h:GetPosition())}")
 
 

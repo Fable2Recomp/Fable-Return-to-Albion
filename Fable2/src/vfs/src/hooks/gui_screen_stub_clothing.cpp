@@ -220,7 +220,8 @@ void ClothingScreenOnEnter(PPCContext& ctx, uint8_t* base) {
 // edge `sub_826D2E48` / 0x8257E8E0 in clothing mode — on a new id, the current item handle
 // `sub_82880BC0(*(QM+60)+4, id, h+244)` (0x826D2EDC / 0x827BE1E8), h+89 = that handle is set
 // (0x826D2F1C / 0x826D2F50), the page fills `sub_829B6310(h+92)` and `sub_829B7368(h+188)` (0x826D2F58 /
-// 0x826D2F60: the description, the stats, and the item's "viewed" byte `stb r25, 0(r27)` 0x829B67D8),
+// 0x826D2F60: the description, the stats, and the item's "viewed" byte `stb r25, 0(r27)` 0x829B67D8, stated by
+// RefiiItemMarkedViewed, item_rows_stated.cpp),
 // h+292 = the id; in dye mode (h+220 == 5) the edge's own arms: the hair rows' ids 100086 / 100087 / 100088
 // (`cmpwi` 0x826D2E90..0x826D2EA0) take the worn hair, beard or moustache `sub_826D5558(h, 9 | 10 | 11)`
 // (0x826D2EA8..0x826D2EC8; disc `sub_82580FF0`) instead of the lookup, and the mannequin is dressed in the
@@ -259,12 +260,8 @@ void ClothingScreenUpdate(PPCContext& ctx, uint8_t* base) {
         Call(ctx, base, s.frame, 0x826D3358u, {h});
       }
     }
-    const bool unviewed = Plausible(item) && base[item + 0x14u] == 0u;
     FillPages(ctx, base, s.frame, h, id);
     StoreU32(base, h + 0x124u, id);
-    if (unviewed && base[item + 0x14u] != 0u) {
-      refii_bridge_ui_data_changed();  // the fill marked the item viewed: Godot restates its row
-    }
   }
   if (!g_clothing_update_said) {
     g_clothing_update_said = true;

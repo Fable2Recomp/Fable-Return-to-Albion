@@ -101,6 +101,7 @@ public partial class GameStartup : Node
 			backdrop.Visible = false;
 		}
 		_video.GuestRequested = Asked;
+		_video.GuestDecidesSkip = Refii.Core.Engine_Title.Active.GuestSkipsStartupVideos;
 		_skip = SkipsVideos(Refii.Core.Engine_RefiiConfig.Read(out _));
 		if (_skip)
 		{
@@ -190,6 +191,7 @@ public partial class GameStartup : Node
 				layer.Layer = _originalVideoLayer;
 			}
 			_video.GuestRequested = null;
+			_video.GuestDecidesSkip = false;
 			GD.Print($"[startup] startup over at {Time.GetTicksMsec()} ms: {_video.MoviesRequested} video(s), " +
 				$"{_video.MoviesSkipped} skipped; the guest asked for [{string.Join(", ", _asked)}]");
 		}

@@ -2,12 +2,12 @@ namespace Refii.Titles.Fable2;
 
 /// <summary>
 /// The statement of player two's own HUD (their d-pad icons and targeted title) that player two's
-/// half shows, for as long as that half is drawn. Pure: no guest, no Godot.
+/// half (or a hero's shared-screen corner) shows, for as long as it is drawn. Pure: no guest, no Godot.
 /// </summary>
 /// <remarks>
-/// <para>The guest's builders state hero two's d-pad and title only while the guest is told the screen
+/// <para>The guest's builders state hero two's d-pad and title while the guest is told the screen
 /// is split (guest_tick_pump.cpp SamplePlayerTwoHud asks RefiiCoopSplitScreen, which follows
-/// <c>CoopSplitScreen:</c>, GameSplitView.GuestSplit). Hybrid's swap draws player two's half for up
+/// <c>CoopSplitScreen:</c>, GameSplitView.GuestSplit), or a hero player two shares it. Hybrid's swap draws player two's half for up
 /// to Engine_CameraScreens.SwapSeconds on either side of that: at the rejoin the guest is told
 /// "shared" at once while the half runs back into the shared picture, and at the split the half is
 /// drawn from the decision's frame while the guest takes the split on its next tick.</para>

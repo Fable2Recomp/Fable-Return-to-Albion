@@ -8,17 +8,17 @@ using Refii.Ui;
 /// Fable 2's boy/girl card, drawn in Godot from the game's own card art.
 ///
 /// WHY THIS EXISTS AT ALL. The guest's "New Game" does not start a game — it opens a gender
-/// card and waits. `sub_826E0D60` is the function the answer arrives at, and it takes an EVENT
-/// (`BOY_SELECTED` / `GIRL_SELECTED`, interned at `0x8349B5A0` / `0x8349B5A4`) rather than a
-/// string, so the host route into a new game consumes the ANSWER to a question nobody has
-/// asked. Godot owns the front-end menu now, which means Godot has to ask it. Posting a bare
-/// "New Game" starts a male hero every time and says nothing about it.
+/// card and waits. The card is Godot's: its A posts the `NewGame:boy|girl` lever
+/// (<see cref="Fable2FrontEndLevers.NewGame"/>), which runs the guest's card A — the device check,
+/// then the commit `sub_82379628` — and the guest's own card handlers (`sub_826DEE40` modes 2-4,
+/// the choosecard events `sub_826E0D60`) are stubs.
 ///
 /// THE PANEL IS THE GAME'S. `frontendmainmenu.bgf` ships a `choosecard` group under
 /// `Component_0/Layer` holding a `Boy` and a `Girl` component (`cardboy.tex` / `cardgirl.tex`
 /// over `cardback.tex`) and a full-screen `Background` tint, with nine slides that state both
-/// cards' full transforms. So the layout is read, not chosen; what this owns is the selection
-/// and the input.
+/// cards' full transforms. The art is cloned from it; every place — the panel (<see cref="Place"/>),
+/// the cards (<see cref="Poses"/>) and the tint (<see cref="TintPose"/>) — is this template's, at
+/// the file's numbers, so the look is the file's. What this owns besides is the selection and the input.
 ///
 /// WHAT THE GUEST ACTUALLY DOES HERE, from `sub_826DEE40` — the main menu screen's button
 /// handler, vtable slot +12 of `0x820D0934`. In the card substates it stores NOTHING of its
@@ -142,22 +142,28 @@ public partial class Engine_FrontEndCardChoice : Node3D
 	/// <summary>The group the shipped card art hangs off, inside the presentation.</summary>
 	public const string GroupName = "choosecard";
 
+	/// <summary>
+	/// Where the panel stands on the menu's canvas, the frame <see cref="Poses"/> are in:
+	/// frontendmainmenu.bgf `Layer.choosecard` at (0, 0, -30), no rotation, scale 1, which no slide moves.
+	/// Godot depth is the file's negated (Engine_UiSceneBuilder.ToGodotZ).
+	/// </summary>
+	public static readonly Transform3D Place = new(Basis.Identity, new Vector3(0f, 0f, 30f));
+
+	/// <summary>
+	/// Where the tint stands in the panel: `choosecard.Background`, the 100-unit quad at (0, 0, -3)
+	/// scaled 20 — the 2000-unit square that dims the screen. No slide moves it; they set only its opacity.
+	/// </summary>
+	public static readonly Transform3D TintPose =
+		new(Basis.Identity.Scaled(new Vector3(20f, 20f, 1f)), new Vector3(0f, 0f, 3f));
+
 	/// <summary>The two card components inside it, and the tint behind them.</summary>
 	public const string BoyName = "Boy";
 	public const string GirlName = "Girl";
 	public const string BackgroundName = "Background";
 
-	/// <summary>
-	/// The names the guest's tick pump dispatches on.
-	///
-	/// "New Game" is the guest's own, out of its menu-action strcmp chain. "New Game Female"
-	/// is the HOST's — the guest has no such string, because on its side the distinction is an
-	/// event id rather than a menu entry — and the pump maps the pair onto the interned
-	/// <c>BOY_SELECTED</c> / <c>GIRL_SELECTED</c> ids the guest computed for itself, so neither
-	/// side has to know the other's hash.
-	/// </summary>
-	public const string BoyAction = "New Game";
-	public const string GirlAction = "New Game Female";
+	/// <summary>The levers the card's A posts (<see cref="Fable2FrontEndLevers.NewGame"/>).</summary>
+	public static readonly string BoyAction = Fable2FrontEndLevers.NewGame(girl: false);
+	public static readonly string GirlAction = Fable2FrontEndLevers.NewGame(girl: true);
 
 	/// <summary>
 	/// The card art, cloned out of the presentation. Null draws a stand-in.
@@ -435,36 +441,22 @@ public partial class Engine_FrontEndCardChoice : Node3D
 		{
 			Name = name,
 
-			// THE CARDS LOSE THEIR AUTHORED TRANSFORM AND THE TINT KEEPS ITS, and that split
-			// is the file's rather than a preference. Every slide states both cards' position,
-			// rotation and scale outright, so the artist's placement of `Boy` and `Girl` is a
-			// starting frame the runtime immediately overwrites — keeping it would fight the
-			// pose table. Not one slide touches `Background`'s transform; they set only its
-			// opacity. Its authored transform IS the tint: it is what stretches a 128-pixel
-			// texture across the 2000-unit square that dims the screen, and zeroing it left a
-			// small rectangle floating over the menu.
-			BoyTemplate = CloneFace(group, BoyName, keepTransform: false),
-			GirlTemplate = CloneFace(group, GirlName, keepTransform: false),
-			BackgroundTemplate = CloneFace(group, BackgroundName, keepTransform: true),
+			// The art is the file's; every place is the template's: the panel at Place, the
+			// cards on Poses, the tint at TintPose.
+			BoyTemplate = CloneFace(group, BoyName),
+			GirlTemplate = CloneFace(group, GirlName),
+			BackgroundTemplate = CloneFace(group, BackgroundName),
+			Transform = Place,
 			Visible = false,
 		};
 
+		if (panel.BackgroundTemplate is { } tint)
+		{
+			tint.Transform = TintPose;
+		}
+
 		if (group is not null)
 		{
-			// The group's own place on the canvas, so the poses read out of its slides land
-			// where the game puts them. Taken from the built node rather than hardcoded: the
-			// slide table is expressed in the group's LOCAL space, and the group is a child of
-			// `Layer` rather than of the screen root.
-			//
-			// ONLY IF IT IS IN THE TREE — the caller may hand us the PATTERN BOOK's detached
-			// copy, and `GlobalTransform` on a node outside the scene tree is an engine error
-			// returning identity. `GameUi` overwrites this with the live group's transform
-			// immediately afterwards, so the error was pure noise in every front-end log.
-			if (group.IsInsideTree())
-			{
-				panel.Transform = group.GlobalTransform;
-			}
-
 			group.Visible = false;
 		}
 
@@ -472,7 +464,7 @@ public partial class Engine_FrontEndCardChoice : Node3D
 	}
 
 	/// <summary>One piece of the shipped group, cloned. Null when it is not there.</summary>
-	private static Node3D? CloneFace(Node3D? group, string name, bool keepTransform)
+	private static Node3D? CloneFace(Node3D? group, string name)
 	{
 		if (group is null || Engine_UiTheme.FindByName(group, name) is not Node3D found)
 		{
@@ -483,11 +475,7 @@ public partial class Engine_FrontEndCardChoice : Node3D
 		// original stays live inside the screen it belongs to, and that screen is rebuilt from
 		// the file on every guest state change.
 		var clone = (Node3D)found.Duplicate();
-		if (!keepTransform)
-		{
-			clone.Transform = Transform3D.Identity;
-		}
-
+		clone.Transform = Transform3D.Identity;
 		clone.Visible = true;
 		return clone;
 	}

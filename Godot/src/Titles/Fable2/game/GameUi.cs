@@ -233,7 +233,7 @@ public partial class GameUi : Node, IGameTitleUi
 		_hostPageBook.IsOpen;
 
 	/// <summary>
-	/// Set from the gender card's choice until its "New Game" / "New Game Female" post has gone
+	/// Set from the gender card's choice until its `NewGame:boy|girl` post has gone
 	/// out (<see cref="Engine_FrontEndCardChoice.ChooseBoyMilliseconds"/> later): the rows stay
 	/// down and unpressable, so a second activation cannot queue behind the first.
 	/// </summary>
@@ -441,7 +441,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 		_books.Host = _presentation;
 		_books.Registry = () => _hud?.Values;
-		_books.BehaviourFired = PostPresentationEvent;
+		_books.BehaviourFired = OnBehaviourFired;
 		_spells.Host = _presentation;
 		// The screen names the row; this turns it into the same action the front-end fold uses,
 		// so there is one dispatch for the whole feature.
@@ -466,12 +466,19 @@ public partial class GameUi : Node, IGameTitleUi
 		RegisterCommands();
 		// The front end's statements route from the start: the in-game routes wait for the HUD.
 		_guiNatives.Register("@FrontEnd.SaveCard", _frontEndStated.SaveCard);
-		_guiNatives.Register("@FrontEnd.Dialog", _frontEndStated.OpenDialog);
 		_guiNatives.Register("@FrontEnd.SaveText", _frontEndStated.SaveText);
 		_guiNatives.Register("@FrontEnd.SaveList", _frontEndStated.SaveList);
+		_guiNatives.Register("@FrontEnd.Warning", _frontEndStated.RaiseWarning);
+		_guiNatives.Register("@FrontEnd.Row", OnRowStated);
+		_guiNatives.Register("@FrontEnd.TitleStart", OnTitleStartStated);
+		_guiNatives.Register("@FrontEnd.Attract", OnAttractStated);
 		_guiNatives.Register("@Coop.Enter", Engine_UiCoopStated.Enter);
 		_guiNatives.Register("@Coop.Accepted", Engine_UiCoopStated.Accepted);
 		_guiNatives.Register("@Coop.Closing", Engine_UiCoopStated.Closing);
+		_guiNatives.Register("@Coop.Prompts", Engine_UiCoopStated.Prompt);
+		_guiNatives.Register("@Coop.Connecting", Engine_UiCoopStated.Connecting);
+		_guiNatives.Register("@Coop.Peer", Engine_UiCoopStated.Peer);
+		_guiNatives.Register("@Coop.Exit", Engine_UiCoopStated.Exit);
 		_guiNatives.Register("@CoopPicker.Open", Engine_UiCoopStated.PickerOpen);
 		_guiNatives.Register("@CoopPicker.Shown", Engine_UiCoopStated.PickerShown);
 		_guiNatives.Register("@CoopPicker.Cursor", Engine_UiCoopStated.PickerCursor);
@@ -537,6 +544,8 @@ public partial class GameUi : Node, IGameTitleUi
 	/// </summary>
 	public void FollowGuest(Engine_UiModel.FrontEndScreen screen)
 	{
+		FollowTitleFlow(screen);
+		FollowMenuEntry(screen);
 		if (_presentation is null)
 		{
 			return;
@@ -673,6 +682,7 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 
 		GD.Print($"[game-ui] the guest has left the front end — taking '{_showing}' down");
+		_frontEndStated.ForgetWarnings();
 
 		// The load the player waits through starts here (Continue, New Game): its timeline runs
 		// through the region build and the hold to the world settling (Engine_LoadTimeline).
@@ -695,8 +705,10 @@ public partial class GameUi : Node, IGameTitleUi
 
 		// The load fan goes with them. Choosing a save takes the guest out of the front end
 		// immediately, so `DriveLoadCarousel`'s own tidy-up never runs again — it sits behind an
-		// `IsRevealed` gate that is now false. Freed, not hidden, for the reason above;
-		// `AdoptSaveCards` rebuilds it from the next front end.
+		// `IsRevealed` gate that is now false. Closed first so the next front end opens it only on
+		// a new `fan` statement. Freed, not hidden, for the reason above; `AdoptSaveCards` rebuilds
+		// it from the next front end.
+		CloseSaveCards();
 		if (_saveCardView is not null)
 		{
 			_saveCardView.QueueFree();
@@ -797,8 +809,9 @@ public partial class GameUi : Node, IGameTitleUi
 		if (_menuView is null)
 		{
 			// The MODEL outlives the view: the view holds nodes from the tree freed when the
-			// guest leaves the front end, while the model holds the list and the highlight —
-			// the player's place in a menu, which survives a trip to the title and back.
+			// guest leaves the front end, while the model holds the list and the highlight. Each
+			// time the guest makes the main menu active the list is spawned afresh
+			// (FollowMenuEntry), as its own activate does.
 			_menu ??= Fable2FrontEndRoot.BuildRoot();
 
 			// The authored anchor and cursor pose, read from the book — see
@@ -952,14 +965,9 @@ public partial class GameUi : Node, IGameTitleUi
 
 		if (_cardView is null)
 		{
-			// Cloned from the FILE, placed by the LIVE group's transform: the pattern book has the
-			// art, the live tree is the authority on where on the canvas the group sits.
+			// Cloned from the FILE as art; it stands where the card template places it
+			// (Engine_FrontEndCardChoice.Place).
 			_cardView = Engine_FrontEndCardChoice.FromPresentation(pattern ?? group);
-			if (group is not null)
-			{
-				_cardView.Transform = Engine_UiTheme.CanvasTransform(group);
-			}
-
 			_presentation!.AddChild(_cardView);
 
 			GD.Print($"[game-ui] gender card ready — art " +
@@ -1011,165 +1019,6 @@ public partial class GameUi : Node, IGameTitleUi
 		{
 			page.Visible = false;
 		}
-	}
-
-	/// <summary>True while the warning box shows the GUEST's dialog rather than a host refusal.</summary>
-	private bool _guestDialogShown;
-
-	private bool _menuHiddenForDialog;
-
-	private string? _guestDialogShownText;
-
-	/// <summary>The statement the shown dialog was drawn from; a later raise takes only a newer one.</summary>
-	private ulong _guestDialogShownSequence;
-
-	private ulong _guestDialogClosedAt;
-
-	private bool _guestDialogUnstatedReported;
-
-	/// <summary>A one-button notice was written onto the open list book's page instead of boxed; stands until the guest closes its dialog.</summary>
-	private bool _guestDialogPaged;
-
-	/// <summary>The paged notice's accept has not been posted yet: the owner was not taking one.</summary>
-	private bool _guestDialogPagedAnswerOwed;
-
-	/// <summary>
-	/// THE FRONT END'S OWN DIALOG. The guest raises it itself — Load Game with no saves or a
-	/// refused save, a co-op or network failure arriving on the menu or the title, Downloadable
-	/// Content with nobody signed in — through OpenDialog (`sub_826E40E0`, disc `sub_826CB158`),
-	/// and waits in its dialog mode for the owner's own accept. The host's warning box draws the
-	/// owner's statement of that call (Engine_FrontEndStated.Dialog), and A/B go back through
-	/// `FrontEndDialog:&lt;pad&gt;:36/37` with the pad the title took A from (the main menu answers no
-	/// other, 0x826DEE60). A title's dialog takes A from any pad: Fable2Input posts that per pad.
-	/// The host's own refusals never raise it, so the two cannot stand together.
-	///
-	/// UNDER A LIST BOOK A NOTICE GOES ON THE PAGE. The Multiplayer book (and the mods book) is
-	/// drawn over the front end, the box under it. A one-button dialog stated while a list book
-	/// is open — the host's answer to a join: "This co-op game is already full.", a different
-	/// version, no longer available, the connection failed — is written onto the row's page
-	/// (<see cref="Engine_UiNetworkSource.Say"/>, which also replaces a held "Joining"), and its
-	/// one answer is posted for the player as soon as the owner takes it. A two-button dialog
-	/// asks something only the box can answer and still raises it.
-	/// </summary>
-	private bool DriveGuestDialog()
-	{
-		Fable2UiSource.FrontEndDialogState? raised = !HostBridge.IsInGame
-			? Fable2UiSource.Active.GetFrontEndDialog()
-			: null;
-		Fable2UiSource.FrontEndDialogState? up = IsRevealed ? raised : null;
-		if (up is not { } dialog)
-		{
-			if (_guestDialogShown)
-			{
-				_guestDialogShown = false;
-				_guestDialogShownText = null;
-				_guestDialogClosedAt = _guestDialogShownSequence;
-				if (_warningView is not null)
-				{
-					_warningView.Visible = false;
-				}
-
-				if (_menuHiddenForDialog && _menuView is not null)
-				{
-					_menuView.Visible = true;
-				}
-
-				_menuHiddenForDialog = false;
-				GD.Print("[game-ui] front-end dialog closed by the guest");
-			}
-
-			_guestDialogPaged = false;
-			_guestDialogPagedAnswerOwed = false;
-			return false;
-		}
-
-		if (!_guestDialogShown && !_guestDialogPaged && OpenListBook is not null &&
-			_frontEndStated.LastDialog is { AllowCancel: false } notice && notice.Sequence > _guestDialogClosedAt)
-		{
-			_guestDialogPaged = true;
-			_guestDialogPagedAnswerOwed = true;
-			_guestDialogClosedAt = notice.Sequence;
-			Engine_UiNetworkSource.Say(notice.Body);
-			GD.Print($"[game-ui] front-end dialog stated by 0x{notice.Owner:X8} — '{notice.Body}' — " +
-				"written on the open list book's page, not boxed");
-		}
-
-		if (_guestDialogPaged)
-		{
-			if (_guestDialogPagedAnswerOwed && dialog.Accepting)
-			{
-				_guestDialogPagedAnswerOwed = false;
-				Engine_UiSource.Current.PostFrontEndAction(Fable2FrontEndLevers.Dialog(HostBridge.FrontEndPad, 36));
-			}
-
-			return false;
-		}
-
-		if (_warningView is null && _presentation?.Theme is { } theme)
-		{
-			AdoptWarning(theme);
-		}
-
-		if (_warningView is null)
-		{
-			return false;
-		}
-
-		// The raise's own statement; one an earlier raise was drawn from is never taken.
-		if (_frontEndStated.LastDialog is not { } stated || stated.Sequence <= _guestDialogClosedAt)
-		{
-			if (!_guestDialogUnstatedReported)
-			{
-				_guestDialogUnstatedReported = true;
-				GD.Print("[game-ui] front-end dialog raised with no statement yet");
-			}
-
-			return true;
-		}
-
-		_guestDialogUnstatedReported = false;
-		string signature = $"{stated.Sequence}";
-		if (signature != _guestDialogShownText)
-		{
-			_guestDialogShownText = signature;
-			_guestDialogShownSequence = stated.Sequence;
-			_warningView.Show(_presentation?.Theme, stated.Body, stated.Ok.Length > 0 ? stated.Ok : "GUI_OK",
-				twoButton: stated.AllowCancel,
-				cancelTag: stated.CancelTag.Length > 0 ? stated.CancelTag : null,
-				glyph: stated.Glyph != Engine_FrontEndWarning.BlankGlyph);
-			_warningView.AcceptOpens = null;
-			GD.Print($"[game-ui] front-end dialog stated by 0x{stated.Owner:X8} — '{stated.Body}' " +
-				$"({(stated.AllowCancel ? "two" : "one")}-button, glyph 0x{stated.Glyph:X8}) — {_warningView.LastReport}");
-		}
-
-		if (!_guestDialogShown && _menuView is { Visible: true })
-		{
-			_menuView.Visible = false;
-			_menuHiddenForDialog = true;
-		}
-
-		_guestDialogShown = true;
-		// THE ANSWER IS THE HOST'S, ONCE. The pad's A and B are masked from the guest while this
-		// box stands (Fable2Input.HostDrawsOver, the title's A by Fable2Input.TitleTakesA), so the
-		// owner's slot — 36 at 0x826df9c0, 37 under `+206` at 0x826dfc90 — hears only this lever.
-		// The title's dialog takes its A per pad in Fable2Input; the mouse answers both.
-		int clicked = _warningView.Click();
-		if (dialog.Accepting)
-		{
-			int pad = HostBridge.FrontEndPad;
-			bool accept = clicked > 0 || (!dialog.Title && Fable2Input.MenuAcceptPressed);
-			bool cancel = clicked < 0 || (!dialog.Title && Fable2Input.MenuBackPressed);
-			if (accept)
-			{
-				Engine_UiSource.Current.PostFrontEndAction(Fable2FrontEndLevers.Dialog(pad, 36));
-			}
-			else if (cancel && stated.AllowCancel)
-			{
-				Engine_UiSource.Current.PostFrontEndAction(Fable2FrontEndLevers.Dialog(pad, 37));
-			}
-		}
-
-		return true;
 	}
 
 	/// <summary>
@@ -2434,7 +2283,8 @@ public partial class GameUi : Node, IGameTitleUi
 	private Engine_HudView? _hud;
 
 	/// <summary>
-	/// Player two's HUD on split screen: the same view, sharing <see cref="_hud"/>'s values and
+	/// Player two's HUD on split screen, and a hero player two's corner of the shared screen
+	/// (Engine_HudView.PartnerCorner): the same view, sharing <see cref="_hud"/>'s values and
 	/// element feed, holding player two's pieces only.
 	/// </summary>
 	private Engine_HudView? _hudTwo;
@@ -2475,6 +2325,7 @@ public partial class GameUi : Node, IGameTitleUi
 		_hudTwo = new Engine_HudView
 		{
 			Name = "HudPlayerTwo",
+			LiveTextsAreWrites = true,
 			Theme = _presentation.Theme,
 			// Player two's half's glints, on the widgets keyed to player two's elements.
 			Glints = HudGlints,
@@ -2532,6 +2383,7 @@ public partial class GameUi : Node, IGameTitleUi
 		_hud = new Engine_HudView
 		{
 			Name = "Hud",
+			LiveTextsAreWrites = true,
 			Theme = _presentation.Theme,
 			Glints = HudGlints,
 			TopBoxWrapWidth = Engine_UiHudTopBox.WrapWidth,
@@ -2762,7 +2614,7 @@ public partial class GameUi : Node, IGameTitleUi
 			_hud.Seat = split ? Engine_UiSeats.Seat.PlayerOne : Engine_UiSeats.Seat.Whole;
 			_hud.HidesPartner = CoopSession.Side != CoopSession.Role.Solo && !CoopSession.LocalCoop;
 			_hud.LocalPlayerTwo = CoopSession.IsClient && !CoopSession.LocalCoop;
-			if (split)
+			if (split || PartnerCornerDrawn)
 			{
 				EnsureSplitScreenHud();
 			}
@@ -2771,7 +2623,8 @@ public partial class GameUi : Node, IGameTitleUi
 		if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
 		{
 			_hudTwo.Window = window;
-			_hudTwo.Park(!split || _fullCutscene || _hudAddress == 0);
+			_hudTwo.PartnerCorner = PartnerCornerDrawn;
+			_hudTwo.Park(!(split || PartnerCornerDrawn) || _fullCutscene || _hudAddress == 0);
 		}
 
 		// Where each player's HUD is drawn, for the mods' canvases (hud_occupied).
@@ -2808,6 +2661,10 @@ public partial class GameUi : Node, IGameTitleUi
 	private int _wheelOwner = 1;
 
 	private int _wheelSectorTwo = -1;
+
+	/// <summary>A select was posted on this A press (player one's / local player two's pad); its release ends a held expression.</summary>
+	private bool _wheelAcceptHeld;
+	private bool _wheelAcceptHeldTwo;
 
 	/// <summary>
 	/// The wheel sector a stick points at, in the guest's numbering: dead zone |v|² < 0.1, then
@@ -3089,13 +2946,6 @@ public partial class GameUi : Node, IGameTitleUi
 		return _hudTwoTextureBuffer;
 	}
 
-	/// <summary>One guest word, or 0 when the address does not read.</summary>
-	private static uint PeekWord(uint address)
-	{
-		System.Span<uint> word = stackalloc uint[1];
-		return address != 0u && HostBridge.Peek(address, word) == 1 ? word[0] : 0u;
-	}
-
 	private static readonly Engine_HudValues.Handle[] ExperienceTexts =
 	{
 		Engine_HudValues.Handle.For("GenericExpText"), Engine_HudValues.Handle.For("StrengthExpText"),
@@ -3109,14 +2959,14 @@ public partial class GameUi : Node, IGameTitleUi
 	private ulong _experienceClockUsec;
 
 	/// <summary>
-	/// PLAYER TWO'S EXPERIENCE COUNTER, in their half. The guest keeps one counter (HUD+0x68) for
+	/// PLAYER TWO'S EXPERIENCE COUNTER, in their half or their shared-screen corner. The guest keeps one counter (HUD+0x68) for
 	/// the local player, but decides visibility for BOTH heroes in `sub_82539F38` (authority and an
 	/// expression of type 17); each hero's show setter states it (stated value 17, bit 1 hero two:
-	/// experience_counter_stated.cpp). Its numbers are each pool's spendable balance — component
-	/// 164's `+16` points at float[4] (`lwz r11, 0x10(r29); lfsx f0, r31, r11`, 0x8253944c) —
-	/// snapped when the counter appears (`sub_82539318`, for the local hero only, so player two's
-	/// balances are read from their component) and stepped toward the balance once per guest
-	/// frame (`sub_82539648`: +1 within ten, else up to nineteen); it lingers five seconds.
+	/// experience_counter_stated.cpp). Its numbers are each pool's spendable balance, `Lua_Experience_Get`
+	/// (0x8256DA38) on player two's component 164 in the pump's vitals sample
+	/// (<see cref="Fable2Bridge.PlayerExperience"/>) — snapped when the counter appears (`sub_82539318`, for
+	/// the local hero only) and stepped toward the balance once per guest frame (`sub_82539648`: +1
+	/// within ten, else up to nineteen); it lingers five seconds.
 	/// </summary>
 	private void DrivePlayerTwoExperience()
 	{
@@ -3125,11 +2975,10 @@ public partial class GameUi : Node, IGameTitleUi
 		_experienceClockUsec = now;
 
 		var overlay = _hudTwo?.Values;
-		bool split = Engine_Views.Split && overlay is not null && overlay.Under is not null;
-		uint hero = split && CoopSession.LocalCoop && Fable2Bridge.CoopSessionRaw() is { } coop ? coop.PlayerTwo : 0u;
-		uint pools = hero != 0u ? HostBridge.EntityComponentAddress(hero, 164u) : 0u;
-		uint balances = pools != 0u ? PeekWord(pools + 16u) : 0u;
-		if (balances < 0x10000u || _hud?.Bindings is not { } bindings)
+		bool split = PlayerTwoPiecesDrawn && overlay is not null && overlay.Under is not null;
+		System.Span<int> balance = stackalloc int[4];
+		bool read = split && Fable2Bridge.PlayerExperience(2, balance);
+		if (!read || _hud?.Bindings is not { } bindings)
 		{
 			foreach (Engine_HudValues.Handle handle in ExperienceTexts)
 			{
@@ -3142,14 +2991,11 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 
 		bool visible = (HostBridge.Stated(HostBridge.StatedValue.ExperienceShown) & 2u) != 0u;
-		System.Span<uint> balance = stackalloc uint[4];
-		bool read = HostBridge.Peek(balances, balance) == 4;
-
-		if (visible && !_experienceUpTwo && read)
+		if (visible && !_experienceUpTwo)
 		{
 			for (int i = 0; i < 4; ++i)
 			{
-				_experienceShownTwo[i] = (int)System.BitConverter.Int32BitsToSingle(unchecked((int)balance[i]));
+				_experienceShownTwo[i] = balance[i];
 			}
 		}
 
@@ -3159,12 +3005,12 @@ public partial class GameUi : Node, IGameTitleUi
 
 		// The guest's own step, once per guest frame (30 a second).
 		_experienceStepClock += delta;
-		while (read && _experienceStepClock >= 1.0 / 30.0)
+		while (_experienceStepClock >= 1.0 / 30.0)
 		{
 			_experienceStepClock -= 1.0 / 30.0;
 			for (int i = 0; i < 4; ++i)
 			{
-				int target = (int)System.BitConverter.Int32BitsToSingle(unchecked((int)balance[i]));
+				int target = balance[i];
 				int diff = target - _experienceShownTwo[i];
 				if (diff > 0)
 				{
@@ -3389,12 +3235,19 @@ public partial class GameUi : Node, IGameTitleUi
 	}
 
 	/// <summary>The aiming object each player's reticule setter last stated (`@Reticule`,
-	/// hooks/reticule_hooks.cpp); 0 before any. Its `+0x90` is the aim point.</summary>
+	/// hooks/reticule_hooks.cpp); 0 before any.</summary>
 	private readonly uint[] _reticuleObject = new uint[2];
+
+	/// <summary>An aim point as stated (`@Reticule.Point`): the object it is for, the guest-space point, and
+	/// the mouse-look sequence current when it arrived.</summary>
+	private readonly record struct StatedReticulePoint(uint Object, Vector3 Point, uint? MouseSequence);
+
+	/// <summary>Each player's last stated aim point; default before any.</summary>
+	private readonly StatedReticulePoint[] _reticulePoint = new StatedReticulePoint[2];
 	private readonly uint[] _lastReticuleObject = new uint[2];
 
 	/// <summary>The HUD sprite owners hud_sprites_stated.cpp states (its kOwnerReticule / kOwnerTimeDial):
-	/// a reticule keyed by its player, a Time Control dial by its record.</summary>
+	/// each keyed by its player (0 player one, 1 player two).</summary>
 	internal const uint HudSpriteOwnerReticule = 1u;
 	internal const uint HudSpriteOwnerTimeDial = 2u;
 
@@ -3423,8 +3276,8 @@ public partial class GameUi : Node, IGameTitleUi
 
 	/// <summary>
 	/// Feeds the reticule each frame: each player's petals as HudReticule_Draw posted them
-	/// (hud_sprites_stated.cpp), and the stated object's `+0x90` for the aim point Godot places them
-	/// about. Runs after <see cref="DriveWorldSprites"/>, which captured the camera.
+	/// (hud_sprites_stated.cpp), and the aim point the setter projected (`@Reticule.Point`), which Godot
+	/// places them about. Runs after <see cref="DriveWorldSprites"/>, which captured the camera.
 	/// </summary>
 	private void DriveReticule(bool guestFrame = true)
 	{
@@ -3480,9 +3333,6 @@ public partial class GameUi : Node, IGameTitleUi
 			_reticuleTwo.Place ??= guest => PlaceIn(_spriteViews[1], guest, 0u, clip: false)?.Canvas;
 		}
 
-		static float F(uint word) => System.BitConverter.Int32BitsToSingle(unchecked((int)word));
-
-		System.Span<uint> anchor = stackalloc uint[3];
 		uint cameraTick = Refii.Core.Engine_TickClock.GuestGameTick;
 		bool stepComplete = Refii.Core.Engine_GuestFrame.Changed;
 		for (int player = 0; player < 2; ++player)
@@ -3503,10 +3353,8 @@ public partial class GameUi : Node, IGameTitleUi
 			{
 				bool bracketMouseSeq = !Refii.Game.GameWorld.IsHostAiming(aimObj) &&
 					aimObj == Refii.Game.GameWorld.MouseLookAim;
-				uint? sequenceBefore = bracketMouseSeq ? HostBridge.GetMouseLook()?.Sequence : null;
-				int ancCount = HostBridge.Peek(aimObj + 0x90u, anchor);
-				uint? sequenceAfter = bracketMouseSeq ? HostBridge.GetMouseLook()?.Sequence : null;
-				if (ancCount != 3)
+				StatedReticulePoint point = _reticulePoint[player];
+				if (point.Object != aimObj)
 				{
 					_cachedReticuleActive[player] = false;
 					_lastReticuleObject[player] = 0u;
@@ -3517,9 +3365,8 @@ public partial class GameUi : Node, IGameTitleUi
 				}
 
 				_cachedReticuleActive[player] = true;
-				_cachedReticuleAnchor[player] = new Vector3(F(anchor[0]), F(anchor[1]), F(anchor[2]));
-				_cachedReticuleMouseSeq[player] =
-					sequenceBefore is { } seq && seq == sequenceAfter ? seq : null;
+				_cachedReticuleAnchor[player] = point.Point;
+				_cachedReticuleMouseSeq[player] = bracketMouseSeq ? point.MouseSequence : null;
 				_lastReticuleObject[player] = aimObj;
 			}
 
@@ -3538,39 +3385,25 @@ public partial class GameUi : Node, IGameTitleUi
 
 	/// <summary>
 	/// Feeds Time Control's dial from its draw's own posts (`sub_8260BA60`, hud_sprites_stated.cpp) until
-	/// its close takes them down. A dial is its hero's: the record is `comp118 + 484` (`sub_822B5150`).
+	/// its close takes them down. A dial is its hero's: the draw states it under its player (0 player one, 1
+	/// player two). Seat 0 shows this machine's player's (an online joiner plays player two), seat 1 player
+	/// two's while the couch screen is split.
 	/// </summary>
 	private void DriveSlowTimeDial()
 	{
-		// Local co-op: each dial is its own player's (the local hero follows the menu owner,
-		// which is no answer for whose dial this is). Online: the local hero's.
-		uint one = 0u, two = 0u;
-		if (HostBridge.IsInGame)
-		{
-			Fable2Bridge.CoopSessionWords? coop = CoopSession.LocalCoop ? Fable2Bridge.CoopSessionRaw() : null;
-			one = coop is { } words ? words.PlayerOne : HostBridge.HeroEntityAddress();
-			two = coop is { } both && Engine_Views.Split ? both.PlayerTwo : 0u;
-		}
-
-		DriveSlowTimeDial(_slowTimeDial, one, 0);
-		DriveSlowTimeDial(_slowTimeDialTwo, two, 1);
+		bool inGame = HostBridge.IsInGame;
+		DriveSlowTimeDial(_slowTimeDial, inGame ? (CoopSession.IsClient ? 1u : 0u) : null, 0);
+		DriveSlowTimeDial(_slowTimeDialTwo, inGame && CoopSession.LocalCoop && Engine_Views.Split ? 1u : null, 1);
 	}
 
-	private void DriveSlowTimeDial(Engine_HudSlowTimeDial? view, uint hero, int seat)
+	private void DriveSlowTimeDial(Engine_HudSlowTimeDial? view, uint? player, int seat)
 	{
 		if (view is null || !GodotObject.IsInstanceValid(view))
 		{
 			return;
 		}
 
-		bool anyDial = false;
-		foreach (Engine_HudSprite.Set set in _hudSprites)
-		{
-			anyDial |= set.Kind == HudSpriteOwnerTimeDial;
-		}
-
-		uint spells = hero != 0u && anyDial ? HostBridge.EntityComponentAddress(hero, 118u) : 0u;
-		Engine_HudSprite.Set? dial = spells != 0u ? StatedHudSprites(HudSpriteOwnerTimeDial, spells + 484u) : null;
+		Engine_HudSprite.Set? dial = player is { } key ? StatedHudSprites(HudSpriteOwnerTimeDial, key) : null;
 		if (dial is null || _spriteWindow.X <= 0f || _spriteWindow.Y <= 0f)
 		{
 			view.Feed(null);
@@ -4721,6 +4554,22 @@ public partial class GameUi : Node, IGameTitleUi
 				HostBridge.PostFrontEndAction("QuickWheel:rb:release");
 			}
 
+			// THE A-UP THAT ENDS A HELD EXPRESSION follows its select whatever the wheel's state: the
+			// accept closes the wheel as it performs (`lhGuiExpressionWheel_Accept` → `bl CloseExpressionWheel`
+			// 0x826aa4f0 / disc 0x8258dc30), and GameAction 25 (`sub_824040B8` 0x8240430c / disc 0x823b554c)
+			// ends the expression with no wheel gate. A is still masked from the guest until it is let go.
+			if (_wheelAcceptHeld && Fable2Input.MenuAcceptReleased)
+			{
+				_wheelAcceptHeld = false;
+				HostBridge.PostFrontEndAction("QuickWheel:release");
+			}
+
+			if (_wheelMouseDown && !Input.IsMouseButtonPressed(MouseButton.Left))
+			{
+				_wheelMouseDown = false;
+				HostBridge.PostFrontEndAction("QuickWheel:release");
+			}
+
 			bool wheelStated = GetCachedExpressionWheelPlayer() == 1;
 			Fable2Input.WheelOpenStated = wheelStated;
 			if (Fable2Input.QuickWheelPressed)
@@ -4735,8 +4584,8 @@ public partial class GameUi : Node, IGameTitleUi
 			}
 			else if (Fable2Input.QuickWheelHeld || wheelStated)
 			{
-				// A accepts (`sub_826AA230`: enter a group / start the item), its release
-				// ends a held expression (`sub_826AA5D8`), B backs out (`sub_826AA510`).
+				// A accepts (`sub_826AA230`: enter a group / start the item), B backs out
+				// (`sub_826AA510`); A's release, above, ends a held expression (`sub_826AA5D8`).
 				bool modWheel = Refii.Mods.ModWheel.Open;
 				if (modWheel)
 				{
@@ -4746,10 +4595,7 @@ public partial class GameUi : Node, IGameTitleUi
 				{
 					HostBridge.PostFrontEndAction("QuickWheel:select");
 					NoteWheelSelect(_wheelSector);
-				}
-				else if (Fable2Input.MenuAcceptReleased)
-				{
-					HostBridge.PostFrontEndAction("QuickWheel:release");
+					_wheelAcceptHeld = true;
 				}
 				else if (Fable2Input.MenuBackPressed)
 				{
@@ -4791,11 +4637,6 @@ public partial class GameUi : Node, IGameTitleUi
 						_wheelMouseDown = true;
 						clicked = true;
 					}
-					else if (_wheelMouseDown && !Input.IsMouseButtonPressed(MouseButton.Left))
-					{
-						_wheelMouseDown = false;
-						HostBridge.PostFrontEndAction("QuickWheel:release");
-					}
 				}
 
 				int sector = WheelSector(stick);
@@ -4823,6 +4664,12 @@ public partial class GameUi : Node, IGameTitleUi
 			// accepted with the owner's flag, performs on player two), off player two's pad.
 			if (CoopSession.LocalCoop && Fable2Input.PlayerTwoPad >= 1)
 			{
+				if (_wheelAcceptHeldTwo && Fable2Input.WheelTwoAcceptReleased)
+				{
+					_wheelAcceptHeldTwo = false;
+					HostBridge.PostFrontEndAction("QuickWheel:2:release");
+				}
+
 				if (Fable2Input.RbWheelTwoPressed)
 				{
 					HostBridge.PostFrontEndAction("QuickWheel:2:rb:press");
@@ -4851,10 +4698,7 @@ public partial class GameUi : Node, IGameTitleUi
 					else if (Fable2Input.WheelTwoAcceptPressed)
 					{
 						HostBridge.PostFrontEndAction("QuickWheel:2:select");
-					}
-					else if (Fable2Input.WheelTwoAcceptReleased)
-					{
-						HostBridge.PostFrontEndAction("QuickWheel:2:release");
+						_wheelAcceptHeldTwo = true;
 					}
 					else if (Fable2Input.WheelTwoBackPressed)
 					{
@@ -5981,13 +5825,9 @@ public partial class GameUi : Node, IGameTitleUi
 	private uint? _previewNone;
 
 	/// <summary>
-	/// Applies the guest's OWN spawn conditions to our list.
-	///
-	/// The one thing a host-authored menu genuinely cannot invent. "Load Game" exists only when
-	/// signed in with at least one save and "Language" only above one installed language — the
-	/// guest decides both, and an entry we offer that it will not honour is worse than a
-	/// missing one, because it looks like the game is broken rather than like the option is
-	/// unavailable.
+	/// Applies the guest's OWN spawn decisions to our list: "Load Game" and "Language" exist when the
+	/// main menu's population spawned them, the language rows are the ones it spawned
+	/// (<see cref="Fable2FrontEndRoot.ApplySpawned"/>).
 	/// </summary>
 	private void ApplyMenuAvailability()
 	{
@@ -5996,12 +5836,12 @@ public partial class GameUi : Node, IGameTitleUi
 			return;
 		}
 
-		// Load Game's guard is `sub_82443308`, a live enumeration: its count comes through the
-		// tick pump (GetSaveState). The Language entry is spawned above one installed language,
-		// the count of the guest's own language table.
-		System.Collections.Generic.List<Engine_UiModel.Language> languages = HostBridge.GetLanguages();
-		Fable2FrontEndRoot.ApplyAvailability(_menu, languages.Count, HostBridge.GetSaveState(),
-			languages: languages);
+		// The capture holds the main menu's population while the front end is up (it states no
+		// in-game screen); before the menu first activates it is empty and offers neither entry.
+		Fable2FrontEndRoot.ApplySpawned(_menu,
+			Engine_UiSource.Current.MenuScreenId() == Engine_UiMenuSources.AnyScreen
+				? Engine_UiMenuSources.SpawnedRows()
+				: System.Array.Empty<Engine_UiModel.MenuRow>());
 
 		// HERE, not only at view creation: the pump's first subtitles sample lands on its own
 		// schedule, and a marker applied once from an unsampled bridge stays blank for the
@@ -6009,6 +5849,59 @@ public partial class GameUi : Node, IGameTitleUi
 		// this class of late answer.
 		ApplySubtitlesEmphasis();
 		_menuView?.Refresh();
+	}
+
+	/// <summary>The front-end screen the last <see cref="FollowMenuEntry"/> saw.</summary>
+	private Engine_UiModel.FrontEndScreen _menuEntryFollowed;
+
+	/// <summary>
+	/// THE MAIN MENU MADE ACTIVE SPAWNS ITS LIST AFRESH (<see cref="Fable2FrontEndRoot.Respawn"/>): every
+	/// folder shut, the cursor on the first row — not the list the player left with a folder open, before
+	/// a game, the title or anything else. Standing on the menu (the load fan, a warning, a language
+	/// change) is not an activation and keeps the list as it is.
+	/// </summary>
+	private void FollowMenuEntry(Engine_UiModel.FrontEndScreen screen)
+	{
+		bool entered = screen == Engine_UiModel.FrontEndScreen.MainMenu &&
+			_menuEntryFollowed != Engine_UiModel.FrontEndScreen.MainMenu;
+		_menuEntryFollowed = screen;
+		if (!entered || _menu is null)
+		{
+			return;
+		}
+
+		Fable2FrontEndRoot.Respawn(_menu);
+		ApplyMenuAvailability();
+		GD.Print("[game-ui] the main menu was made active — its list spawned afresh, every folder shut");
+	}
+
+	/// <summary>The capture generation of the main menu's population the list last took; 0 for none.</summary>
+	private ulong _menuPopulationTaken;
+
+	/// <summary>
+	/// A NEW POPULATION OF THE MAIN MENU IS TAKEN WHOLE. The guest respawns its rows outside a rebuild —
+	/// `Language:&lt;id&gt;` ends in `PopulateMainMenu` under the new book, so the language rows' stated labels
+	/// change while the folder stands open — and the capture's generation, bumped on every spawn, says
+	/// so. Once the population is whole (not mid-respawn), it goes through
+	/// <see cref="ApplyMenuAvailability"/>, the one path the list takes the guest's rows by.
+	/// </summary>
+	private void FollowMenuPopulation()
+	{
+		if (_menu is null || !HostBridge.FrontEndGuiIsUp || HostBridge.IsInGame ||
+			Engine_UiSource.Current.MenuScreenId() != Engine_UiMenuSources.AnyScreen ||
+			Engine_UiSource.Current.MenuPopulating())
+		{
+			return;
+		}
+
+		Engine_UiSource.Current.GetMenuRows(out ulong generation);
+		if (generation == 0 || generation == _menuPopulationTaken)
+		{
+			return;
+		}
+
+		_menuPopulationTaken = generation;
+		ApplyMenuAvailability();
 	}
 
 	/// <summary>
@@ -7461,10 +7354,11 @@ public partial class GameUi : Node, IGameTitleUi
 		bool guestFrame = Refii.Core.Engine_GuestFrame.Changed;
 		uint guestFrameNum = Refii.Core.Engine_GuestFrame.Frame;
 
-		// The Video page's brightness, as the guest's camera holds it. Read once per guest step.
-		if (guestFrame && Fable2Bridge.GuestBrightness() is { } brightness)
+		// The Video page's brightness: G = 1.4 − 0.8·level, the guest's formula at every brightness write
+		// (options_levels_stated.cpp), from the gamma level its calls state.
+		if (guestFrame && HostBridge.GetOptionSliders() is { Known: true } sliders)
 		{
-			Refii.Lighting.Engine_PostFxParams.UserGamma = brightness;
+			Refii.Lighting.Engine_PostFxParams.UserGamma = 1.4f - (0.8f * sliders.Gamma);
 		}
 
 		// The hero's text suffix, which every guest string lookup tries first. Read on hero change
@@ -7480,6 +7374,8 @@ public partial class GameUi : Node, IGameTitleUi
 				Refii.Text.Engine_BabelDatabase.HeroTextSuffix = HostBridge.HeroTextSuffix();
 				FollowGuestCulture();
 			}
+
+			FollowMenuPopulation();
 		}
 
 		// OUR MULTIPLAYER SCREEN COMES DOWN WHEN THE GAME STARTS, AND IT HAS TO BE CHECKED HERE.
@@ -7820,11 +7716,12 @@ public partial class GameUi : Node, IGameTitleUi
 			{
 				HostBridge.ExpressionMeter meter = _cachedExpressionMeter;
 				bool network = CoopSession.PeerStanding && !CoopSession.LocalCoop;
-				bool mine = !network || meter.Mode == 3 || (CoopSession.IsClient ? meter.ArmedB : meter.ArmedA);
-				int ownPip = network && meter.Mode != 3 ? (CoopSession.IsClient ? 2 : 1) : 0;
+				int jobSeat = _cachedJobSeat;
+				bool ownJob = Engine_HudLayout.OwnJobMeter(jobSeat, network, CoopSession.IsClient);
+				bool mine = !network || meter.Mode == 3 || ownJob || (CoopSession.IsClient ? meter.ArmedB : meter.ArmedA);
+				int ownPip = network && meter.Mode != 3 && !ownJob ? (CoopSession.IsClient ? 2 : 1) : 0;
 				Engine_UiHudExpressionMeter.Publish(meter, _hud, mine, ownPip);
 
-				int jobSeat = _cachedJobSeat;
 				_hud.JobPlayer = jobSeat;
 				if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
 				{
@@ -7868,6 +7765,7 @@ public partial class GameUi : Node, IGameTitleUi
 			DriveWorldIcons(guestFrame, delta);
 		}
 		DriveCoopHeroChannel(delta);
+		Fable2KnockoutLook.Drive();
 		if (!GameWorld.CoverHeld)
 		{
 			DriveCoopNotices(delta);
@@ -7904,6 +7802,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 		if (guestFrame) ScanWhenSettled();
 		DriveFrontEndPrebuild();
+		DriveTitleFlow(delta);
 		DriveTitle(delta);
 
 		// THE SHARED MODAL FLAG BELONGS TO WHICHEVER SURFACE STANDS A VIEW THIS FRAME — false
@@ -7913,7 +7812,6 @@ public partial class GameUi : Node, IGameTitleUi
 		// runs.
 		Fable2Input.ModalBoxOwnsInput = false;
 		Fable2Input.HostUiOwnsPad = false;
-		Fable2Input.RowActionHolds = 0;
 
 		// THE GUEST'S STICK LATCH IS RELEASED BY DEFAULT. Every drive below can take the frame
 		// with a `return`, so "release it when the list stops owning the input" cannot be written
@@ -8013,7 +7911,7 @@ public partial class GameUi : Node, IGameTitleUi
 		Fable2Input.FrontEndSwallowsBack =
 			_menu is not null && _menuView is not null && IsRevealed &&
 			(_warningView is { Visible: true } || _cardView is { Visible: true } || _newGameCommitPending ||
-			(_replacing && _saveCardView is not { Visible: true }) ||
+			_saveCardView is { Visible: true } || (_replacing && _saveCardView is not { Visible: true }) ||
 			OpenListBook is not null || _hostPageBook.IsOpen || FrontEndHostBoxPending ||
 			(_menuView.Visible && (_menuView.Menu?.CanCollapse == true || _menuView.OpenedDepth > 0)));
 
@@ -8029,8 +7927,8 @@ public partial class GameUi : Node, IGameTitleUi
 			WarningUp: _warningView is { Visible: true },
 			Highlighted: _menu?.Highlighted?.Name ?? string.Empty);
 
-		// THE GUEST'S OWN DIALOG, ahead of everything the host owns — see DriveGuestDialog.
-		if (DriveGuestDialog())
+		// THE STATED WARNINGS, ahead of everything the host owns — see DriveStatedWarning.
+		if (DriveStatedWarning())
 		{
 			return;
 		}
@@ -8099,18 +7997,9 @@ public partial class GameUi : Node, IGameTitleUi
 			return;
 		}
 
-		// THE LOAD FAN OWNS THE PRESS ONCE THE GUEST HAS OPENED IT, and — like the gender card
-		// above — it is tested BEFORE the menu's own visibility rather than after.
-		//
-		// That ordering is the whole of a bug worth naming, because it is the same one twice. The
-		// fan takes the rows off screen, so a gate requiring a visible menu first would hand it no
-		// input at all and leave it stuck on the screen it had just put up. The earlier version of
-		// this sat below that gate and was reachable only while the rows were still drawn.
-		//
-		// Choosing "Load Game" puts the guest's screen into substate 5 and it keeps receiving
-		// input there, because our input mask covers only the root list. A run showed the
-		// consequence exactly: its cursor walked 0..5 and back while every A press re-dispatched
-		// "Load Game", because this class still believed the root list was up.
+		// THE LOAD FAN OWNS THE PRESS ONCE THE LOAD GAME LEVER HAS STATED IT, and — like the gender
+		// card above — it is tested BEFORE the menu's own visibility rather than after: the fan takes
+		// the rows off screen, so a gate requiring a visible menu first would hand it no input at all.
 		if (DriveLoadCarousel(delta))
 		{
 			return;
@@ -8190,20 +8079,24 @@ public partial class GameUi : Node, IGameTitleUi
 		ReportMenuView(_menuView);
 		Engine_UiModMenus.Focus(_menuView, Fable2FrontEndRoot.RootTemplate, Engine_UiCommandList.FrontEnd);
 
+		if (_menuLeaving)
+		{
+			return;
+		}
+
 		if (Fable2Input.MenuBackPressed)
 		{
 			// A false return is "nothing left to back out of". Inside a mod's menu that closes
-			// the menu; on the front end's root it is the guest's business, not ours — B there
-			// leaves for the title screen, through the guest's own slot (`FrontEndBack:`, Fable2Input).
-			// A fold closed here is the guest's `OnPressB` arm, which slides the blade out
+			// the menu; at the front end's root B leaves for the title (LeaveForTitle). A fold
+			// closed here is the guest's `OnPressB` arm, which slides the blade out
 			// (`SE_GUI_BLADE_SLIDE_OUT`, 0x826DFC80 then 0x826DFBDC).
 			if (_menuView.Back())
 			{
 				Cue(frontEnd: true, "bladeout");
 			}
-			else
+			else if (!Engine_UiModMenus.Back(_menuView) && !Fable2Input.FrontEndSwallowsBack)
 			{
-				Engine_UiModMenus.Back(_menuView);
+				LeaveForTitle();
 			}
 		}
 
@@ -8247,49 +8140,22 @@ public partial class GameUi : Node, IGameTitleUi
 				.Outcome != Engine_UiCommandOutcome.NotOurs;
 		}
 
-		// A REFUSAL, before either of the two outcomes below. The guest's New Game branch runs
-		// its storage guards ahead of the gender card, so an entry can decline to open the very
-		// screen it names — and the reason is a Babel tag, which is what the guest puts through
-		// `dialog.Group.yousure`.
+		// A message a host verb raised (the friend-code box and the like): shown, dismissed to the list.
 		if (_menu?.TakeWarning() is { } warning)
 		{
-			// The save-limit refusal is the guest's ONE two-button warning on this path
-			// (`r6 = 1` at 0x826E01A4) and it labels its accept button GUI_DEVICE_REMOVED_CONTINUE
-			// — a generic "Continue", reused. Every other storage refusal passes `r6 = 0` with
-			// GUI_OK. Carried explicitly rather than derived, because it is the guest's flag.
-			bool limit = warning == Fable2FrontEndRoot.SaveLimitWarning;
-			string button = limit ? "GUI_DEVICE_REMOVED_CONTINUE" : "GUI_OK";
-
 			if (_warningView is null && _presentation?.Theme is { } warningTheme)
 			{
 				AdoptWarning(warningTheme);
 			}
 
-			if (_warningView is not null && limit)
+			if (_warningView is not null)
 			{
-				// Three answers here, not the guest's two: see GameUi.SaveLimit.cs.
-				ShowSaveLimitBox(warning);
-			}
-			else if (_warningView is not null)
-			{
-				_warningView.Show(_presentation?.Theme, warning, button, twoButton: limit);
-
-				// ONLY A NEW GAME REFUSAL PROCEEDS. Both of its forms go on to the card — each
-				// parks `+116 = 0, +120 = 2` on the screen and the accept arm routes that pair
-				// to "choosecard" whatever the button count — but this pipe now also carries
-				// host-authored messages, and those must dismiss to the list. Setting it
-				// unconditionally made A on the friend-code box start a new game.
-				_warningView.AcceptOpens =
-					warning == Fable2FrontEndRoot.NoProfileWarning ||
-					warning == Fable2FrontEndRoot.SaveLimitWarning
-						? Fable2FrontEndRoot.HeroCardScreen
-						: null;
+				_warningView.Show(_presentation?.Theme, warning, "GUI_OK", twoButton: false);
+				_warningView.AcceptOpens = null;
 				_menuView.Visible = false;
 			}
 
-			GD.Print($"[game-ui] New Game refused — {warning} " +
-				$"(saves {_menu.Saves.Count}/{_menu.Saves.Limit}, " +
-				$"signed in {_menu.Saves.SignedIn}) — " +
+			GD.Print($"[game-ui] front-end message — {warning} — " +
 				$"{(_warningView is null ? "NO BOX to show it in" : _warningView.LastReport)}");
 			return;
 		}
@@ -8310,40 +8176,26 @@ public partial class GameUi : Node, IGameTitleUi
 			return;
 		}
 
-		Post(action, "menu");
+		Post(Fable2FrontEndLevers.Row(action), "menu");
 	}
 
 	/// <summary>
 	/// One frame of the Load Game card fan. True when it consumed the input.
 	///
-	/// THE GUEST OPENS IT; GODOT DRAWS IT. That split is not a compromise — it is the only
-	/// division the enumeration allows. Listing a profile's saves is `sub_82443308`, a live
-	/// `XamContentCreateEnumerator`, and building each card's text is `sub_826E14F8`, which
-	/// mounts every container and parses its `ChapterSave.bin`. Both are guest CALLS, both run
-	/// inside the dispatcher's own "Load Game" branch, and neither is something a host can do
-	/// for itself. So "Load Game" still dispatches by name, the guest still does the work, and
-	/// what Godot takes over is the part that was never the guest's to begin with once the front
-	/// end changed hands: the cards on screen and the cursor moving between them.
-	///
-	/// SUBSTATE 5 IS THE SIGNAL — `screen+24`, set at 0x826E07E0 once the branch has enumerated
-	/// more than one save. A single save never reaches it: that path commits directly at
-	/// 0x826E0470, which is why this returning false during a one-save load is correct rather
-	/// than a gap.
-	///
-	/// B IS LEFT TO THE GUEST, as it was. Its own handler maps B in this substate to UNFREEZE,
-	/// which puts `screen+24` back to 0 — and it is already being fed the press, since the input
-	/// mask covers only the root list. Posting a second back-out would drive one transition
-	/// twice; the fan comes down on the next frame when the substate is no longer 5.
+	/// THE GUEST LISTS THE SAVES; GODOT OWNS THE FAN. "Load Game" is a lever
+	/// (gui_screen_stub_frontend_load.cpp): it takes the list off the device with the guest's own
+	/// calls, states every card's text and portrait, and states `@FrontEnd.Row` "Load Game" `fan`
+	/// when there are two or more — which opens this (<see cref="_loadFanOpen"/>). One save loads at
+	/// once (`loaded`); none, or a refusal, is a stated warning. The cards, the cursor, the pages and
+	/// B are Godot's; A on a card is `LoadSave:&lt;index&gt;`, whose device check and header read may
+	/// state a warning that closes the fan or leaves it standing.
 	/// </summary>
 	private bool DriveLoadCarousel(double delta)
 	{
-		if (!HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen, out uint menuState, out _,
-				out uint guestCursor) ||
-			screen != Engine_UiModel.FrontEndScreen.MainMenu || menuState != LoadCarouselState)
+		if (!_loadFanOpen || HostBridge.IsInGame ||
+			!HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen, out _, out _) ||
+			screen != Engine_UiModel.FrontEndScreen.MainMenu)
 		{
-			// The guest has left the carousel — by its own B, or because a save was committed.
-			// Taking the fan down here rather than on our own B press is what keeps the two in
-			// step whichever of them ended it.
 			CloseSaveCards();
 			return false;
 		}
@@ -8358,12 +8210,10 @@ public partial class GameUi : Node, IGameTitleUi
 			return false;
 		}
 
-		// POPULATED ONCE PER OPENING. The guest states the list before the mode: the text builder
-		// (`sub_826E14F8`, 0x826E0448) pushes one text per file (Engine_FrontEndStated.SaveText),
-		// StampSaveCard runs for saves 0 .. min(count, 6) - 1 (Engine_FrontEndStated.Card) and the
-		// dispatch hook states the rest the same way (frontend_stated.cpp StateLaterPortraits), and
-		// only then is the mode 5 (0x826E07E0). The statements ride the native-call queue, so the
-		// mode can be seen a frame before they are drained.
+		// POPULATED ONCE PER OPENING. The lever states the list before its outcome: the text builder
+		// (`sub_826E14F8`) pushes one text per file (Engine_FrontEndStated.SaveText) and every card's
+		// portrait follows (Engine_FrontEndStated.Card), then `fan`. All ride the native-call queue in
+		// that order.
 		if (!_saveCardView.Visible)
 		{
 			if (_frontEndStated.SavesSince(_saveCardsClosedAt) is not { Count: > 0 } texts ||
@@ -8402,8 +8252,8 @@ public partial class GameUi : Node, IGameTitleUi
 				ShowReplaceHeading();
 			}
 
-			GD.Print($"[game-ui] the guest opened the load fan with {texts.Count} save(s) from card " +
-				$"{stated[0].Slot}, its cursor at {guestCursor} — {_saveCardView.Describe()}");
+			GD.Print($"[game-ui] the load fan opened with {texts.Count} save(s) from card " +
+				$"{stated[0].Slot} — {_saveCardView.Describe()}");
 		}
 
 		// WHAT THE FAN IS BEING TOLD, reported when it changes — the gender card's diagnostic,
@@ -8441,6 +8291,15 @@ public partial class GameUi : Node, IGameTitleUi
 				_saveCardView.Select(pointed);
 				fanClicked = true;
 			}
+		}
+
+		// B closes the fan, in the load and the pick alike (the guest's 37 in mode 5 played the
+		// loadgame close and returned to its list, 0x826DFB7C / 0x826C7FD0).
+		if (Fable2Input.MenuBackPressed)
+		{
+			Cue(frontEnd: true, "bladeout");
+			CloseSaveCards();
+			return true;
 		}
 
 		// The replace pick: A (or a click) picks a card; nothing is loaded.
@@ -8512,11 +8371,12 @@ public partial class GameUi : Node, IGameTitleUi
 	}
 
 	/// <summary>
-	/// Takes the fan down and gives the rows back. Idempotent — it runs on every frame the
-	/// guest is not in substate 5, which is nearly all of them.
+	/// Takes the fan down and gives the rows back. Idempotent — it runs on every frame the fan is
+	/// not open, which is nearly all of them.
 	/// </summary>
 	private void CloseSaveCards()
 	{
+		_loadFanOpen = false;
 		if (_saveCardView is not { Visible: true })
 		{
 			return;
@@ -8533,14 +8393,11 @@ public partial class GameUi : Node, IGameTitleUi
 			_menuView.Visible = true;
 		}
 
-		GD.Print("[game-ui] the guest left its save carousel — the load fan is down");
+		GD.Print("[game-ui] the load fan is down");
 	}
 
-	/// <summary>
-	/// `screen+24` while the guest's save carousel is up — set at 0x826E07E0 for two or more
-	/// saves. The one-save case never reaches it; that path commits directly at 0x826E0470.
-	/// </summary>
-	private const uint LoadCarouselState = 5;
+	/// <summary>Set by the Load Game lever's `fan` outcome, cleared when the fan closes.</summary>
+	private bool _loadFanOpen;
 
 	/// <summary>
 	/// Sends one named action to the guest.

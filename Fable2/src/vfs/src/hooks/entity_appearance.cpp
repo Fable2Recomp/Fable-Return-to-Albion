@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "core/payload_bridge.h"
 #include "hooks/ppc_externs.h"
 #include "core/fable2_entity_walk.h"
 
@@ -40,8 +41,29 @@
 // (`sub_822015B8` 0x822016fc). GREATER 255 passes nothing, so those draws write no colour and no
 // depth and a translucent surface is left with its blended draw alone. Shipped, only the base
 // definition (#330c5a47) names the field, and false.
+//
+// AN OWNER'S ALPHA IS ITS OWNED ENTITIES'. SetAlpha and SetCameraAlpha both send the entity message
+// `off_820C378C` (slot +4 answers 2) carrying the product +112 * +116 (`sub_82202D58`, 0x825732E4 /
+// 0x825731EC). The OwnerEntity component (vtable 0x820E4278, slot +28 0x820E4294 = `sub_828E8160`; disc
+// 0x820E1348 / `sub_828C0998`) takes type 2 to `sub_828E8210` (disc `sub_828C0A48`), which calls SetAlpha
+// `sub_82573220` on each owned entity's renderable with that value (`lfs f1,4(r27); bl` 0x828E83F0 / disc
+// 0x828C0C28). Owners: a building and its doors (shopgroupmind.lua OBJECT_DOOR), an anvil and its hammer
+// and metal piece (behaviourblacksmith.lua). Player one's camera fade is in that product; player two's
+// camera writes no field. So the guest's own statements of ownership are taken where it makes them:
+//   set     `Lua_OwnedEntity_SetOwner(CECOwnedEntity* r3, owner r4)` TU1 0x828C7210 / disc 0x828AB818 (from the
+//           GDB "Owner" property `sub_828C7598`, Lua OwnedEntity.SetOwner and Breakable.Break): out of the old
+//           owner's list, into the new one's CECEntityOwner (component 63) list (`sub_82456118` / `sub_82704F68`);
+//   gone    the owned component's slot +60 TU1 `sub_828C7698` (vtable 0x820044FC) / disc `sub_828ABCA0`
+//           (0x8200451C): out of its owner's list (`sub_828E80F8` / `sub_828C0770`);
+// and each alpha the owner's message sets says which owner it came from (refii_bridge_alpha_owner_note). Player
+// two's half draws an owned entity whose alpha follows its owner's at the owner's alpha and player two's
+// camera's fade of the owner (Godot Engine_ViewFade); an alpha it is given otherwise ends that until the
+// owner's next.
 
 namespace {
+
+/// The owner whose alpha message is being set on its owned entities on this thread (its entity), or 0.
+thread_local uint32_t t_alpha_owner = 0u;
 
 void StateAppearance(uint8_t* base, uint32_t component) {
   if (component == 0u) {
@@ -61,12 +83,45 @@ void StateAppearance(uint8_t* base, uint32_t component) {
       (refii::vfs::LoadGuestU8(base, component + 196u) != 0u ? kAppearanceSaturation : 0u) |
       (refii::vfs::LoadGuestU8(base, component + 192u) != 0u ? kAppearanceNoAlphaDepth : 0u);
   refii::vfs::NoteAppearance(component, words);
+  refii_bridge_alpha_owner_note(refii::vfs::LoadGuestU32(base, component + 4u), t_alpha_owner, words[0]);
   if (base != nullptr && component >= 0x10000u && component < 0xC0000000u) {
     refii::fable2::walk::MarkPartitionEntityDirty(refii::vfs::LoadGuestU32(base, component + 4u));
   }
 }
 
 }  // namespace
+
+// sub_828E8210(CECOwnerEntity* r3, message r4): the owner's entity is the component's +4 (the component
+// base's, `CECGraphicAppearance_Ctor` `stw r4,4(r31)` 0x82571E1C / disc 0x82546AC4); each SetAlpha it makes states its owner.
+REX_EXTERN(rex_CECOwnerEntity_OnChangedAlpha) {
+  refii::vfs::EnsureAlternateSignalStack();
+  REX_FUNC_PROLOGUE();
+  const uint32_t outer = t_alpha_owner;
+  t_alpha_owner = ctx.r3.u32 != 0u ? refii::vfs::LoadGuestU32(base, ctx.r3.u32 + 4u) : 0u;
+  __imp__rex_CECOwnerEntity_OnChangedAlpha(ctx, base);
+  t_alpha_owner = outer;
+}
+
+// (CECOwnedEntity* r3, owner entity r4): the owned entity is the component's +4; 0 or a dead owner leaves it none.
+REX_EXTERN(rex_CECOwnedEntity_SetOwner) {
+  refii::vfs::EnsureAlternateSignalStack();
+  REX_FUNC_PROLOGUE();
+  const uint32_t component = ctx.r3.u32;
+  const uint32_t owner = ctx.r4.u32;
+  __imp__rex_CECOwnedEntity_SetOwner(ctx, base);
+  if (component != 0u) {
+    refii_bridge_alpha_owner_set(refii::vfs::LoadGuestU32(base, component + 4u), owner);
+  }
+}
+
+REX_EXTERN(rex_CECOwnedEntity_Detach) {
+  refii::vfs::EnsureAlternateSignalStack();
+  REX_FUNC_PROLOGUE();
+  if (ctx.r3.u32 != 0u) {
+    refii_bridge_alpha_owner_set(refii::vfs::LoadGuestU32(base, ctx.r3.u32 + 4u), 0u);
+  }
+  __imp__rex_CECOwnedEntity_Detach(ctx, base);
+}
 
 REX_EXTERN(rex_CECGraphicAppearance_ReplicateAppearance) {
   refii::vfs::EnsureAlternateSignalStack();
@@ -106,5 +161,8 @@ REX_EXTERN(rex_CECGraphicAppearance_ScalarDtor) {
   refii::vfs::EnsureAlternateSignalStack();
   REX_FUNC_PROLOGUE();
   refii::vfs::ForgetAppearance(ctx.r3.u32);
+  if (ctx.r3.u32 != 0u) {
+    refii_bridge_alpha_owner_forget(refii::vfs::LoadGuestU32(base, ctx.r3.u32 + 4u));
+  }
   REFII_VFS_NATIVE_PASSTHROUGH(rex_CECGraphicAppearance_ScalarDtor);
 }

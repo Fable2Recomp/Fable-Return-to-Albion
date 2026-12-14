@@ -121,11 +121,11 @@
 // not at all when the camera takes no look input.
 //
 // THE STATED CAMERA BELONGS TO THE ACCOUNT. The live camera block (manager+0x90) is a copy the
-// getter `sub_82265F90` refreshes from the camera only when KeTimeStampBundle's tick count
-// (`sub_822660B0`) differs from its stamp at manager+0xD0, so within the millisecond of an earlier
-// read it still holds the previous update's camera. After the update the stamp is set off the
-// current count and the getter called, so the block the host reads beside the account is the
-// camera this update made.
+// getter `sub_82265F90` memoises per millisecond (its stamp +0xD0 against `sub_822660B0`), and on
+// an online peer with the net context's +0x34 and +0x36 set it answers manager+0x130 without
+// building at all (0x82265FB0..0x82265FEC). So after the update the camera's position and forward
+// are built by the getter's own builder into a frame of ours (BuildLiveCamera): the camera this
+// update made, with nothing written to the manager.
 //
 // THE RANGED AIM TURNS WITH THE VIEW. Ranged aim (Player mode AIM_RANGED) runs the camera
 // RangedCombatCamera (CameraFunctions.IsRangedCombat; the core chunk makes IsMultiplayer false
@@ -199,6 +199,10 @@ PPC_EXTERN_FUNC(rex_lua_touserdata);
 PPC_EXTERN_FUNC(rex_lua_pushnil);
 PPC_EXTERN_FUNC(rex_lua_toboolean);
 
+namespace refii::vfs {
+void StateReticulePoint(uint8_t* base, uint32_t object, const float* xyz);
+}  // namespace refii::vfs
+
 namespace {
 
 using refii::mouselook::AimTurn;
@@ -239,14 +243,6 @@ constexpr uint32_t kTargetingComponent = 77u;
 
 bool Plausible(uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; }
 
-double LoadF64(uint8_t* base, uint32_t address) {
-  const uint64_t bits = (static_cast<uint64_t>(LoadGuestU32(base, address)) << 32) |
-                        LoadGuestU32(base, address + 4u);
-  double value = 0.0;
-  std::memcpy(&value, &bits, sizeof(value));
-  return value;
-}
-
 float FloatOf(uint32_t bits) {
   float value = 0.0f;
   std::memcpy(&value, &bits, sizeof(value));
@@ -259,11 +255,26 @@ uint32_t BitsOf(float value) {
   return bits;
 }
 
-uint32_t GameTick(uint8_t* base) {
+/// The program frame as each hook last asked it (TakeTick); guest tick thread only.
+uint32_t g_tick = 0u;
+
+/// Timing.GetProgramFrame's member on the game object (TU1 `sub_821B5630` / disc 0x825DA300, both
+/// `lwz r3,0xFC(r3); blr`, the natives bound at 0x82312C34 / 0x8233D1CC), asked once per hook.
+uint32_t TakeTick(PPCContext& ctx, uint8_t* base) {
   const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
   const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 0xCu) : 0u;
-  return Plausible(game) ? LoadGuestU32(base, game + 0xFCu) : 0u;
+  if (!Plausible(game)) {
+    return g_tick;
+  }
+  PPCContext work = refii::mods::Frame(ctx);
+  work.r3.u64 = game;
+  if (refii::mods::CallGuest(work, base, refii::guest::Address(0x821B5630u))) {
+    g_tick = work.r3.u32;
+  }
+  return g_tick;
 }
+
+uint32_t GameTick() { return g_tick; }
 
 /// The camera wrapper the update runs: the override, else the primary (0x821b94f0..0x821b9508).
 uint32_t ActiveCamera(uint8_t* base, uint32_t manager) {
@@ -320,22 +331,45 @@ bool TargetLocked(PPCContext& ctx, uint8_t* base, uint32_t record) {
          (work.r3.u32 & 0xFFu) != 0u;
 }
 
-/// The receiver's own gates (825adcdc..825add14): the record's input bit and `byte_83496BE9`.
-bool TakesInput(uint8_t* base, uint32_t record) {
-  return Plausible(record) && ((LoadGuestU32(base, record + 0x7Cu) >> 4) & 1u) == 0u &&
-         refii::vfs::LoadGuestU8(base, refii::guest::Address(0x83496BE9u)) == 0u;
+/// A guest getter's answer: r3 after the call, `fallback` when the function is not known.
+uint32_t Ask(PPCContext& ctx, uint8_t* base, uint32_t tu1, uint32_t r3, uint32_t r4, uint32_t fallback) {
+  PPCContext work = refii::mods::Frame(ctx);
+  work.r3.u64 = r3;
+  work.r4.u64 = r4;
+  return refii::mods::CallGuest(work, base, refii::guest::Address(tu1)) ? work.r3.u32 : fallback;
 }
 
-/// The profile's camera sensitivity term, `0.5 + Player.GetCameraSensitivity` (`lfs f1,
-/// 0x44(r3)` at sub_824D7F78).
-float SensitivityFactor(uint8_t* base, uint32_t record) {
-  const float sensitivity = refii::mods::LoadF32(base, record + 0x44u);
+/// The receiver's own gates (825adcdc..825add14), asked of the natives that state them:
+/// Player.IsInteractiveCutsceneRuleSet(record, 0x10) (TU1 0x822CD090 / disc 0x822CD810, `lwz
+/// r11,0x7C(r3); and r10,r11,r4`) and Debug.GetUseFreeCamera (TU1 0x822D2C10 `lbz r3,
+/// byte_83496BE9` / disc 0x822D3388 `lbz r3,byte_834969D8`).
+bool TakesInput(PPCContext& ctx, uint8_t* base, uint32_t record) {
+  return Plausible(record) && (Ask(ctx, base, 0x822CD090u, record, 0x10u, 1u) & 0xFFu) == 0u &&
+         (Ask(ctx, base, 0x822D2C10u, 0u, 0u, 1u) & 0xFFu) == 0u;
+}
+
+/// The profile's camera sensitivity term, `0.5 + Player.GetCameraSensitivity` (TU1 `sub_824D7F78` /
+/// disc 0x8249F0F0, `lfs f1,0x44(r3); blr`).
+float SensitivityFactor(PPCContext& ctx, uint8_t* base, uint32_t record) {
+  PPCContext work = refii::mods::Frame(ctx);
+  work.r3.u64 = record;
+  if (!Plausible(record) || !refii::mods::CallGuest(work, base, refii::guest::Address(0x824D7F78u))) {
+    return 1.0f;
+  }
+  const float sensitivity = static_cast<float>(work.f1.f64);
   return std::isfinite(sensitivity) ? 0.5f + std::fmin(std::fmax(sensitivity, 0.0f), 1.0f) : 1.0f;
 }
 
-/// Player component 33 CameraLookInverted byte (`+0x2A`).
-bool LookInverted(uint8_t* base, uint32_t record) {
-  return Plausible(record) && refii::vfs::LoadGuestU8(base, record + 0x2Au) != 0u;
+/// Player.IsCameraLookInverted (TU1 0x822D2D68 / disc 0x822D34E0, `lbz r3,0x2A(r3); blr`).
+bool LookInverted(PPCContext& ctx, uint8_t* base, uint32_t record) {
+  return Plausible(record) && (Ask(ctx, base, 0x822D2D68u, record, 0u, 0u) & 0xFFu) != 0u;
+}
+
+/// Timing.GetTickRate (TU1 0x82241AC8 `lfd f0,dbl_83319660; frsp f1,f0` / disc 0x82241AD0 on
+/// dbl_83319510): the rate as the scripts see it, single precision.
+double TickRate(PPCContext& ctx, uint8_t* base) {
+  PPCContext work = refii::mods::Frame(ctx);
+  return refii::mods::CallGuest(work, base, refii::guest::Address(0x82241AC8u)) ? work.f1.f64 : 0.0;
 }
 
 /// The camera's Lua table, pushed the way `sub_825AEE78` pushes it, with a few field accessors.
@@ -568,19 +602,33 @@ Kind KindOf(CameraScript& script) {
   return Kind::kOther;
 }
 
-/// The live camera block after making the getter re-read the camera; its address, or 0.
-uint32_t RefreshLiveCamera(PPCContext& ctx, uint8_t* base, uint32_t manager) {
-  PPCContext work = refii::mods::Frame(ctx);
-  if (!refii::mods::CallGuest(work, base, refii::guest::Address(0x822660B0u))) {
-    return 0u;
+/// The camera this update made: position (+0) and forward (+0x20) of the block the live-camera
+/// getter `sub_82265F90` copies to manager+0x90, built by the getter's own builder on the camera
+/// it reads (TU1 `82266014 lwz r4,0x3C(r31)` / `8226603C lwz r4,0x2C(r31)` / `82266044 bl
+/// sub_821D32C0`; disc `82266004 bl sub_821D3068`) into a frame of ours. False with no camera.
+struct LiveCamera {
+  float pos[3] = {0.0f, 0.0f, 0.0f};
+  float fwd[3] = {0.0f, 0.0f, 0.0f};
+};
+
+bool BuildLiveCamera(PPCContext& ctx, uint8_t* base, uint32_t manager, LiveCamera* out) {
+  const uint32_t camera = ActiveCamera(base, manager);
+  if (!Plausible(camera)) {
+    return false;
   }
-  refii::mods::StoreU32(base, manager + 0xD0u, work.r3.u32 - 1u);
-  work = refii::mods::Frame(ctx);
-  work.r3.u32 = manager;
-  if (!refii::mods::CallGuest(work, base, refii::guest::Address(0x82265F90u))) {
-    return 0u;
+  // Below a CameraScript's frame (0x400) and its names, which may be live around this call.
+  PPCContext work = refii::mods::Frame(ctx, 0x600u);
+  const uint32_t block = (work.r1.u32 + 0x100u) & ~0xFu;
+  work.r3.u64 = block;
+  work.r4.u64 = camera;
+  if (!refii::mods::CallGuest(work, base, refii::guest::Address(0x821D32C0u))) {
+    return false;
   }
-  return Plausible(work.r3.u32) ? work.r3.u32 : 0u;
+  for (uint32_t i = 0u; i < 3u; ++i) {
+    out->pos[i] = refii::mods::LoadF32(base, block + 4u * i);
+    out->fwd[i] = refii::mods::LoadF32(base, block + 0x20u + 4u * i);
+  }
+  return true;
 }
 
 /// What the update in flight was handed and what must be taken back out after it: guest tick
@@ -650,7 +698,7 @@ bool WheelSwitches(uint8_t* base, uint32_t hero) {
   if (!Plausible(hero)) {
     return false;
   }
-  const uint32_t tick = GameTick(base);
+  const uint32_t tick = GameTick();
   for (const WheelStated& stated : g_wheel_stated) {
     if (stated.hero == hero && tick >= stated.tick && tick - stated.tick <= kWheelStatementTicks) {
       return true;
@@ -669,7 +717,7 @@ bool ClearToSwitch(CameraScript& script, uint8_t* base) {
     return true;
   }
   // The script compares Lua numbers, this VM's 32-bit floats.
-  if (static_cast<float>(last) + 1.0f < static_cast<float>(GameTick(base))) {
+  if (static_cast<float>(last) + 1.0f < static_cast<float>(GameTick())) {
     return true;
   }
   return script.Truth("ClearToRotate");
@@ -713,7 +761,7 @@ uint32_t AimOf(uint8_t* base, uint32_t hero) {
   if (!Plausible(hero)) {
     return 0u;
   }
-  const uint32_t tick = GameTick(base);
+  const uint32_t tick = GameTick();
   for (const AimSeen& seen : g_aims) {
     if (seen.hero == hero && tick >= seen.tick && tick - seen.tick <= 1u) {
       return seen.aim;
@@ -769,8 +817,8 @@ void HandToTheAim(PPCContext& ctx, uint8_t* base, uint32_t wrapper, uint32_t her
   }
   g_rigid_hero = hero;
   const uint32_t record = RecordOf(base, hero);
-  update.inverted = LookInverted(base, record);
-  if (TakesInput(base, record) && (!AimFree(base, aim) || AimSnapped(base, aim))) {
+  update.inverted = LookInverted(ctx, base, record);
+  if (TakesInput(ctx, base, record) && (!AimFree(base, aim) || AimSnapped(base, aim))) {
     return;
   }
 
@@ -780,7 +828,7 @@ void HandToTheAim(PPCContext& ctx, uint8_t* base, uint32_t wrapper, uint32_t her
   update.open = true;
   update.taken = yaw;
   update.taken_pitch = pitch;
-  if (!TakesInput(base, record)) {
+  if (!TakesInput(ctx, base, record)) {
     // The camera takes no input now: the turn is spent, not stored up.
     return;
   }
@@ -789,7 +837,7 @@ void HandToTheAim(PPCContext& ctx, uint8_t* base, uint32_t wrapper, uint32_t her
   update.kind = Kind::kRangedAim;
   update.hero = hero;
   update.aim = aim;
-  update.factor = SensitivityFactor(base, record);
+  update.factor = SensitivityFactor(ctx, base, record);
   script.Publish(kDrivenCamera);
   update.published = script.state();
 
@@ -846,18 +894,11 @@ void StateTheAim(PPCContext& ctx, uint8_t* base, uint32_t manager, Update& updat
     }
   }
 
-  const uint32_t live = Plausible(manager) ? RefreshLiveCamera(ctx, base, manager) : 0u;
-  if (host_applied && current && live != 0u) {
-    const float cam_pos[3] = {
-        refii::mods::LoadF32(base, live + 0u),
-        refii::mods::LoadF32(base, live + 4u),
-        refii::mods::LoadF32(base, live + 8u),
-    };
-    const float cam_fwd[3] = {
-        refii::mods::LoadF32(base, live + 0x20u),
-        refii::mods::LoadF32(base, live + 0x24u),
-        refii::mods::LoadF32(base, live + 0x28u),
-    };
+  LiveCamera camera;
+  const bool live = Plausible(manager) && BuildLiveCamera(ctx, base, manager, &camera);
+  if (host_applied && current && live) {
+    const float* cam_pos = camera.pos;
+    const float* cam_fwd = camera.fwd;
     for (const uint32_t at : {0x70u, 0x80u, 0x90u}) {
       AlignGuestPoint(base, update.aim + at, cam_pos, cam_fwd);
     }
@@ -882,16 +923,23 @@ void StateTheAim(PPCContext& ctx, uint8_t* base, uint32_t manager, Update& updat
     update.absorbed_pitch = static_cast<float>(tilt);
   }
 
-  bool ok = (host_applied || turned) && current && live != 0u;
+  if ((host_applied && current && live) || turned) {
+    // The aim point it just wrote, stated as the reticule setter's (reticule_hooks.cpp).
+    const float point[3] = {refii::mods::LoadF32(base, update.aim + 0x90u), refii::mods::LoadF32(base, update.aim + 0x94u),
+                            refii::mods::LoadF32(base, update.aim + 0x98u)};
+    refii::vfs::StateReticulePoint(base, update.aim, point);
+  }
+
+  bool ok = (host_applied || turned) && current && live;
   if (ok) {
     // The head relative to the camera this update placed, along its level forward, its level right
     // (the heading's right, `(fy, -fx)`) and up.
-    const float fx = refii::mods::LoadF32(base, live + 0x20u);
-    const float fy = refii::mods::LoadF32(base, live + 0x24u);
+    const float fx = camera.fwd[0];
+    const float fy = camera.fwd[1];
     const float level = std::sqrt(fx * fx + fy * fy);
-    const float ox = head[0] - refii::mods::LoadF32(base, live + 0u);
-    const float oy = head[1] - refii::mods::LoadF32(base, live + 4u);
-    const float oz = head[2] - refii::mods::LoadF32(base, live + 8u);
+    const float ox = head[0] - camera.pos[0];
+    const float oy = head[1] - camera.pos[1];
+    const float oz = head[2] - camera.pos[2];
     if (level > 1e-4f && std::isfinite(ox) && std::isfinite(oy) && std::isfinite(oz) &&
         ox * ox + oy * oy + oz * oz < 25.0f * 25.0f) {
       pivot[0] = (ox * fx + oy * fy) / level;
@@ -908,7 +956,7 @@ void StateTheAim(PPCContext& ctx, uint8_t* base, uint32_t manager, Update& updat
   const uint32_t flags = (update.inverted ? kFlagLookInverted : 0u) |
                          (host_applied ? kFlagHostAimApplied : 0u) |
                          (has_head ? kFlagHasHead : 0u);
-  refii_bridge_mouse_look_state_ex(GameTick(base), update.taken, update.taken_pitch, 0.0f,
+  refii_bridge_mouse_look_state_ex(GameTick(), update.taken, update.taken_pitch, 0.0f,
                                    update.absorbed, update.absorbed_pitch, update.factor, pivot[0],
                                    pivot[1], pivot[2], limit, update.mode,
                                    update.mode == kModeAim ? update.aim : 0u, head[0], head[1],
@@ -921,10 +969,10 @@ void StateTheAim(PPCContext& ctx, uint8_t* base, uint32_t manager, Update& updat
 void HandToStringAndCage(PPCContext& ctx, CameraScript& script, uint8_t* base, uint32_t wrapper,
                          uint32_t hero, uint32_t record, float yaw, float pitch, int32_t wheel,
                          const WheelSwitchQueue& waiting, Update& update) {
-  update.factor = SensitivityFactor(base, record);
+  update.factor = SensitivityFactor(ctx, base, record);
   const bool locked = TargetLocked(ctx, base, record);
   double speed = 0.0;
-  const double rate = static_cast<float>(LoadF64(base, refii::guest::Address(0x83319660u)));
+  const double rate = TickRate(ctx, base);
   if (!script.Number("RotateSpeed", &speed) || !(rate > 0.0) || !(speed > 0.0)) {
     update.mode = kModeNone;
     return;
@@ -977,8 +1025,8 @@ void HandToStringAndCage(PPCContext& ctx, CameraScript& script, uint8_t* base, u
 /// First person: the rotate through the camera's receiver, then moved past its clamp and easing.
 /// A camera bound to a target (OverriddenData.BoundTarget / BoundEntity: the yaw clamped about it,
 /// or sprung back by SmoothXOffset) keeps its own path whole, and is drawn as it states it.
-void HandToFirstPerson(CameraScript& script, uint8_t* base, uint32_t wrapper, uint32_t record,
-                       float yaw, float pitch, Update& update) {
+void HandToFirstPerson(PPCContext& ctx, CameraScript& script, uint8_t* base, uint32_t wrapper,
+                       uint32_t record, float yaw, float pitch, Update& update) {
   double speed = 0.0;
   double smooth = 0.0;
   if (!script.Number("RotateSpeed", &speed) || !script.Number("RotateSmoothAmount", &smooth) ||
@@ -991,7 +1039,7 @@ void HandToFirstPerson(CameraScript& script, uint8_t* base, uint32_t wrapper, ui
   // can be added past it: the camera's own path stands then too.
   const bool own = smooth <= 0.0 || script.Overridden("BoundTarget") ||
                    script.Overridden("BoundEntity");
-  update.factor = SensitivityFactor(base, record);
+  update.factor = SensitivityFactor(ctx, base, record);
   if (yaw != 0.0f || pitch != 0.0f) {
     const double rx0 = script.NumberOr("RotateX", 0.0);
     const double ry0 = script.NumberOr("RotateY", 0.0);
@@ -1024,6 +1072,7 @@ void HandToFirstPerson(CameraScript& script, uint8_t* base, uint32_t wrapper, ui
 /// Before the guest's update of `manager` (r3 of rex_lhCameraManager_Update): hands the mouse's
 /// pending turn to the camera that update is about to run.
 extern "C" void RefiiMouseLookBeforeCameraUpdate(PPCContext& ctx, uint8_t* base, uint32_t manager) {
+  TakeTick(ctx, base);
   g_update = Update{};
   // Every update takes the wheel, and the notch waiting on a lock's gate is kept only by an update
   // of a wheel-switched lock (HandToStringAndCage): a notch never waits for a lock that comes later.
@@ -1047,8 +1096,8 @@ extern "C" void RefiiMouseLookBeforeCameraUpdate(PPCContext& ctx, uint8_t* base,
   g_update.taken_pitch = pitch;
 
   const uint32_t record = RecordOf(base, hero);
-  g_update.inverted = LookInverted(base, record);
-  if (!Plausible(wrapper) || !TakesInput(base, record)) {
+  g_update.inverted = LookInverted(ctx, base, record);
+  if (!Plausible(wrapper) || !TakesInput(ctx, base, record)) {
     // No camera to turn, or the camera takes no input now: the turn is spent, not stored up.
     return;
   }
@@ -1073,7 +1122,7 @@ extern "C" void RefiiMouseLookBeforeCameraUpdate(PPCContext& ctx, uint8_t* base,
                           g_update);
       break;
     case Kind::kFirstPerson:
-      HandToFirstPerson(script, base, wrapper, record, yaw, pitch, g_update);
+      HandToFirstPerson(ctx, script, base, wrapper, record, yaw, pitch, g_update);
       break;
     case Kind::kRangedAim:
     case Kind::kOther:
@@ -1087,6 +1136,7 @@ extern "C" void RefiiMouseLookAfterCameraUpdate(PPCContext& ctx, uint8_t* base, 
   if (!g_update.open) {
     return;
   }
+  TakeTick(ctx, base);
   Update update = g_update;
   g_update = Update{};
   if (update.published != 0u) {
@@ -1118,14 +1168,15 @@ extern "C" void RefiiMouseLookAfterCameraUpdate(PPCContext& ctx, uint8_t* base, 
       script.SetNumber("SmoothedRotateY", script.NumberOr("SmoothedRotateY", 0.0) - update.smoothed_dy);
     }
 
-    const uint32_t live = Plausible(manager) ? RefreshLiveCamera(ctx, base, manager) : 0u;
+    LiveCamera camera;
+    const bool live = Plausible(manager) && BuildLiveCamera(ctx, base, manager, &camera);
     if (update.mode == kModeOrbit) {
       // The camera looks at RollingFocalPos from where it was placed: the turn's vertical axis
       // lies on the level line of sight, this far out.
       float focus[3] = {0.0f, 0.0f, 0.0f};
-      if (script.open() && live != 0u && script.Vector("RollingFocalPos", focus)) {
-        const float dx = focus[0] - refii::mods::LoadF32(base, live + 0u);
-        const float dy = focus[1] - refii::mods::LoadF32(base, live + 4u);
+      if (script.open() && live && script.Vector("RollingFocalPos", focus)) {
+        const float dx = focus[0] - camera.pos[0];
+        const float dy = focus[1] - camera.pos[1];
         pivot = std::sqrt(dx * dx + dy * dy);
       }
       if (!(pivot > 0.05f && pivot < 200.0f)) {
@@ -1139,19 +1190,21 @@ extern "C" void RefiiMouseLookAfterCameraUpdate(PPCContext& ctx, uint8_t* base, 
   }
 
   const uint32_t flags = update.inverted ? kFlagLookInverted : 0u;
-  refii_bridge_mouse_look_state_ex(GameTick(base), update.taken, update.taken_pitch, update.held,
+  refii_bridge_mouse_look_state_ex(GameTick(), update.taken, update.taken_pitch, update.held,
                                    update.absorbed, 0.0f, update.factor, pivot, 0.0f, 0.0f, 0.0f,
                                    update.mode, 0u, 0.0f, 0.0f, 0.0f, flags);
 }
 
 /// A mod's statement that `hero`'s target lock switches by the mouse wheel for this game tick (see
-/// the header): made each tick the lock holds. Any hero; it acts only where the mouse drives that
+/// the header): made each tick the lock holds, stamped with the program frame the camera hooks last
+/// asked (a statement made before this tick's camera update carries the previous frame, inside
+/// kWheelStatementTicks). Any hero; it acts only where the mouse drives that
 /// hero's camera.
 extern "C" void refii_mod_wheel_switches_target(uint8_t* base, uint32_t hero) {
   if (!Plausible(hero)) {
     return;
   }
-  const uint32_t tick = GameTick(base);
+  const uint32_t tick = GameTick();
   WheelStated* slot = nullptr;
   for (WheelStated& stated : g_wheel_stated) {
     if (stated.hero == hero) {
@@ -1173,7 +1226,7 @@ extern "C" void refii_mod_wheel_switches_target(uint8_t* base, uint32_t hero) {
 // Only the mouse's own hero's aim takes it: a split-screen partner's aim runs here too.
 REX_EXTERN(rex_lhRangedAim_MoveCursor) {
   REX_FUNC_PROLOGUE();
-  const uint32_t tick = GameTick(base);
+  const uint32_t tick = TakeTick(ctx, base);
   const uint32_t aim = ctx.r3.u32;
   const uint32_t hero = AimOwner(base, aim);
   if (Plausible(hero)) {
@@ -1199,8 +1252,8 @@ REX_EXTERN(rex_lhRangedAim_MoveCursor) {
   float pitch = 0.0f;
   refii_bridge_mouse_look_take(&yaw, &pitch);
   const uint32_t record33 = RecordOf(base, hero);
-  const bool inverted = LookInverted(base, record33);
-  if ((yaw != 0.0f || pitch != 0.0f) && TakesInput(base, record33)) {
+  const bool inverted = LookInverted(ctx, base, record33);
+  if ((yaw != 0.0f || pitch != 0.0f) && TakesInput(ctx, base, record33)) {
     uint32_t record = 0u;
     {
       PPCContext work = refii::mods::Frame(ctx);
@@ -1210,7 +1263,7 @@ REX_EXTERN(rex_lhRangedAim_MoveCursor) {
       }
     }
 
-    const double rate = LoadF64(base, refii::guest::Address(0x83319660u));
+    const double rate = TickRate(ctx, base);
     const double speed = Plausible(record) ? refii::mods::LoadF32(base, record + 0x38u) : 0.0;
     const double across = refii::mods::LoadF32(base, refii::guest::Address(0x83319514u));
     const double up = refii::mods::LoadF32(base, refii::guest::Address(0x83319518u));

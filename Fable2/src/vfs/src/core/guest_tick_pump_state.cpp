@@ -63,14 +63,6 @@ uint64_t NewGameTransitionResult(uint32_t* generation) {
 
 namespace {
 
-/// The saved-game count, sampled by the payload calling the guest's own probe on the tick
-/// thread.
-///
-/// -1 means "not asked yet" and is NOT the same as 0. A host that cannot tell them apart draws
-/// a menu with Load Game missing and no way to know whether that is the answer or the absence
-/// of one — which is exactly the bug this replaces, where an empty vector stood in for both.
-std::atomic<int32_t> g_save_count{-1};
-
 /// See FrontEndSubtitles().
 std::atomic<int32_t> g_subtitles{-1};
 
@@ -82,14 +74,6 @@ std::atomic<uint32_t> g_pause_tabs{0};
 
 /// See CoopSplitInEffect().
 std::atomic<int32_t> g_coop_split_in_effect{0};
-
-/// Set to ask for a fresh sample. Starts true so the first front-end tick takes one, and is set
-/// again whenever the host knows the answer has changed — after a game is started, say.
-///
-/// Sampled rather than polled every tick because the probe is not free: it allocates a 46 320
-/// byte guest stack frame and walks up to 150 content entries. The guest itself asks exactly
-/// once, at menu spawn.
-std::atomic<bool> g_resample{true};
 
 /// Guest memory, big-endian, for the loading-screen finisher below.
 ///
@@ -166,12 +150,6 @@ uint32_t PauseTabsMask() { return g_pause_tabs.load(std::memory_order_relaxed); 
 /// Player was built with its own camera manager. The pump's state is the payload's; this is
 /// the copy the host bridge reads.
 int32_t CoopSplitInEffect() { return g_coop_split_in_effect.load(std::memory_order_relaxed); }
-
-/// The saved-game count as last sampled, or -1 if it has not been sampled yet.
-int32_t GuestSavedGameCount() { return g_save_count.load(std::memory_order_relaxed); }
-
-/// Asks for a fresh sample on the next front-end tick. Safe from any thread.
-void RefreshGuestSavedGameCount() { g_resample.store(true, std::memory_order_relaxed); }
 
 /// The in-game loading screen the guest stood up, or 0 when none is up.
 ///
@@ -378,9 +356,6 @@ namespace {
 refii::TracedMutex g_hero_mutex{"guest hero snapshot"};
 HeroDerived g_hero;
 
-std::mutex g_coop_mutex;
-CoopScreen g_coop;
-
 std::mutex g_quest_mutex;
 QuestEntry g_quests[kMaxCompletedQuests];
 uint32_t g_quest_count = 0;
@@ -475,19 +450,6 @@ extern "C" uint32_t refii_bridge_player_inventory_snapshot(int32_t player, uint3
     }
   }
   return words / 4u;
-}
-
-extern "C" void refii_bridge_publish_coop_screen(const void* coop) {
-  if (coop == nullptr) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(g_coop_mutex);
-  g_coop = *static_cast<const CoopScreen*>(coop);
-}
-
-CoopScreen CoopScreenSnapshot() {
-  std::lock_guard<std::mutex> lock(g_coop_mutex);
-  return g_coop;
 }
 
 namespace {
@@ -1223,22 +1185,6 @@ bool RestateCapturedMenuRow(const std::string& name, const std::string* parent, 
 
 }  // namespace refii::vfs
 }  // extern "C++"
-
-int32_t refii_bridge_guest_tick_pump_wants_save_count(void) {
-  return refii::vfs::g_resample.load(std::memory_order_relaxed) ? 1 : 0;
-}
-
-void refii_bridge_guest_tick_pump_clear_save_count_request(void) {
-  refii::vfs::g_resample.store(false, std::memory_order_relaxed);
-}
-
-void refii_bridge_guest_tick_pump_note_save_count(int32_t count) {
-  refii::vfs::g_save_count.store(count, std::memory_order_relaxed);
-}
-
-void refii_bridge_guest_tick_pump_request_save_count(void) {
-  refii::vfs::RefreshGuestSavedGameCount();
-}
 
 uint32_t refii_bridge_resolve_in_game_loading_screen(uint8_t* base) {
   return refii::vfs::ResolveInGameLoadingScreen(base);

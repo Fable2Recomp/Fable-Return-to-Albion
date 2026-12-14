@@ -10,9 +10,9 @@ using Refii.Game;
 /// THE ONLINE JOINER'S TARGETED READOUT. Villagers' opinions live on the host, where their AI runs
 /// and player two's opinion of each is kept (core/coop_opinion.cpp); the joiner's guest states the
 /// host player's opinion in its readout. So the joiner asks the host for the villager it targets,
-/// by network id (<c>opinion.ask=</c>, restated while the readout is up), the host answers with the
-/// villager's five axes for player two (<c>opinion.of=</c>), and the joiner's opinion meter shows
-/// that axis in the guest's own scale (host_bridge.cpp RefiiHostGetPlayerTwoTargetedQuery).
+/// by network id (<c>opinion.ask=</c>, restated while the readout is up), the host's guest finds it by
+/// its own UID lookup and answers with the villager's five axes for player two (<c>query opinion_uid</c>,
+/// then <c>opinion.of=</c>), and the joiner's opinion meter shows that axis in the guest's own scale.
 /// </summary>
 public partial class GameUi
 {
@@ -67,6 +67,41 @@ public partial class GameUi
 		_opinionStated = true;
 	}
 
+	/// <summary>The host's answer once its guest has read player two's opinion of the villager (`query opinion_uid`).</summary>
+	private void AnswerOpinion(ulong uid, System.Collections.Generic.IReadOnlyDictionary<string, object> fields)
+	{
+		if (!OpinionAnswer(fields, _opinionAnswer))
+		{
+			return;
+		}
+
+		HostBridge.CoopSend(string.Create(CultureInfo.InvariantCulture,
+			$"{OpinionOfPrefix}{uid}:{_opinionAnswer[0]:R}:{_opinionAnswer[1]:R}:{_opinionAnswer[2]:R}:{_opinionAnswer[3]:R}:{_opinionAnswer[4]:R}"));
+	}
+
+	private static readonly string[] OpinionAxes = { "love", "fear", "attractiveness", "morality", "respect" };
+
+	/// <summary>The five axes of an `opinion_uid` reply into <paramref name="axes"/>; false when it found none.</summary>
+	public static bool OpinionAnswer(System.Collections.Generic.IReadOnlyDictionary<string, object> fields, float[] axes)
+	{
+		if (!fields.TryGetValue("ok", out object? ok) || ok is not true)
+		{
+			return false;
+		}
+
+		for (int i = 0; i < OpinionAxes.Length; ++i)
+		{
+			if (!fields.TryGetValue(OpinionAxes[i], out object? value) || value is not (double or long))
+			{
+				return false;
+			}
+
+			axes[i] = System.Convert.ToSingle(value, CultureInfo.InvariantCulture);
+		}
+
+		return true;
+	}
+
 	/// <summary>
 	/// An opinion message from the peer: the joiner's question (answered here, on the host) or the
 	/// host's answer. False for anything else.
@@ -76,11 +111,10 @@ public partial class GameUi
 		if (message.StartsWith(OpinionAskPrefix, System.StringComparison.Ordinal))
 		{
 			if (!CoopSession.IsClient &&
-				ulong.TryParse(message[OpinionAskPrefix.Length..], NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong uid) &&
-				Fable2Bridge.GetOpinionOfUid(uid, 2, _opinionAnswer))
+				ulong.TryParse(message[OpinionAskPrefix.Length..], NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong uid))
 			{
-				HostBridge.CoopSend(string.Create(CultureInfo.InvariantCulture,
-					$"{OpinionOfPrefix}{uid}:{_opinionAnswer[0]:R}:{_opinionAnswer[1]:R}:{_opinionAnswer[2]:R}:{_opinionAnswer[3]:R}:{_opinionAnswer[4]:R}"));
+				Refii.Mods.ModHostQueries.Ask("opinion_uid", string.Create(CultureInfo.InvariantCulture, $"0x{uid:x} 2"),
+					fields => AnswerOpinion(uid, fields));
 			}
 
 			return true;

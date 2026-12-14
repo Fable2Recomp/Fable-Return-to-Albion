@@ -15,14 +15,13 @@ public static partial class HostBridge
 		void GetInitMarkers(uint[] outWords);
 		uint GetGameLoopPacer(uint[]? outWords, uint wordCapacity, double[]? outValues, uint valueCapacity);
 		uint GetFrontEndState();
-		int GetSpellAssign(uint[] outWords);
+		int GetSpellSlots(int player, uint[] outWords);
 		uint GetMenuRow(uint index, byte[]? name, uint nameCapacity, byte[]? parent, uint parentCapacity,
 			out uint id, out int eventType, out ulong generation, out int rating);
 		int MenuPopulating();
 		uint GetMenuRowLabel(uint index, byte[]? outLabel, uint labelCapacity);
 		uint GetMenuRowItem(uint index, byte[] outIcon, uint iconCapacity, out int outEmphasis, uint[] outWords, uint wordCapacity);
 		uint GetMapMarkers(uint[] outHashes, float[] outValues, uint cap);
-		uint GetSaveState(out uint signedIn, out int count, out uint limit);
 		void SetHighlightedRow(uint screen, int eventType, int id, string name, string label);
 		int GetRenderFence(out uint manager, out double submitted, out double deadline, out uint busy, uint[] outArms);
 		void GetSceneStreams(uint[] outWords);

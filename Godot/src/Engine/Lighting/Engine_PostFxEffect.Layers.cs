@@ -282,7 +282,7 @@ public partial class Engine_PostFxEffect
         _materialDisabledWritten = false;
         ++_frameIndex;
         float dt = Elapsed();
-        Engine_PostFxParams.Snapshot(_derived);
+        Engine_PostFxParams.Snapshot(_derived, View);
         EnsureTargets(size);
         if (Refii.Core.Engine_RdHealth.IsDeviceLost || !_quarter.IsValid)
         {

@@ -548,9 +548,8 @@ public partial class GameWindow : Node
 
 		bool useStartup = PlatformHost?.UseStartupOverlay == true;
 		Engine_UiModel.FrontEndScreen screen = Engine_UiModel.FrontEndScreen.None;
-		bool canPressA = false;
-		bool found = useStartup && HostBridge.TryGetFrontEnd(
-			out screen, out _, out canPressA, out _);
+		bool found = useStartup && HostBridge.TryGetFrontEnd(out screen, out _, out _);
+		bool canPressA = Engine_TitleGame.Active.FrontEndTitleReady;
 		bool guiUp = GetCachedFrontEndGuiUp();
 
 		if (_ui.IsRevealed)
@@ -838,7 +837,8 @@ public partial class GameWindow : Node
 		TraceLevelLoad();
 
 		bool up = HostBridge.TryGetFrontEnd(out Engine_UiModel.FrontEndScreen screen,
-			out uint state, out bool canPressA, out uint cursor);
+			out uint state, out uint cursor);
+		bool canPressA = Engine_TitleGame.Active.FrontEndTitleReady;
 
 		// Every frame, up or not: with the front end gone the screen is None and FollowGuest takes
 		// the built front end down.

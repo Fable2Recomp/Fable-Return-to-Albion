@@ -292,6 +292,25 @@ public sealed partial class Engine_HudLayout
     public static bool HudOnRight(int player) =>
         MirrorsSeat(Engine_UiSeats.For(player, Refii.Core.Engine_Views.Split));
 
+    /// <summary>
+    /// THE PARTNER CORNER: on a screen both couch players share, player two's own pieces (the ones each half draws
+    /// from its own player's values, <see cref="EachPlayerOnSplit"/>) stand where player two's half of a side-by-side
+    /// split places them — laid out on the right half of the window (<see cref="PartnerSide"/>), centred on it
+    /// (<see cref="PartnerSideCentre"/>), mirrored as that half is (<see cref="MirrorsPartnerCorner"/>) — at the
+    /// whole window's scale, beside player one's pieces where the shared screen has them.
+    /// </summary>
+    /// <param name="window">The whole window's canvas extent (<see cref="CanvasExtent"/>).</param>
+    public static Vector2 PartnerSide(Vector2 window) => new(window.X * 0.5f, window.Y);
+
+    /// <summary>How far right of the window's centre line the partner corner's side is centred (<see cref="PartnerSide"/>).</summary>
+    public static float PartnerSideCentre(Vector2 window) => window.X * 0.25f;
+
+    /// <summary>Whether the partner corner mirrors player one's layout: as player two's half of a side-by-side split does.</summary>
+    public static bool MirrorsPartnerCorner => MirrorsSeat(Engine_UiSeats.Seat.PlayerTwo, false, Rules.MirrorsSideBySide);
+
+    /// <summary>Whether the partner corner draws a piece: only the pieces each player draws from their own values.</summary>
+    public static bool AdmitsPartnerCorner(Piece piece) => EachPlayerOnSplit(piece);
+
     /// <summary>A piece held to the left or right edge (anything not anchored on the vertical centre line).</summary>
     public static bool SideAnchored(Piece piece) => SideAnchored(piece.Anchor);
 
@@ -362,6 +381,13 @@ public sealed partial class Engine_HudLayout
     /// </summary>
     public static int JobSeat(int worker, bool online, bool joiner) =>
         worker is 1 or 2 && online && worker != (joiner ? 2 : 1) ? -1 : worker is 1 or 2 ? worker : 0;
+
+    /// <summary>
+    /// Whether the timing meter up on this machine is its own player's job (<paramref name="jobSeat"/>, <see cref="JobSeat"/>)
+    /// in an online session: a job's pip is always pip A (`StartExpressionMeterPip` arms it with `li r4,1`, TU1 0x82307068),
+    /// so a joiner working its own job shows it as its own, the hero's marker, not by its henchman pip B.
+    /// </summary>
+    public static bool OwnJobMeter(int jobSeat, bool online, bool joiner) => online && jobSeat == (joiner ? 2 : 1);
 
     /// <summary>The text box a piece is laid in by Godot (<see cref="Engine_HudTitleLayout.TextBlock"/>), or null.</summary>
     public static Engine_HudTextBlock.Rule? TextBlock(Piece piece) => Rules.TextBlock(piece);
@@ -456,18 +482,13 @@ public sealed partial class Engine_HudLayout
     }
 
     /// <summary>
-    /// The scale a piece is drawn at — viewport height over the design height. Unclamped, unlike
-    /// the achievement toast's: the HUD is the game's own furniture and tracks the display.
+    /// The scale a piece is drawn at: ONE canvas unit per design unit, the scale every other UI layer
+    /// draws at, for every extent a layout is placed in. A window's extent never shows less than the
+    /// design height (<see cref="CanvasExtent"/>: narrower than 4:3 the extra height is slack, not a
+    /// larger design box), and a short half's (<see cref="SeatExtent"/>) keeps its pieces at full size
+    /// and brings its edges in.
     /// </summary>
-    public static float Scale(Vector2 viewport) =>
-        viewport.Y <= 0f
-            ? 1f
-            // ONE canvas unit per design unit, the scale every other UI layer draws at: the
-            // extent is already in canvas units (`CanvasExtent` divides by the camera's
-            // px-per-unit), so the design height it is measured against is too. Capped at 1:
-            // narrower than 4:3 the camera pins the WIDTH, and the extra canvas height is
-            // slack, not a larger design box.
-            : Mathf.Min(viewport.Y * Engine_UiSceneBuilder.PixelsPerUnit / ReferenceHeight, 1f);
+    public static float Scale(Vector2 viewport) => 1f;
 
     /// <summary>The canvas box the design is authored in — the one the canvas camera fits.</summary>
     public const float DesignWidth = 1280f;
@@ -496,6 +517,48 @@ public sealed partial class Engine_HudLayout
             : new Vector2(Engine_UiSceneBuilder.MinimumWidth,
                 Engine_UiSceneBuilder.MinimumWidth / aspect);
         return extent / Engine_UiSceneBuilder.PixelsPerUnit;
+    }
+
+    /// <summary>
+    /// The fewest design units a half's canvas keeps down: three quarters of the design height. The
+    /// shipped arrangement's top group (bars, readout, map) ends ~222 units below the top of a stacked
+    /// half and its bottom group (d-pad, hotbar) starts ~228 above the bottom (the 2560x1440 stacked
+    /// captures, int7 b34_badge_stk_*), so 540 keeps ~90 units between them; it is also the height a
+    /// 1920x1080 stacked half has at the console's density.
+    /// </summary>
+    public const float SeatMinimumHeight = 540f;
+
+    /// <summary>
+    /// The visible canvas of one player's half of <paramref name="window"/>, <paramref name="seat"/>
+    /// pixels in size: <see cref="CanvasExtent"/> of the half, shrunk evenly where that would draw the
+    /// half at fewer pixels per canvas unit than the console's 720 lines or than the whole window draws,
+    /// whichever is fewer — but never below the authored 4:3 box's width nor
+    /// <see cref="SeatMinimumHeight"/>. A stacked half is wider than 4:3, so its own extent keeps the
+    /// 720-unit design height in half the window's height; the shrink keeps its text at the console's
+    /// size and brings its top and bottom edges in. A side-by-side half is narrower than 4:3, already at
+    /// the box's width, and keeps its extent.
+    /// </summary>
+    public static Vector2 SeatExtent(Vector2 seat, Vector2 window)
+    {
+        Vector2 own = CanvasExtent(seat);
+        if (seat.Y <= 0f || own.X <= 0f || own.Y <= 0f || window.Y <= 0f)
+        {
+            return own;
+        }
+
+        float density = seat.Y / own.Y;
+        Vector2 whole = CanvasExtent(window);
+        float floor = Mathf.Min(Engine_UiSceneBuilder.PixelsPerUnit, window.Y / whole.Y);
+        if (density >= floor * 0.9999f)
+        {
+            return own;
+        }
+
+        float least = Mathf.Max(
+            Engine_UiSceneBuilder.MinimumWidth / Engine_UiSceneBuilder.PixelsPerUnit / own.X,
+            SeatMinimumHeight / Engine_UiSceneBuilder.PixelsPerUnit / own.Y);
+        float shrink = Mathf.Max(density / floor, least);
+        return shrink >= 1f ? own : own * shrink;
     }
 
     /// <summary>

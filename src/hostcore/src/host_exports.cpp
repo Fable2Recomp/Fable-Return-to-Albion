@@ -108,7 +108,7 @@ using namespace refii::hostcore;
 extern "C" {
 /// ABI version. Bump on any breaking change so a stale library is detected rather than
 /// crashing the editor. Full version changelog lives in docs/host_abi_history.md.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 287; }
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 288; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
     refii_bridge_static_world_set_owned_records(record_hashes, count);
@@ -476,6 +476,12 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPartnerCameraAlphas(uint32_t known_se
                                                                float* out_alphas, uint32_t capacity,
                                                                uint32_t* out_serial) {
     return refii_bridge_partner_camera_alphas_read(known_serial, out_entities, out_alphas, capacity, out_serial);
+}
+
+/// The owned entities whose alpha follows their owner's (the guest's OwnedEntity owner and OwnerEntity alpha message), and
+/// that owner: up to `capacity` {owned, owner} guest entity addresses; returns how many are held (may exceed it).
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetAlphaOwners(uint32_t* out_owned, uint32_t* out_owners, uint32_t capacity) {
+    return refii_bridge_alpha_owners_read(out_owned, out_owners, capacity);
 }
 
 extern "C" uint32_t RefiiSystemMessageBoxFront(char* out, uint32_t capacity);
@@ -1071,6 +1077,12 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostFinishMovie(void) {
 REFII_HOST_ABI_EXPORT int RefiiHostGetMovieRect(float* out_x0, float* out_y0,
                                                 float* out_x1, float* out_y1) {
     return refii::movie::Rect(out_x0, out_y0, out_x1, out_y1) != 0 ? 1 : 0;
+}
+
+/// The caption line the guest draws over its movie now, UTF-8 (the story movies' timed lines):
+/// `out_generation` changes whenever it does. Returns the length written; 0 when it draws none.
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetMovieCaption(char* out, uint32_t capacity, uint32_t* out_generation) {
+    return refii::movie::Caption(out, capacity, out_generation);
 }
 
 extern "C" void RefiiVfsSetGuestRender(int32_t on);

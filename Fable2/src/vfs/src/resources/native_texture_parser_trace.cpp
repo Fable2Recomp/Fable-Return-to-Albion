@@ -15,9 +15,5 @@ std::string FormatPostVideoFrameTeardownState(uint8_t* base,
                      owner_candidate,
                      FormatGuestWordsIfPointer(base, owner_candidate, 12));
 }
-
-bool IsParserBoundaryTextureWrapperCaller(uint32_t lr) {
-  return lr == refii::guest::Address(0x82B6D690u) || lr == refii::guest::Address(0x82B6C374u) || lr == refii::guest::Address(0x82B6C390u);
-}
 }  // namespace detail
 }  // namespace refii::vfs

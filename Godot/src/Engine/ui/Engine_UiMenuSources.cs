@@ -370,6 +370,9 @@ public static class Engine_UiMenuSources
 	/// <summary>The last population seen whole, held across the partial window.</summary>
 	private static List<Engine_UiModel.MenuRow>? _wholeSpawn;
 
+	/// <summary>The screen <see cref="_wholeSpawn"/> was populated for; it stands in only for that screen's repopulation.</summary>
+	private static uint _wholeSpawnScreen = AnyScreen;
+
 	/// <summary>
 	/// `spawn`: children of <paramref name="parent"/> from the spawn capture. Every row reaches
 	/// `sub_826CE8D0` with `String1` (name), `String2` (resolved label), `String4` (parent),
@@ -390,18 +393,20 @@ public static class Engine_UiMenuSources
 		return SpawnRows(parent, spawned);
 	}
 
-	/// <summary>The captured rows; the last whole population while one is in flight. The one accessor for capture consumers.</summary>
+	/// <summary>The captured rows; while one is in flight, the last whole population of the same screen. The one accessor for capture consumers.</summary>
 	public static List<Engine_UiModel.MenuRow> SpawnedRows()
 	{
 		List<Engine_UiModel.MenuRow> spawned = Engine_UiSource.Current.GetMenuRows(out _);
+		uint screen = Engine_UiSource.Current.MenuScreenId();
 		if (Engine_UiSource.Current.MenuPopulating())
 		{
-			return _wholeSpawn ?? spawned;
+			return _wholeSpawn is not null && _wholeSpawnScreen == screen ? _wholeSpawn : spawned;
 		}
 
 		if (spawned.Count != 0)
 		{
 			_wholeSpawn = spawned;
+			_wholeSpawnScreen = screen;
 		}
 
 		return spawned;

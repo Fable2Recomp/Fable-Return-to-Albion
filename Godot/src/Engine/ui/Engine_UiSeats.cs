@@ -114,13 +114,16 @@ public static class Engine_UiSeats
     /// <param name="Origin">The seat's top-left corner in window pixels.</param>
     /// <param name="Centre">The seat's centre on the real canvas, in canvas units.</param>
     /// <param name="Scale">Real canvas units per seat canvas unit.</param>
-    public readonly record struct Frame(Seat Seat, Vector2 Window, Vector2 Origin, Vector2 Centre, float Scale)
+    /// <param name="Visible">A half's visible canvas (<see cref="Engine_HudLayout.SeatExtent"/>); unset, the
+    /// window's own <see cref="Engine_HudLayout.CanvasExtent"/>.</param>
+    public readonly record struct Frame(Seat Seat, Vector2 Window, Vector2 Origin, Vector2 Centre, float Scale,
+        Vector2 Visible = default)
     {
         public bool IsWhole => Seat == Seat.Whole;
 
-        /// <summary>The seat's visible canvas, in its own units — <see cref="Engine_HudLayout.CanvasExtent"/>
-        /// of its window.</summary>
-        public Vector2 Extent => Engine_HudLayout.CanvasExtent(Window);
+        /// <summary>The seat's visible canvas, in its own units — <see cref="Visible"/>, else
+        /// <see cref="Engine_HudLayout.CanvasExtent"/> of its window.</summary>
+        public Vector2 Extent => Visible.Y > 0f ? Visible : Engine_HudLayout.CanvasExtent(Window);
 
         /// <summary>Seat canvas units per seat pixel.</summary>
         public float UnitsPerPixel => Window.Y > 0f ? Extent.Y / Window.Y : 1f;
@@ -189,8 +192,8 @@ public static class Engine_UiSeats
             (middle.X - (window.X * 0.5f)) * unitsPerPixel,
             ((window.Y * 0.5f) - middle.Y) * unitsPerPixel);
 
-        Vector2 own = Engine_HudLayout.CanvasExtent(size);
+        Vector2 own = Engine_HudLayout.SeatExtent(size, window);
         float scale = own.Y > 0f ? size.Y * unitsPerPixel / own.Y : 1f;
-        return new Frame(seat, size, origin, centre, scale);
+        return new Frame(seat, size, origin, centre, scale, own);
     }
 }

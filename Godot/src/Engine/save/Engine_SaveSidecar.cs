@@ -19,7 +19,7 @@ namespace Refii.Save;
 ///   "schema": "refii-save/1",
 ///   "refii": { "build": "…", "written": "…", "player_state": ["refii_player.txt", "refii_blob_*.bin"],
 ///              "character": { "id": "…", "name": "…", "achievements": [id…] }, "partner_save": true },
-///   "mods":  { "api": 2, "digest": "…", "failquestsave_digest": "…",
+///   "mods":  { "api": 2, "digest": "…",
 ///              "set":  [ { "name", "title", "version", "sha256", "order", "native", "session",
 ///                          "records": ["0x…"], "keys": ["name."] } ],
 ///              "held": { "&lt;name&gt;": { "title", "version", "inventory": [item…], "worn": [modifier…],
@@ -40,9 +40,10 @@ namespace Refii.Save;
 ///   it out (rexglue shadow content_manager.cpp, RefiiContentListingOmitPartnerSaves). Player one's next
 ///   write of the save drops it.
 /// - `mods` — "if modded": the stamp (the mod set the save was last written under, with each
-///   mod's added GDB records and its save-key prefixes) and the records held out of the game's files:
-///   every mod's, at every save (a save holds no mod record; the load puts an enabled mod's back), and
-///   a missing mod's at a load, until it is enabled again.
+///   mod's added GDB records and its save-key prefixes) and what is held for a mod: a missing mod's
+///   player-store keys, held at a load until it is enabled again, and the records an earlier build
+///   took out of the game's files (`inventory`, `worn`, …), kept here as they are — they are in no game
+///   file. Nothing writes a game file from here.
 /// - a TITLE'S LAYERS — a mod manager outside ours that the title's saves can be written under
 ///   (<see cref="Refii.Mods.Engine_ExternalModManager"/>; Fable 2's Archon's Toolbox, `archon`),
 ///   kept as the JSON that manager wrote (<see cref="Layers"/>). Nothing of theirs is held: their
@@ -108,7 +109,7 @@ public sealed class SaveSidecar
 		public string Label => (Title.Length == 0 ? Name : Title) + (Version.Length == 0 ? string.Empty : " " + Version);
 	}
 
-	/// <summary>What was filtered out of the save for one mod, kept to put back.</summary>
+	/// <summary>What is held for one mod: its player-store keys while it is missing, and what an earlier build took out of the game's files.</summary>
 	public sealed class HeldRecords
 	{
 		public string Title = string.Empty;
@@ -142,8 +143,6 @@ public sealed class SaveSidecar
 		public string Digest = string.Empty;
 		public List<ModEntry> Set = new();
 		public Dictionary<string, HeldRecords> Held = new(StringComparer.OrdinalIgnoreCase);
-		/// <summary>The SHA-256 of <c>failquestsave.bin</c> as the last hold left it: the game wrote it again when it differs.</summary>
-		public string FailQuestDigest = string.Empty;
 
 		public ModEntry? Find(string name) => Set.Find(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase));
 	}
@@ -234,7 +233,6 @@ public sealed class SaveSidecar
 				w.WriteStartObject("mods");
 				w.WriteNumber("api", mods.Api);
 				w.WriteString("digest", mods.Digest);
-				if (mods.FailQuestDigest.Length != 0) w.WriteString("failquestsave_digest", mods.FailQuestDigest);
 				w.WriteStartArray("set");
 				foreach (ModEntry m in mods.Set)
 				{
@@ -346,7 +344,7 @@ public sealed class SaveSidecar
 
 		if (root.TryGetProperty("mods", out JsonElement mods) && mods.ValueKind == JsonValueKind.Object)
 		{
-			var layer = new ModsLayer { Api = Int(mods, "api"), Digest = Str(mods, "digest"), FailQuestDigest = Str(mods, "failquestsave_digest") };
+			var layer = new ModsLayer { Api = Int(mods, "api"), Digest = Str(mods, "digest") };
 			if (mods.TryGetProperty("set", out JsonElement set) && set.ValueKind == JsonValueKind.Array)
 			{
 				foreach (JsonElement m in set.EnumerateArray())

@@ -955,11 +955,7 @@ public static class Fable2UiTemplates
 			Name = "frontend-root",
 			Entries =
 			{
-				new Engine_UiMenuEntry
-				{
-					Name = "New Game", Tag = "GUI_SCREEN_FRONT_END_NEW_GAME",
-					Opens = Fable2FrontEndRoot.HeroCardScreen,
-				},
+				new Engine_UiMenuEntry { Name = "New Game", Tag = "GUI_SCREEN_FRONT_END_NEW_GAME" },
 				new Engine_UiMenuEntry { Name = "Load Game", Tag = "GUI_SCREEN_FRONT_END_LOAD_GAME" },
 				// TWO FOLDS, not one. Mods are content; friends, invitations and games are a
 				// different subject and were only ever together because there was one row to
@@ -1757,14 +1753,22 @@ public static class Fable2UiTemplates
 			// Engine_UiPlatformKeyboard answers.
 			RevealedBack = Fable2UiVerbs.QueryCloseAction,
 			XAction = Fable2UiVerbs.QueryRenameAction,
-			ChromeUnits = { "elements" },
 
 			// THE CARD IS REGISTRY STATEMENTS: `sub_826CCC88` and its fillers publish every text
 			// (QueryName, QueryDesc, the likes and dislikes), the gift/divorce/marry toggles and
-			// eight meters by name, which the book reads by its file's bindings — the meters
-			// scrub their element's own timeline (Engine_UiOwnedBook.ScrubMeters). The one direct
-			// write, the rename prompt's slide, is the guest's told `GoToSlide` on
-			// `elements.buttons` (`sub_826CCFC0` 0x826cd184, disc 0x82583eac).
+			// eight meters by name. The texts and the two rules are the card template's
+			// (Fable2CardLayouts.Villager). The book keeps the paper, the meters — they scrub
+			// their element's own timeline (Engine_UiOwnedBook.ScrubMeters) — and `buttons`,
+			// whose slide is the one direct write, the guest's told `GoToSlide`
+			// (`sub_826CCFC0` 0x826cd184, disc 0x82583eac).
+			ChromeUnits = { "elements" },
+			OwnedElsewhere =
+			{
+				"elements.line2", "elements.line4", "elements.character", "elements.characterdescription",
+				"elements.Likes", "elements.LikesType1", "elements.Likes1", "elements.LikesType2",
+				"elements.Likes2", "elements.LikesType3", "elements.Likes3", "elements.Dislikes",
+				"elements.DislikesType1", "elements.Dislikes1", "elements.Opinion",
+			},
 			RestFromFile = true,
 		});
 
@@ -1824,8 +1828,8 @@ public static class Fable2UiTemplates
 			ChromeUnits = { "logo", "White", "PressStart", "Legal", "Component", "Component2", "Component3" },
 			Glints = Engine_UiParticles.OpacityChannel.Intensity,
 
-			// The guest's dialog is drawn once, by the host's warning box (GameUi.DriveGuestDialog)
-			// with its told texts, as on the main menu. Its behaviours still fire from the book's
+			// The title's warnings are drawn once, by the host's warning box (GameUi.DriveStatedWarning)
+			// with their stated texts, as on the main menu. Its behaviours still fire from the book's
 			// playback of the file, which is not the unit.
 			OwnedElsewhere = { "dialog" },
 		});

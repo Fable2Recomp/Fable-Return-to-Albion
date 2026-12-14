@@ -40,7 +40,9 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// paints blank: the artist's "Text" placeholder stays on an element the guest never wrote
     /// (a ButtonOnly record and channel 7 never write TopMain; the HUD is rebuilt per instance),
     /// and the TopBoxX/TopBoxY meters sized half a screen of parchment around it. A text the
-    /// guest writes replaces the placeholder, so equality is the test, not emptiness.
+    /// guest writes replaces the placeholder, so equality is the test, not emptiness. That test is
+    /// for texts sampled from an element tree; with `writesOnly` (<see cref="LiveTextsAreWrites"/>)
+    /// every non-null element text is a write, so one equal to the authored string paints.
     ///
     /// `TargetedQueryButton` keeps its authored text instead of blank: the name is hashed in
     /// exactly two places in the image — its initialiser and `sub_823FE848` at 0x823fd71c, a
@@ -53,7 +55,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// TextName, and the show's one button write (`EpilogueButton`, TU3 0x827A279C) names no element of
     /// Fable 3's questcompletion.bgf.
     /// </summary>
-    public static string LiveTextToPaint(string pieceId, string? element, string? authored, string? stated)
+    public static string LiveTextToPaint(
+        string pieceId, string? element, string? authored, string? stated, bool writesOnly = false)
     {
         if (stated is not null)
         {
@@ -61,7 +64,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         string live = element ?? string.Empty;
-        if (authored is { Length: > 0 } && live == authored)
+        if (!writesOnly && authored is { Length: > 0 } && live == authored)
         {
             live = string.Empty;
         }
@@ -141,6 +144,14 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     public bool HidesPartner { get; set; }
 
     /// <summary>
+    /// Player two's view on a screen both couch players share (<see cref="Engine_HudLayout.PartnerSide"/>): the whole
+    /// window, only the pieces each player draws from their own values (<see cref="Engine_HudLayout.AdmitsPartnerCorner"/>),
+    /// keyed to player two, at player two's side. The shared screen's own view draws everything else, the mods' meters
+    /// included. Meaningful on a <see cref="Engine_UiSeats.Seat.PlayerTwo"/> view.
+    /// </summary>
+    public bool PartnerCorner { get; set; }
+
+    /// <summary>
     /// This machine's player is player two (an online joiner). The guest's one HUD still states
     /// both heroes by slot — hero one's health and will as `PlayerHealth`/`SpellCharging`, hero
     /// two's as `CoopHealth`/`SpellCharging2` — and hero one is the HOST here, so the joiner's
@@ -180,6 +191,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>Whether a piece is drawn in this view's seat.</summary>
     private bool Admits(Engine_HudLayout.Piece piece)
     {
+        if (PartnerCorner)
+        {
+            return Engine_HudLayout.AdmitsPartnerCorner(piece);
+        }
+
         // A job piece while the job's worker is stated: that player's screen only.
         if (JobPlayer != 0 && Engine_HudLayout.IsJobPiece(piece))
         {
@@ -257,7 +273,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     }
 
     /// <summary>This view's seat on the current <see cref="Window"/>.</summary>
-    private Engine_UiSeats.Frame SeatFrame => Engine_UiSeats.Of(Window, Seat);
+    private Engine_UiSeats.Frame SeatFrame => Engine_UiSeats.Of(Window, PartnerCorner ? Engine_UiSeats.Seat.Whole : Seat);
 
     /// <summary>
     /// The button glyphs this view draws (Engine_UiKeyGlyphs.Surface): player two's own pad in player
@@ -339,6 +355,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// through the text registry the other pieces read.
     /// </summary>
     public string?[]? LiveTexts { get; set; }
+
+    /// <summary>Every non-null <see cref="LiveTexts"/> entry is a text the guest wrote in this HUD instance (null where it
+    /// wrote none), so a string equal to the authored one is a write, not the file's placeholder.</summary>
+    public bool LiveTextsAreWrites { get; init; }
 
     /// <summary>
     /// The colour stated per element, by ordinal (r, g, b, a in 0..1) — the guest's colour setter
@@ -717,6 +737,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         _modMeters.Window = frame.Window;
+        _modMeters.Visible = !PartnerCorner;
+        if (PartnerCorner)
+        {
+            return;
+        }
+
         bool shared = Engine_HudModMeters.SharedScreenView(
             Seat == Engine_UiSeats.Seat.Whole, LocalPlayerTwo, Refii.Core.Engine_TitleGame.Active.LocalCoop);
         if (!Engine_HudModMeters.Rebuilds(generation, _modMetersGeneration, shared, _modMetersShared))
@@ -3918,11 +3944,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return;
         }
 
-        Vector2 extent = frame.Extent;
+        Vector2 extent = PartnerCorner ? Engine_HudLayout.PartnerSide(frame.Extent) : frame.Extent;
         float scale = Engine_HudLayout.Scale(extent);
 
         // PLAYER TWO'S HALF OF A SIDE-BY-SIDE SPLIT MIRRORS PLAYER ONE'S (Engine_HudLayout.MirrorsSeat).
         bool mirrored = Engine_HudLayout.MirrorsSeat(Seat) && !frame.IsWhole;
+        mirrored |= PartnerCorner && Engine_HudLayout.MirrorsPartnerCorner;
         if (mirrored)
         {
             MirrorShifts(extent, scale);
@@ -4126,7 +4153,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                     // and what the host's TopBox states `TopTitle` / `TopMain` as — else by its own
                     // node name.
                     string? statedText = StatedText(ordinal, stated);
-                    string live = LiveTextToPaint(built.Piece.Id, element, authoredText, statedText);
+                    string live = LiveTextToPaint(built.Piece.Id, element, authoredText, statedText, LiveTextsAreWrites);
                     if (built.ShownTexts.TryGetValue(ordinal, out string? shown) && shown == live)
                     {
                         continue;
@@ -4226,6 +4253,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 {
                     at.X += shift;
                 }
+            }
+
+            if (PartnerCorner)
+            {
+                at.X += Engine_HudLayout.PartnerSideCentre(frame.Extent);
             }
 
             SetUpright(built, turned);

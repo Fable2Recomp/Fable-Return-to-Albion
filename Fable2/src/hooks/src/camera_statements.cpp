@@ -66,6 +66,7 @@ extern "C" REX_FUNC(__imp__rex_Camera_ShakeRotation);
 extern "C" REX_FUNC(__imp__rex_lhCameraManager_Block);
 extern "C" REX_FUNC(__imp__rex_lhCameraManager_Push);
 extern "C" REX_FUNC(__imp__rex_lhCameraManager_Snap);
+extern "C" REX_FUNC(__imp__rex_lhCameraManager_Create);
 
 namespace {
 
@@ -108,30 +109,6 @@ cam::Statement Setter(uint32_t call, const Depth& depth, const PPCContext& ctx) 
   return statement;
 }
 
-/// The player-map key whose Player owns `manager` (game+0x9C: {key, Player, _} from +8 to +0xC;
-/// Player+4 the holder, holder+4 the manager), 0 for none.
-uint32_t KeyOf(uint8_t* base, uint32_t manager) {
-  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t map = Plausible(game) ? LoadGuestU32(base, game + 0x9Cu) : 0u;
-  if (!Plausible(map)) {
-    return 0u;
-  }
-  const uint32_t begin = LoadGuestU32(base, map + 0x8u);
-  const uint32_t end = LoadGuestU32(base, map + 0xCu);
-  if (!Plausible(begin) || end <= begin || end - begin > 0x1000u) {
-    return 0u;
-  }
-  for (uint32_t entry = begin; entry + 12u <= end; entry += 12u) {
-    const uint32_t player = LoadGuestU32(base, entry + 4u);
-    const uint32_t holder = Plausible(player) ? LoadGuestU32(base, player + 4u) : 0u;
-    if (Plausible(holder) && LoadGuestU32(base, holder + 4u) == manager) {
-      return LoadGuestU32(base, entry);
-    }
-  }
-  return 0u;
-}
-
 /// The key this machine draws: 2 on an online joiner (the getter's own test, net +0x34 and +0x36,
 /// `sub_82265F90` 0x82265FBC..0x82265FCC; core/refii_coop_role.h), else 1.
 uint32_t DrawnKey(uint8_t* base) { return RefiiCoopIsJoiner(base) != 0 ? 2u : 1u; }
@@ -145,6 +122,65 @@ uint32_t BlockSource(uint8_t* base, uint32_t manager) {
   }
   const uint32_t node = Plausible(wrapper) ? LoadGuestU32(base, wrapper + 0xCu) : 0u;
   return Plausible(node) ? LoadGuestU32(base, node) : 0u;
+}
+
+/// The camera managers the guest built and has not destroyed, with their player-map key: set when
+/// lhCameraManager_Create returns, cleared by the manager's destructor (RefiiCameraManagerDestroyed).
+/// A key answers its newest manager: a key's new Player is built before the old one is released.
+struct OwnedManager {
+  uint32_t manager = 0;
+  uint32_t key = 0;
+  uint32_t built = 0;
+};
+std::mutex g_owner_mutex;
+std::array<OwnedManager, 4> g_owners{};
+uint32_t g_owner_builds = 0;
+
+void OwnManager(uint32_t manager, uint32_t key) {
+  std::lock_guard<std::mutex> lock(g_owner_mutex);
+  OwnedManager* slot = nullptr;
+  for (OwnedManager& owned : g_owners) {
+    if (owned.manager == manager) {
+      slot = &owned;
+      break;
+    }
+  }
+  for (OwnedManager& owned : g_owners) {
+    if (slot == nullptr && owned.manager == 0u) {
+      slot = &owned;
+    }
+  }
+  if (slot == nullptr) {
+    slot = &g_owners[0];
+    for (OwnedManager& owned : g_owners) {
+      if (owned.built < slot->built) {
+        slot = &owned;
+      }
+    }
+  }
+  *slot = OwnedManager{manager, key, ++g_owner_builds};
+}
+
+/// The newest live manager of `key`, 0 for none. Caller holds g_owner_mutex.
+uint32_t NewestOfKey(uint32_t key) {
+  const OwnedManager* newest = nullptr;
+  for (const OwnedManager& owned : g_owners) {
+    if (key != 0u && owned.manager != 0u && owned.key == key && (newest == nullptr || owned.built > newest->built)) {
+      newest = &owned;
+    }
+  }
+  return newest != nullptr ? newest->manager : 0u;
+}
+
+/// The key whose current Player built `manager`, 0 for none.
+uint32_t KeyOf(uint32_t manager) {
+  std::lock_guard<std::mutex> lock(g_owner_mutex);
+  for (const OwnedManager& owned : g_owners) {
+    if (manager != 0u && owned.manager == manager) {
+      return NewestOfKey(owned.key) == manager ? owned.key : 0u;
+    }
+  }
+  return 0u;
 }
 
 std::mutex g_block_mutex;
@@ -335,7 +371,7 @@ REX_EXTERN(rex_lhCameraManager_Push) {
   const Depth depth;
   const uint32_t manager = ctx.r3.u32;
   __imp__rex_lhCameraManager_Push(ctx, base);
-  const uint32_t key = KeyOf(base, manager);
+  const uint32_t key = KeyOf(manager);
   cam::Statement statement(cam::kPush, depth.at);
   statement.Manager(manager).Player(key, key != 0u && key == DrawnKey(base) ? cam::kFlagDrawn : 0u);
   State(statement);
@@ -374,12 +410,41 @@ extern "C" void RefiiCameraActivated(uint8_t* base, uint32_t manager, uint32_t l
   State(statement);
 }
 
+// lhCameraManager_Create (TU1 0x82481328 / disc 0x82422B08), whose one caller is the Player
+// constructor (`mr r4,r31; bl lhCameraManager_Create; stw r3,4(r29)` TU1 0x82389A10..0x82389A18 / disc
+// 0x8238F1E0..0x8238F1E8): r3 the manager, r4 the Player, whose key the constructor stored first
+// (`stw r4,0x24(r31)` TU1 0x82389988 / disc 0x8238F158). The manager is the key's once the call returns.
+REX_EXTERN(rex_lhCameraManager_Create) {
+  const uint32_t manager = ctx.r3.u32;
+  const uint32_t player = ctx.r4.u32;
+  const uint32_t key = Plausible(player) ? LoadGuestU32(base, player + 0x24u) : 0u;
+  __imp__rex_lhCameraManager_Create(ctx, base);
+  if (Plausible(manager)) {
+    OwnManager(manager, key);
+  }
+}
+
+/// The live camera manager built for player-map key `key` (the newest, while an old one awaits its
+/// destructor), 0 for none. Any thread.
+extern "C" uint32_t RefiiCameraManagerOfKey(uint32_t key) {
+  std::lock_guard<std::mutex> lock(g_owner_mutex);
+  return NewestOfKey(key);
+}
+
 /// The manager's destructor is about to run (coop_hero_hooks.cpp owns the hook): the shell drops the
 /// manager, and its last block is forgotten, so a manager built later at the same address states its
 /// first block whatever it holds.
 extern "C" void RefiiCameraManagerDestroyed(uint32_t manager) {
   if (!Plausible(manager)) {
     return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_owner_mutex);
+    for (OwnedManager& owned : g_owners) {
+      if (owned.manager == manager) {
+        owned = OwnedManager{};
+      }
+    }
   }
   {
     std::lock_guard<std::mutex> lock(g_block_mutex);

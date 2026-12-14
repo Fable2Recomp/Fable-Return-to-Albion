@@ -589,7 +589,7 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetLevelChange(char* world, char* level,
 ///          NULLS it (`GDBManager_UnloadFilesByTagAndRebuild` then `g_GDBManager = 0` at
 ///          0x82319BC8) and Game_InitDatabases rebuilds it. Zero after the handover means
 ///          the databases have been torn down and not yet come back.
-///   out[1] `byte_83496A5E`  — set 1 at 0x82311648, the LAST statement of the function.
+///   out[1] the in-game flag, stated key 56 — stated at Game_InitDatabases' store (0x82311648).
 ///   out[2] `dword_83496AB8` — the game mode, built by sub_823130D8.
 ///   out[3] `dword_83496AC0` — the front-end mode; its own destructor zeroes it at
 ///          0x8231AA54, so 0 here means the front end is genuinely gone rather than hidden.
@@ -619,7 +619,7 @@ REFII_HOST_ABI_EXPORT void RefiiHostGetInitMarkers(uint32_t* out) {
     const auto read32 = [base](uint32_t at) { return GuestWordAt(base, at); };
 
     out[0] = GuestWordAt(base, refii::guest::Address(0x83496DA0u));
-    out[1] = GuestByteAt(base, refii::guest::Address(0x83496A5Eu));
+    out[1] = refii_bridge_stated_value_now(56u);
     out[2] = GuestWordAt(base, refii::guest::Address(0x83496AB8u));
     out[3] = GuestWordAt(base, refii::guest::Address(0x83496AC0u));
 }

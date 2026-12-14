@@ -2,13 +2,11 @@
 
 #include <atomic>
 #include <chrono>
-#include <bit>
 #include <cstdlib>
 
 #include "core/guest_yield_backoff.h"
+#include "core/payload_bridge.h"
 #include "hooks/ppc_externs.h"
-#include <rex/kernel/xboxkrnl/video.h>
-#include <rex/system/xvideo.h>
 #include "core/guest_build.h"
 
 namespace {
@@ -46,57 +44,7 @@ bool NativeStartupUpdateHasActiveMovie(uint8_t* base, uint32_t update_guest) {
   const uint32_t video_index = refii::vfs::LoadGuestU32(base, update_guest + 84);
   const uint32_t count =
       vector_end >= vector_begin ? (vector_end - vector_begin) / 8 : 0;
-  if (count != 0 && video_index < count) {
-    return true;
-  }
-
-  const uint32_t kStartupVideoGlobalRoot = refii::guest::Address(0x83496B0Cu);
-  const uint32_t global_root =
-      refii::vfs::LoadGuestU32(base, kStartupVideoGlobalRoot);
-  const uint32_t game_state =
-      global_root != 0 ? refii::vfs::LoadGuestU32(base, global_root + 8) : 0;
-  const uint32_t owner =
-      game_state != 0 ? refii::vfs::LoadGuestU32(base, game_state + 40) : 0;
-  return owner != 0 && refii::vfs::LoadGuestU32(base, owner + 4) != 0;
-}
-
-std::string FormatNativeStartupMovieOwnerSlot(uint8_t* base) {
-  const uint32_t kStartupVideoGlobalRoot = refii::guest::Address(0x83496B0Cu);
-  if (base == nullptr) {
-    return "base=null";
-  }
-
-  const uint32_t global_root =
-      refii::vfs::LoadGuestU32(base, kStartupVideoGlobalRoot);
-  const uint32_t game_state =
-      global_root != 0 ? refii::vfs::LoadGuestU32(base, global_root + 8) : 0;
-  const uint32_t owner =
-      game_state != 0 ? refii::vfs::LoadGuestU32(base, game_state + 40) : 0;
-  const uint32_t movie_owner =
-      owner != 0 ? refii::vfs::LoadGuestU32(base, owner + 4) : 0;
-  const uint32_t duration_word =
-      movie_owner != 0 ? refii::vfs::LoadGuestU32(base, movie_owner + 4) : 0;
-  const uint32_t elapsed_word =
-      movie_owner != 0 ? refii::vfs::LoadGuestU32(base, movie_owner + 8) : 0;
-  const uint8_t complete_gate =
-      movie_owner != 0 ? refii::vfs::LoadGuestU8(base, movie_owner + 233) : 0;
-  const uint8_t ready_gate =
-      movie_owner != 0 ? refii::vfs::LoadGuestU8(base, movie_owner + 244) : 0;
-
-  return fmt::format(
-      "global_root=0x{:08X} game_state=0x{:08X} owner=0x{:08X} "
-      "movie_owner=0x{:08X} flags233/244={}/{} duration={} elapsed={} "
-      "owner_words={} movie_words={}",
-      global_root,
-      game_state,
-      owner,
-      movie_owner,
-      complete_gate,
-      ready_gate,
-      refii::vfs::RefiiGuestF32FromWord(duration_word),
-      refii::vfs::RefiiGuestF32FromWord(elapsed_word),
-      refii::vfs::FormatGuestWordsIfPointer(base, owner, 8),
-      refii::vfs::FormatGuestWordsIfPointer(base, movie_owner, 16));
+  return count != 0 && video_index < count;
 }
 
 void MaybeLogCompactStartupVideoProgress(uint8_t* base,
@@ -166,11 +114,10 @@ REX_EXTERN(rex_lhApp_RunStartupLoop) {
       ShouldLogNativeStartupBikAudit("NativeStartupUpdate_82377A00", 24);
   if (native_startup_audit) {
     REXLOG_INFO("Refii VFS native startup update enter sub_82377A00 "
-                "lr=0x{:08X} update_timing=[{}] owner_slot=[{}] args=[{}]",
+                "lr=0x{:08X} update_timing=[{}] args=[{}]",
                 original_ctx.lr,
                 refii::vfs::FormatStartupVideoUpdateTimingState(
                     base, original_ctx.r3.u32),
-                FormatNativeStartupMovieOwnerSlot(base),
                 refii::vfs::FormatPostVideoBoundaryArgs(base, original_ctx));
   }
 
@@ -187,13 +134,11 @@ REX_EXTERN(rex_lhApp_RunStartupLoop) {
 
   if (native_startup_audit) {
     REXLOG_INFO("Refii VFS native startup update exit sub_82377A00 "
-                "lr=0x{:08X} result=0x{:08X} update_after=[{}] "
-                "owner_slot_after=[{}] args_after=[{}]",
+                "lr=0x{:08X} result=0x{:08X} update_after=[{}] args_after=[{}]",
                 original_ctx.lr,
                 ctx.r3.u32,
                 refii::vfs::FormatStartupVideoUpdateTimingState(
                     base, original_ctx.r3.u32),
-                FormatNativeStartupMovieOwnerSlot(base),
                 refii::vfs::FormatPostVideoBoundaryArgs(base, ctx));
   }
 }
@@ -290,98 +235,6 @@ REX_EXTERN(rex_SwitchToThread) { // Lumen: SwitchToThread
     refii::vfs::MaybeBackOffBeforeGuestYield(ctx.lr, ctx.lr == tick_wait_lr ? tick_wait_us : 0u);
   }
 
-  // PACING GLOBALS (IDA-proven, 2026-07-29). The drain spin's overdue test and its escape
-  // budget both divide by flt_8336035C (XVIDEO_MODE.RefreshRate) and multiply by
-  // dword_83360358 (PresentationInterval). Their ONLY writer is guest CreateDevice
-  // (sub_82B6F6C0 @0x82b6f8f0/0x82b6f90c), which runs only when the front-buffer texture
-  // creation in Render_InitPresentationAndFirstSwap succeeds — a region our port is
-  // suspected to skip. RefreshRate==0.0 makes the overdue threshold +inf AND the budget
-  // +inf simultaneously: the exact unbounded spin measured in runs 437/439 (13.9M-51.8M
-  // yields). Diagnose from live guest memory and, if poisoned, write what the guest's own
-  // code would have written (values from the same VdQueryVideoMode the guest copy reads).
-  // Idempotent: if CreateDevice later runs, it rewrites the same values.
-  //
-  // TIME-GATED, NOT COUNTED. This used to ride the spin probe's one-in-100,000 branch,
-  // and the back-off above cuts that rate by two orders of magnitude — a heal that first
-  // arrives 50 s into a run is no heal at all.
-  // Release the D3D device-ownership guard: nothing owns a device that does not exist.
-  //
-  // `Render_D3DDeviceOwnership_WaitAndReclaim` (0x82B6EDE0 — refii_config misnames it
-  // `rex_lhRenderer_SetupFrame`) gates on `dword_83360350`:
-  //
-  //     if (dword_83360350 == -1 || dword_83360350 == KeGetCurrentThreadId()) { proceed }
-  //     else { while (dword_83360350 != -1) SwitchToThread(); }
-  //
-  // `-1` is unowned (`sub_82A1AE18` writes it on teardown), but the image ships the word as 0
-  // and no thread has id 0, so every non-owner spins from boot; guest `CreateDevice`, which
-  // would initialise it, does not fully run headless — the same cause as the pacing globals
-  // below at `0x83360358`/`0x8336035C`. Healed here because the spin's own yield is this hook.
-  // Once only, and only from 0: a real owner id is left alone.
-  {
-    static std::atomic<bool> device_guard_healed{false};
-    if (!device_guard_healed.load(std::memory_order_relaxed)) {
-      const uint32_t kGuestD3DOwnershipGuard = refii::guest::Address(0x83360350u);
-      if (refii::vfs::LoadGuestU32(base, kGuestD3DOwnershipGuard) == 0u &&
-          !device_guard_healed.exchange(true, std::memory_order_relaxed)) {
-        refii::vfs::StoreGuestU32(base, kGuestD3DOwnershipGuard, 0xFFFFFFFFu);
-        REXLOG_INFO("Refii D3D device-ownership guard RELEASED: dword_83360350 shipped as 0 "
-                    "and guest CreateDevice never initialised it, so every non-owner spun in "
-                    "Render_D3DDeviceOwnership_WaitAndReclaim. Set to -1 (unowned).");
-      }
-    }
-  }
-
-  {
-    static std::atomic<bool> pacing_globals_settled{false};
-    static std::atomic<bool> pacing_globals_healed{false};
-    static std::atomic<uint64_t> pacing_globals_next_check_us{0};
-
-    if (!pacing_globals_settled.load(std::memory_order_relaxed)) {
-      const uint64_t now_us = static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::microseconds>(
-              std::chrono::steady_clock::now().time_since_epoch())
-              .count());
-      uint64_t due = pacing_globals_next_check_us.load(std::memory_order_relaxed);
-      if (now_us >= due &&
-          pacing_globals_next_check_us.compare_exchange_strong(
-              due, now_us + 100000ull, std::memory_order_relaxed)) {
-        const uint32_t kGuestRefreshRateFloat = refii::guest::Address(0x8336035Cu);
-        const uint32_t kGuestPresentInterval = refii::guest::Address(0x83360358u);
-        const uint32_t kGuestDisplayPairW = refii::guest::Address(0x834A5FE8u);
-        const uint32_t refresh_bits =
-            refii::vfs::LoadGuestU32(base, kGuestRefreshRateFloat);
-        if (refresh_bits == 0u &&
-            !pacing_globals_healed.exchange(true, std::memory_order_relaxed)) {
-          rex::system::X_VIDEO_MODE mode;
-          rex::kernel::xboxkrnl::VdQueryVideoMode(&mode);
-          const float refresh = mode.refresh_rate;
-          refii::vfs::StoreGuestU32(base, kGuestRefreshRateFloat,
-                                    std::bit_cast<uint32_t>(refresh));
-          if (refii::vfs::LoadGuestU32(base, kGuestPresentInterval) == 0u) {
-            refii::vfs::StoreGuestU32(base, kGuestPresentInterval, 1u);
-          }
-          REXLOG_INFO(
-              "Refii pacing globals HEALED refresh={} interval={} "
-              "display_pair=0x{:08X}/0x{:08X} (guest CreateDevice stores "
-              "never ran — sub_82B6F6C0 skipped)",
-              refresh,
-              refii::vfs::LoadGuestU32(base, kGuestPresentInterval),
-              refii::vfs::LoadGuestU32(base, kGuestDisplayPairW),
-              refii::vfs::LoadGuestU32(base, kGuestDisplayPairW + 4u));
-        } else if (refresh_bits != 0u) {
-          REXLOG_INFO(
-              "Refii pacing globals OK refresh_bits=0x{:08X} ({}) "
-              "interval={} display_pair=0x{:08X}/0x{:08X}",
-              refresh_bits, std::bit_cast<float>(refresh_bits),
-              refii::vfs::LoadGuestU32(base, kGuestPresentInterval),
-              refii::vfs::LoadGuestU32(base, kGuestDisplayPairW),
-              refii::vfs::LoadGuestU32(base, kGuestDisplayPairW + 4u));
-          pacing_globals_settled.store(true, std::memory_order_relaxed);
-        }
-      }
-    }
-  }
-
   REFII_VFS_NATIVE_PASSTHROUGH(rex_SwitchToThread);
 }
 
@@ -439,6 +292,8 @@ constexpr uint32_t kLhSuspendAckFlagOffset = 193u;
 // sub_82B4F400 result mapping (generated/refii_recomp.83.cpp): 2 = signalled
 // (WAIT_OBJECT_0/ABANDONED), 1 = APC (WAIT_IO_COMPLETION), 0 = WAIT_TIMEOUT.
 constexpr uint32_t kLhWaitResultSignalled = 2u;
+constexpr uint32_t kStatedFrontEndMode = 18u;
+constexpr uint32_t kStatedInGame = 56u;
 constexpr uint32_t kLhWaitResultTimeout = 0u;
 constexpr uint32_t kLhWaitSliceMs = 4u;
 
@@ -576,23 +431,21 @@ REX_EXTERN(rex_lhSyncEvent_Wait) {
   // no-op: sub_82A3EC20 CloseHandle()s it at 0x82A3ECD4, two instructions after the wait
   // returns. (It also does not build — the payload reaches rex:: only through the C bridge.)
   //
-  // The gate is NOT "past boot". byte_83496AC4 is set by the front-end setup (sub_82319340)
-  // and cleared by its teardown (sub_82319A40 @0x82319B24), so it is 0 again in game;
-  // byte_83496A5E is set by Game_InitDatabases (@0x82311648) and cleared by sub_823117A8.
-  // The OR reads "front end up OR databases up", which is what holds it clear through the
-  // startup movies — the property this relies on. The fence itself means the same thing in
-  // both phases, so this is a phase heuristic, not a contract.
+  // The gate is NOT "past boot": it is "front end up OR databases up", and both are down through the
+  // startup movies, where the original wait is deliberate. The front end's byte_83496AC4 is set by the front-end mode's enter (sub_82319340
+  // @0x82319360) and cleared by its exit (sub_82319A40 @0x82319B24), stated as key 18; the in-game
+  // byte_83496A5E is set by Game_InitDatabases (@0x82311648) and cleared by sub_823117A8, stated as key
+  // 56 (payload_bridge.h). Each key covers its byte's span and holds a little past the clear.
   const bool frontend_or_databases_up =
-      refii::vfs::LoadGuestU8(base, refii::guest::Address(0x83496AC4u)) != 0u ||
-      refii::vfs::LoadGuestU8(base, refii::guest::Address(0x83496A5Eu)) != 0u;
+      refii_bridge_stated_value_now(kStatedFrontEndMode) != 0u ||
+      refii_bridge_stated_value_now(kStatedInGame) != 0u;
   if (original_ctx.lr == kPresentGateWaitLr && frontend_or_databases_up) {
     ctx.r3.u32 = kLhWaitResultSignalled;
     return;
   }
 
-  // Both bytes are clear during the startup movies (where the original wait is deliberate) and
-  // also between front-end teardown (`sub_82319A40` clears 0x83496AC4) and `Game_InitDatabases`
-  // (@0x82311648 sets 0x83496A5E). A present-gate wait in that window goes to a fence nothing
+  // Both are also clear between the front-end mode's exit and `Game_InitDatabases`' store. A
+  // present-gate wait in that window goes to a fence nothing
   // drains headless. The decision is unchanged, since no signal is yet known to separate the
   // two cases; this only logs the wait.
   if (original_ctx.lr == kPresentGateWaitLr) {
@@ -601,7 +454,7 @@ REX_EXTERN(rex_lhSyncEvent_Wait) {
     if (seen == 1u || seen == 64u) {
       REXLOG_WARN(
           "Refii present gate: wait #{} handed to the original with the front end DOWN and "
-          "databases NOT up (0x83496AC4=0, 0x83496A5E=0). Headless nothing drains this fence; "
+          "databases NOT up (stated 18=0, 56=0). Headless nothing drains this fence; "
           "if the game thread parks here, this is why.",
           seen);
     }

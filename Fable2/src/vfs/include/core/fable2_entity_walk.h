@@ -53,22 +53,6 @@ inline uint32_t WordAt(const Memory& memory, uint32_t address) {
 using EntityFields = GuestSpan<0x14u, 0x91u>;
 using RenderableFields = GuestSpan<0x24u, 0xD4u>;
 
-/// Reads the 8 CECGraphicAppearance words directly from the already-loaded RenderableFields
-/// snapshot (matching hooks/entity_appearance.cpp StateAppearance) when the stated-appearance
-/// cache has no entry (e.g., persisted entities after ClearStatedAppearances on region unload).
-inline void ReadAppearanceFromLook(const RenderableFields& look, uint32_t* out) {
-  out[0] = look.Word(0x70u);  // alpha (+112)
-  out[1] = look.Word(0x74u);  // camera alpha (+116)
-  out[2] = look.Word(0x6Cu);  // scale (+108)
-  out[3] = look.Word(0x50u);  // tint R (+80)
-  out[4] = look.Word(0x54u);  // tint G (+84)
-  out[5] = look.Word(0x58u);  // tint B (+88)
-  out[6] = look.Word(0x5Cu);  // tint A (+92)
-  out[7] = (look.Byte(0xC5u) != 0u ? 1u : 0u) |
-           (look.Byte(0xC4u) != 0u ? 2u : 0u) |
-           (look.Byte(0xC0u) != 0u ? 4u : 0u);
-}
-
 inline bool Live(const EntityFields& fields) { return (fields.Byte(0x90u) & 0x40u) != 0u; }
 
 /// The one component lookup (core/entity_component.h), over this walk's snapshot of the entity.
@@ -472,7 +456,6 @@ struct HooksCallbacks {
   void* user = nullptr;
   bool (*stated_appearance)(uint32_t renderable, uint32_t* out_words) = nullptr;
   uint32_t (*stated_highlight)(uint32_t renderable) = nullptr;
-  void (*apply_keep_animated)(void* user, uint32_t renderable) = nullptr;
   void (*note_unknown_vtable)(uint32_t vtable) = nullptr;
   uint32_t (*collectable_masks)(uint32_t* out, uint32_t capacity) = nullptr;
   bool (*creature_left_corpse)(uint32_t creature) = nullptr;
@@ -533,7 +516,7 @@ using StaticWorldStepGuard = refii::walk::StaticWorldStepGuard;
 template <typename Memory, typename TranslateFn>
 inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uint64_t sim_tick,
                              uint32_t guest_frame, uint32_t hero_p1_addr, uint32_t hero_p2_addr,
-                             bool keep_animated_in_view, TranslateFn&& translate,
+                             TranslateFn&& translate,
                              const HooksCallbacks& callbacks = {}, uint32_t dog_p1_addr = 0u,
                              uint32_t dog_p2_addr = 0u) {
   static uint32_t step_serial = 0u;
@@ -680,10 +663,10 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
           callbacks.stated_highlight != nullptr ? callbacks.stated_highlight(renderable) : 0u;
       highlight_rgba = stated_hl != 0u ? stated_hl : comp_hl;
 
-      const bool have_stated_appearance =
-          callbacks.stated_appearance != nullptr && callbacks.stated_appearance(renderable, appearance);
-      if (!have_stated_appearance) {
-        ReadAppearanceFromLook(look, appearance);
+      // What hooks/entity_appearance.cpp stated for it; none stated is the constructor's look.
+      uint32_t stated_look[8];
+      if (callbacks.stated_appearance != nullptr && callbacks.stated_appearance(renderable, stated_look)) {
+        std::memcpy(appearance, stated_look, sizeof(appearance));
       }
       if (refii::hostcore::IsDeadCreature(memory, creature)) {
         appearance[7] |= refii::hostcore::kAppearanceDeadCreature;
@@ -695,9 +678,6 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
       own_light_zone = look.Word(0xD0u);
       light_zone = EntityLightZone(memory, fields, entity, renderable, &look);
 
-      if (keep_animated_in_view && callbacks.apply_keep_animated != nullptr) {
-        callbacks.apply_keep_animated(callbacks.user, renderable);
-      }
 
       if (is_owned) {
         const bool p4a_dynamic = creature != 0u || anim_mesh != 0u || morph != 0u;

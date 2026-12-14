@@ -31,6 +31,8 @@ constexpr uint32_t kStreamingBusy = 0x258u;
 std::atomic<int64_t> g_wait_since_ns{0};
 std::atomic<int64_t> g_host_held_since_ns{0};
 std::atomic<uint32_t> g_wait_asks{0u};
+std::atomic<uint32_t> g_unheld_logged{0u};
+constexpr uint32_t kUnheldLogCap = 64u;
 
 int64_t NowNs() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -70,5 +72,9 @@ REX_EXTERN(rex_lhRenderer_IsEnginePreLoading) {
   if (since != 0) {
     REXLOG_INFO("[preload] IsEnginePreLoading answered 0 after {} ms and {} asks (the host build hold began {} ms before)",
                 (now - since) / 1000000, asks, held != 0 ? (now - held) / 1000000 : 0);
+  } else if (g_unheld_logged.fetch_add(1u, std::memory_order_relaxed) < kUnheldLogCap) {
+    // The two load commands ask once per state and advance on 0 (TU1 0x823D65D0 / 0x823D79E0,
+    // disc 0x8245DBB0 / 0x8245EFC0); Lua's IsEnginePreLoading can ask at will, hence the cap.
+    REXLOG_INFO("[preload] IsEnginePreLoading answered 0 at the first ask: the host held no build");
   }
 }

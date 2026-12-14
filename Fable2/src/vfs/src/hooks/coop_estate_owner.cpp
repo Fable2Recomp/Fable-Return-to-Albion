@@ -240,21 +240,36 @@ constexpr uint32_t kCaptionOffset = 0x64u;
 // caption is the text the host's page shows (EstateStatedCaptionText), made into page 1's own caption string
 // (EstateCaptionFromText) and handed over by RefiiEstateOwnerStatedText (below). When the host stated none,
 // this machine's own answer stands (its replica, else "Unknown").
+// AN ABSENT VISITOR'S BUILDING (core/mpsave_marks_rule.h, decision D7) is no present hero's, so the game names
+// nobody; on the machine that keeps the books page 1 names the hero who bought it, by the name kept for them
+// in this world (`refii.visitor.<id>.name`), with player two in the game or not.
 REX_EXTERN(rex_CECBuilding_Owner) {
   const uint32_t record = ctx.r3.u32;
   const PPCContext entry = ctx;
   __imp__rex_CECBuilding_Owner(ctx, base);
-  if (refii_mod_player_hero(base, 2) == 0u || !Heap(record)) {
+  if (!Heap(record)) {
     return;
   }
   const uint32_t building = refii::vfs::LoadGuestU32(base, record + 4u);
-  const int32_t owner = refii::vfs::EstateOwnerPlayer(entry, base, building);
+  const bool hero_two = refii_mod_player_hero(base, 2) != 0u;
+  const int32_t owner = hero_two ? refii::vfs::EstateOwnerPlayer(entry, base, building) : 0;
   if (owner != 0) {
     ctx.r3.u64 = refii_mod_player_hero(base, owner);
     return;
   }
+  const bool page_one = static_cast<uint32_t>(entry.lr) == refii::guest::Address(0x829996B8u);
+  if (page_one && Heap(building) && refii_mod_player_here(1) != 0) {
+    const uint64_t uid = (static_cast<uint64_t>(refii::vfs::LoadGuestU32(base, building + 0x14u)) << 32) |
+                         refii::vfs::LoadGuestU32(base, building + 0x18u);
+    const uint64_t absent = refii_mpsave_absent_claimant(uid, 0);
+    char name[256] = {};
+    if (absent != 0u && refii_mpsave_visitor_name(absent, name, sizeof(name)) > 0 &&
+        refii::vfs::EstateCaptionFromText(entry, base, name)) {
+      return;
+    }
+  }
   std::string text;
-  if (static_cast<uint32_t>(entry.lr) == refii::guest::Address(0x829996B8u) && refii_mod_player_here(1) == 0 &&
+  if (hero_two && page_one && refii_mod_player_here(1) == 0 &&
       refii::vfs::EstateStatedCaptionText(base, record, false, &text) && !text.empty()) {
     refii::vfs::EstateCaptionFromText(entry, base, text);
   }

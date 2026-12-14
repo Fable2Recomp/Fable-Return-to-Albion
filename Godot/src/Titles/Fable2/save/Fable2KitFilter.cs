@@ -13,8 +13,9 @@ public static class Fable2KitFilter
 {
 	/// <summary>
 	/// Player two's hero read off a picked save: the records of the mods its stamp names that are
-	/// not enabled now go, and an enabled mod's held beside the save (the save's files hold none,
-	/// ModSaveGate.HoldOnSave) come back. Returns how many entries went.
+	/// not enabled now go, and an enabled mod's records an earlier build held beside the save (they are
+	/// in no game file) come back. The kit is ours, in memory; no file is written. Returns how many
+	/// entries went.
 	/// </summary>
 	public static int FilterKit(string saveDirectory, Engine_SaveHero.Hero hero)
 	{

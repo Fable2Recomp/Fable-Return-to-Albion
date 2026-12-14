@@ -27,6 +27,7 @@ public static class Fable2CardLayouts
 	{
 		5 => QuestBox,
 		7 => InfoCard,
+		10 => Villager,
 		11 => MiniGame,
 		12 => QuestCompletion,
 		_ => null,
@@ -190,6 +191,38 @@ public static class Fable2CardLayouts
 			},
 		};
 	}
+
+	/// <summary>
+	/// The villager card (screen 10, `queryscreen`), in `elements`' frame, whose Intro and Outro fade
+	/// it: the name, description, opinion heading, likes and dislikes headings, their rows and the two
+	/// rules. Every text is the TextName registry statement the card's fill publishes by name
+	/// (`sub_826CCC88` → `sub_826CCDB0`, `sub_826CD3A0`, `sub_826CDB88`; an unused row publishes "").
+	/// The paper, the three meters (`MeterName`, scrubbed on the book's own timelines) and `buttons`
+	/// (its slide the guest's told `GoToSlide`) stay the book's.
+	/// </summary>
+	public static readonly Engine_UiCardLayout Villager = new()
+	{
+		Presentation = "queryscreen",
+		Stand = "elements",
+		Pieces = new Engine_UiCardPiece[]
+		{
+			new() { Art = "elements.line2", X = -2f, Y = 118f },
+			new() { Art = "elements.line4", X = -2f, Y = -19f },
+			Said("elements.character", 0f, 236f, "QueryName"),
+			Said("elements.characterdescription", 0f, 218f, "QueryDesc"),
+			Said("elements.Likes", 0f, 139f, "QueryLikes"),
+			Said("elements.LikesType1", -130f, 115f, "QueryLikesType1"),
+			Said("elements.Likes1", -118f, 115f, "QueryLikes1"),
+			Said("elements.LikesType2", -130f, 85f, "QueryLikesType2"),
+			Said("elements.Likes2", -118f, 85f, "QueryLikes2"),
+			Said("elements.LikesType3", -130f, 55f, "QueryLikesType3"),
+			Said("elements.Likes3", -118f, 55f, "QueryLikes3"),
+			Said("elements.Dislikes", 0f, 5f, "QueryDislikes"),
+			Said("elements.DislikesType1", -130f, -23f, "QueryDislikesType1"),
+			Said("elements.Dislikes1", -118f, -23f, "QueryDislikes1"),
+			Said("elements.Opinion", 0f, -72f, "QueryOpinion"),
+		},
+	};
 
 	private static Engine_UiCardPiece Said(string art, float x, float y, string registry) => new()
 	{

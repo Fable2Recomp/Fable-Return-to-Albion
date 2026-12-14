@@ -71,27 +71,51 @@ std::string NameLine(const uint8_t* base, uint32_t handle) {
   return out;
 }
 
+/// The extra line the card's fills last stated for a handler: its text key and amount.
+struct CardLine {
+  uint32_t card = 0;
+  uint32_t key = 0;
+  uint32_t amount = 0;
+};
+
+/// The one card handler's line. Guest tick thread only.
+CardLine g_card_line;
+
+CardLine CardLineOf(uint32_t h) { return g_card_line.card == h ? g_card_line : CardLine{}; }
+
 }  // namespace
+
+// THE EXTRA LINE, STATED AT ITS FILLS. The money fill `sub_825383D0` (r4 the amount) and the discount fill
+// `sub_825384B8` (r5 the amount) store the amount and then the line's key: `stw r29,0x48(r31)` / `stw
+// r11,0x44(r31)` (TU1 0x82538494 / 0x82538498 and 0x82538580 / 0x82538584; disc `sub_82403B70` 0x82403C34 /
+// 0x82403C38 and `sub_82403C58` 0x82403D20 / 0x82403D24), r31 = h (`mr r31,r3`), r29 the amount (`mr r29,r4`
+// 0x825383E4 / `mr r29,r5` 0x825384C8; disc 0x82403B84 / 0x82403C68). An item's `CGUIReceiveItems_SetItem`
+// stores the key of "" alone, `stw r10,0x44(r29)` (TU1 0x82538188 / disc 0x82403928, r29 = h by `mr r29,r3`
+// 0x82537F48 / 0x824036E8), and no amount. These are the only stores to +0x44 / +0x48 in the card's code (TU1
+// 0x82536E00..0x82538E00, disc 0x82402600..0x82404700); the partner's SetPeerItem writes neither. The card's
+// own draw reads neither: the line is stated with the card.
+void RefiiCardAmountLine(PPCRegister& r11, PPCRegister& r29, PPCRegister& r31) {
+  g_card_line = {r31.u32, r11.u32, r29.u32};
+}
+
+void RefiiCardItemLine(PPCRegister& r10, PPCRegister& r29) {
+  g_card_line = {r29.u32, r10.u32, 0u};
+}
 
 // THE CARD'S DRAW, `sub_82538910(h)` (TU1 0x82538910 / disc 0x824040B0): the guest's presentation of
 // the handler it is handed — the title `SetText(TextManager_GetString(h+60))` (0x82538984), the icon
 // element's texture h+56 (0x825389F0), the description h+64 (0x82538A44), the line h+76 (0x82538A78),
 // the use prompt's slide by h+80 on the side h+52 (0x82538AC0 / 0x82538B08), "GUI_DONE" on the partner's
-// card h+324 (0x82538B70). Replaced in full: its argument is stated as the card record (kind 1006) and
-// none of those elements is written. Kept: h+81 = 1 (0x82538BD0) and the scroll region's
-// `sub_828C3358(h+24)` (0x82538BD8 / 0x82833D40).
+// card h+324 (0x82538B70). Replaced in full: its argument is stated as the card record (kind 1006), with the
+// extra line its fills stated, and none of those elements is written. Kept: h+81 = 1 (0x82538BD0) and the
+// scroll region's `sub_828C3358(h+24)` (0x82538BD8 / 0x82833D40).
 REX_EXTERN(rex_CGUIReceiveItems_DrawCard) {
   REX_FUNC_PROLOGUE();
   const uint32_t h = ctx.r3.u32;
   const uint32_t preview = h + 96u;
-  // THE AMOUNT IS THE EXTRA LINE'S. +72 is that line's amount, written with the line's key at
-  // +68 (`stw r29,0x48(r31)` / `stw r11,0x44(r31)` in the money fill `sub_825383D0`, TU1 0x82538494 / 0x82538498,
-  // disc `sub_82403B70`); an item's SetItem writes +68 the empty text (`stw r10,0x44(r29)` TU1 0x82538188 / disc
-  // 0x82403928, the key of "" — FNV-1's basis 0x811C9DC5)
-  // and leaves +72 as the last money card left it, and the card's own draw never reads +72. So it is stated only
-  // under a line of its own: a gold card's 150 no longer rides on the hat card after it.
-  const uint32_t extra = LoadU32(base, h + 68u);
-  const uint32_t amount = extra != 0u && extra != 0x811C9DC5u ? LoadU32(base, h + 72u) : 0u;
+  const CardLine line = CardLineOf(h);
+  const uint32_t extra = line.key;
+  const uint32_t amount = line.amount;
   char fields[512];
   std::snprintf(fields, sizeof(fields),
                 "up=1,peer=%u,front=1,usable=%u,record=%u,model=%u,icon=%u,title=%u,desc=%u,extra=%u,amount=%u,"

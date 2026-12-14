@@ -703,15 +703,33 @@ public partial class FrontEndMenuCheck : Engine_UiPresentationHost
 	}
 
 	/// <summary>
-	/// Feeds the model synthetic spawn conditions rather than poking <c>Item.Available</c>:
-	/// <c>ApplyAvailability</c> is the only entry that both rules on the guest's spawn conditions
-	/// and rebuilds the visible list.
+	/// Feeds the model a synthetic population rather than poking <c>Item.Available</c>: the rows
+	/// `sub_826E2220` would spawn ("Load Game" when signed in with a save, "Language" above one
+	/// language, one language row each), through <c>ApplySpawned</c>, which rebuilds the visible list.
 	/// </summary>
-	private void ApplyAvailability(Engine_FrontEndMenu menu) =>
-		Fable2FrontEndRoot.ApplyAvailability(menu, (int)_languageCount,
-			// Limit 6, which is what `sub_82378618` stores over `dword_83319620` before the menu
-			// can dispatch — not the 150 that sits in the image.
-			new Engine_UiModel.SaveState(_signedIn, _saveCount, Fable2FrontEndRoot.DefaultSaveLimit));
+	private void ApplyAvailability(Engine_FrontEndMenu menu)
+	{
+		var spawned = new System.Collections.Generic.List<Engine_UiModel.MenuRow>
+		{
+			new("New Game", "Root", 0, 2, 0, "GUI_SCREEN_FRONT_END_NEW_GAME"),
+		};
+		if (_signedIn && _saveCount > 0)
+		{
+			spawned.Add(new("Load Game", "Root", 0, 2, 0, "GUI_SCREEN_FRONT_END_LOAD_GAME"));
+		}
+
+		if (_languageCount > 1)
+		{
+			spawned.Add(new("Language", "Root", 0, 2, 0, "GUI_SCREEN_FRONT_END_LANGUAGE"));
+		}
+
+		for (uint i = 0; i < _languageCount; ++i)
+		{
+			spawned.Add(new($"Language {i}", "Language", i, 302, 0, $"Language {i}") { Emphasis = i == 0 ? 1 : 0 });
+		}
+
+		Fable2FrontEndRoot.ApplySpawned(menu, spawned);
+	}
 
 	public override void _Process(double delta)
 	{

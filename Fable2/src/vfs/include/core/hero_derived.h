@@ -31,13 +31,16 @@ struct QuestEntry {
 struct HeroDerived {
     bool known = false;
 
-    /// Displayed morality and purity, and the range each is normalised against.
+    /// Displayed morality and the range it is normalised against. No function returns the
+    /// morality range: the guest's own morality page reads `c57+0x14/+0x18` raw (0x829B9224).
     float morality = 0.0f;
     float morality_min = 0.0f;
     float morality_max = 0.0f;
+
+    /// Displayed purity, and its 0..1 position as `sub_824D6F90(c57)` answers it — the call the
+    /// morality page makes for its purity slider (0x829B9240); 1.0 when the range is empty.
     float purity = 0.0f;
-    float purity_min = 0.0f;
-    float purity_max = 0.0f;
+    float purity_fraction = 0.0f;
 
     /// Displayed renown: the field plus modifier 10, clamped at zero.
     int32_t renown = 0;
@@ -80,11 +83,6 @@ struct HeroDerived {
     uint32_t dog_trick_ids[32] = {};
     uint32_t dog_trick_count = 0;
 
-    /// Logbook stat counters: flat int32 array at `c57 + 348 + 4*id`; ids up to 123.
-    static constexpr uint32_t kStatCount = 124;
-    int32_t stats[kStatCount] = {};
-    bool stats_known = false;
-
     /// Hero-side spell damage multiplier indexed by level 1..5; slot 0 unused.
     float spell_damage[6] = {};
 };
@@ -108,35 +106,6 @@ inline void PublishQuests(const QuestEntry* entries, uint32_t count) {
 }
 
 uint32_t QuestSnapshot(QuestEntry* out, uint32_t capacity);
-
-/// THE CO-OP SCREEN'S STATE (screen 24, ctor `sub_82434DD8`) — what its writers decide from,
-/// read off the screen object and the session as plain data. The host composes every caption,
-/// slide and opacity from these by the writers' own rules (`sub_82439988` buttons,
-/// `sub_8281F010` profile publish, the pickbox widget `sub_82881F58`, `sub_82437810` connecting).
-struct CoopScreen {
-    bool known = false;
-    int32_t session = 0;            // *(game+284): 2 local co-op, 1 online
-    bool online_client = false;     // *(game+0x8C) +0x34 && +0x36
-    bool right_signed_in = false;   // XamUserGetSigninState(scr+300) != 0, scr+300 < 4
-    bool peer_ready = false;        // scr+296
-    bool flag297 = false;           // scr+297
-    bool flag298 = false;           // scr+298
-    bool child = false;             // scr+270
-    bool child_level = false;       // scr+271
-    int32_t user_right_save = -1;   // scr+292
-    bool save_chosen = false;       // *(*(game+0x94)+4) non-empty: player two's chosen hero save
-    int32_t pick_selected[3] = {};  // pickbox widget +36
-    bool pick_enabled[3] = {};      // pickbox widget +25
-    int32_t pick_state[3] = {};     // pickbox widget +28: frame slide 1 normal, 2 focused, 3 off
-    int32_t profile_left = 0;       // scr+264 widget +56 (4 = published)
-    int32_t profile_right = 0;      // scr+260 widget +56
-};
-
-inline void PublishCoopScreen(const CoopScreen& coop) {
-  refii_bridge_publish_coop_screen(&coop);
-}
-
-CoopScreen CoopScreenSnapshot();
 
 }  // namespace refii::vfs
 

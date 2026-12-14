@@ -175,7 +175,10 @@ public static partial class Fable2Bridge
 		}
 	}
 
-	/// <summary>How many of an item (by its GDB record name) player <paramref name="player"/>'s hero carries; -1 without the hero.</summary>
+	/// <summary>
+	/// How many of an item (by its GDB record name) player <paramref name="player"/>'s hero carries, from the
+	/// pump's per-player snapshot (<see cref="GetPlayerInventory"/>); 0 without the hero, -1 without the guest.
+	/// </summary>
 	public static int GetItemCount(int player, string record)
 	{
 		if (TryGetAbiVersion() is null || !IsGuestUp)
@@ -183,14 +186,17 @@ public static partial class Fable2Bridge
 			return -1;
 		}
 
-		try
+		uint id = Fnv1(record);
+		int count = 0;
+		foreach ((InventoryRecord item, bool _) in GetPlayerInventory(player))
 		{
-			return RefiiHostGetItemCount(player, Fnv1(record));
+			if (item.RecordId == id)
+			{
+				count += item.Count;
+			}
 		}
-		catch (EntryPointNotFoundException)
-		{
-			return -1;
-		}
+
+		return count;
 	}
 
 	/// <summary>Sets the partnership in both heroes' saved values (0 ends it). False when it could not.</summary>
@@ -204,27 +210,6 @@ public static partial class Fable2Bridge
 		try
 		{
 			return RefiiHostSetPartnership(kind) != 0;
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return false;
-		}
-	}
-
-	/// <summary>
-	/// A villager's opinion of player 1 or 2 by its network id: love, fear, attractiveness,
-	/// morality and respect into <paramref name="axes"/> (five). False when it is not found here.
-	/// </summary>
-	public static bool GetOpinionOfUid(ulong uid, int player, float[] axes)
-	{
-		if (uid == 0ul || axes.Length < 5 || TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return false;
-		}
-
-		try
-		{
-			return RefiiHostGetOpinionOfUid(uid, player, axes) != 0;
 		}
 		catch (EntryPointNotFoundException)
 		{
@@ -312,37 +297,6 @@ public static partial class Fable2Bridge
 		/// <summary>The entity the quest's objective weak-references (`quest+84`), or 0 — what
 		/// the minimap plots as an "other quest" marker.</summary>
 		uint ObjectiveEntity = 0);
-
-	/// <summary>
-	/// One quest's task lines' completed flags, in the task vector's order (`quest+104` entries,
-	/// byte +4). Empty when the quest has none or the guest is down.
-	/// </summary>
-	public static bool[] GetQuestTaskStates(uint recordId)
-	{
-		if (TryGetAbiVersion() is null || !IsGuestUp || recordId == 0u)
-		{
-			return System.Array.Empty<bool>();
-		}
-
-		var completed = new byte[128];
-		uint count;
-		try
-		{
-			count = RefiiHostGetQuestTaskStates(recordId, completed, (uint)completed.Length);
-		}
-		catch (System.EntryPointNotFoundException)
-		{
-			return System.Array.Empty<bool>();
-		}
-
-		var states = new bool[System.Math.Min(count, (uint)completed.Length)];
-		for (int i = 0; i < states.Length; ++i)
-		{
-			states[i] = completed[i] != 0;
-		}
-
-		return states;
-	}
 
 	/// <summary>
 	/// The hero's quest log. The world map's Quests and Jobs are this one list filtered

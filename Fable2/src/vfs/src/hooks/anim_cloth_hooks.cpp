@@ -3,6 +3,7 @@
 
 #include <rex/ppc.h>
 
+#include "core/entity_component.h"
 #include "core/guest_build.h"
 #include "core/payload_bridge.h"
 
@@ -17,7 +18,6 @@ namespace {
 
 constexpr uint32_t kCompEntityOffset = 4u;
 constexpr uint32_t kComp6FoldedFlagOffset = 228u;
-constexpr uint32_t kEntityMaskLowOffset = 0x24u;
 constexpr uint32_t kEntityMaskMidOffset = 0x28u;
 constexpr uint32_t kEntityFlagsOffset = 0x90u;
 constexpr uint32_t kRagdollFlagMask = 0x8u;
@@ -31,37 +31,6 @@ uint32_t LoadGuestU32(const uint8_t* base, uint32_t address) {
 }
 
 uint8_t LoadGuestU8(const uint8_t* base, uint32_t address) { return base[address]; }
-
-uint32_t FindEntityComponent(const uint8_t* base, uint32_t entity, uint32_t id) {
-  if (!PlausibleGuest(entity) || id >= 256u) {
-    return 0u;
-  }
-  const uint32_t present = LoadGuestU32(base, entity + kEntityMaskLowOffset + (id / 32u) * 4u);
-  if (((present >> (id % 32u)) & 1u) == 0u) {
-    return 0u;
-  }
-  const uint32_t pairs = LoadGuestU32(base, entity + 0x48u);
-  const uint32_t pairs_end = LoadGuestU32(base, entity + 0x4Cu);
-  if (!PlausibleGuest(pairs) || pairs_end < pairs || (pairs_end - pairs) > 8u * 512u) {
-    return 0u;
-  }
-  const uint32_t accelerator = LoadGuestU32(base, entity + 0x8Cu);
-  if (PlausibleGuest(accelerator)) {
-    const uint32_t slot = LoadGuestU8(base, accelerator + id);
-    const uint32_t at = pairs + 8u * slot;
-    if (at + 8u <= pairs_end && LoadGuestU32(base, at) == id) {
-      const uint32_t component = LoadGuestU32(base, at + 4u);
-      return PlausibleGuest(component) ? component : 0u;
-    }
-  }
-  for (uint32_t at = pairs; at + 8u <= pairs_end; at += 8u) {
-    if (LoadGuestU32(base, at) == id) {
-      const uint32_t component = LoadGuestU32(base, at + 4u);
-      return PlausibleGuest(component) ? component : 0u;
-    }
-  }
-  return 0u;
-}
 
 bool ShouldFoldPoseInModern(const uint8_t* base, uint32_t comp6) {
   const uint32_t entity = LoadGuestU32(base, comp6 + kCompEntityOffset);
@@ -79,7 +48,7 @@ bool ShouldFoldPoseInModern(const uint8_t* base, uint32_t comp6) {
   if ((mask_mid & kComp33PlayerSettingsBit) != 0u) {
     return true;
   }
-  const uint32_t comp3 = FindEntityComponent(base, entity, 3u);
+  const uint32_t comp3 = refii::fable2::EntityComponentAt(base, entity, 3u);
   if (comp3 != 0u) {
     if (LoadGuestU8(base, comp3 + 132u) != 0u || LoadGuestU8(base, comp3 + 202u) != 0u ||
         RefiiPoseGateKeepsAnimated(base, comp3)) {

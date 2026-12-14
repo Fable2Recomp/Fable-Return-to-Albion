@@ -53,14 +53,6 @@ public partial class GameUi
 	/// <summary>Player two's save picker was up last frame.</summary>
 	private bool _coopPickerWasOpen;
 
-	/// <summary>The save this owns player two's picker cursor on past the guest's six, else null.</summary>
-	private int? _coopPickerOwned;
-
-	/// <summary>The save the guest's cursor was sent to (`CoopPickCursor:N`) and has not stated yet, else -1.</summary>
-	private int _coopPickerSent = -1;
-
-	private ulong _coopPickerSentAt;
-
 	/// <summary>The co-op screen's book while it stands, else null.</summary>
 	private Engine_UiOwnedBook? CoopBook() =>
 		OwnedScreenId() == CoopScreenId && _books.Book(CoopScreenId) is { Visible: true } book &&
@@ -111,16 +103,11 @@ public partial class GameUi
 			? (Fable2Input.PlayerTwoPad is >= 1 and < GameInput.MaxControllers ? Fable2Input.PlayerTwoPad : -1)
 			: CoopDrivesRightPage ? 0 : -1;
 
-	/// <summary>Player two's picker as stated, with this side's hold on the cursor past the guest's six.</summary>
-	private Engine_CoopSavePicker.Picker CoopPicker(Engine_UiCoopStated.State state) =>
-		new(state.Saves.Count, _coopPickerSent >= 0 ? _coopPickerSent : state.PickerCursor, state.OwnSave,
-			state.ValidBits, _coopPickerOwned);
-
 	/// <summary>
-	/// PLAYER TWO'S SAVE PICKER PAST THE SIXTH SAVE (Engine_CoopSavePicker). On the guest's six the
-	/// guest keeps its cursor and A; past them this holds the cursor, withholds player two's left,
-	/// right and A from the guest, and commits through the guest's own commit (`CoopPickSave:N`,
-	/// guest_tick_pump.cpp DispatchCoopPick). The page buttons are the load fan's, on player two's pad.
+	/// PLAYER TWO'S SAVE PICKER. The guest keeps it (gui_screen_stub_coop.cpp): its cursor takes every listed
+	/// save and player two's left, right, A and B go to it as on any page. Godot adds the fan's page turns —
+	/// the pad's shoulders and triggers, the mouse wheel and arrows — as the cursor on the turned-to save
+	/// (`CoopPickCursor:N`).
 	/// </summary>
 	private void DriveCoopPicker(Engine_UiCoopStated.State? state)
 	{
@@ -128,80 +115,33 @@ public partial class GameUi
 		Fable2Input.CoopPickerPad = pad;
 		if (state is not { } picker || pad < 0)
 		{
-			Fable2Input.CoopPickerWithheld = Engine_CoopSavePicker.Press.None;
 			Fable2Input.TakeCoopPickerPresses();
-			_coopPickerOwned = null;
-			_coopPickerSent = -1;
 			return;
 		}
 
-		if (_coopPickerSent >= 0 &&
-			(picker.PickerCursor == _coopPickerSent || Time.GetTicksMsec() - _coopPickerSentAt > 1000UL))
-		{
-			_coopPickerSent = -1;
-		}
-
 		Engine_CoopSavePicker.Press presses = Fable2Input.TakeCoopPickerPresses();
-
-		// The mouse's page turn, as on the Load Game fan: the wheel, or a click on a page arrow.
 		if (_coopSaveCards is { Visible: true } fan)
 		{
-			int turn = fan.PointerTurn(Engine_UiPointer.Canvas, Engine_UiPointer.LeftPressed, out bool arrowClicked);
+			int turned = fan.PointerTurn(Engine_UiPointer.Canvas, Engine_UiPointer.LeftPressed, out bool arrowClicked);
 			if (arrowClicked)
 			{
 				Engine_UiPointer.TakeLeft();
 			}
 
-			presses |= turn > 0 ? Engine_CoopSavePicker.Press.PageNext
-				: turn < 0 ? Engine_CoopSavePicker.Press.PagePrevious
+			presses |= turned > 0 ? Engine_CoopSavePicker.Press.PageNext
+				: turned < 0 ? Engine_CoopSavePicker.Press.PagePrevious
 				: Engine_CoopSavePicker.Press.None;
 		}
 
-		foreach (Engine_CoopSavePicker.Press press in new[]
+		int turn = (presses & Engine_CoopSavePicker.Press.PageNext) != 0 ? 1
+			: (presses & Engine_CoopSavePicker.Press.PagePrevious) != 0 ? -1
+			: 0;
+		int to = turn == 0 ? -1
+			: Engine_CoopSavePicker.Turn(picker.PickerCursor, turn, picker.Saves.Count, picker.OwnSave);
+		if (to >= 0)
 		{
-			Engine_CoopSavePicker.Press.Left, Engine_CoopSavePicker.Press.Right,
-			Engine_CoopSavePicker.Press.PageNext, Engine_CoopSavePicker.Press.PagePrevious,
-			Engine_CoopSavePicker.Press.Accept,
-		})
-		{
-			if ((presses & press) != 0)
-			{
-				ApplyCoopPick(Engine_CoopSavePicker.Apply(CoopPicker(picker), press), press.ToString());
-			}
-		}
-
-		Fable2Input.CoopPickerWithheld = Engine_CoopSavePicker.Withheld(CoopPicker(picker));
-	}
-
-	/// <summary>An outcome of the picker's: the hold on the cursor, and what the guest is asked.</summary>
-	private void ApplyCoopPick(Engine_CoopSavePicker.Outcome outcome, string what)
-	{
-		if (!outcome.Taken)
-		{
-			return;
-		}
-
-		int? was = _coopPickerOwned;
-		_coopPickerOwned = outcome.Owned;
-		if (outcome.Commit >= 0)
-		{
-			HostBridge.PostFrontEndAction($"CoopPickSave:{outcome.Commit}");
-			GD.Print($"[game-ui] co-op picker: {what} commits save {outcome.Commit} for player two");
-		}
-		else if (outcome.GuestCursor >= 0)
-		{
-			_coopPickerSent = outcome.GuestCursor;
-			_coopPickerSentAt = Time.GetTicksMsec();
-			HostBridge.PostFrontEndAction($"CoopPickCursor:{outcome.GuestCursor}");
-			GD.Print($"[game-ui] co-op picker: {what} puts the guest's cursor on save {outcome.GuestCursor}");
-		}
-		else if (was != outcome.Owned)
-		{
-			GD.Print($"[game-ui] co-op picker: {what} — cursor on save {outcome.Owned?.ToString() ?? "(the guest's)"}");
-		}
-		else if (what == nameof(Engine_CoopSavePicker.Press.Accept))
-		{
-			GD.Print($"[game-ui] co-op picker: A on save {outcome.Owned} refused — its header did not parse");
+			HostBridge.PostFrontEndAction($"CoopPickCursor:{to}");
+			GD.Print($"[game-ui] co-op picker: page turn puts the cursor on save {to}");
 		}
 	}
 
@@ -212,17 +152,12 @@ public partial class GameUi
 	private static void PostCoopPress(int code) =>
 		HostBridge.PostFrontEndAction(Fable2CoopScreenPresses.Lever(code, CoopPointerPlayer));
 
-	/// <summary>
-	/// <paramref name="count"/> steps of one direction, each its press and its release: the page's
-	/// repeat filter takes a press only after the release that resets it (`sub_828818E8`, 32..35 at
-	/// TU1 0x82881A88), and the lever posts them in order within one input pass.
-	/// </summary>
+	/// <summary><paramref name="count"/> steps of one direction, one press each, posted in order within one input pass.</summary>
 	private static void PostCoopSteps(int direction, int count)
 	{
 		for (int i = 0; i < count; ++i)
 		{
 			PostCoopPress(direction);
-			PostCoopPress(direction + Fable2CoopScreenPresses.ReleaseOffset);
 		}
 	}
 
@@ -285,7 +220,7 @@ public partial class GameUi
 			FillCoopSaveFan(book, state);
 		}
 
-		int cursor = CoopPicker(state).Cursor;
+		int cursor = state.PickerCursor;
 		_coopSaveCards.Select(cursor);
 		SayCoopPickerCursor(state, cursor);
 		PointCoopSaveFan(state);
@@ -295,8 +230,7 @@ public partial class GameUi
 	private int _coopPickerCursorSaid = -1;
 
 	/// <summary>
-	/// Names the save under the picker's cursor whenever it moves: its index, its caption and its page,
-	/// and who holds the cursor — the guest on its six, this past them (Engine_CoopSavePicker).
+	/// Names the save under the picker's cursor whenever it moves: its index, its caption and its page.
 	/// </summary>
 	private void SayCoopPickerCursor(Engine_UiCoopStated.State state, int cursor)
 	{
@@ -308,8 +242,7 @@ public partial class GameUi
 		_coopPickerCursorSaid = cursor;
 		GD.Print($"[game-ui] co-op picker: cursor on save {cursor} of {state.Saves.Count} " +
 			$"'{CoopCaption(state.Saves[cursor].Text)}' — page " +
-			$"{Engine_FrontEndSavePages.PageOf(cursor) + 1}/{Engine_FrontEndSavePages.PageCount(state.Saves.Count)}, " +
-			$"{(_coopPickerOwned is null ? "the guest's cursor" : "held past the guest's six")}");
+			$"{Engine_FrontEndSavePages.PageOf(cursor) + 1}/{Engine_FrontEndSavePages.PageCount(state.Saves.Count)}");
 	}
 
 	/// <summary>A card's caption as the log names it: its first line (the hero and the region).</summary>
@@ -334,13 +267,10 @@ public partial class GameUi
 		int portraits = 0;
 		for (int i = 0; i < state.Saves.Count; ++i)
 		{
-			// Card k (1-based) shows save k − base: `sub_8243B520(screen, k, texture, …)` writes
-			// `loadgame.Group.Card{k}…screenshot`. A save past the sixth card has the portrait the
-			// opener's derivation gives it (`@CoopPicker.Portrait`).
-			int card = baseSlot + i;
-			Texture2D? portrait = card <= Engine_FrontEndSaveCards.MaxCards
-				? book.StatedTexture($"loadgame.Group.Card{card}.Group.screenshot")
-				: state.LaterPortraits.TryGetValue(i, out uint hash) && hash != 0u ? book.ResolveTexture?.Invoke(hash) : null;
+			// Every save's portrait as the opener made it (`@CoopPicker.Portrait`).
+			Texture2D? portrait = state.Portraits.TryGetValue(i, out uint hash) && hash != 0u
+				? book.ResolveTexture?.Invoke(hash)
+				: null;
 			portraits += portrait is null ? 0 : 1;
 			saves.Add(new Engine_FrontEndSaveCards.Save(state.Saves[i].Text, portrait));
 		}
@@ -354,7 +284,7 @@ public partial class GameUi
 		_coopSaveCards.PageTemplate = Said(PageText);
 		_coopSaveCards.SetSaves(saves, baseSlot);
 		_coopSaveCards.DimmedSave = state.OwnSave;
-		_coopSaveCards.Select(CoopPicker(state).Cursor);
+		_coopSaveCards.Select(state.PickerCursor);
 		_coopSaveCards.Visible = true;
 		var order = new System.Text.StringBuilder();
 		for (int i = 0; i < state.Saves.Count; ++i)
@@ -363,7 +293,7 @@ public partial class GameUi
 		}
 
 		GD.Print($"[game-ui] co-op save fan: {saves.Count} save(s) from card {baseSlot}, " +
-			$"{portraits} portrait(s), cursor {CoopPicker(state).Cursor}, steps over {state.OwnSave} — " +
+			$"{portraits} portrait(s), cursor {state.PickerCursor}, steps over {state.OwnSave} — " +
 			_coopSaveCards.Describe() + " — in order: " + order);
 	}
 
@@ -391,24 +321,21 @@ public partial class GameUi
 			return;
 		}
 
-		// Past the guest's six, or while this holds the cursor: the picker's own outcome.
-		Engine_CoopSavePicker.Outcome outcome = Engine_CoopSavePicker.Point(CoopPicker(state), pointed, clicked);
-		if (outcome.Taken)
+		// The save the cursor steps over is not reached; any other is the cursor's, and a click loads it (the
+		// lever keeps each build's rule on an unparsed header).
+		if (pointed == state.OwnSave)
 		{
-			ApplyCoopPick(outcome, clicked ? "click" : "point");
 			return;
 		}
 
-		// On the guest's six with the guest holding the cursor: its own presses walk it there.
-		int steps = Engine_CoopSavePicker.Presses(state.PickerCursor, pointed, state.Saves.Count, state.OwnSave);
-		if (steps != 0)
+		if (clicked)
 		{
-			PostCoopSteps(steps > 0 ? Fable2CoopScreenPresses.Right : Fable2CoopScreenPresses.Left, System.Math.Abs(steps));
+			HostBridge.PostFrontEndAction($"CoopPickSave:{pointed}");
+			GD.Print($"[game-ui] co-op picker: click loads save {pointed} for player two");
 		}
-
-		if (clicked && state.Saves[pointed].Valid)
+		else if (pointed != state.PickerCursor)
 		{
-			PostCoopPress(Fable2CoopScreenPresses.Accept);
+			HostBridge.PostFrontEndAction($"CoopPickCursor:{pointed}");
 		}
 	}
 

@@ -755,7 +755,7 @@ public static class ModApi
 				F("player", "int32_t", "1 or 2 when the criminal is a hero, else 0"),
 				F("victim", "uint32_t", "the victim, 0 when none"),
 				F("victim_player", "int32_t", "1 or 2 when the victim is a hero, else 0"),
-				F("type", "int32_t", "the game's crime type (2 murder, 3 assault, 6 trespass, 11 vandalism among them)"),
+				F("type", "int32_t", "the game's crime type (0 assault, 2 murder, 8 theft, 9 trespass, 11 vandalism among them)"),
 			}),
 		new ModApiEvent("Achievement", "achievement", 65, "rex_CECStats_UnlockAchievement (r3 stats component, owner at +4; r4 id)",
 			"An achievement unlocks, for both heroes (scripts and the stats code both unlock here). Each hero earns its own: an unlock is the hero's (its character's) and also counts on the profile's total. Query a player's with achievement_unlocked / achievements / character_id.",
@@ -2284,7 +2284,7 @@ public static class ModApi
 	public const string FrontEndMeaning =
 		"the front end's own state, on the title and its screens (no game, no hero, no save loaded): the signed-in pad's user index (-1 / nil none: dword_83496AF8 against the " +
 		"sign-in mask dword_83496A70, as the New Game guard reads them), the signed-in profile's saved games on every device (rex_lhSaveManager_CountSavedGamesAllDevices on the " +
-		"front end's save manager — a content enumeration, ask once a screen; -1 / nil with no front end), and the current Gameface presentation's name (\"FrontendMainMenu\", ...)";
+		"front end's save manager — a content enumeration, ask once a screen; -1 / nil with no front end), and the front end's screen as its own SetActiveScreen stated it (\"FrontEndStartupScreen\" the title, \"FrontEndMainMenu\" the main menu)";
 
 	public const string LivingMeaning =
 		"in the world and, for a creature, not yet died: alive's bit and the creature component's own byte the target selector tests (1 from construction, 0 once Die ran); " +
@@ -2592,9 +2592,11 @@ public static class ModApi
 	/// </summary>
 	public const string HeroWriteOwnerMeaning =
 		"Owner rule: a hero's write applies on the machine that makes it (world_here: alone, local co-op, an online host); on an ONLINE JOINER " +
-		"a write to player one's hero (the host's) is refused (false / 0, one log line), and so is a story item player one would take; gold, renown, morality, purity and give_experience are HOST ONLY " +
+		"a write to player one's hero (the host's) is refused (false / 0, one log line), and so is a story item player one would take; renown, morality and purity are HOST ONLY " +
 		"(the game's own writers change them only on the session host — net +0x34 and +0x35 — so on a joiner they are refused with one line, never a silent no-op); " +
-		"a joiner builds no Health component (kind 36), so set_health / modify_health answer false there for both heroes, health of player one's hero is nil, and health of the joiner's own hero (player two) answers what the host states to its HUD (whole numbers; nil before the first statement); spend_experience and add_item change the joiner's own hero; " +
+		"a joiner builds no Health component (kind 36), so set_health / modify_health answer false there for both heroes, health of player one's hero is nil, and health of the joiner's own hero (player two) answers what the host states to its HUD (whole numbers; nil before the first statement); give_experience, spend_experience and add_item change the joiner's own hero " +
+		"(the game sends its experience to the host); give_gold to the joiner's own hero is made by the host and arrives back a moment later (the game's own purse message), " +
+		"refused for anything else there; " +
 		"gold of player one's hero on a joiner answers nothing (the host's purse is not kept there)";
 
 	public const string WheelStickyMeaning =
@@ -3218,7 +3220,7 @@ public static class ModApi
 		new ModApiHelper("query near X Y Z R [CREATURES [OFFSET]] / line_of_sight X1 Y1 Z1 X2 Y2 Z2 / spawn DEF X Y Z / lua_int EXPR LO HI", "total, offset, count, e1..eN (100 a reply) · clear · entity · value"),
 		new ModApiHelper("query local_hero / coop_mode / menu_player / coop_state", "hero · mode · player · local_hero, coop_mode, menu_player, split_screen: Refii.local_hero / coop_mode / menu_player / split_screen, asked now"),
 		new ModApiHelper("query player_value P KEY [FALLBACK] / player_here P", "value, has (ok false when neither the value nor a fallback is there) · here: Refii.player_value / player_here"),
-		new ModApiHelper("query player_dog P / focus P / opinion E P / uid E", "dog · entity · love, fear, attractiveness, morality, respect · uid (\"0x…\"): Refii.player_dog / focus / opinion / uid"),
+		new ModApiHelper("query player_dog P / focus P / opinion E P / opinion_uid UID P / uid E", "dog · entity · love, fear, attractiveness, morality, respect (opinion_uid: the villager the guest's own UID lookup finds) · uid (\"0x…\"): Refii.player_dog / focus / opinion / uid"),
 		new ModApiHelper("query discovered_crime E P / perceived_renown E P · forgive_crimes E P", "discovered · renown: Refii.discovered_crime / perceived_renown for villager E and player P · the command forgives player P's crimes villager E knows of (Refii.forgive_crimes); show_to_player is Lua's — reach it with run_lua"),
 		new ModApiHelper("play_fx(name, x, y, z, options) / play_fx_on(name, handle, options)",
 			"an effect of the particle bank or a mod's fx/effects/ as a FableFx node at a world position (guest axes) or riding an entity handle in its own frame (it turns with the entity; offset along the entity's axes); " +
@@ -3322,7 +3324,7 @@ public static class ModApi
 		("line_of_sight", "line_of_sight"), ("local_hero", "local_hero"), ("coop_mode", "coop_mode"), ("menu_player", "menu_player"),
 		("coop_state", "local_hero coop_mode menu_player split_screen"), ("player_value", "player_value"),
 		("player_text", "player_value_text player_value_hash"), ("player_here", "player_here"), ("player_dog", "player_dog"),
-		("focus", "focus"), ("opinion", "opinion"), ("discovered_crime", "discovered_crime"), ("perceived_renown", "perceived_renown"),
+		("focus", "focus"), ("opinion", "opinion"), ("opinion_uid", "opinion"), ("discovered_crime", "discovered_crime"), ("perceived_renown", "perceived_renown"),
 		("uid", "uid"), ("appearance", "appearance"), ("morph", "morph_get"),
 	};
 
@@ -3399,7 +3401,7 @@ public static class ModApi
 		T("charge_spell", "charge_spell"),
 		T("play_sound play_sound_at stop_sound play_music stop_music", "play_sound play_sound_at stop_sound play_music stop_music"),
 		T("play_animation stop_animation", "play_animation stop_animation"),
-		T("modify_opinion add_deed opinion", "modify_opinion add_deed query:opinion"),
+		T("modify_opinion add_deed opinion", "modify_opinion add_deed query:opinion query:opinion_uid"),
 		T("npc_follow npc_go_to npc_flee npc_attack npc_set_hostile npc_stop", "npc_follow npc_go_to npc_flee npc_attack npc_set_hostile npc_stop"),
 		T("set_time_of_day time_of_day set_weather", "set_time_of_day query:time_of_day set_weather"),
 		T("gold give_gold", "query:gold give_gold"),

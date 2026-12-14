@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <vector>
 
 #include "core/payload_bridge_fable2.h"
 #include "core/seqlock_table.h"
@@ -105,8 +106,29 @@ bool StatedAppearanceFor(uint32_t component, uint32_t* out) {
   }
 }
 
-/// Resets the stated appearance cache on the guest thread during level unload so tombstones never leak.
-void ClearStatedAppearances() {
+/// Drops the destroyed components' tombstones at a level unload (guest thread), keeping every live
+/// component's statement: an entity that survives the unload keeps its CECGraphicAppearance untouched
+/// (the entity manager's unload destroys only entities flagged +0x90 bit 3, TU1 `823647E0 rlwinm
+/// r10,r11,0,28,28 / 823647EC bl lhEntity_Destroy`, disc 0x8235FE80 / 0x8235FE8C, and calls the
+/// component's vf13, a nullsub for component 3), so nothing restates it. The live entries are
+/// re-inserted into the emptied table; a host read during the rebuild sees the constructor's look.
+void CompactStatedAppearances() {
+  struct Kept {
+    uint32_t component;
+    uint32_t words[kAppearanceWords];
+  };
+  std::vector<Kept> kept;
+  for (uint32_t i = 0u; i < kSlots; ++i) {
+    StatedAppearance& slot = g_appearances[i];
+    const uint32_t component = slot.component.load(std::memory_order_relaxed);
+    if (component > kGone) {
+      Kept entry{component, {}};
+      for (uint32_t w = 0u; w < kAppearanceWords; ++w) {
+        entry.words[w] = slot.words[w].load(std::memory_order_relaxed);
+      }
+      kept.push_back(entry);
+    }
+  }
   for (uint32_t i = 0u; i < kSlots; ++i) {
     StatedAppearance& slot = g_appearances[i];
     if (slot.component.load(std::memory_order_relaxed) != kEmpty) {
@@ -119,6 +141,9 @@ void ClearStatedAppearances() {
   }
   for (uint32_t i = 0u; i < kSlots / 64u; ++i) {
     g_probed[i].store(0ull, std::memory_order_release);
+  }
+  for (const Kept& entry : kept) {
+    refii_bridge_note_appearance(entry.component, entry.words);
   }
 }
 

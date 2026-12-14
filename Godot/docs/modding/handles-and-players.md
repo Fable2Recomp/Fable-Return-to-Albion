@@ -140,9 +140,12 @@ local co-op and on an online host that is the hero itself. On an online joiner:
 
 - a write to player one's hero (the host's, replicated here) is refused: the call answers false (0
   added) and the log says why once;
-- gold, renown, morality, purity and `give_experience` are **host only**: the game's own writers change
-  them only on the session host, so on a joiner they are refused (false, one log line) for either hero —
-  make them on the host (`world_here()`), or ask the host with `send_to_partner`;
+- renown, morality and purity are **host only**: the game's own writers change them only on the session
+  host, so on a joiner they are refused (false, one log line) for either hero — make them on the host
+  (`world_here()`), or ask the host with `send_to_partner`;
+- `give_experience` changes the joiner's own hero there (the game sends the change to the host);
+  `give_gold` to the joiner's own hero is made by the host and reaches the joiner's purse a moment later
+  through the game's own purse message (true means sent);
 - a joiner builds no Health component: `set_health` / `modify_health` answer false there, for both
   heroes — change health on the host. `health` of the joiner's OWN hero (`player_hero(2)`) answers the
   current and maximum the host states to the joiner's HUD (whole numbers, as the game sends them; nil

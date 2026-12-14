@@ -83,8 +83,6 @@
 namespace refii::vfs {
 uint64_t NewGameTransitionResult(uint32_t* generation);
 uint32_t GuestTickPumpHeroStateApplied(uint32_t player);
-int32_t GuestSavedGameCount();
-void RefreshGuestSavedGameCount();
 void FinishStuckInGameLoadingScreenFromHost(uint8_t* base);
 int32_t FrontEndSubtitles();
 int32_t CoopSplitInEffect();

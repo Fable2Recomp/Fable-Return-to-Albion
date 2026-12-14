@@ -120,20 +120,4 @@ public sealed class FrontEndAuditFixTests
 		stated.SaveCard(Call("@FrontEnd.SaveCard", "0", "1", "00000001"));
 		AssertThat(stated.CardsSince(opened, 1)?[0].Slot == 1).IsTrue();
 	}
-
-	/// <summary>OpenDialog's statement: owner, texts, allow-cancel, cancel tag and glyph as called.</summary>
-	[TestCase]
-	public void TheDialogIsTakenAsStated()
-	{
-		var stated = new Engine_FrontEndStated();
-		stated.OpenDialog(Call("@FrontEnd.Dialog", "4D0A1000", "Accept", "No saves were found.", "1",
-			"GUI_BUTTONS_CANCEL", "00C0FFEE"));
-		AssertThat(stated.LastDialog is { } dialog && dialog.Owner == 0x4D0A1000u && dialog.Ok == "Accept" &&
-			dialog.Body == "No saves were found." && dialog.AllowCancel && dialog.CancelTag == "GUI_BUTTONS_CANCEL" &&
-			dialog.Glyph == 0xC0FFEEu).IsTrue();
-
-		ulong first = stated.LastDialog!.Value.Sequence;
-		stated.OpenDialog(Call("@FrontEnd.Dialog", "4D0A1000", "GUI_OK", "Body", "0", "", "00000002"));
-		AssertThat(stated.LastDialog is { AllowCancel: false, CancelTag: "" } again && again.Sequence > first).IsTrue();
-	}
 }

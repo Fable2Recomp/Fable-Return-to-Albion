@@ -66,11 +66,9 @@
 // record lookup), so they write exactly where the loaded scene would have.
 //
 // THE FRONT END'S STATEMENTS. Its writers store a quad record's +512 inline (no setter) and only
-// through +4, so on a handle they skip. The load fan's cards are stated at StampSaveCard
-// (`sub_826E1408` / disc `sub_826C9828`) as (save, card slot, texture), each save's screenshot
-// also as the element's texture where the stamp takes it (0x826e14b0 / disc 0x826c98d0, r30 the
-// hash); the dialog at OpenDialog (`sub_826E40E0` / disc `sub_826CB158`) as its texts, cancel and
-// Y glyph. See each.
+// through +4, so on a handle they skip. The load fan's cards are stated by the Load Game lever
+// (gui_screen_stub_frontend_load.cpp); the dialog's OpenDialog (`sub_826E40E0` / disc `sub_826CB158`)
+// states its warning instead of filling the page (frontend_warning.cpp).
 //
 // TEXTS. SetText (TU1 `sub_82425DD0`: r3 element, r4 presentation, r5 the text's handle) and
 // SetTextFromTag (`sub_82425F40`: r3 element, r4 the tag) store only through +4 and bail without
@@ -100,7 +98,6 @@
 #include "core/payload_bridge_fable2.h"
 #include "gui/gui_told_statements.h"
 #include "hooks/page_fills_stated.h"
-#include "hooks/frontend_stated.h"
 #include "hooks/ppc_externs.h"
 
 extern "C" uint8_t* RefiiGuestBase(void);
@@ -146,11 +143,6 @@ constexpr uint32_t kAttributeIdMask = 0x07FFFFFFu;
 // The attribute ids' globals (static init 0x83294294 onward; the setters load them).
 constexpr refii::guest::Addr kAttrStartTime{0x834BE510u};  // the deserialiser's 0x0002 pair (0x82bc83ec)
 constexpr refii::guest::Addr kAttrEndTime{0x834BE514u};
-
-constexpr refii::guest::Addr kCardBlankTexture{0x8349B600u};
-constexpr refii::guest::Addr kCoopCardBlankTexture{0x83498118u};  // the co-op picker's blank card (0x8243b290)
-constexpr refii::guest::Addr kGlyphCancelTexture{0x8349B694u};
-constexpr refii::guest::Addr kGlyphOtherTexture{0x8349B690u};
 
 constexpr refii::guest::Addr kQuadRecordCtor{0x8286DAC8u};  // (this) -> this
 constexpr uint32_t kQuadRecordSize = 576u;                  // `li r3,0x240` in `sub_829B8480`
@@ -269,7 +261,6 @@ std::vector<uint16_t> WideUnits(uint8_t* base, uint32_t handle) {
 
 std::atomic<uint64_t> g_passes{0};
 std::atomic<uint64_t> g_unknown_destroys{0};
-std::atomic<uint64_t> g_gamefaces_destroyed{0};
 std::atomic<uint64_t> g_texts{0};
 std::atomic<uint64_t> g_inert_answers{0};
 std::atomic<uint64_t> g_textures_named{0};
@@ -416,7 +407,6 @@ REX_EXTERN(rex_CGameface_Destructor) {
     REXLOG_INFO("Refii gameface 0x{:08X} destroyed: callback +588 = 0x{:08X}, ctx +592 = 0x{:08X}", gameface,
                 LoadGuestU32(base, gameface + Table().gameface_callback),
                 LoadGuestU32(base, gameface + Table().gameface_callback_ctx));
-    ++g_gamefaces_destroyed;
     refii::headless::DestroyRemaining(Table(), ctx, base, gameface);
     refii_bridge_stated_screen(0xFFFFFFFFu);  // no Gameface, no screen up
     refii_bridge_stated_screens_up(0u);
@@ -514,52 +504,6 @@ REX_EXTERN(rex_CPresentation_SetUpdateParked) {
 
 namespace {
 
-/// THE HUD REGISTRIES' NAMES, counted. The GUI's typed registries (`*(*(GUI+32)+32)` +28..+32,
-/// `sub_827F0F00`) each hold a map at +4 whose size is +12; the filer (`sub_827F1880`) makes a
-/// name per bound element, a screen's unfile (`sub_827F1A48`) erases the names its elements
-/// carry, and every writer and read-back (`sub_822A9C60`) answers nothing for a name the map does
-/// not hold. Logged when any count changes and on the first census after a gameface is destroyed
-/// (an in-game reload builds a new GUI), so a run says when names leave and how many.
-void CensusHudRegistries(uint8_t* base) {
-    static std::mutex m;
-    static std::vector<uint32_t> said;
-    static uint64_t said_epoch = 0;
-    const uint64_t epoch = g_gamefaces_destroyed.load();
-    const uint32_t gui = LoadGuestU32(base, refii::guest::Address(0x83496B08u));
-    const uint32_t hud = Plausible(gui) ? LoadGuestU32(base, gui + 32u) : 0u;
-    const uint32_t set = Plausible(hud) ? LoadGuestU32(base, hud + 32u) : 0u;
-    if (!Plausible(set)) {
-        return;
-    }
-    const uint32_t begin = LoadGuestU32(base, set + 28u);
-    const uint32_t end = LoadGuestU32(base, set + 32u);
-    if (!Plausible(begin) || end < begin || (end - begin) > 64u * 4u) {
-        return;
-    }
-    std::vector<uint32_t> counts;
-    for (uint32_t at = begin; at < end; at += 4u) {
-        const uint32_t registry = LoadGuestU32(base, at);
-        counts.push_back(Plausible(registry) ? LoadGuestU32(base, registry + 12u) : 0xFFFFFFFFu);
-    }
-    std::string was;
-    {
-        std::lock_guard<std::mutex> lock(m);
-        if (counts == said && epoch == said_epoch) {
-            return;
-        }
-        for (const uint32_t n : said) {
-            was += std::to_string(n) + ' ';
-        }
-        said = counts;
-        said_epoch = epoch;
-    }
-    std::string now;
-    for (const uint32_t n : counts) {
-        now += std::to_string(n) + ' ';
-    }
-    REXLOG_INFO("Refii HUD registries 0x{:08X}: names per registry [ {}] (was [ {}])", set, now, was);
-}
-
 /// THE ENGINE'S PER-FRAME COST: the gameface pass (vf +40, rex_CGameface_Update), the hook's whole
 /// body per call, logged as median / p95 / mean every kCostWindow calls. The payload has no Tracy
 /// (Fable2/src/hooks/CMakeLists.txt), so it is timed here.
@@ -609,7 +553,7 @@ void NoteEngineCost(uint64_t pass_ns, size_t presentations) {
 /// front-end GUI (`sub_82319BE8` 0x82319e74, through `*(*(APP+8)+0x50)+0x10`); neither uses the
 /// result. Shipped, it copies input through the scene manager into the kernel list's focus
 /// (`sub_822CFF68`), ticks the gameplan (`sub_822CFD08`) and calls vf +4 on each kernel-list entry:
-/// none of the three exists (THE GAMEFACE), so the pass is the HUD census only.
+/// none of the three exists (THE GAMEFACE), so the pass is timed only.
 REX_EXTERN(rex_CGameface_Update) {
     REX_FUNC_PROLOGUE();
     const uint32_t gameface = ctx.r3.u32;
@@ -617,9 +561,6 @@ REX_EXTERN(rex_CGameface_Update) {
     const size_t live = refii::headless::CountOn(gameface);
     if (live != 0u) {
         const uint64_t passes = ++g_passes;
-        if ((passes % 30u) == 0u) {
-            CensusHudRegistries(base);
-        }
         if (Milestone(passes) && passes < 4096u) {
             REXLOG_INFO("Refii headless presentation: gameface 0x{:08X} pass #{} with {} headless presentation(s)",
                         gameface, passes, live);
@@ -748,13 +689,6 @@ void StateTexture(uint32_t element, uint32_t hash) {
 
 namespace {
 
-/// The portrait the StampSaveCard call in flight on this thread stamped, 0 for none.
-thread_local bool t_stamping_card = false;
-thread_local uint32_t t_card_portrait = 0u;
-
-std::atomic<uint64_t> g_cards_stated{0};
-std::atomic<uint64_t> g_dialogs_stated{0};
-
 /// A wide LHString handle's text (WideUnits) as UTF-8.
 std::string Utf8(const std::vector<uint16_t>& units) {
     std::string text;
@@ -810,165 +744,7 @@ void PostFrontEnd(const char* name, std::initializer_list<std::string> arguments
 // A save's screenshot, inside StampSaveCard (TU1 `sub_826E1408` 0x826e14b0, disc `sub_826C9828`
 // 0x826c98d0): r3 the card's element, r30 the hash `sub_824714E8` derived (0x826e1478).
 void RefiiHeadlessStampTexture(PPCRegister& element, PPCRegister& hash) {
-    if (t_stamping_card) {
-        t_card_portrait = hash.u32;
-    }
     StateTexture(element.u32, hash.u32);
-}
-
-// THE LOAD FAN'S CARDS. StampSaveCard (TU1 `sub_826E1408`, disc `sub_826C9828`): r3 the front-end
-// root, r4 the save's index (into root+84 / disc root+72), r5 the user, r6 the card slot, the index
-// into the card element names `dword_8349B5C8` (disc 0x8349B048). Its one caller is the dispatch's
-// Load Game path, once per save 0 .. min(count, 6) - 1 with r6 = index + root+0x4C (TU1 0x826e0734
-// .. 0x826e0748; disc root+0x40, 0x826c8b64 .. 0x826c8b78), right after it set every card 1..6 to
-// the blank `dword_8349B600` (TU1 0x826e06ac .. 0x826e070c; disc `dword_8349B080`, 0x826c8adc ..
-// 0x826c8b3c). It stamps the save's screenshot only for a loadable record (`+24`, 0x826e1448 / disc
-// 0x826c9868) with a nonzero hash (0x826e1480 / 0x826c98a0). Stated after the call as
-// `@FrontEnd.SaveCard` (index, slot, texture hash): the stamped portrait, else the blank.
-PPC_EXTERN_FUNC(__imp__rex_lhGui_FrontendRoot_StampSaveCard);
-REX_EXTERN(rex_lhGui_FrontendRoot_StampSaveCard) {
-    REX_FUNC_PROLOGUE();
-    const uint32_t index = ctx.r4.u32;
-    const uint32_t slot = ctx.r6.u32;
-    t_stamping_card = true;
-    t_card_portrait = 0u;
-    __imp__rex_lhGui_FrontendRoot_StampSaveCard(ctx, base);
-    t_stamping_card = false;
-    refii::vfs::FrontEndCardStamped();
-    const uint32_t texture = t_card_portrait != 0u ? t_card_portrait : LoadGuestU32(base, kCardBlankTexture);
-    PostFrontEnd("@FrontEnd.SaveCard", {std::to_string(index), std::to_string(slot), Hex(texture)});
-    const uint64_t n = ++g_cards_stated;
-    if (Milestone(n)) {
-        REXLOG_INFO("Refii front end: save {} stated on card {}, texture 0x{:08X}{} (#{})", index, slot, texture,
-                    t_card_portrait != 0u ? "" : " (blank)", n);
-    }
-}
-
-// THE CO-OP SAVE PICKER'S FAN. Its opener (TU1 `sub_8243B070`, disc `sub_8247C328`; one caller, the
-// co-op screen's input handler `sub_82438CF8` 0x82439430): r3 the screen. With a profile (+292 != -1)
-// and a save listed (+404..+408, 0x8243b0a0) it builds the cards' texts (`sub_8243B678`), sets +396,
-// the card the first save sits on, by the count: 1-2 saves card 3, 3-4 card 2, else card 1
-// (0x8243b1fc..0x8243b224, disc 0x8247c4b4..0x8247c4dc), and stamps cards 1..6 through `sub_8243B520`
-// / disc `sub_8247C7D8` (save k - first's screenshot, else the blank; 0x8243b2b4 / 0x8243b2d4, disc
-// 0x8247c56c / 0x8247c58c — each portrait stated by RefiiHeadlessInlineTexture). It sets the cursor
-// (+392, 0x8243b318 / disc 0x8247c5d0) and shows the picker (`sub_8243B440(screen, 1)` 0x8243b370,
-// disc 0x8247c628). Stated after the call as `@CoopPicker.Open` (screen, first card, saves, cursor, a bit
-// per save whose header parsed — `*(+452) + 24` at stride 40 / disc 36 (0x8243b2bc `addi r27,r27,0x28`,
-// disc 0x8247c574 `addi r27,r27,0x24`); TU1 refuses A on the others at 0x82438db4 — the save the
-// cursor steps over, then each card's text as `sub_8243B678` built it into +436): the opener's own
-// products, taken when it returned; nothing is stated when its gate turned it away.
-//
-// The save the cursor steps over is the opener's own `sub_82439630` / disc `sub_8247A828` (r25 at
-// 0x8243b234 / disc 0x8247c4ec, -1 for none): with player two on player one's profile (+292 == +288),
-// the index of the save player one is playing; left and right loop past it (0x82438e04 / 0x82438e78,
-// disc 0x8247a004) and its card is stamped dimmed (`xori r6` 0x8243b2b0 / disc 0x8247c568).
-//
-// THE PORTRAITS PAST THE SIXTH SAVE, by the opener's own derivation for cards 1..6 (0x8243b26c..
-// 0x8243b294, disc 0x8247c524..0x8247c54c): a loadable record (+24) gets `sub_824714E8(&hash,
-// record + 16)` / disc `sub_8283D088`, else the blank `dword_83498118` / disc `dword_8349803C`. Stated as
-// `@CoopPicker.Portrait` (screen, save, texture hash) for saves 6 .. count - 1, which no card carries.
-PPC_EXTERN_FUNC(__imp__rex_lhGuiCoopScreen_OpenSavePicker);
-PPC_EXTERN_FUNC(rex_lhGuiCoopScreen_OwnSaveIndex);
-PPC_EXTERN_FUNC(rex_lhSaveRecord_ScreenshotTexture);
-REX_EXTERN(rex_lhGuiCoopScreen_OpenSavePicker) {
-    REX_FUNC_PROLOGUE();
-    const uint32_t screen = ctx.r3.u32;
-    __imp__rex_lhGuiCoopScreen_OpenSavePicker(ctx, base);
-    if (!Plausible(screen) || LoadGuestU32(base, screen + 292u) == 0xFFFFFFFFu) {
-        return;
-    }
-    const uint32_t saves = (LoadGuestU32(base, screen + 408u) - LoadGuestU32(base, screen + 404u)) / 4u;
-    const uint32_t first = LoadGuestU32(base, screen + 396u);
-    if (saves == 0u || saves > 4096u) {
-        return;
-    }
-    const uint32_t cursor = LoadGuestU32(base, screen + 392u);
-    const uint32_t headers = LoadGuestU32(base, screen + 452u);
-    const uint32_t stride = refii::guest::SaveRecordStride();
-    uint32_t valid = 0u;
-    for (uint32_t i = 0; i < saves && i < 32u && Plausible(headers); ++i) {
-        if (base[headers + (stride * i) + 24u] != 0u) valid |= 1u << i;
-    }
-    const uint32_t frame = (ctx.r1.u32 - 0x40u) & ~0xFu;
-    PPCContext own = ctx;
-    own.r1.u32 = frame;
-    own.r3.u32 = screen;
-    rex_lhGuiCoopScreen_OwnSaveIndex(own, base);
-    const int32_t own_save = static_cast<int32_t>(own.r3.u32);
-    const uint32_t texts = LoadGuestU32(base, screen + 436u);
-    const uint32_t texts_end = LoadGuestU32(base, screen + 440u);
-    const uint32_t described = Plausible(texts) && texts_end >= texts ? (texts_end - texts) / 4u : 0u;
-
-    refii::vfs::GuiNativeCall call;
-    call.name = "@CoopPicker.Open";
-    const auto add = [&call](std::string value) {
-        refii::vfs::GuiNativeArgument argument;
-        argument.kind = refii::vfs::GuiNativeArgument::Kind::kString;
-        argument.text = std::move(value);
-        call.arguments.push_back(std::move(argument));
-    };
-    add(Hex(screen));
-    add(std::to_string(first));
-    add(std::to_string(saves));
-    add(std::to_string(cursor));
-    add(std::to_string(valid));
-    add(std::to_string(own_save));
-    for (uint32_t i = 0; i < saves && i < 32u; ++i) {
-        add(i < described ? Utf8(WideUnits(base, texts + (i * 4u))) : std::string());
-    }
-    refii::vfs::PostGuiNativeCall(std::move(call));
-
-    constexpr uint32_t kCards = 6u;
-    const uint32_t blank = LoadGuestU32(base, kCoopCardBlankTexture);
-    for (uint32_t i = kCards; i < saves && i < 32u && Plausible(headers); ++i) {
-        const uint32_t record = headers + (stride * i);
-        uint32_t texture = blank;
-        if (base[record + 24u] != 0u) {
-            PPCContext call_portrait = ctx;
-            const uint32_t out = frame + 0x20u;
-            StoreGuestU32(base, out, 0u);
-            call_portrait.r1.u32 = frame;
-            call_portrait.r3.u32 = out;
-            call_portrait.r4.u32 = record + 16u;
-            rex_lhSaveRecord_ScreenshotTexture(call_portrait, base);
-            texture = LoadGuestU32(base, out);
-        }
-        PostFrontEnd("@CoopPicker.Portrait", {Hex(screen), std::to_string(i), Hex(texture)});
-    }
-    REXLOG_INFO("Refii co-op picker: opened by 0x{:08X}, {} save(s) from card {}, cursor {}, steps over {}, "
-                "valid 0x{:X}", screen, saves, first, cursor, own_save, valid);
-}
-
-// THE FRONT END'S DIALOG. OpenDialog (TU1 `sub_826E40E0`, disc `sub_826CB158`) is vtable slot
-// +0x20 of the title (0x820D09C4 / disc 0x820CD110) and, through `sub_826E1C50` 0x826e1c6c (disc
-// `sub_826CA068` 0x826ca084), of the main-menu root (0x820D0934 / disc 0x820CD524): r3 the owner,
-// r4 the OK text -> `dialog.Group.OK` (0x826e4158 / 0x826cb1cc), r5 the body ->
-// `dialog.Group.yousure` (0x826e4180 / 0x826cb1f4), r6 allow-cancel (`clrlwi r11,r28,24`
-// 0x826e41d4 / 0x826cb248). Set: `dialog.Group.cancel` = tag "GUI_BUTTONS_CANCEL" through
-// `sub_8230E0E8` (0x826e41e0 .. 0x826e4210 / 0x826cb254 .. 0x826cb284) and
-// `dialog.Group.icon_button_y` = `dword_8349B694` "art\gui\persistant\abyx.tex" (0x826e4250 /
-// disc `dword_8349B0EC` 0x826cb2c4). Clear: the empty wide string (0x826e4268 / 0x826cb2dc) and
-// `dword_8349B690` "art\gui\frames\blank.tex" (0x826e42b8 / disc `dword_8349B0E8` 0x826cb32c).
-// Stated after the call as `@FrontEnd.Dialog` (owner, OK, body, allow-cancel, cancel tag, glyph
-// hash); the texts are read before it.
-PPC_EXTERN_FUNC(__imp__rex_lhGui_FrontendRoot_OpenDialog);
-REX_EXTERN(rex_lhGui_FrontendRoot_OpenDialog) {
-    REX_FUNC_PROLOGUE();
-    const uint32_t owner = ctx.r3.u32;
-    const std::string ok = Utf8(WideUnits(base, ctx.r4.u32));
-    const std::string body = Utf8(WideUnits(base, ctx.r5.u32));
-    const bool allow_cancel = (ctx.r6.u32 & 0xFFu) != 0u;
-    refii::vfs::FrontEndDialogOpening();
-    __imp__rex_lhGui_FrontendRoot_OpenDialog(ctx, base);
-    refii::vfs::FrontEndDialogOpened(owner);
-    const uint32_t glyph = LoadGuestU32(base, allow_cancel ? kGlyphCancelTexture : kGlyphOtherTexture);
-    PostFrontEnd("@FrontEnd.Dialog", {Hex(owner), ok, body, allow_cancel ? "1" : "0",
-                                      allow_cancel ? "GUI_BUTTONS_CANCEL" : "", Hex(glyph)});
-    const uint64_t n = ++g_dialogs_stated;
-    if (Milestone(n)) {
-        REXLOG_INFO("Refii front end: dialog stated by 0x{:08X}, {} cancel, glyph 0x{:08X}, body '{}' (#{})", owner,
-                    allow_cancel ? "with" : "no", glyph, body, n);
-    }
 }
 
 namespace {
@@ -1278,61 +1054,4 @@ REX_EXTERN(rex_lhGuiSlider_SetValue) {
     }
 }
 
-// THE CO-OP SCREEN (24), STATED. Its handler keeps the left page's row map at +32 and the right's at
-// +144 (each map +12 the focus, +16 accepted), the save picker's shown byte +304 and cursor +392,
-// and the closing byte +268. Their writers, besides the constructor `sub_82434DD8`:
-//   OnEnter (TU1 `sub_824353E0`, disc `sub_82476600`; vtable slot +8): accepted 0 on both pages
-//     (0x824359f4 / 0x824359f8, disc 0x82476c14 / 0x82476c18) and closing 0 (0x8243597c, disc
-//     0x82476b9c), all `r27`, which is `li r27, 0` (0x82435408 / disc 0x82476628) — `@Coop.Enter`;
-//   SetAccepted (TU1 `sub_8243AC48`, disc `sub_8247BF00`): r3 the map, r4 the page's name prefix,
-//     r5 the flag, stored at map+16 (0x8243ac60 / disc 0x8247bf18) — `@Coop.Accepted`;
-//   Finish (TU1 `sub_8243A4D0`, disc `sub_8247B6C8`): closing = 1 (0x8243a5c0 / disc 0x8247b7b8)
-//     on every path past its own `+268` gate (0x8243a4e8 / disc 0x8247b6e0) — `@Coop.Closing`;
-//   the picker's SetShown (TU1 `sub_8243B440`, disc `sub_8247C6F8`): r4 stored at +304
-//     (0x8243b4f0 / disc 0x8247c7a8) — `@CoopPicker.Shown`;
-//   the picker's cursor (TU1 `sub_82439738`, disc `sub_8247A930`): r4 stored at +392 when in range,
-//     returning 1 (0x82439854 / disc 0x8247aa4c) — `@CoopPicker.Cursor`;
-//   the picker's open, above, with the cursor it starts on.
-// The right page's focus is the row cursor's own statement (`@Widget.Select` on its pickboxes).
-REX_EXTERN(rex_lhGuiCoopScreen_OnEnter) {
-    REX_FUNC_PROLOGUE();
-    const uint32_t screen = ctx.r3.u32;
-    __imp__rex_lhGuiCoopScreen_OnEnter(ctx, base);
-    PostFrontEnd("@Coop.Enter", {Hex(screen)});
-    REXLOG_INFO("Refii co-op screen: 0x{:08X} entered", screen);
-}
-
-REX_EXTERN(rex_lhGuiCoopScreen_SetAccepted) {
-    REX_FUNC_PROLOGUE();
-    const uint32_t map = ctx.r3.u32;
-    const std::string page = CharStringText(base, ctx.r4.u32);
-    const bool accepted = (ctx.r5.u32 & 0xFFu) != 0u;
-    __imp__rex_lhGuiCoopScreen_SetAccepted(ctx, base);
-    PostFrontEnd("@Coop.Accepted", {Hex(map), page, accepted ? "1" : "0"});
-    REXLOG_INFO("Refii co-op screen: '{}' {}accepted", page, accepted ? "" : "not ");
-}
-
-REX_EXTERN(rex_lhGuiCoopScreen_Finish) {
-    REX_FUNC_PROLOGUE();
-    const uint32_t screen = ctx.r3.u32;
-    __imp__rex_lhGuiCoopScreen_Finish(ctx, base);
-    PostFrontEnd("@Coop.Closing", {Hex(screen)});
-}
-
-REX_EXTERN(rex_lhGuiCoopScreen_SetPickerShown) {
-    REX_FUNC_PROLOGUE();
-    const uint32_t screen = ctx.r3.u32;
-    const bool shown = (ctx.r4.u32 & 0xFFu) != 0u;
-    __imp__rex_lhGuiCoopScreen_SetPickerShown(ctx, base);
-    PostFrontEnd("@CoopPicker.Shown", {Hex(screen), shown ? "1" : "0"});
-}
-
-REX_EXTERN(rex_lhGuiCoopScreen_SetPickerCursor) {
-    REX_FUNC_PROLOGUE();
-    const uint32_t screen = ctx.r3.u32;
-    const uint32_t cursor = ctx.r4.u32;
-    __imp__rex_lhGuiCoopScreen_SetPickerCursor(ctx, base);
-    if ((ctx.r3.u32 & 0xFFu) != 0u) {
-        PostFrontEnd("@CoopPicker.Cursor", {Hex(screen), std::to_string(cursor)});
-    }
-}
+// THE CO-OP SCREEN (24) is ported: gui_screen_stub_coop.cpp states it.

@@ -20,6 +20,8 @@ set(REFII_HOOK_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/camera_statements.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_dog_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_ui_hooks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_world_pickers.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/coop_social_pickers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/xsession_leave_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/lua_binding_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/property_hooks.cpp

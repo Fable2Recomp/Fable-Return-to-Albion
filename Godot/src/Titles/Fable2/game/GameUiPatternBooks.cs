@@ -117,7 +117,6 @@ public partial class GameUi
 			FreeView(ref _cardView);
 			FreeView(ref _saveCardView);
 			FreeView(ref _warningView);
-			_guestDialogShownText = null;
 			_hostBoxShown = null;
 		}
 

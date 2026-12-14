@@ -4,6 +4,7 @@
 #include "vfs_hooks_private.h"
 #include "core/fable2_entity_walk.h"
 #include "core/payload_bridge_fable2.h"
+#include "core/players_state.h"
 #include "core/precise_sleep.h"
 #include "core/rex_payload_bridge.h"
 #include "core/guest_build.h"
@@ -129,20 +130,9 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
     return refii::fable2::walk::Plausible(at) ? at : 0u;
   }();
 
-  uint32_t hero_p1 = 0u;
-  uint32_t hero_p2 = 0u;
-  if (refii::fable2::walk::Plausible(em)) {
-    const uint32_t obj1 = refii_bridge_hero_one_holder(base, em);
-    if (refii::fable2::walk::Plausible(obj1)) {
-      const uint32_t e1 = refii::vfs::LoadGuestU32(base, obj1);
-      if (refii::fable2::walk::Plausible(e1)) hero_p1 = e1;
-    }
-    const uint32_t obj2 = refii::vfs::LoadGuestU32(base, em + 116u);
-    if (refii::fable2::walk::Plausible(obj2)) {
-      const uint32_t e2 = refii::vfs::LoadGuestU32(base, obj2);
-      if (refii::fable2::walk::Plausible(e2)) hero_p2 = e2;
-    }
-  }
+  // The players' heroes as lhEntityManager_Add stated them (core/players_state.h).
+  const uint32_t hero_p1 = refii_bridge_player_hero(1);
+  const uint32_t hero_p2 = refii_bridge_player_hero(2);
 
   refii::fable2::walk::HooksCallbacks callbacks{};
   callbacks.enable_partition = true;
@@ -163,7 +153,7 @@ void PublishEntityStep(uint8_t* base, bool from_hf) {
 
   refii::fable2::walk::PublishGuestStep(
       refii::hostcore::GuestMemoryView{base, refii_bridge_guarded_copy_fn()}, em, wm, sim_tick,
-      guest_frame, hero_p1, hero_p2, false,
+      guest_frame, hero_p1, hero_p2,
       [](uint32_t addr) { return refii::guest::Address(addr); }, callbacks, dog_p1, dog_p2);
   if (from_hf) {
     refii_bridge_entities_mark_hf_published();

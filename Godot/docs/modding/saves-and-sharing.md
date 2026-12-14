@@ -123,9 +123,10 @@ Archon's Toolbox and relaunch").
 
 Mods fuse into a save: a mod's items and equipment are record ids in the game's own inventory
 data, a mod's player values live in the player store beside the save, and `RefiiModSave` is in
-the save's Lua table. Refii stamps every save with the mod set it was written under and filters a
-save loaded with some of those mods missing, so the game never meets a record it cannot resolve
-and a mod enabled again gets its things back. A Refii save stays the console game's format.
+the save's Lua table. Refii stamps every save with the mod set it was written under, tells the
+player before a save made with mods that are now missing loads, and holds those mods' player values
+beside it until they are enabled again. The game's own files are written and read by the game alone,
+exactly as on a console: a Refii save stays the console game's format.
 
 ### The save's layers
 
@@ -137,7 +138,7 @@ them form layers that apply only when present; the game reads none of them.
 |---|---|---|---|
 | base | the game's seven files | always | the save, as a 360 or Xenia reads it |
 | `refii` | `refii_save.json` → `"refii"`; `refii_player.txt`, `refii_blob_*.bin` | a save written by Refii | the build, when, and the player store's saved values |
-| `mods` | `refii_save.json` → `"mods"` | a save written under at least one mod, or holding filtered records | the stamp and the held records |
+| `mods` | `refii_save.json` → `"mods"` | a save written under at least one mod, or holding something for one | the stamp and what is held |
 | `archon` | `refii_save.json` → `"archon"` | a save written with Archon's Toolbox installed | the toolbox's bank hash, runner version and enabled mods |
 
 `refii_save.json`, schema `refii-save/1`:
@@ -170,9 +171,10 @@ them form layers that apply only when present; the game reads none of them.
   `session` (applied for a co-op session only: it never fuses, and its absence raises no box),
   `records` (the GDB record ids the mod's patch ADDS) and `keys` (the save-key prefixes the mod
   owns: its name and a dot).
-- `held` is what the filter took out of the save for a missing mod, kept to put back: inventory
-  items, worn modifiers pointing at them, last-wielded weapon ids among them, and the player
-  store's lines under the mod's prefixes.
+- `held` is what is kept for a mod beside the save: the player store's lines under a missing mod's
+  prefixes (held at a load, put back when the mod is enabled again), and the inventory items, worn
+  modifiers and weapon ids an earlier build took out of the game's files. Those records are in no
+  game file; they stay here as they are and are never dropped.
 - Archon's Toolbox mods are listed on the "Mods in this save" page under their own heading, and
   nothing of theirs is filtered: their state lives inside the save's script table, which cannot be
   cut apart safely, so it stays verbatim and the toolbox's own runner deals with a missing mod.
@@ -180,9 +182,9 @@ them form layers that apply only when present; the game reads none of them.
 ### When a save is stamped
 
 After the game writes a save — manual, autosave, checkpoint, player one's and player two's, an
-online joiner's own — the sidecar is written: the running set, the `refii` layer, and the held
-records of mods still missing. A mod the save never saw is safe to add: no box, and the next save
-stamps it.
+online joiner's own — the sidecar is written: the running set, the `refii` layer, and everything
+held. A mod the save never saw is safe to add: no box, and the next save stamps it. The game's own
+files are written by the game alone; Refii never opens one for writing.
 
 ### When a save is loaded
 
@@ -191,40 +193,35 @@ Presence is by NAME: a mod present at another version is not missing.
 
 - Same set, or only additions or version changes: the save loads as it is.
 - Mods in the stamp not enabled now (session mods excepted): the start is held, and a box names
-  them — *"This save was made with mods that are not enabled: Souls Combat 0.1.0 … Items and
-  equipment from them will be left out, and so will their saved values. They are kept with the
-  save and come back when the mod is enabled again. Continue?"* **Continue** filters the save and
-  starts it; **Cancel** leaves the front end on the save list.
-- Held records of a mod enabled again are put back before the game reads the save.
+  them and says that what they left in the save is kept with it and comes back when the mod is
+  enabled again. **Continue** holds the missing mods' player-store keys beside the save and starts
+  it; **Cancel** leaves the front end on the save list.
+- Held keys of a mod enabled again are put back into the player store before the game reads the save.
 
-The filter takes the missing mods' records out of every entity's inventory (a chest can hold a
-mod's item too), re-points the worn modifiers, zeroes the weapon ids among them and drops the
-player store's keys; the hero's removals go under `held`. The unfiltered main save is kept beside
-it as `refii_mainsave_unfiltered.bin` until the next save replaces both. Once the save's Lua table
-is loaded (`save_loaded`), the missing mods' `RefiiModSave` keys are dropped too. Player two's
-hero read off a save is filtered with the same sets; online, a joiner's own save is checked on the
-joiner's machine.
-
-The game itself tolerates an unresolved record as a dead inventory entry, so the filter is what
-keeps saves clean, not what keeps the game up.
+The game's files are read as they are. A missing mod's item in them is read by the game as an
+unresolved entry (the game tolerates one: a dead inventory entry, a worn modifier that adds nothing),
+and it is a whole item again once the mod is enabled. Once the save's Lua table is loaded
+(`save_loaded`), the missing mods' `RefiiModSave` keys are dropped. Player two's kit read off a save
+leaves a missing mod's records out; online, a joiner's own save is checked on the joiner's machine.
 
 ### On an Xbox 360 or in Xenia
 
 A Refii save folder copied into a Xenia profile's `4D5307F1/00000001/` loads there; a real 360
 takes the same files wrapped into a console-signed package (Refii does not sign one). Copy the
-game's seven files; Refii's own files beside them stay behind. A mod's items are kept in those
-files of Refii's at every save, so the game's files carry none of them.
+game's seven files; Refii's own files beside them stay behind. No bundled mod puts a record of
+its own into a save. An item a third-party mod adds is, for now, written by the game into its own
+files like any item, and a stock game shows it as an unknown entry.
 
 ### For a mod author
 
 - **Declare the records you add in your patch.** The stamp's `records` are what your `.gdb.tu` /
-  `.gdb.csv` adds; an item given any other way cannot be filtered for your mod when it is missing.
+  `.gdb.csv` adds; an item given any other way is not known as yours when your mod is missing.
 - **Namespace your save keys.** Player store keys and `RefiiModSave` keys must start with your
-  mod's folder name and a dot (`souls_combat.level`): that prefix is what is filtered and restored.
+  mod's folder name and a dot (`souls_combat.level`): that prefix is what is held and put back.
 - **Keep ability levels in the player store** (`levelKey` in `ui/abilities.json`), never in the
   game's `HeroAbility` stats: the game's loader has no bound on that index.
 - **Keep record ids stable across versions.** A new version is not a missing mod: a save stamped
-  with 0.1.0 loads under 0.2.0 unfiltered and is re-stamped on the next save.
+  with 0.1.0 loads under 0.2.0 as it is and is re-stamped on the next save.
 
 ### Snapshots: a quicksave and a quickload
 

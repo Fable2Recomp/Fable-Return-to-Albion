@@ -8,12 +8,14 @@ using System.Text;
 using GdUnit4;
 using static GdUnit4.Assertions;
 using Refii.Save;
+using Refii.Tests.Save;
 using Refii.Titles.Fable2;
 using Value = Refii.Titles.Fable2.Engine_SaveLuaStream.Value;
 
 /// <summary>
-/// A SAVE HOLDS NOTHING OF OURS (issue #120). The Lua section of a save is read and written back byte for
-/// byte (Engine_SaveLuaStream); a frame, key, value or root key of ours is found (Engine_SaveLuaCheck). The
+/// A SAVE HOLDS NOTHING OF OURS (issue #120). The Lua section of a save is read (Engine_SaveLuaStream); a
+/// frame, key, value or root key of ours is found (Engine_SaveLuaCheck). Nothing converts a save: an
+/// earlier build's is read by the game as it is, and our load answers its names in memory. The
 /// streams here are built to the format the disc executable reads (pluto_unpersist 0x82BF59A0): the
 /// shape of issue #120's job-sign thread and of a CombatRegister wrapper, never a player's save. Real
 /// saves are checked only when named (REFII_SAVE_LUA_DIRTY / REFII_SAVE_LUA_CLEAN, ';'-separated).
@@ -206,16 +208,6 @@ public class Fable2SaveLuaCheckTests
 	}
 
 	[TestCase]
-	public void TheStreamReadsAndWritesBackByteForByte()
-	{
-		foreach (byte[] bytes in new[] { DirtyStream(), StockStream() })
-		{
-			Engine_SaveLuaStream stream = Engine_SaveLuaStream.Parse(bytes);
-			AssertThat(stream.Write()).IsEqual(bytes);
-		}
-	}
-
-	[TestCase]
 	public void TheJobSignFrameOfIssue120IsFlagged()
 	{
 		Engine_SaveLuaCheck.Report report = Engine_SaveLuaCheck.Check(Engine_SaveLuaStream.Parse(DirtyStream()), Names());
@@ -240,110 +232,6 @@ public class Fable2SaveLuaCheckTests
 		AssertThat(report.Findings.Count).IsEqual(0);
 		AssertThat(report.Clean).IsTrue();
 		AssertThat(Engine_SaveLuaCheck.CheckSave(SaveWith(StockStream()), Names())!.Clean).IsTrue();
-	}
-
-	/// <summary>
-	/// An earlier build's file (a failquestsave.bin the game writes again only at a quest start) is converted
-	/// once to what this build writes: the parked custom_update goes (our load starts it again), our root key
-	/// goes (its state is the sidecar's), our CombatRegister function takes the shipped name. Nothing of ours
-	/// is left, nothing is added, and the result reads back the same way.
-	/// </summary>
-	[TestCase]
-	public void TheEarlierBuildsFileIsConvertedToHoldNothingOfOurs()
-	{
-		SaveStream save = SaveWith(DirtyStream());
-		Engine_SaveLuaCheck.Report? after = Engine_SaveLuaCheck.ConvertSave(save, Names(), out bool changed);
-		AssertThat(changed).IsTrue();
-		AssertThat(after!.Clean).IsTrue();
-		Engine_SaveLuaStream again = Engine_SaveLuaCheck.Section(save, out _)!;
-		AssertThat(Engine_SaveLuaCheck.Check(again, Names()).Clean).IsTrue();
-		// The thread is unwound, not dropped: the shipped CustomUpdate is its first frame, at its saved pc.
-		Value thread = again.Objects.Values.Single(v => v.Type == Engine_SaveLuaStream.TThread);
-		AssertThat(thread.Calls.Count).IsEqual(3);
-		AssertThat(thread.Calls[1].SavedPc).IsEqual(123);
-		Value first = again.Resolve(thread.Child(thread.Stack[thread.Calls[1].Func]))!;
-		AssertThat(again.Resolve(first.Child(first.Key))!.Light)
-			.IsEqual(Engine_SaveLuaStream.Fnv("Lua_LQM_QJ003_JobBartenderFuncs.QJ003_JobBartenderSign.CustomUpdate"));
-		AssertThat(again.Objects.Values.Any(v => v.Type == Engine_SaveLuaStream.TLight
-			&& v.Light == Engine_SaveLuaStream.Fnv("Lua_F2S.CombatRegister.UpdateFormations"))).IsTrue();
-		AssertThat(again.Objects.Values.Any(v => v.Text == "RefiiCoop")).IsFalse();
-		AssertThat(again.Write()).IsEqual(save.Tail[Engine_SaveLuaStream.FindIn(save)..]);
-		// A clean file is left as it is.
-		SaveStream stock = SaveWith(StockStream());
-		byte[] tail = stock.Tail.ToArray();
-		AssertThat(Engine_SaveLuaCheck.ConvertSave(stock, Names(), out bool touched)!.Clean).IsTrue();
-		AssertThat(touched).IsFalse();
-		AssertThat(stock.Tail).IsEqual(tail);
-	}
-
-	/// <summary>
-	/// Before the game reads a save, our frames are unwound and nothing else changes (our load moves the
-	/// rest): the frame above them becomes the thread's first, the pc index moves down with it, and the
-	/// slots only they used are cleared.
-	/// </summary>
-	[TestCase]
-	public void TheLoadUnwindsOurFramesOnly()
-	{
-		SaveStream save = SaveWith(DirtyStream());
-		Engine_SaveLuaCheck.Report? after = Engine_SaveLuaCheck.ConvertSave(save, Names(), Engine_SaveLuaCheck.ConvertMode.Load,
-			out bool changed);
-		AssertThat(changed).IsTrue();
-		AssertThat(after!.Hard).IsEqual(0);
-		AssertThat(after.RootKeys).IsEqual(1);   // RefiiCoop: our load moves it to the sidecar
-		Engine_SaveLuaStream again = Engine_SaveLuaCheck.Section(save, out _)!;
-		Value thread = again.Objects.Values.Single(v => v.Type == Engine_SaveLuaStream.TThread);
-		AssertThat(string.Join(",", thread.Calls.Select(c => c.Func))).IsEqual("0,8,10");
-		int callsPart = thread.Stack[^1] + 1;
-		byte[] state = (byte[])thread.Parts[callsPart + 1];
-		AssertThat((state[0] << 24) | (state[1] << 16) | (state[2] << 8) | state[3]).IsEqual(2);
-		foreach (int slot in new[] { 1, 4, 7 })
-		{
-			AssertThat(thread.Child(thread.Stack[slot]).IsNil).OverrideFailureMessage("slot " + slot).IsTrue();
-		}
-
-		// A stream with no frame of ours is not touched.
-		SaveStream stock = SaveWith(StockStream());
-		AssertThat(Engine_SaveLuaCheck.ConvertSave(stock, Names(), Engine_SaveLuaCheck.ConvertMode.Load, out bool touched)).IsNotNull();
-		AssertThat(touched).IsFalse();
-	}
-
-	/// <summary>
-	/// THE LOAD GATE: an earlier build's files, converted once before the game reads them. mainsave.bin
-	/// loses our frames (our load moves the rest beside the save), failquestsave.bin — which the game
-	/// rewrites only at a quest start — holds nothing of ours after it; each original is kept once beside it.
-	/// A file of this build is not touched, and a second load changes nothing.
-	/// </summary>
-	[TestCase]
-	public void TheLoadGateConvertsAnEarlierBuildsFilesOnce()
-	{
-		string folder = Path.Combine(Refii.Tests.TestTemp.Root, "refii-loadgate-" + Guid.NewGuid().ToString("N"));
-		Directory.CreateDirectory(folder);
-		try
-		{
-			SaveWith(DirtyStream()).WriteFile(Path.Combine(folder, "mainsave.bin"));
-			SaveWith(DirtyStream()).WriteFile(Path.Combine(folder, "failquestsave.bin"));
-			byte[] original = File.ReadAllBytes(Path.Combine(folder, "failquestsave.bin"));
-
-			List<string> done = Engine_SaveLuaCheck.ConvertForLoad(folder, Names());
-			AssertThat(done.Count).IsEqual(2);
-			Engine_SaveLuaCheck.Report main = Engine_SaveLuaCheck.CheckSave(SaveStream.ReadFile(Path.Combine(folder, "mainsave.bin")), Names())!;
-			AssertThat(main.Hard).IsEqual(0);
-			AssertThat(main.RootKeys).IsEqual(1);   // our load moves it beside the save
-			AssertThat(Engine_SaveLuaCheck.CheckSave(SaveStream.ReadFile(Path.Combine(folder, "failquestsave.bin")), Names())!.Clean).IsTrue();
-			AssertThat(File.ReadAllBytes(Path.Combine(folder, "refii_failquestsave_earlier_build.bin"))).IsEqual(original);
-			AssertThat(File.Exists(Path.Combine(folder, "refii_mainsave_earlier_build.bin"))).IsTrue();
-
-			AssertThat(Engine_SaveLuaCheck.ConvertForLoad(folder, Names()).Count).IsEqual(0);
-
-			SaveWith(StockStream()).WriteFile(Path.Combine(folder, "mainsave.bin"));
-			byte[] stock = File.ReadAllBytes(Path.Combine(folder, "mainsave.bin"));
-			Engine_SaveLuaCheck.ConvertForLoad(folder, Names());
-			AssertThat(File.ReadAllBytes(Path.Combine(folder, "mainsave.bin"))).IsEqual(stock);
-		}
-		finally
-		{
-			Directory.Delete(folder, true);
-		}
 	}
 
 	/// <summary>
@@ -385,6 +273,26 @@ public class Fable2SaveLuaCheckTests
 		AssertThat(first.Contains("S.key_of[value] or", StringComparison.Ordinal)).IsTrue();
 	}
 
+	/// <summary>
+	/// AN EARLIER BUILD'S SAVE IS ANSWERED IN MEMORY, never converted on disk: every name a build of ours
+	/// wrote into a save answers on our load (the frozen trampolines keep their names, an unknown name of
+	/// ours is the stub, a B37 path name is aliased), the threads it parked under the trampolines are
+	/// started again from the game's own CustomUpdate after the game loaded them, and its root keys go
+	/// beside the save.
+	/// </summary>
+	[TestCase]
+	public void AnEarlierBuildsSaveIsAnsweredInMemory()
+	{
+		string core = CoopHeroLua.LuaText;
+		AssertThat(core.Contains("C.Call1 = C.Permanent(function(after, state, fn, ...) return after(state, fn(...)) end, \"Call1\")", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("\"Wait1\")", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.RestartOldFrames(t)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(Engine_SaveCompatLua.Source.Contains("setmetatable(PlutoPermanentsLoadTable, { __index = function(_, key)", StringComparison.Ordinal)
+			|| Engine_SaveCompatLua.Prologue.Contains("setmetatable(PlutoPermanentsLoadTable, { __index = function(_, key)", StringComparison.Ordinal)
+			|| Engine_SaveCompatLua.TailSource.Contains("setmetatable(PlutoPermanentsLoadTable, { __index = function(_, key)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(Engine_SaveCompatLua.TailSource.Contains("rawset(PlutoPermanentsLoadTable, hash, v)", StringComparison.Ordinal)).IsTrue();
+	}
+
 	[TestCase]
 	public void AKeyOfOursIsAStockGamesStopAndIsFlagged()
 	{
@@ -409,7 +317,7 @@ public class Fable2SaveLuaCheckTests
 		AssertThat(offset).IsEqual(save.Tail.Length - DirtyStream().Length);
 		AssertThat(Engine_SaveLuaCheck.CheckSave(save, Names())!.Clean).IsFalse();
 		// Through the guest's chunked zlib and back.
-		SaveStream read = SaveStream.Parse(SaveStream.Inflate(SaveStream.Deflate(save.Serialize())));
+		SaveStream read = SaveStream.Parse(SaveStream.Inflate(SaveStreamFixture.Deflate(save.Serialize())));
 		AssertThat(Engine_SaveLuaCheck.CheckSave(read, Names())!.Hard).IsEqual(1);
 	}
 
@@ -455,7 +363,7 @@ public class Fable2SaveLuaCheckTests
 	/// <summary>
 	/// Real saves, when named: REFII_SAVE_LUA_DIRTY ones (an earlier build's: issue #120's, live Hero002,
 	/// backup Hero004) a stock game cannot load; REFII_SAVE_LUA_CLEAN ones (a stock game's own, or one this
-	/// build wrote) hold nothing of ours. Every Lua section writes back byte for byte. Nothing is written.
+	/// build wrote) hold nothing of ours. Nothing is written.
 	/// </summary>
 	[TestCase]
 	public void RealSavesWhenGiven()
@@ -475,11 +383,9 @@ public class Fable2SaveLuaCheckTests
 			foreach (string file in list.Split(';', StringSplitOptions.RemoveEmptyEntries))
 			{
 				SaveStream save = SaveStream.ReadFile(file);
-				Engine_SaveLuaStream? section = Engine_SaveLuaCheck.Section(save, out int offset);
+				Engine_SaveLuaStream? section = Engine_SaveLuaCheck.Section(save, out _);
 				AssertThat(section != null).OverrideFailureMessage(file + ": no Lua section").IsTrue();
-				AssertThat(section!.Write()).OverrideFailureMessage(file + ": does not write back byte for byte")
-					.IsEqual(save.Tail[offset..]);
-				Engine_SaveLuaCheck.Report report = Engine_SaveLuaCheck.Check(section, names);
+				Engine_SaveLuaCheck.Report report = Engine_SaveLuaCheck.Check(section!, names);
 				Console.WriteLine($"{file}: {report.Summary()}");
 				foreach (Engine_SaveLuaCheck.Finding f in report.Findings.Take(12))
 				{
@@ -494,85 +400,6 @@ public class Fable2SaveLuaCheckTests
 				{
 					AssertThat(report.Clean).OverrideFailureMessage(file + ": holds something of ours").IsTrue();
 				}
-			}
-		}
-	}
-
-	/// <summary>REFII_SAVE_LUA_CONVERT files (an earlier build's): converted in memory, they hold nothing of ours.</summary>
-	[TestCase]
-	public void RealEarlierBuildFilesConvertWhenGiven()
-	{
-		string? list = Environment.GetEnvironmentVariable("REFII_SAVE_LUA_CONVERT");
-		if (string.IsNullOrEmpty(list))
-		{
-			return;
-		}
-
-		string? root = RepoRoot();
-		Engine_SaveLuaCheck.Names names = root != null
-			? Engine_SaveLuaCheck.RunningNames(Path.Combine(root, "Fable2", "mods-src"))
-			: Names();
-		foreach (string file in list.Split(';', StringSplitOptions.RemoveEmptyEntries))
-		{
-			SaveStream save = SaveStream.ReadFile(file);
-			Engine_SaveLuaCheck.ConvertSave(save, names, Engine_SaveLuaCheck.ConvertMode.Full, out bool changed);
-			Engine_SaveLuaCheck.Report? after = Engine_SaveLuaCheck.CheckSave(save, names);
-			Console.WriteLine($"{file}: converted {changed}: {after?.Summary()}");
-			foreach (Engine_SaveLuaCheck.Finding f in after?.Findings.Take(8) ?? Enumerable.Empty<Engine_SaveLuaCheck.Finding>())
-			{
-				Console.WriteLine($"   {f.Kind} {f.What} {f.Name} at {f.Where}");
-			}
-
-			AssertThat(after != null && after.Clean).OverrideFailureMessage(file + ": not clean after the conversion").IsTrue();
-			SaveStream read = SaveStream.Parse(SaveStream.Inflate(SaveStream.Deflate(save.Serialize())));
-			AssertThat(Engine_SaveLuaCheck.CheckSave(read, names)!.Clean).IsTrue();
-		}
-	}
-
-	/// <summary>
-	/// REFII_SAVE_LUA_REPORT files: each checked as it is and after the load's unwinding and the full
-	/// conversion, printed; nothing asserted, nothing written. A developer's tool.
-	/// </summary>
-	[TestCase]
-	public void RealFilesReportWhenGiven()
-	{
-		string? list = Environment.GetEnvironmentVariable("REFII_SAVE_LUA_REPORT");
-		if (string.IsNullOrEmpty(list))
-		{
-			return;
-		}
-
-		string? root = RepoRoot();
-		Engine_SaveLuaCheck.Names names = root != null
-			? Engine_SaveLuaCheck.RunningNames(Path.Combine(root, "Fable2", "mods-src"))
-			: Names();
-		foreach (string file in list.Split(';', StringSplitOptions.RemoveEmptyEntries))
-		{
-			SaveStream save = SaveStream.ReadFile(file);
-			Engine_SaveLuaCheck.Report? asIs = Engine_SaveLuaCheck.CheckSave(save, names);
-			if (asIs == null)
-			{
-				Console.WriteLine($"REPORT {file}: no Lua section");
-				continue;
-			}
-
-			SaveStream loaded = SaveStream.ReadFile(file);
-			Engine_SaveLuaCheck.ConvertSave(loaded, names, Engine_SaveLuaCheck.ConvertMode.Load, out bool unwound);
-			SaveStream full = SaveStream.ReadFile(file);
-			Engine_SaveLuaCheck.ConvertSave(full, names, Engine_SaveLuaCheck.ConvertMode.Full, out bool converted);
-			Engine_SaveLuaCheck.Report after = Engine_SaveLuaCheck.CheckSave(full, names)!;
-			Console.WriteLine($"REPORT {file}");
-			Console.WriteLine($"REPORT    as is:      {(asIs.Clean ? "CLEAN" : "NOT CLEAN")} — {asIs.Summary()}");
-			foreach (Engine_SaveLuaCheck.Finding f in asIs.Findings.Where(f => f.Kind != Engine_SaveLuaCheck.Severity.Soft).Take(6))
-			{
-				Console.WriteLine($"REPORT       {f.Kind} {f.What} {f.Name} at {f.Where}");
-			}
-
-			Console.WriteLine($"REPORT    load gate:  {(unwound ? "frames unwound" : "nothing to unwind")}");
-			Console.WriteLine($"REPORT    converted:  {(after.Clean ? "CLEAN" : "NOT CLEAN")} ({(converted ? "converted" : "unchanged")}) — {after.Summary()}");
-			foreach (Engine_SaveLuaCheck.Finding f in after.Findings.Take(4))
-			{
-				Console.WriteLine($"REPORT       {f.Kind} {f.What} {f.Name} at {f.Where}");
 			}
 		}
 	}

@@ -66,6 +66,8 @@ public class CoopLuaSaveSafeTests
 		("local results = { C.RunAs(C.ShippedGetPlayerHero(), shipped, entity, ...) }", "a behaviour group's PrepareToRun predicate"),
 		("if not results[1] or not C.RunAs(two, shipped, entity, ...) then", "a behaviour group's PrepareToRun predicate"),
 		("local results = { C.RunAs(C.ShippedGetPlayerHero(), shipped, self, partner, ...) }", "BehaviourVillagerChat predicate"),
+		("shipped(two, amount, ...)", "Money.Modify, a quest's pay mirrored for hero two: a native"),
+		("shipped(two, pool, amount, ...)", "Experience.Modify, a quest's pay mirrored for hero two: a native"),
 	};
 
 	/// <summary>
@@ -222,10 +224,11 @@ public class CoopLuaSaveSafeTests
 		// What is left never runs on a thread a save holds: CrierAfter a PrepareToRun's (fn never yields), the
 		// joiner's own route threads (JoinerRenameAfter; C.RouteRun's threads live in RefiiCoop only), the
 		// trader's behaviour update (a behaviour's co_update is never saved: aibase.lua:125 GetSaveTable skips
-		// threads), and the route's generic question (RouteUnpack: no routed function is a question any more,
-		// the questions travel at their box).
-		AssertThat(remaining).ContainsExactly("CrierAfter", "JoinerRenameAfter", "RouteUnpack", "RouteUnpack", "TraderStep",
-			"TraderYield");
+		// threads), and the route's questions (RouteUnpack, and the joiner's job: JobBoxAnswer for its acceptance
+		// box, RouteUnpack for RefiiCoop.JobMeterRound), which run on the joiner's route threads (C.RouteThreads),
+		// never a thread a save holds.
+		AssertThat(remaining).ContainsExactly("CrierAfter", "JobBoxAnswer", "JoinerRenameAfter", "RouteUnpack", "RouteUnpack",
+			"RouteUnpack", "TraderStep", "TraderYield");
 		AssertThat(core.Contains("debug.sethook(co, C.ScopeHook, \"cr\")", StringComparison.Ordinal)).IsTrue();
 		// The sleep question waits in the shipped menu loop (SleepMenu.IsVisible), not in a frame.
 		AssertThat(core.Contains("C.Wrap(\"SleepMenu\", \"IsVisible\", \"Consent\"", StringComparison.Ordinal)).IsTrue();
@@ -295,14 +298,33 @@ public class CoopLuaSaveSafeTests
 		AssertThat(core.Contains("function C.JobBusyTick()", StringComparison.Ordinal)).IsTrue();
 		AssertThat(core.Contains("\"{REFII_F2_COOP_JOB_BUSY}\"", StringComparison.Ordinal)).IsTrue();
 		AssertThat(Refii.Text.Engine_OwnWords.Say("REFII_F2_COOP_JOB_BUSY").Length > 0).IsTrue();
-		// An online joiner is offered no job and told so at their use of a job sign.
-		AssertThat(core.Contains("local theirs = partner ~= nil and not C.RouteRemote(2) and Targeting.GetTarget(partner) == sign.Entity", StringComparison.Ordinal)).IsTrue();
-		AssertThat(core.Split("C.JoinerCommand(\"Refii.notice\", \"\", \"{REFII_F2_COOP_JOB_JOINER}\", 5)").Length - 1).IsEqual(2);
-		AssertThat(Refii.Text.Engine_OwnWords.Say("REFII_F2_COOP_JOB_JOINER").Length > 0).IsTrue();
+		// An online joiner works a job: its stated target makes it the worker, and its own job is on its own screen.
+		AssertThat(core.Contains("local theirs = partner ~= nil and Targeting.GetTarget(partner) == sign.Entity", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.JobRemoteState(thread, theirs and not mine and C.RouteRemote(2))", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("REFII_F2_COOP_JOB_JOINER", StringComparison.Ordinal)).IsFalse();
+		AssertThat(core.Contains("C.JoinerCommand(\"Refii.notice\", \"\", \"{REFII_F2_COOP_JOB_BUSY}\", 5)", StringComparison.Ordinal)).IsTrue();
 		// The acceptance box is player two's only while player two alone targets the sign; nothing is kept on the sign.
 		AssertThat(core.Contains("C.JobAsked(sign, theirs and not mine)", StringComparison.Ordinal)).IsTrue();
 		AssertThat(core.Contains("Refii._job_asker(2)", StringComparison.Ordinal)).IsTrue();
 		AssertThat(core.Contains("sign.Refii", StringComparison.Ordinal)).IsFalse();
+	}
+
+	[TestCase]
+	public void AJoinersJobKeepsNothingOfOursOnTheSign()
+	{
+		string core = ConstText("Source");
+
+		// The remote worker's state is its thread's record; the music handle stays on the joiner.
+		AssertThat(core.Contains("C.CoSet(thread, \"job_remote\", true)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("C.JoinerCommand(\"RefiiCoop.JobMusic\", ...)", StringComparison.Ordinal)).IsTrue();
+		// The joiner's waits are the frozen trampolines with permanent polls.
+		AssertThat(core.Contains("return C.Call1(C.JobBoxAnswer, state, C.Wait1, C.JobBoxPoll, state, coroutine.yield)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("return C.Call1(C.RouteUnpack, nil, C.Wait1, C.JobMeterPoll, nil, coroutine.yield)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("end, \"JobBoxPoll\")", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("end, \"JobMeterPoll\")", StringComparison.Ordinal)).IsTrue();
+		AssertThat(core.Contains("end, \"JobBoxAnswer\")", StringComparison.Ordinal)).IsTrue();
+		// The online host's own top box keeps player one's pad.
+		AssertThat(core.Contains("if Refii ~= nil and Refii._job_asker ~= nil and not C.RouteRemote(2) then", StringComparison.Ordinal)).IsTrue();
 	}
 
 	private static int LineOf(string text, string needle)

@@ -181,18 +181,16 @@ void RefiiCoopSaveLoadSetupBegins() { t_setup_after_save_load = true; }
 void RefiiCoopSaveLoadSetupEnds() { t_setup_after_save_load = false; }
 
 // At `mr r3,r21` after the `li r4,0` (TU1 0x82327E10; disc 0x8230A880): the stream's `whole` argument, only
-// while the stream itself would send — its own test on the co-op manager r21 (= game+0x8C, the setup's argument
-// `lwz r3,0x8C(r9)` 0x823D7934): session +0x34 and host +0x35, then +0x6E, each a `beq` to the epilogue
-// (TU1 0x8233B6C8..0x8233B6FC; disc 0x8231E0A0..0x8231E0D4). A solo load fails it: no client, nothing to state.
-void RefiiCoopSaveLoadSendsWholeWorld(PPCRegister& r4) {
+// while the stream itself would send — its own test on its manager argument, r21 here (`mr r3,r21` next):
+// session +0x34 and host +0x35, then +0x6E, each a `beq` to the epilogue (TU1 0x8233B6C8..0x8233B6FC; disc
+// 0x8231E0A0..0x8231E0D4). A solo load fails it: no client, nothing to state.
+void RefiiCoopSaveLoadSendsWholeWorld(PPCRegister& r4, PPCRegister& r21) {
   if (!t_setup_after_save_load) {
     return;
   }
   uint8_t* base = RefiiGuestBase();
-  const uint32_t root = base != nullptr ? refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u)) : 0u;
-  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0x0Cu) : 0u;
-  const uint32_t manager = Plausible(game) ? refii::vfs::LoadGuestU32(base, game + 0x8Cu) : 0u;
-  if (!Plausible(manager) || refii::vfs::LoadGuestU8(base, manager + 0x34u) == 0u ||
+  const uint32_t manager = r21.u32;
+  if (base == nullptr || !Plausible(manager) || refii::vfs::LoadGuestU8(base, manager + 0x34u) == 0u ||
       refii::vfs::LoadGuestU8(base, manager + 0x35u) == 0u || refii::vfs::LoadGuestU8(base, manager + 0x6Eu) == 0u) {
     return;
   }

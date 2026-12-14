@@ -479,15 +479,15 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 			}
 
 			// The title, through the same glyph path as every owned surface. Live text only:
-			// the authored string is the artist's "Text" placeholder, never a fallback — an
-			// element still holding it was never written (Engine_HudView.LiveTextToPaint).
+			// the authored string is the artist's "Text" placeholder, never a fallback; every
+			// non-null stand text is a write (Engine_HudView.LiveTextToPaint, writesOnly).
 			string title = statedFill
 				? StatedFill!
 				: StatedTitles is { } titles && titles.TryGetValue(PoolIndexOf(slot.Name), out string? own)
 					? own
 				: slot.TitleOrdinal >= 0 && slot.TitleOrdinal < texts.Count
 					? Engine_HudView.LiveTextToPaint(
-						string.Empty, texts[slot.TitleOrdinal], slot.Title?.Display, null)
+						string.Empty, texts[slot.TitleOrdinal], slot.Title?.Display, null, writesOnly: true)
 					: string.Empty;
 			// The `.fac` record's colour — the prompt title is authored (255,255,48).
 			var colour = slot.Title is { } record

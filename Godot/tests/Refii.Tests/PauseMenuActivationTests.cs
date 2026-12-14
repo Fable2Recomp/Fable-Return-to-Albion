@@ -78,18 +78,15 @@ public sealed class PauseMenuActivationTests
         AssertThat(screen).IsEqual("DetailsBook");
     }
 
-    /// <summary>The opener decision also waits for the existing profile/storage checks, then recovers normally.</summary>
+    /// <summary>An entry that opens a screen opens it (New Game's storage guards are the guest's own, run by
+    /// its row lever, not a host check), and a ghosted one opens nothing.</summary>
     [TestCase]
-    public void HeroCardOpeningStillHonorsStorageRefusal()
+    public void HeroCardOpenerOpensUnlessGhosted()
     {
         var menu = new Engine_FrontEndMenu();
         menu.Add(new Engine_UiExpandableMenu.Item("New Game", "New Game")
             { Opens = Fable2FrontEndRoot.HeroCardScreen });
         AssertThat(menu.Activate(out string? screen)).IsNull();
-        AssertThat(menu.Warning).IsEqual(Fable2FrontEndRoot.NoProfileWarning);
-        AssertThat(screen).IsNull();
-        Fable2FrontEndRoot.ApplyAvailability(menu, 1, new Engine_UiModel.SaveState(true, 1, 6));
-        AssertThat(menu.Activate(out screen)).IsNull();
         AssertThat(menu.Warning).IsNull();
         AssertThat(screen).IsEqual(Fable2FrontEndRoot.HeroCardScreen);
         menu.Highlighted!.Ghosted = true;

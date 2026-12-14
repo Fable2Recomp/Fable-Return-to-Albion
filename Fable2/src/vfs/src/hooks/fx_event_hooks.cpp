@@ -24,12 +24,21 @@ REX_EXTERN(__imp__rex_CECParticleEmitter_SetEnabled);
 REX_EXTERN(__imp__rex_CECParticleEmitter_AttachToEntity);
 REX_EXTERN(__imp__rex_CParticleEmitter_SimulateAndWriteVB);
 REX_EXTERN(__imp__rex_ParticleSubEmitter_Step);
+REX_EXTERN(__imp__rex_CParticleEmitterInstance_IsBusy);
+
+extern "C" uint8_t* RefiiGuestBase(void);
 
 namespace {
 
 constexpr uint32_t kEntityRecordHashOffset = 0x1Cu;
-constexpr uint32_t kRegistryBeginTu1 = 0x8349E480u;
-constexpr uint32_t kRegistryEndTu1 = 0x8349E484u;
+// CParticleEmitterInstance: emitting +0xC4, dying +0x104, age +0xFC, fade +0x108 (vf6's own reads).
+constexpr uint32_t kEmitterEmitting = 0xC4u;
+constexpr uint32_t kEmitterAge = 0xFCu;
+constexpr uint32_t kEmitterDying = 0x104u;
+constexpr uint32_t kEmitterFade = 0x108u;
+constexpr uint32_t kVtableSimulateSlot = 0x68u;
+constexpr uint32_t kSimulateAndWriteVBTu1 = 0x8322D720u;
+constexpr uint32_t kSplineEmitterSimulateTu1 = 0x83230D50u;
 
 using refii::guestmem::LoadGuestF32;
 using refii::guestmem::LoadGuestU32;
@@ -147,47 +156,25 @@ void PushSplineFromVector(const uint8_t* base, uint32_t handle, uint32_t emitter
   refii_bridge_fx_ev_spline_for_emitter(handle, emitter_id, pts, count, flags);
 }
 
-void ClearStoppedEmitterActiveCount(uint8_t* base, uint32_t emitter) {
-  if (base == nullptr ||
-      !((emitter >= 0x10000u && emitter < 0x84000000u) ||
-        (emitter >= 0xA0000000u && emitter < 0xC0000000u)) ||
-      (emitter & 3u) != 0u) {
-    return;
+/// vf6's first test: the emitter still emits (not stopped, and not dying past its fade).
+bool StillEmitting(const uint8_t* base, uint32_t emitter) {
+  if (LoadU32(base, emitter + kEmitterEmitting) == 0u) {
+    return false;
   }
-  auto copy_fn = refii_bridge_guarded_copy_fn();
-  auto load32_be = [&](uint32_t addr, uint32_t* out) -> bool {
-    uint32_t raw = 0u;
-    if (copy_fn != nullptr) {
-      if (!copy_fn(base, addr, &raw, sizeof(raw))) return false;
-    } else {
-      std::memcpy(&raw, base + addr, sizeof(raw));
-    }
-    *out = __builtin_bswap32(raw);
-    return true;
-  };
-  uint32_t emitting = 0u;
-  uint32_t active_particles = 0u;
-  uint8_t dying = 0u;
-  uint32_t age_bits = 0u;
-  uint32_t fade_bits = 0u;
-  if (load32_be(emitter + 196u, &emitting) && load32_be(emitter + 340u, &active_particles) &&
-      active_particles != 0u) {
-    if (copy_fn != nullptr ? copy_fn(base, emitter + 260u, &dying, sizeof(dying))
-                           : (dying = base[emitter + 260u], true)) {
-      bool stopped = (emitting == 0u);
-      if (!stopped && dying != 0u && load32_be(emitter + 252u, &age_bits) &&
-          load32_be(emitter + 264u, &fade_bits)) {
-        float age = 0.0f;
-        float fade = 0.0f;
-        std::memcpy(&age, &age_bits, sizeof(age));
-        std::memcpy(&fade, &fade_bits, sizeof(fade));
-        stopped = age > fade;
-      }
-      if (stopped) {
-        std::memset(base + emitter + 340u, 0, sizeof(uint32_t));
-      }
-    }
+  return LoadU8(base, emitter + kEmitterDying) == 0u ||
+         !(LoadF32(base, emitter + kEmitterAge) > LoadF32(base, emitter + kEmitterFade));
+}
+
+/// Whether this emitter's simulation slot (vtable +0x68) is one the modern look skips, so its live
+/// particle count (+0x154) no longer moves.
+bool SimulationSkipped(const uint8_t* base, uint32_t emitter) {
+  const uint32_t vtable = LoadU32(base, emitter);
+  if (!Plausible(vtable)) {
+    return false;
   }
+  const uint32_t simulate = LoadU32(base, vtable + kVtableSimulateSlot);
+  return simulate == refii::guest::Address(kSimulateAndWriteVBTu1) ||
+         simulate == refii::guest::Address(kSplineEmitterSimulateTu1);
 }
 
 void EmitEmitterAttach(const uint8_t* base, uint32_t emitter, uint32_t explicit_parent,
@@ -222,16 +209,6 @@ void EmitEmitterAttach(const uint8_t* base, uint32_t emitter, uint32_t explicit_
     refii_bridge_fx_ev_create(handle, name_hash, 0u, 0u, REFII_FX_EVENT_FLAG_STARTED);
     refii_bridge_fx_ev_attach(handle, owner, attached, host_record_hash);
   }
-}
-
-uint32_t RegistrySpanCount(const uint8_t* base) {
-  const uint32_t rbegin = LoadU32(base, refii::guest::Address(kRegistryBeginTu1));
-  const uint32_t rend = LoadU32(base, refii::guest::Address(kRegistryEndTu1));
-  if (!Plausible(rbegin) || rend < rbegin || ((rend - rbegin) % 28u) != 0u ||
-      (rend - rbegin) > 28u * 4096u) {
-    return 0u;
-  }
-  return (rend - rbegin) / 28u;
 }
 
 }  // namespace
@@ -292,46 +269,20 @@ REX_EXTERN(rex_ParticleSystem_Flush) {
   }
 }
 
-REX_EXTERN(rex_ParticleSystem_RetirePass) {
-  refii_bridge_ensure_alternate_signal_stack();
-  const bool modern = refii_bridge_is_classic_renderer() == 0 && base != nullptr;
-  const uint32_t before = modern ? RegistrySpanCount(base) : 0u;
-  __imp__rex_ParticleSystem_RetirePass(ctx, base);
-  if (!modern) {
+// THE ONE REMOVAL FROM THE PARTICLE-SYSTEM REGISTRY (28-byte entries, instance at +0): RetirePass's
+// swap-with-last erase, TU1 0x832347CC `lwz r11,begin(r21)` / 0x832347D0 `add r3,r30,r11` /
+// 0x832347D4 `bl sub_82A01F30` then 0x832347DC `bl sub_82A02060` (pop_back); disc 0x8322DF54 /
+// 0x8322DF58 / 0x8322DF5C `bl sub_829FD450`, 0x8322DF64 `bl sub_829FD940`. Kill-all (sub_83234810)
+// ends in RetirePass(0, 0), so it erases here too. r3 = the entry being removed.
+void RefiiFxRegistryErase(PPCRegister& r3) {
+  uint8_t* base = RefiiGuestBase();
+  if (base == nullptr || refii_bridge_is_classic_renderer() != 0 || !Plausible(r3.u32)) {
     return;
   }
-  const uint32_t rbegin = LoadU32(base, refii::guest::Address(kRegistryBeginTu1));
-  const uint32_t rend = LoadU32(base, refii::guest::Address(kRegistryEndTu1));
-  if (!Plausible(rbegin) || rend < rbegin || ((rend - rbegin) % 28u) != 0u) {
-    return;
+  const uint32_t instance = LoadU32(base, r3.u32);
+  if (Plausible(instance)) {
+    refii_bridge_fx_ev_kill(instance);
   }
-  const uint32_t after = (rend - rbegin) / 28u;
-  if (after > 4096u) {
-    return;
-  }
-  static thread_local std::vector<uint32_t> live_handles;
-  static thread_local uint32_t last_reconcile_count = 0u;
-  static thread_local uint32_t last_reconcile_hash = 0u;
-  static thread_local uint32_t passes_since_reconcile = 0u;
-  live_handles.clear();
-  live_handles.reserve(after);
-  uint32_t hash = 2166136261u;
-  for (uint32_t i = 0u; i < after; ++i) {
-    const uint32_t inst = LoadU32(base, rbegin + i * 28u);
-    if (Plausible(inst)) {
-      live_handles.push_back(inst);
-      hash = (hash ^ inst) * 16777619u;
-    }
-  }
-  if (after >= before && after == last_reconcile_count && hash == last_reconcile_hash &&
-      ++passes_since_reconcile < 30u) {
-    return;
-  }
-  last_reconcile_count = after;
-  last_reconcile_hash = hash;
-  passes_since_reconcile = 0u;
-  refii_bridge_fx_ev_reconcile_live_handles(
-      live_handles.data(), static_cast<uint32_t>(live_handles.size()));
 }
 
 REX_EXTERN(rex_CSplineEntity_SetPoints) {
@@ -367,7 +318,6 @@ REX_EXTERN(rex_CSplineParticleEmitter_SetBeamPoints) {
 REX_EXTERN(rex_CSplineParticleEmitter_vf26) {
   refii_bridge_ensure_alternate_signal_stack();
   if (refii_bridge_is_classic_renderer() == 0) {
-    ClearStoppedEmitterActiveCount(base, ctx.r3.u32);
     return;
   }
   __imp__rex_CSplineParticleEmitter_vf26(ctx, base);
@@ -420,13 +370,23 @@ REX_EXTERN(rex_CECParticleEmitter_AttachToEntity) {
 REX_EXTERN(rex_CParticleEmitter_SimulateAndWriteVB) {
   refii_bridge_ensure_alternate_signal_stack();
   if (refii_bridge_is_classic_renderer() == 0) {
-    // When skipping simulation in Modern mode, stopped manual Mode 3 trails (e.g. killed weapon
-    // swings) still have active particle count *(emitter + 340) > 0, preventing
-    // NParticleSystem::CParticleEmitterInstance_vf6 / RetirePass from retiring them.
-    ClearStoppedEmitterActiveCount(base, ctx.r3.u32);
     return;
   }
   __imp__rex_CParticleEmitter_SimulateAndWriteVB(ctx, base);
+}
+
+// THE EMITTER'S BUSY TEST, vf6 (TU1 0x8322EB88 / disc 0x832261B8, identical): busy while it emits
+// (`lwz r11,0xC4(r3)`, `lbz r11,0x104(r3)`, `lfs f0,0xFC(r3)` / `lfs f13,0x108(r3)` / `fcmpu`), else
+// while particles live (`lwz r11,0x154(r3)` / `cntlzw` / `xori r3,r9,1`). The retire test
+// sub_832299C8 (disc 0x83223150) calls it through vtable +24. Under the modern look the emitter's
+// simulation slot is skipped, so its live count never drains: a stopped emitter answers not busy.
+REX_EXTERN(rex_CParticleEmitterInstance_IsBusy) {
+  const uint32_t emitter = ctx.r3.u32;
+  __imp__rex_CParticleEmitterInstance_IsBusy(ctx, base);
+  if (ctx.r3.u32 != 0u && refii_bridge_is_classic_renderer() == 0 && base != nullptr &&
+      Plausible(emitter) && SimulationSkipped(base, emitter) && !StillEmitting(base, emitter)) {
+    ctx.r3.u64 = 0u;
+  }
 }
 
 REX_EXTERN(rex_ParticleSubEmitter_Step) {

@@ -17,7 +17,7 @@ internal sealed class Fable2LegacyBridgeImpl : HostBridge.IFable2LegacyBridge
 	public uint GetGameLoopPacer(uint[]? outWords, uint wordCapacity, double[]? outValues, uint valueCapacity) =>
 		RefiiHostGetGameLoopPacer(outWords, wordCapacity, outValues, valueCapacity);
 	public uint GetFrontEndState() => RefiiHostGetFrontEndState();
-	public int GetSpellAssign(uint[] outWords) => RefiiHostGetSpellAssign(outWords);
+	public int GetSpellSlots(int player, uint[] outWords) => RefiiHostGetSpellSlots(player, outWords);
 	public uint GetMenuRow(uint index, byte[]? name, uint nameCapacity, byte[]? parent, uint parentCapacity,
 		out uint id, out int eventType, out ulong generation, out int rating) =>
 		RefiiHostGetMenuRow(index, name, nameCapacity, parent, parentCapacity, out id, out eventType, out generation, out rating);
@@ -28,8 +28,6 @@ internal sealed class Fable2LegacyBridgeImpl : HostBridge.IFable2LegacyBridge
 		RefiiHostGetMenuRowItem(index, outIcon, iconCapacity, out outEmphasis, outWords, wordCapacity);
 	public uint GetMapMarkers(uint[] outHashes, float[] outValues, uint cap) =>
 		RefiiHostGetMapMarkers(outHashes, outValues, cap);
-	public uint GetSaveState(out uint signedIn, out int count, out uint limit) =>
-		RefiiHostGetSaveState(out signedIn, out count, out limit);
 	public void SetHighlightedRow(uint screen, int eventType, int id, string name, string label) =>
 		RefiiHostSetHighlightedRow(screen, eventType, id, name, label);
 	public int GetRenderFence(out uint manager, out double submitted, out double deadline, out uint busy, uint[] outArms) =>
@@ -50,7 +48,7 @@ internal sealed class Fable2LegacyBridgeImpl : HostBridge.IFable2LegacyBridge
 	private static extern uint RefiiHostGetFrontEndState();
 
 	[DllImport(Library)]
-	private static extern int RefiiHostGetSpellAssign([Out] uint[] outWords);
+	private static extern int RefiiHostGetSpellSlots(int player, [Out] uint[] outWords);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetMenuRow(
@@ -71,10 +69,6 @@ internal sealed class Fable2LegacyBridgeImpl : HostBridge.IFable2LegacyBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetMapMarkers(uint[] outHashes, float[] outValues, uint cap);
-
-	[DllImport(Library)]
-	private static extern uint RefiiHostGetSaveState(
-		out uint signedIn, out int count, out uint limit);
 
 	[DllImport(Library)]
 	private static extern void RefiiHostSetHighlightedRow(

@@ -632,6 +632,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     {
         ToneMapTheme? live = LiveToneMap();
         Engine_PostFxParams.Publish(WithGuestThemes(live ?? _toneMapTheme, live is not null), Theme, _frame, ResolveCamera());
+        Engine_PostFxParams.PublishViews(ViewThemes(live ?? _toneMapTheme, live is not null));
     }
 
     private sealed class GuestThemeBundle

@@ -66,4 +66,14 @@ public class HudLiveTextTests
 		// Any other piece still paints the unwritten placeholder blank.
 		AssertThat(Engine_HudView.LiveTextToPaint("group.Epilogue.elements", "Reward", "Reward", null)).IsEqual(string.Empty);
 	}
+
+	/// <summary>Fable 2's headless HUD: a non-null text is a guest write, so the wheel's B label "Back"
+	/// (`GUI_BACK`, equal to `wheelmenu.Buttons.Back`'s authored text) paints; an unwritten one is still blank.</summary>
+	[TestCase]
+	public void AWriteEqualToTheAuthoredTextPaintsWhenTextsAreWrites()
+	{
+		const string piece = "group.ExpressionWheel.wheelmenu";
+		AssertThat(Engine_HudView.LiveTextToPaint(piece, "Back", "Back", null, writesOnly: true)).IsEqual("Back");
+		AssertThat(Engine_HudView.LiveTextToPaint(piece, null, "Back", null, writesOnly: true)).IsEqual(string.Empty);
+	}
 }

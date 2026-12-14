@@ -1,17 +1,21 @@
 // EACH HERO'S VITALS, answered by the guest's own getters on its tick thread and served by
-// RefiiHostGetHeroVitals (the bridge picks the block of the hero its resolver names).
+// RefiiHostGetHeroVitals (the bridge picks the block of the hero its resolver names) and
+// RefiiHostGetPlayerVitals (by player).
 //
 // The getters take the component in r3 (both builds identical):
-//   money    TU1 0x82EB55A8 `lwz r3,0xC(r3); blr`   disc 0x830418B0
-//   health   TU1 0x829495D0 `lfs f1,0x14(r3); blr`  disc 0x824B5498
-//   max      TU1 0x82314BD0 `lfs f1,0x1C(r3); blr`  disc 0x82350F48
-// The rest of the block is what the guest reads in place, with no getter that answers it:
-//   ability levels  c57 +0x110 + 4*id, the abilities screen's own read (TU1 0x829A5190
-//                   `addi r6,r31,0x44` / 0x829A519C `lwzx r29,r5,r30`; disc 0x828F60B0 / 0x828F60BC);
-//   experience      c164's two float pools. Its getters (TU1 0x8256DA38 / 0x8256DA58, disc
-//                   0x8251C068 / 0x8251C088) answer `fctiwz` of the pool, an integer; the block
-//                   carries the float the kit and the screens use.
-//   stats, health +0x18 and the +0x131/+0x133 bytes: read as before.
+//   money      TU1 0x82EB55A8 `lwz r3,0xC(r3); blr`   disc 0x830418B0
+//   health     TU1 0x829495D0 `lfs f1,0x14(r3); blr`  disc 0x824B5498
+//   max        TU1 0x82314BD0 `lfs f1,0x1C(r3); blr`  disc 0x82350F48
+//   experience `Lua_Experience_Get` TU1 0x8256DA38 (`lwz r11,0x10(r3); slwi r10,r4,2; lfsx f0,r10,r11;
+//              fctiwz`) and `GetTotalEarned` 0x8256DA58 (the same on +0x20); disc 0x8251C068 / 0x8251C088.
+//              r4 the pool (General, Strength, Skill, Will); they answer the truncated integer, which is
+//              what the guest's own Lua and screens take.
+// Ability levels are the RAW slot as the guest states it (ability_levels_stated.cpp).
+// No getter answers the rest, which is read in place: the stats component's BASE renown (+0x1C),
+// morality and purity (+0x10 / +0x24), their ranges and the morph floats (the getters
+// `lhHeroStats_GetRenown` 0x821C7D30, `GetMorality` 0x8223D320 and `GetPurity` 0x8223D910 add the timed
+// bonus — `bl Lua_Stats_IsBonusActive` with 0xA / 0xB / 0xC — and the kit keeps the base); health +0x18
+// and the +0x131/+0x133 bytes.
 #include <cstdint>
 #include <cstring>
 
@@ -25,15 +29,19 @@ namespace refii::vfs {
 
 uint32_t HeroEntity(uint8_t* base);
 uint32_t HeroComponent(uint8_t* base, uint32_t entity, uint32_t id);
+bool StatedAbilityLevels(uint32_t stats, uint32_t* out);
 
 namespace {
 
 constexpr uint32_t kMoneyGet = 0x82EB55A8u;
 constexpr uint32_t kHealthGet = 0x829495D0u;
 constexpr uint32_t kHealthMaxGet = 0x82314BD0u;
+constexpr uint32_t kExperienceGet = 0x8256DA38u;
+constexpr uint32_t kExperienceEarnedGet = 0x8256DA58u;
 
 /// One guest getter on a frame below the caller's; the context it returned in.
-bool CallGetter(PPCContext& ctx, uint8_t* base, uint32_t tu1_address, uint32_t r3, PPCContext& out) {
+bool CallGetter(PPCContext& ctx, uint8_t* base, uint32_t tu1_address, uint32_t r3, PPCContext& out,
+                uint32_t r4 = 0u) {
   PPCFunc* fn = FindGuestFunction(refii::guest::Address(tu1_address));
   if (fn == nullptr) {
     return false;
@@ -41,6 +49,7 @@ bool CallGetter(PPCContext& ctx, uint8_t* base, uint32_t tu1_address, uint32_t r
   out = ctx;
   out.r1.u32 = (ctx.r1.u32 - 0x100u) & ~0xFu;
   out.r3.u32 = r3;
+  out.r4.u32 = r4;
   out.ctr.u32 = refii::guest::Address(tu1_address);
   return SafeInvokeGuestCall(fn, out, base);
 }
@@ -53,7 +62,6 @@ float FloatAt(uint8_t* base, uint32_t at) {
 }
 
 void SampleOne(PPCContext& ctx, uint8_t* base, uint32_t hero, uint32_t* words, float* values) {
-  const auto plausible = [](uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; };
   PPCContext answer;
 
   // Component ids as each component's registration states them — CECHealth 36, CECStats 57,
@@ -89,19 +97,22 @@ void SampleOne(PPCContext& ctx, uint8_t* base, uint32_t hero, uint32_t* words, f
     values[9] = FloatAt(base, stats + 0x40u);
     values[10] = FloatAt(base, stats + 0x44u);
     values[11] = FloatAt(base, stats + 0x48u);
-    // Ids 1..14; slot 0 is never a hero ability, and the guest's own loop skips it.
-    for (uint32_t id = 1u; id <= 14u; ++id) {
-      words[2u + id] = LoadGuestU32(base, stats + 0x110u + 4u * id);
+    uint32_t levels[15] = {};
+    if (StatedAbilityLevels(stats, levels)) {
+      for (uint32_t id = 1u; id <= 14u; ++id) {
+        words[2u + id] = levels[id];
+      }
     }
   }
 
-  // Two heap arrays of four floats (General, Strength, Skill, Will), data at +0x10 and +0x20.
   if (const uint32_t experience = HeroComponent(base, hero, 164u)) {
-    const uint32_t available = LoadGuestU32(base, experience + 0x10u);
-    const uint32_t earned = LoadGuestU32(base, experience + 0x20u);
     for (uint32_t pool = 0; pool < 4u; ++pool) {
-      if (plausible(available)) values[12u + pool] = FloatAt(base, available + 4u * pool);
-      if (plausible(earned)) values[16u + pool] = FloatAt(base, earned + 4u * pool);
+      if (CallGetter(ctx, base, kExperienceGet, experience, answer, pool)) {
+        values[12u + pool] = static_cast<float>(static_cast<int32_t>(answer.r3.u32));
+      }
+      if (CallGetter(ctx, base, kExperienceEarnedGet, experience, answer, pool)) {
+        values[16u + pool] = static_cast<float>(static_cast<int32_t>(answer.r3.u32));
+      }
     }
   }
 }

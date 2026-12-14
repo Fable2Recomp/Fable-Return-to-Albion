@@ -15,6 +15,7 @@
 #include <rex/logging.h>
 
 #include "core/guest_build.h"
+#include "core/players_state.h"
 #include "core/refii_mod.h"
 #include "hooks/gui_screen_stub_support.h"
 #include "hooks/gui_screen_stubs.h"
@@ -27,6 +28,12 @@ using namespace refii::vfs::stub;
 using refii::guest::Address;
 using refii::mods::LoadU32;
 using refii::mods::StoreU32;
+
+extern "C" uint32_t RefiiCoopPlayerDog(uint8_t* base, int player);
+
+namespace refii::vfs {
+bool MenusActForPlayerTwo(uint8_t* base);
+}  // namespace refii::vfs
 
 // ---- THE PAUSE ROOT (0) — vtable 0x820CDE18 / 0x820B06E8 ------------------------------------
 //
@@ -91,7 +98,8 @@ bool g_pause_update_said = false;
 // and its title `sub_826B81C0(*(G+76), "GUI_SCREEN_TITLE_MAIN_MENU[_P2]")` (0x826A1AD8 / 0x8240B090,
 // _P2 when h+4 == 1); the legend scroll region's reset h+252 vf+4 (0x826A1AF8); tutorials 119 and, when
 // 147 was never shown, 146 (0x826A1B48 / 0x826A1B7C); h+100 = 1; then the right page off the local
-// hero (`sub_82264230(*(GAME+0x9C), net+0x34 && net+0x35 ? 1 : 2)`, 0x826A1BCC / 0x822641F0): with
+// hero (the inline `sub_82264230(*(GAME+0x9C), net+0x34 && net+0x35 ? 1 : 2)`, `bl` 0x826A1BCC / 0x8240DF84,
+// taken as the same rule's function `sub_821C7CE0` / `sub_821C7D38` so the owner's scope reaches it): with
 // component 33 the minimap's show `0x8349ABC4` = comp33+0x35 (0x826A1D34); when shown, h+100 = 0,
 // the map image's key `mm_barrowfields.tex` hashed (0x826A1D90) and refined with the map's turn and
 // flags by `sub_826A4388` (0x826A1DE0 / 0x82410740); with component 102 the primary quest
@@ -108,9 +116,12 @@ bool g_pause_update_said = false;
 // Dropped: the open sound (vf+4 0x826A1A24, `sub_826D5BD8`), `g_Menu:HandleEnter()` (0x826A1B18 — an
 // empty Lua function, Engine_UiMenuModel) and the objective's re-position under its text
 // (0x826A2018..0x826A20B0: layout, and it needs the quad a headless element lacks).
+// Runs for its owner (OwnerScope): a couch player two's pause takes player two's map flag, map key, quest
+// title and tokens, as `sub_821C7CE0` answers player two inside the scope.
 REX_EXTERN(rex_lhGuiPauseRootScreen_OnEnter) {
   REX_FUNC_PROLOGUE();
   const uint32_t h = ctx.r3.u32;
+  OwnerScope owner(base, 0u, false);
   const Scratch s = Claim(ctx);
   const uint32_t slot = s.data;               // a handle copy for an element lookup
   const uint32_t text = s.data + 0x10u;       // a CCharString handle, its characters at +0x40
@@ -153,9 +164,7 @@ REX_EXTERN(rex_lhGuiPauseRootScreen_OnEnter) {
   }
   base[h + 100u] = 1u;
 
-  const uint32_t net = LoadU32(base, game + 0x8Cu);
-  const uint32_t key = base[net + 0x34u] != 0u && base[net + 0x35u] != 0u ? 1u : 2u;
-  const uint32_t record = Call(ctx, base, s.frame, 0x82264230u, {LoadU32(base, game + 0x9Cu), key}) + 12u;
+  const uint32_t record = Call(ctx, base, s.frame, 0x821C7CE0u, {}) + 12u;
   const uint32_t ref = LoadU32(base, record + 4u);
   uint32_t hero = 0u;
   if (Plausible(ref) && LoadU32(base, ref) != 0u) {
@@ -248,7 +257,16 @@ REX_EXTERN(rex_lhGuiPauseRootScreen_OnEnter) {
       base[h + 100u] = 1u;
     }
     const uint32_t tokens = base[h + 244u] != 0u && base[h + 245u] == 0u ? 1u : 0u;
-    Call(ctx, base, s.frame, 0x826A2F98u, {h, pres, tokens});
+    // The placer's hero is the local player's (`sub_821C7CE0`), answered for the owner inside OwnerScope;
+    // its dog is always player one's (`sub_82363D38`), so player two's pause plots their own co-op dog.
+    uint32_t local = 0u;
+    refii_bridge_local_hero(base, &local);
+    const bool two = (refii_mod_coop_mode(base) == 1 && refii::vfs::MenusActForPlayerTwo(base)) || local == 2u;
+    refii_bridge_pause_tokens_begin(two ? RefiiCoopPlayerDog(base, 2) : 0u);
+    {
+      OwnerScope owner(base, 0u, false);
+      Call(ctx, base, s.frame, 0x826A2F98u, {h, pres, tokens});
+    }
   }
 
   if (base[h + 244u] == 0u) {

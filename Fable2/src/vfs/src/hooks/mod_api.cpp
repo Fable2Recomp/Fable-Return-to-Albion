@@ -21,6 +21,7 @@
 #include "core/payload_bridge_fable2.h"
 #include "core/players_state.h"
 #include "core/refii_mod.h"
+#include "core/inventory_items.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
@@ -43,6 +44,7 @@ PPC_EXTERN_FUNC(rex_CECMoney_Modify);
 PPC_EXTERN_FUNC(rex_CECInventory_AddOneOfRecord);
 PPC_EXTERN_FUNC(rex_lhTrackedObject_RemoveHandleRef);
 PPC_EXTERN_FUNC(rex_GDBManager_FindEntryByHash);
+PPC_EXTERN_FUNC(rex_GDBManager_RecordOfNameHash);
 PPC_EXTERN_FUNC(rex_lhHeroStats_GetRenown);
 PPC_EXTERN_FUNC(rex_lhHeroStats_GetMorality);
 PPC_EXTERN_FUNC(rex_lhHeroStats_GetPurity);
@@ -98,7 +100,6 @@ constexpr uint32_t kSpellManagerComponent = 56;
 constexpr uint32_t kStatsComponent = 57;
 constexpr uint32_t kExperienceComponent = 164;
 constexpr uint32_t kHealthCurrent = 0x14;
-constexpr uint32_t kHealthMax = 0x1C;
 constexpr uint32_t kAbilityTable = 0x110;
 constexpr uint32_t kExperiencePools = 0x10;
 constexpr uint32_t kWorldRegistry = 0x44;
@@ -122,7 +123,7 @@ constexpr uint32_t kPlacementScaleSlot = 43;          // what SetScale calls on 
 constexpr uint32_t kPlayerComponent = 33;
 constexpr uint32_t kTargetingComponent = 77;
 constexpr uint32_t kPlayerHandle = 0x14;    // comp33 + 0x14, what HasPlayerMode dereferences (0x821aa5d8)
-constexpr uint32_t kForceLockByte = 0x14;   // comp77 + 0x14, SetForceTargetLock's `stb r4,0x14(r3)`
+constexpr uint32_t kForceLockByte = 0x14;   // comp77 + 0x14, SetForceTargetLock's `stb r4,0x14(r3)`; no getter
 constexpr uint32_t kTargetLockMode = 4;     // PLAYER_MODE_TARGET_LOCK
 constexpr uint32_t kHandleHasMode = 0x821E8B90u;        // disc 0x821E8870
 constexpr uint32_t kTargetingGetTargetSlot = 17;
@@ -158,6 +159,57 @@ constexpr uint32_t kManagerDefinitions = 400;
 constexpr uint32_t kSpellSerial = 0x44;
 
 bool Plausible(uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; }
+
+/// The record a mod's hash names, and its database entry. A record's own hash finds its entry
+/// (GDBManager_FindEntryByHash, r3 g_GDBManager TU1 0x83496DA0, r4 hash); a NAME's FNV-1 — what
+/// Refii.hash makes of a record name — is first turned into the record's hash as the game turns a
+/// name: `sub_823FE8B8` (TU1, Inventory.AddItemOfType's name path) calls NGDB_CRecord_Get_int
+/// (FNV-1 of the name, then `bl sub_822CD4C8` 0x8217f3c8 / disc `bl sub_822CDC48` 0x8217ecb8, r3 the
+/// manager, r4 the name's hash, r5 0) and hands its answer to FindEntryByHash (0x823fe95c).
+/// Returns the entry (0 when neither names a record); *record gets the record's hash.
+uint32_t FindRecord(PPCContext* ctx, uint8_t* base, uint32_t hash, uint32_t* record) {
+  if (record != nullptr) {
+    *record = hash;
+  }
+  const uint32_t gdb = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496DA0u));
+  if (ctx == nullptr || hash == 0u || !Plausible(gdb)) {
+    return 0u;
+  }
+  PPCContext lookup = refii::mods::Frame(*ctx);
+  lookup.r3.u32 = gdb;
+  lookup.r4.u32 = hash;
+  rex_GDBManager_FindEntryByHash(lookup, base);
+  if (Plausible(lookup.r3.u32)) {
+    return lookup.r3.u32;
+  }
+  PPCContext named = refii::mods::Frame(*ctx);
+  named.r3.u32 = gdb;
+  named.r4.u32 = hash;
+  named.r5.u64 = 0;
+  rex_GDBManager_RecordOfNameHash(named, base);
+  const uint32_t resolved = named.r3.u32;
+  if (resolved == 0u || resolved == hash) {
+    return 0u;
+  }
+  lookup = refii::mods::Frame(*ctx);
+  lookup.r3.u32 = gdb;
+  lookup.r4.u32 = resolved;
+  rex_GDBManager_FindEntryByHash(lookup, base);
+  if (!Plausible(lookup.r3.u32)) {
+    return 0u;
+  }
+  if (record != nullptr) {
+    *record = resolved;
+  }
+  return lookup.r3.u32;
+}
+
+/// The record's own hash for a mod's hash (FindRecord), or the hash unchanged when it names none.
+uint32_t RecordHash(PPCContext* ctx, uint8_t* base, uint32_t hash) {
+  uint32_t record = hash;
+  FindRecord(ctx, base, hash, &record);
+  return record;
+}
 /// A guest C string into `out`, bounded; false for a null or implausible pointer.
 bool CopyGuestString(uint8_t* base, uint32_t text, char* out, uint32_t size) {
   if (out == nullptr || size == 0) {
@@ -185,10 +237,76 @@ uint32_t LhStringText(uint8_t* base, uint32_t handle_at) {
   return Plausible(body) ? refii::vfs::LoadGuestU32(base, body) : 0u;
 }
 
-}  // namespace
+// THE GAME'S OWN LEAF GETTERS AND SETTERS, by TU1 address (refii::guest::Address maps the disc twin). Each body
+// is one load or store and `blr`, touching no stack, so a bare context carries the call. The Lua table each is
+// bound in, TU1 registrar entry / disc registrar entry:
+/// Health.Get `lfs f1,0x14(r3)` (sub_824CC8F0 0x824CC934 / sub_8268CA18 0x8268CA5C), Health.GetMax
+/// `lfs f1,0x1C(r3)` (0x824CC994 / sub_8268CA18 "GetMax").
+constexpr uint32_t kHealthGet = 0x829495D0u;     // disc 0x824B5498
+constexpr uint32_t kHealthGetMax = 0x82314BD0u;  // disc 0x82350F48
+/// Money.Get `lwz r3,0xC(r3)` (sub_8242EDC0 0x8242EE30 / sub_8239EEE0 0x8239EF50).
+constexpr uint32_t kMoneyGet = 0x82EB55A8u;  // disc 0x830418B0
+/// Stats.GetTan/GetFat/GetHeight/GetStrength/GetSkill/GetWill `lfs f1,0x34..0x48(r3)` (sub_824E63C8
+/// 0x824E667C..0x824E69EC / sub_824ACB38 0x824ACDEC..0x824AD15C).
+constexpr uint32_t kStatsGetTan = 0x8277A770u;       // disc 0x8249E9D8
+constexpr uint32_t kStatsGetFat = 0x824D7A60u;       // disc 0x8249EBD8
+constexpr uint32_t kStatsGetHeight = 0x824D7BB8u;    // disc 0x8249ED30
+constexpr uint32_t kStatsGetStrength = 0x824D7D70u;  // disc 0x8249EEE8
+constexpr uint32_t kStatsGetSkill = 0x824D7F78u;     // disc 0x8249F0F0
+constexpr uint32_t kStatsGetWill = 0x824D7FF0u;      // disc 0x8249F168
+/// Age.GetAge `lfs f1,0xC(r3)` (sub_825357A0 0x825358A8 / sub_824D2B00 0x824D2C08).
+constexpr uint32_t kAgeGetAge = 0x8290D6B0u;  // disc 0x824D2880
+/// Timing.GetTimeOfDay `lfs f1,4(r3)` (sub_82516130 0x8251616C / sub_8249AE20 0x8249AE5C), the table that
+/// binds SetTimeOfDayAbsolute to the same manager.
+constexpr uint32_t kTimingGetTimeOfDay = 0x8288B918u;  // disc 0x82179348
+/// Creature.IsLieutenant `lbz r3,0x1C(r3)` (sub_823AB310 0x823AB548 / sub_824398A0 0x82439AD8) and IsElite
+/// `lbz r3,0x1D(r3)` (0x823AB594 / 0x82439B24). Folded bodies (CNPCRewardQuest_vf2): called, never hooked.
+constexpr uint32_t kCreatureIsLieutenant = 0x822D2948u;  // disc 0x827AF1B0
+constexpr uint32_t kCreatureIsElite = 0x82964A28u;       // disc 0x82436330
+/// Player.SetOverriddenMovementSpeedMultiplier `stfs f1,0xCC(r3)` (sub_823E7600 0x823E8EB4 / sub_823C6030
+/// 0x823C78E4), GetOverriddenMovementSpeedMultiplier `lfs f1,0xCC(r3)` (0x823E8F0C / 0x823C793C),
+/// SetPlayerMovementSpeedOverridden `stb r4,0x1E(r3)` (0x823E8F5C / 0x823C798C).
+constexpr uint32_t kPlayerSetSpeedMultiplier = 0x8283ECC8u;  // disc 0x827EDB38
+constexpr uint32_t kPlayerGetSpeedMultiplier = 0x823E3258u;  // disc 0x823C1C20
+constexpr uint32_t kPlayerSetSpeedOverridden = 0x823DFF78u;  // disc 0x823BE7D0
+/// Player.GetOverrideCameraMode(scope) (0x823E906C / 0x823C7A9C): scope 2 answers `lwz r3,0xC8(r3)`
+/// (0x823E3244 / 0x823C1C0C) with no other access.
+constexpr uint32_t kPlayerGetOverrideCameraMode = 0x823E31E8u;  // disc 0x823C1BB0
+/// Targeting.SetForceTargetLock `stb r4,0x14(r3)` (sub_82964AB0 0x82964F04 / sub_82986420 0x82986874).
+/// Folded body: called, never hooked.
+constexpr uint32_t kTargetingSetForceLock = 0x8290F078u;  // disc 0x82455F10
+/// Sprinting.IsSprinting `lbz r3,0x24(r3)` (sub_82647318 0x826474E4 / sub_8265BB00 0x8265BCCC). Folded body
+/// (CNPCRewardGift_vf1): called, never hooked.
+constexpr uint32_t kSprintingIsSprinting = 0x82172680u;  // disc 0x8248D4B0
 
-namespace {
+/// Calls the leaf at `address` on `object` with `r4` / `f1` as its argument; `work` holds the answer.
+bool CallLeaf(uint8_t* base, uint32_t address, uint32_t object, PPCContext& work) {
+  work.r3.u64 = object;
+  return object != 0u && refii::mods::CallGuest(work, base, refii::guest::Address(address));
+}
 
+bool LeafFloat(uint8_t* base, uint32_t address, uint32_t object, float* out) {
+  PPCContext work{};
+  if (!CallLeaf(base, address, object, work)) {
+    return false;
+  }
+  if (out != nullptr) {
+    *out = static_cast<float>(work.f1.f64);
+  }
+  return true;
+}
+
+bool LeafWord(uint8_t* base, uint32_t address, uint32_t object, uint32_t argument, uint32_t* out) {
+  PPCContext work{};
+  work.r4.u64 = argument;
+  if (!CallLeaf(base, address, object, work)) {
+    return false;
+  }
+  if (out != nullptr) {
+    *out = work.r3.u32;
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -509,10 +627,12 @@ extern "C" int32_t refii_mod_player_for(PPCContext* ctx, uint8_t* base, uint32_t
   return answer;
 }
 
-// A villager's opinion of either hero (core/coop_opinion.cpp): player one's is the opinion
-// component's own current axes (+44, five floats); player two's the set kept for them, its current
-// axes at block+20 in guest byte order. None for player two until a set is kept (their hero's first
-// opinion scope there, mod_events.cpp OpinionFirstBlock); a henchman has none.
+// A villager's opinion of either hero (core/coop_opinion.cpp): player one's is what the opinion
+// component's own getter answers per axis, `Lua_OpinionReaction_GetCurrentOpinion(comp47, axis)` (TU1
+// 0x82786DD0 / disc 0x827593E8, `addi r11,r4,0xB; slwi r10,r11,2; lfsx f1,r10,r3`: a leaf that never
+// touches its stack, so a bare context carries the call); player two's the set kept for them, its
+// current axes at block+20 in guest byte order. None for player two until a set is kept (their hero's
+// first opinion scope there, mod_events.cpp OpinionFirstBlock); a henchman has none.
 extern "C" int32_t refii_mod_opinion(uint8_t* base, uint32_t villager, int32_t player, float* out) {
   const uint32_t opinion = villager != 0u ? refii_mod_component(base, villager, 47u) : 0u;
   if (opinion == 0u || out == nullptr || (player != 1 && player != 2)) {
@@ -530,7 +650,13 @@ extern "C" int32_t refii_mod_opinion(uint8_t* base, uint32_t villager, int32_t p
       raw = __builtin_bswap32(raw);
       std::memcpy(&out[axis], &raw, sizeof(float));
     } else {
-      out[axis] = refii::mods::LoadF32(base, opinion + 44u + (4u * axis));
+      PPCContext work{};
+      work.r3.u32 = opinion;
+      work.r4.u32 = axis;
+      if (!refii::mods::CallGuest(work, base, refii::guest::Address(0x82786DD0u))) {
+        return 0;
+      }
+      out[axis] = static_cast<float>(work.f1.f64);
     }
   }
   return 1;
@@ -595,9 +721,10 @@ bool GuestIsSessionHost(uint8_t* base) {
 std::atomic<uint32_t> g_joiner_refusals_said{0u};
 
 /// THE HERO WRITERS' OWNER RULE ON AN ONLINE JOINER (core/joiner_write_rule.h; each writer's catalog meaning,
-/// Engine_ModApi.cs HeroWriteOwnerMeaning): every write to player one's hero (the host's) is refused, and a host-only
-/// write (gold, renown, morality, purity, experience given) to anything while this machine is not the session host —
-/// the game's writer would change nothing. True when refused; one line per writer and player.
+/// Engine_ModApi.cs HeroWriteOwnerMeaning): every write to player one's hero (the host's) is refused, a host-only
+/// write (renown, morality, purity) to anything while this machine is not the session host — the game's writer would
+/// change nothing — and an own-hero write (experience given, gold) to anything but the joiner's own hero. True when
+/// refused; one line per writer and player.
 bool JoinerRefuses(uint8_t* base, uint32_t entity, HeroWriter writer, refii::coop::HeroWriteGate gate) {
   if (base == nullptr || !refii::vfs::IsCoopJoiner(base)) {
     return false;
@@ -662,13 +789,7 @@ extern "C" int32_t refii_mod_health(uint8_t* base, uint32_t entity, float* out_c
     }
     return 1;
   }
-  if (out_current != nullptr) {
-    *out_current = refii::mods::LoadF32(base, health + kHealthCurrent);
-  }
-  if (out_max != nullptr) {
-    *out_max = refii::mods::LoadF32(base, health + kHealthMax);
-  }
-  return 1;
+  return LeafFloat(base, kHealthGet, health, out_current) && LeafFloat(base, kHealthGetMax, health, out_max) ? 1 : 0;
 }
 
 extern "C" int32_t refii_mod_set_health(uint8_t* base, uint32_t entity, float value) {
@@ -679,7 +800,12 @@ extern "C" int32_t refii_mod_set_health(uint8_t* base, uint32_t entity, float va
   if (health == 0 || std::isnan(value) || JoinerRefuses(base, entity, HeroWriter::kSetHealth, refii::coop::HeroWriteGate::kLocal)) {
     return 0;
   }
-  const float max = refii::mods::LoadF32(base, health + kHealthMax);
+  // The Health table has no absolute setter (Get, GetMax, SetMax, GetBase, Modify, ModifyOverTime, ...):
+  // Modify raises the health event and runs death at 0, so the silent write is the current word itself.
+  float max = 0.0f;
+  if (!LeafFloat(base, kHealthGetMax, health, &max)) {
+    return 0;
+  }
   refii::mods::StoreF32(base, health + kHealthCurrent, value < 0.0f ? 0.0f : (value > max ? max : value));
   return 1;
 }
@@ -719,7 +845,7 @@ extern "C" int32_t refii_mod_ability_cost(PPCContext* ctx, uint8_t* base, uint32
 
 extern "C" int32_t refii_mod_give_experience(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t pool, float amount) {
   const uint32_t experience = ctx != nullptr ? refii_mod_component(base, entity, kExperienceComponent) : 0u;
-  if (experience == 0 || pool < 0 || pool > 3 || JoinerRefuses(base, entity, HeroWriter::kGiveExperience, refii::coop::HeroWriteGate::kHostOnly)) {
+  if (experience == 0 || pool < 0 || pool > 3 || JoinerRefuses(base, entity, HeroWriter::kGiveExperience, refii::coop::HeroWriteGate::kOwnHero)) {
     return 0;
   }
   PPCContext work = *ctx;
@@ -750,6 +876,8 @@ namespace refii::vfs {
 /// mod_events.cpp: the stamp the next spell factory call takes (refii_mod_cast_options).
 void PushCastStamp(int32_t tag, float damage_scale);
 void PopCastStamp();
+/// mod_events.cpp: the online joiner's own purse change, sent to the host to make (true when sent).
+bool JoinerGoldRelayed(uint8_t* base, uint32_t purse, int32_t delta);
 }  // namespace refii::vfs
 
 namespace {
@@ -1492,7 +1620,7 @@ extern "C" int32_t refii_mod_lock_target(PPCContext* ctx, uint8_t* base, int32_t
     work.r4.u32 = entity;
     refii::mods::CallVirtual(work, base, parts.targeting, kTargetingSetTargetSlot);
   }
-  refii::mods::StoreU8(base, parts.targeting + kForceLockByte, 1u);
+  LeafWord(base, kTargetingSetForceLock, parts.targeting, 1u, nullptr);
   SetLookAt(*ctx, base, parts.player, true);
   return 1;
 }
@@ -1502,7 +1630,7 @@ extern "C" int32_t refii_mod_release_lock(PPCContext* ctx, uint8_t* base, int32_
   if (parts.player == 0 || parts.targeting == 0) {
     return 0;
   }
-  refii::mods::StoreU8(base, parts.targeting + kForceLockByte, 0u);
+  LeafWord(base, kTargetingSetForceLock, parts.targeting, 0u, nullptr);
   SetLookAt(*ctx, base, parts.player, false);
   return 1;
 }
@@ -1540,11 +1668,13 @@ int32_t ModCameraHeldBits(int32_t player);  // mod_commands.cpp
 
 namespace {
 
-/// comp33 +0x3B: `Player.SetForegroundCutsceneInEffect`'s `stb r4,0x3B(r3)` (0x823e72dc, disc 0x823c5d0c).
+/// comp33 +0x3B: `Player.SetForegroundCutsceneInEffect`'s `stb r4,0x3B(r3)` (0x823e72dc, disc 0x823c5d0c). The
+/// Player table has no getter for it, and the save restores it without the setter (CECPlayer_vf9's
+/// "ForegroundCutsceneInEffect" field, `addi r5,r19,0x3B` 0x823EBF4C / disc 0x823CA974): read as the game holds it.
 constexpr uint32_t kForegroundCutscene = 0x3B;
-/// comp33 +0xC8: the LOOK_AT scope of `Player.SetOverrideCameraMode` (`stw r4,0xC8(r3)` 0x823e31cc /
-/// 0x823e31e0, disc 0x823c1b94 / 0x823c1ba8); 0 is CAMERA_MODE_DEFAULT.
-constexpr uint32_t kLookAtCameraMode = 0xC8;
+/// The LOOK_AT scope of `Player.SetOverrideCameraMode`: GetOverrideCameraMode(component, 2)
+/// (kPlayerGetOverrideCameraMode); 0 is CAMERA_MODE_DEFAULT.
+constexpr uint32_t kScopeLookAt = 2;
 /// `GUI.IsFullCutscenePlaying` (disc 0x82907D08): the top game-flow state's type == 7.
 constexpr uint32_t kIsFullCutscenePlaying = 0x823060E0u;
 /// The game-flow list it reads: *(*(*(*(game+12)+128)+4)+4); the node is *(list+4).
@@ -1584,7 +1714,9 @@ int32_t HeroCutsceneKinds(uint8_t* base, int32_t player) {
   }
   // A camera_override hold standing on the LookAt half wrote this word itself (refii_mod_camera_override):
   // that is a mod's camera, not a scene's.
-  if (refii::mods::LoadU32(base, comp + kLookAtCameraMode) != 0 && (refii::vfs::ModCameraHeldBits(player) & 2) == 0) {
+  uint32_t look_at = 0u;
+  if (LeafWord(base, kPlayerGetOverrideCameraMode, comp, kScopeLookAt, &look_at) && look_at != 0u &&
+      (refii::vfs::ModCameraHeldBits(player) & 2) == 0) {
     kinds |= REFII_CUTSCENE_LOOK_AT;
   }
   return kinds;
@@ -1639,10 +1771,9 @@ uint32_t ModHeroTarget(PPCContext& ctx, uint8_t* base, int32_t player) {
 
 namespace {
 
-/// comp33 +0x1E: `Player.SetPlayerMovementSpeedOverridden` (`stb r4,0x1E(r3)` 0x823dff78).
+/// comp33 +0x1E: `Player.SetPlayerMovementSpeedOverridden`'s byte (`stb r4,0x1E(r3)` 0x823dff78). The
+/// Player table has no getter for it; the locomotion reads it inline.
 constexpr uint32_t kSpeedOverridden = 0x1E;
-/// comp33 +0xCC: `Player.SetOverriddenMovementSpeedMultiplier` (`stfs f1,0xCC(r3)` 0x8283ecc8).
-constexpr uint32_t kSpeedMultiplier = 0xCC;
 constexpr uint32_t kActionManager = 49;
 /// manager +0x10: the current action (`stw r28,0(r31)` 0x822a496c, r31 = manager+0x10).
 constexpr uint32_t kManagerCurrentAction = 0x10;
@@ -1674,9 +1805,12 @@ extern "C" int32_t refii_mod_set_speed_multiplier(uint8_t* base, int32_t player,
     return 0;
   }
   // The scripts' order: the multiplier first, then the byte the locomotion tests.
-  refii::mods::StoreF32(base, component + kSpeedMultiplier, factor);
-  refii::mods::StoreU8(base, component + kSpeedOverridden, 1u);
-  return 1;
+  PPCContext multiplier{};
+  multiplier.f1.f64 = static_cast<double>(factor);
+  if (!CallLeaf(base, kPlayerSetSpeedMultiplier, component, multiplier)) {
+    return 0;
+  }
+  return LeafWord(base, kPlayerSetSpeedOverridden, component, 1u, nullptr) ? 1 : 0;
 }
 
 extern "C" int32_t refii_mod_clear_speed_multiplier(uint8_t* base, int32_t player) {
@@ -1684,8 +1818,7 @@ extern "C" int32_t refii_mod_clear_speed_multiplier(uint8_t* base, int32_t playe
   if (component == 0) {
     return 0;
   }
-  refii::mods::StoreU8(base, component + kSpeedOverridden, 0u);
-  return 1;
+  return LeafWord(base, kPlayerSetSpeedOverridden, component, 0u, nullptr) ? 1 : 0;
 }
 
 extern "C" int32_t refii_mod_speed_multiplier(uint8_t* base, int32_t player, float* out) {
@@ -1693,8 +1826,8 @@ extern "C" int32_t refii_mod_speed_multiplier(uint8_t* base, int32_t player, flo
   if (component == 0) {
     return 0;
   }
-  if (out != nullptr) {
-    *out = refii::mods::LoadF32(base, component + kSpeedMultiplier);
+  if (!LeafFloat(base, kPlayerGetSpeedMultiplier, component, out)) {
+    return 0;
   }
   return refii::mods::LoadU8(base, component + kSpeedOverridden) != 0 ? 1 : 0;
 }
@@ -1822,7 +1955,14 @@ extern "C" int32_t refii_mod_spell_in_slot(uint8_t* base, int32_t player, int32_
   if (manager == 0 || slot < 0 || slot >= kSpellSlots) {
     return -1;
   }
-  const int32_t type = static_cast<int8_t>(refii::mods::LoadU8(base, manager + kSlotTable + static_cast<uint32_t>(slot)));
+  // The slots as the guest's own validator last left them (core/spell_slots_state.cpp, stated at its exit
+  // by hooks/spell_slots_stated.cpp; the reset and the load end in it too, so a manager is stated from birth).
+  uint32_t stated_manager = 0u;
+  int8_t slots[kSpellSlots] = {-1, -1, -1, -1, -1};
+  if (refii_bridge_spell_slots(hero, &stated_manager, slots) == 0 || stated_manager != manager) {
+    return -1;
+  }
+  const int32_t type = slots[slot];
   return type >= 0 && type <= 7 ? type : -1;
 }
 
@@ -2371,18 +2511,11 @@ extern "C" int32_t refii_mod_add_deed(PPCContext* ctx, uint8_t* base, uint32_t v
     return 0;
   }
   // The deed record, by the hash a mod names it with; its id is the record's first word.
-  const uint32_t gdb = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496DA0u));
-  if (!Plausible(gdb)) {
+  const uint32_t deed_entry = FindRecord(ctx, base, deed, nullptr);
+  if (deed_entry == 0u) {
     return 0;
   }
-  PPCContext lookup = refii::mods::Frame(*ctx);
-  lookup.r3.u32 = gdb;
-  lookup.r4.u32 = deed;
-  rex_GDBManager_FindEntryByHash(lookup, base);
-  if (!Plausible(lookup.r3.u32)) {
-    return 0;
-  }
-  const uint32_t id = refii::mods::LoadU32(base, lookup.r3.u32);
+  const uint32_t id = refii::mods::LoadU32(base, deed_entry);
   // The message system, as the game reaches it (0x823ff8f4): *(*(*(root+12)+88)+4)+16.
   const uint32_t root = refii::mods::LoadU32(base, refii::guest::Address(kGameRoot));
   const uint32_t game = Plausible(root) ? refii::mods::LoadU32(base, root + 12u) : 0u;
@@ -2536,11 +2669,12 @@ extern "C" int32_t refii_mod_set_time_of_day(PPCContext* ctx, uint8_t* base, flo
 }
 
 extern "C" int32_t refii_mod_time_of_day(uint8_t* base, float* hours) {
-  const uint32_t manager = TimeManager(base);
+  float fraction = 0.0f;
+  const bool stated = LeafFloat(base, kTimingGetTimeOfDay, TimeManager(base), &fraction);
   if (hours != nullptr) {
-    *hours = manager != 0u ? refii::mods::LoadF32(base, manager + 4u) * 24.0f : 0.0f;
+    *hours = stated ? fraction * 24.0f : 0.0f;
   }
-  return manager != 0u ? 1 : 0;
+  return stated ? 1 : 0;
 }
 
 extern "C" int32_t refii_mod_set_weather(PPCContext* ctx, uint8_t* base, const char* theme, float weight, float seconds) {
@@ -2598,16 +2732,24 @@ extern "C" int32_t refii_mod_gold(uint8_t* base, uint32_t entity, int32_t* out) 
   if (purse == 0) {
     return 0;
   }
+  uint32_t gold = 0u;
+  if (!LeafWord(base, kMoneyGet, purse, 0u, &gold)) {
+    return 0;
+  }
   if (out != nullptr) {
-    *out = static_cast<int32_t>(refii::mods::LoadU32(base, purse + 12u));
+    *out = static_cast<int32_t>(gold);
   }
   return 1;
 }
 
 extern "C" int32_t refii_mod_give_gold(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t delta) {
   const uint32_t purse = ctx != nullptr ? refii_mod_component(base, entity, kMoneyComponent) : 0u;
-  if (purse == 0 || JoinerRefuses(base, entity, HeroWriter::kGiveGold, refii::coop::HeroWriteGate::kHostOnly)) {
+  if (purse == 0 || JoinerRefuses(base, entity, HeroWriter::kGiveGold, refii::coop::HeroWriteGate::kOwnHero)) {
     return 0;
+  }
+  // The joiner's own hero: the host makes the change (mod_events.cpp RelayJoinerGold); false for a plain henchman.
+  if (refii::vfs::IsCoopJoiner(base)) {
+    return refii::vfs::JoinerGoldRelayed(base, purse, delta) ? 1 : 0;
   }
   // The game's own "give gold" thunk: Modify(purse, delta, 0, 1, 0).
   PPCContext work = refii::mods::Frame(*ctx);
@@ -2620,22 +2762,19 @@ extern "C" int32_t refii_mod_give_gold(PPCContext* ctx, uint8_t* base, uint32_t 
   return 1;
 }
 
+// The game's own count, `sub_824F22F8(comp13, record)` (disc `sub_8261BFE0`), behind Lua's
+// `GetNumberOfItemsOfType`: the sum of `item+0xC` over the items whose record matches (0x824F2338
+// `cmplw cr6,r6,r4`, 0x824F2348 `lwz r10,0xC(r10)`). A leaf that never touches its stack, so a bare
+// context carries the call.
 extern "C" int32_t refii_mod_item_count(uint8_t* base, uint32_t entity, uint32_t definition) {
   const uint32_t inventory = refii_mod_component(base, entity, kInventoryComponent);
-  const uint32_t sentinel = inventory != 0 ? refii::mods::LoadU32(base, inventory + 16u) : 0u;
-  if (!Plausible(sentinel)) {
+  if (inventory == 0 || definition == 0) {
     return 0;
   }
-  int32_t count = 0;
-  uint32_t node = refii::mods::LoadU32(base, sentinel);
-  for (uint32_t walked = 0; Plausible(node) && node != sentinel && walked < 4096u; ++walked) {
-    const uint32_t item = refii::mods::LoadU32(base, node + 8u);
-    if (Plausible(item) && refii::mods::LoadU32(base, item + 4u) == definition) {
-      count += static_cast<int32_t>(refii::mods::LoadU32(base, item + 12u));
-    }
-    node = refii::mods::LoadU32(base, node);
-  }
-  return count;
+  PPCContext work{};
+  work.r3.u32 = inventory;
+  work.r4.u32 = definition;
+  return refii::mods::CallGuest(work, base, refii::guest::Address(0x824F22F8u)) ? static_cast<int32_t>(work.r3.u32) : 0;
 }
 
 namespace {
@@ -2728,6 +2867,7 @@ extern "C" int32_t refii_mod_add_items(PPCContext* ctx, uint8_t* base, uint32_t 
   if (out_last != nullptr) {
     *out_last = 0u;
   }
+  definition = RecordHash(ctx, base, definition);
   const int32_t receiver = ctx != nullptr ? refii_mod_player_of(base, entity) : 0;
   if (receiver == 0) {
     return refii::vfs::AddItemsAsShipped(ctx, base, entity, definition, count, out_last);
@@ -2792,9 +2932,6 @@ namespace {
 constexpr uint32_t kAgeComponent = 122;
 constexpr uint32_t kWeaponSetComponent = 28;
 constexpr uint32_t kCreatureComponent = 20;
-constexpr uint32_t kStatsFat = 56;
-constexpr uint32_t kStatsHeight = 60;
-constexpr uint32_t kAgeYears = 12;
 constexpr uint32_t kInventoryList = 16;
 constexpr uint32_t kWeaponMelee = 84;
 constexpr uint32_t kWeaponRanged = 88;
@@ -2928,13 +3065,7 @@ extern "C" int32_t refii_mod_physique(uint8_t* base, uint32_t entity, float* out
   if (stats == 0) {
     return 0;
   }
-  if (out_fat != nullptr) {
-    *out_fat = refii::mods::LoadF32(base, stats + kStatsFat);
-  }
-  if (out_height != nullptr) {
-    *out_height = refii::mods::LoadF32(base, stats + kStatsHeight);
-  }
-  return 1;
+  return LeafFloat(base, kStatsGetFat, stats, out_fat) && LeafFloat(base, kStatsGetHeight, stats, out_height) ? 1 : 0;
 }
 
 extern "C" int32_t refii_mod_age(uint8_t* base, uint32_t entity, float* out) {
@@ -2942,10 +3073,7 @@ extern "C" int32_t refii_mod_age(uint8_t* base, uint32_t entity, float* out) {
   if (age == 0) {
     return 0;
   }
-  if (out != nullptr) {
-    *out = refii::mods::LoadF32(base, age + kAgeYears);
-  }
-  return 1;
+  return LeafFloat(base, kAgeGetAge, age, out) ? 1 : 0;
 }
 
 // --- Murgo's Mirror: a player's look (refii_mod_appearance) -------------------------------------
@@ -2974,14 +3102,10 @@ constexpr refii_mod_appearance_t kNeutralLook = {1, 0.5f, 0, 0, 0, 0, 0, 0.5f, 0
 /// +0x28) / (+0x2C - +0x28), 1 for a range at or under 1e-4 — what sub_8278F848 (0x8278FBA0) and
 /// the weight function sub_822DA028 read.
 constexpr uint32_t kNormalisedPurity = 0x824D6F90u;
-constexpr uint32_t kStatsTan = 0x34;
-constexpr uint32_t kStatsStrength = 0x40;
-constexpr uint32_t kStatsSkill = 0x44;
-constexpr uint32_t kStatsWill = 0x48;
 constexpr uint32_t kStatsMoralityMin = 0x14;
 constexpr uint32_t kStatsMoralityMax = 0x18;
 
-/// The game's own look of `hero`: the stats fields the looks readers load, morality normalised as
+/// The game's own look of `hero`: the Stats table's getters (GetTan .. GetWill), morality normalised as
 /// sub_822DA028's cases 9..16 do inline (`(GetMorality - v8[5]) / (v8[6] - v8[5])`, v8 the stats),
 /// purity by the game's normaliser, CECAge's years. False without stats.
 bool GameLook(PPCContext* ctx, uint8_t* base, uint32_t hero, refii_mod_appearance_t& out) {
@@ -2990,12 +3114,12 @@ bool GameLook(PPCContext* ctx, uint8_t* base, uint32_t hero, refii_mod_appearanc
     return false;
   }
   out = kNeutralLook;
-  out.tan = refii::mods::LoadF32(base, stats + kStatsTan);
-  out.fat = refii::mods::LoadF32(base, stats + kStatsFat);
-  out.height = refii::mods::LoadF32(base, stats + kStatsHeight);
-  out.strength = refii::mods::LoadF32(base, stats + kStatsStrength);
-  out.skill = refii::mods::LoadF32(base, stats + kStatsSkill);
-  out.will = refii::mods::LoadF32(base, stats + kStatsWill);
+  LeafFloat(base, kStatsGetTan, stats, &out.tan);
+  LeafFloat(base, kStatsGetFat, stats, &out.fat);
+  LeafFloat(base, kStatsGetHeight, stats, &out.height);
+  LeafFloat(base, kStatsGetStrength, stats, &out.strength);
+  LeafFloat(base, kStatsGetSkill, stats, &out.skill);
+  LeafFloat(base, kStatsGetWill, stats, &out.will);
   float morality = 0.0f;
   const float low = refii::mods::LoadF32(base, stats + kStatsMoralityMin);
   const float high = refii::mods::LoadF32(base, stats + kStatsMoralityMax);
@@ -3101,34 +3225,14 @@ void AppearanceState(int32_t player, bool automatic, const refii_mod_appearance_
 }  // namespace refii::vfs
 
 
-namespace {
-/// The inventory item's own "usable from the inventory" test (TU1 0x827649C8 / disc 0x827417E0):
-/// r3 the item; the definition's InventoryItemComponent (`sub_822A99E8`) and its
-/// "UsableFromInventory" bool (`sub_82310290`). The Items page's use and its A button ask it
-/// (0x826d19b8, 0x829b5084).
-constexpr uint32_t kItemUsableFromInventory = 0x827649C8u;
-}  // namespace
-
+// The item at `index` in the guest's own order (core/inventory_items.h), by its own test.
 extern "C" int32_t refii_mod_inventory_usable(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t index) {
   const uint32_t inventory = ctx != nullptr && Plausible(entity) ? refii_mod_component(base, entity, kInventoryComponent) : 0u;
-  const uint32_t head = inventory != 0 ? refii::vfs::LoadGuestU32(base, inventory + kInventoryList) : 0u;
-  if (!Plausible(head) || index < 0) {
+  if (inventory == 0u || index < 0) {
     return 0;
   }
-  uint32_t node = refii::vfs::LoadGuestU32(base, head);
-  for (int32_t i = 0; Plausible(node) && node != head && i < 4096; ++i, node = refii::vfs::LoadGuestU32(base, node)) {
-    if (i != index) {
-      continue;
-    }
-    const uint32_t item = refii::vfs::LoadGuestU32(base, node + 8u);
-    if (!Plausible(item)) {
-      return 0;
-    }
-    PPCContext work = refii::mods::Frame(*ctx);
-    work.r3.u32 = item;
-    return refii::mods::CallGuest(work, base, refii::guest::Address(kItemUsableFromInventory)) && (work.r3.u32 & 0xFFu) != 0 ? 1 : 0;
-  }
-  return 0;
+  const std::vector<uint32_t> items = refii::vfs::InventoryItems(*ctx, base, inventory);
+  return static_cast<size_t>(index) < items.size() && refii::vfs::InventoryItemUsable(*ctx, base, items[static_cast<size_t>(index)]) ? 1 : 0;
 }
 
 extern "C" int32_t refii_mod_inventory_stack(uint8_t* base, uint32_t entity, int32_t index, uint32_t* out_definition,
@@ -3272,9 +3376,8 @@ constexpr uint32_t kPerformerEndHeld = 0x82414A50u;
 /// The performer's playing expression record (+104): StartExpression stores it (`stw r?,0x68`),
 /// the end clears it.
 constexpr uint32_t kPerformerPlaying = 104;
-/// The sprint component and its flag (`cmpwi r7,0x92` 0x826e61a0; `lbz r11,0x24(r31)` 0x826e6248).
+/// The sprint component (`cmpwi r7,0x92` 0x826e61a0), whose flag Sprinting.IsSprinting answers.
 constexpr uint32_t kSprintComponent = 146;
-constexpr uint32_t kSprintFlag = 0x24;
 /// The sprint setter (TU1 0x8284A8C0 / disc 0x827DA750): r3 the component, r4 the new flag.
 constexpr uint32_t kSetSprinting = 0x8284A8C0u;
 
@@ -3298,13 +3401,13 @@ uint32_t PlayerSprint(uint8_t* base, int32_t player) {
 }  // namespace
 
 extern "C" int32_t refii_mod_sprinting(uint8_t* base, int32_t player) {
-  const uint32_t sprint = PlayerSprint(base, player);
-  return sprint != 0 && refii::mods::LoadU8(base, sprint + kSprintFlag) != 0 ? 1 : 0;
+  uint32_t sprinting = 0u;
+  return LeafWord(base, kSprintingIsSprinting, PlayerSprint(base, player), 0u, &sprinting) && (sprinting & 0xFFu) != 0u ? 1 : 0;
 }
 
 extern "C" int32_t refii_mod_end_sprint(PPCContext* ctx, uint8_t* base, int32_t player) {
   const uint32_t sprint = ctx != nullptr ? PlayerSprint(base, player) : 0u;
-  if (sprint == 0 || refii::mods::LoadU8(base, sprint + kSprintFlag) == 0) {
+  if (sprint == 0 || refii_mod_sprinting(base, player) == 0) {
     return 0;
   }
   PPCContext work = refii::mods::Frame(*ctx);
@@ -3585,6 +3688,18 @@ extern "C" int32_t refii_mod_spells_known(uint8_t* base, int32_t player, uint32_
 
 namespace {
 
+/// EACH SPELL MANAGER'S STATE as the game states it (mod_events.cpp): SetState's `stw r4,0x70(r31)` (TU1
+/// 0x8253E864 / disc 0x824292A4; its hook calls ModChargeLendState with r3 and r4) and the reset's 0
+/// (rex_CECSpellManager_ResetState, sub_8253CDF0 `li r30,0` / `stw r30,0x70(r31)` 0x8253CE0C / 0x8253CE20, disc
+/// sub_82427848 0x82427864 / 0x82427878; its hook calls ModSpellManagerReset), the two writers of +0x70. The
+/// constructor runs the reset (0x8253CD10 / 0x82427768), so a manager born at a dead one's address starts at 0.
+std::unordered_map<uint32_t, int32_t> g_spell_manager_state;
+
+int32_t StatedSpellManagerState(uint32_t manager) {
+  const auto at = g_spell_manager_state.find(manager);
+  return manager != 0u && at != g_spell_manager_state.end() ? at->second : 0;
+}
+
 /// THE LENT CHARGE (refii_mod_charge_spell): one per player — the spell lent, the player's own slots
 /// it borrowed (the slot table's row 1, `+0x85 + slot`, what the slot writer's hook reads as the
 /// pick before it), whether the button has been let go and how long ago, and the restore once due.
@@ -3708,6 +3823,7 @@ void ModChargeLendEnded(int32_t player, bool released) {
 /// last slot out (the cascade's `if (*(+0x170) <= 0) SetState(6)`, the quick cast's after its one
 /// LaunchSlot), 0 the reset — either way the lent slots have been read for the last time.
 void ModChargeLendState(uint8_t* base, uint32_t manager, int32_t state) {
+  g_spell_manager_state[manager] = state;
   if (state != 6 && state != 0) {
     return;
   }
@@ -3717,6 +3833,9 @@ void ModChargeLendState(uint8_t* base, uint32_t manager, int32_t state) {
     }
   }
 }
+
+/// mod_events.cpp rex_CECSpellManager_ResetState: the manager's state is 0 again.
+void ModSpellManagerReset(uint32_t manager) { g_spell_manager_state.erase(manager); }
 
 /// mod_abilities.cpp rex_CECSpellManager_SetSpellSlot: a real pick (NOTIFY set) of `spell` for a
 /// lent player's slot is what comes back for that slot.
@@ -3738,11 +3857,10 @@ void PumpChargeLend(PPCContext& ctx, uint8_t* base, float seconds) {
     if (lend.released) {
       lend.since_release += seconds;
     }
-    const uint32_t manager = SpellManagerOf(base, lend.hero);
-    // The manager's state, as CECSpellManager::SetState stores it (`stw r4,0x70(r31)` 0x8253e864):
-    // outside 2..5 (charging, quick cast, released, cascade) nothing is being charged or cast.
-    const uint32_t state = manager != 0u ? refii::mods::LoadU32(base, manager + 0x70u) : 0u;
-    const bool idle = lend.released && lend.since_release >= kLendIdleSeconds && (state < 2u || state > 5u);
+    // The manager's state as SetState last stated it: outside 2..5 (charging, quick cast, released,
+    // cascade) nothing is being charged or cast.
+    const int32_t state = StatedSpellManagerState(SpellManagerOf(base, lend.hero));
+    const bool idle = lend.released && lend.since_release >= kLendIdleSeconds && (state < 2 || state > 5);
     if (lend.restore || idle || lend.age >= kLendMaxSeconds || refii_mod_player_hero(base, player) != lend.hero ||
         refii_mod_lua_generation() != lend.generation) {
       if (refii_mod_lua_generation() != lend.generation) {
@@ -3791,16 +3909,8 @@ extern "C" int32_t refii_mod_record_string(PPCContext* ctx, uint8_t* base, uint3
   if (ctx == nullptr || definition == 0 || field == nullptr || field[0] == 0 || out == nullptr || size == 0) {
     return 0;
   }
-  const uint32_t gdb = refii::vfs::LoadGuestU32(base, refii::guest::Address(kGdbManager));
-  if (!Plausible(gdb)) {
-    return 0;
-  }
-  PPCContext lookup = refii::mods::Frame(*ctx);
-  lookup.r3.u32 = gdb;
-  lookup.r4.u32 = definition;
-  rex_GDBManager_FindEntryByHash(lookup, base);
-  const uint32_t entry = lookup.r3.u32;
-  if (!Plausible(entry)) {
+  const uint32_t entry = FindRecord(ctx, base, definition, nullptr);
+  if (entry == 0u) {
     return 0;
   }
   // The property name on our own frame: the getter hashes it (FNV-1) and asks the entry.
@@ -3831,17 +3941,9 @@ extern "C" int32_t refii_mod_record_string(PPCContext* ctx, uint8_t* base, uint3
 
 namespace {
 
-/// The database entry a record hash names (GDBManager_FindEntryByHash), or 0.
+/// The database entry a record's hash or a name's hash names (FindRecord), or 0.
 uint32_t RecordEntry(PPCContext* ctx, uint8_t* base, uint32_t definition) {
-  const uint32_t gdb = refii::vfs::LoadGuestU32(base, refii::guest::Address(kGdbManager));
-  if (ctx == nullptr || definition == 0 || !Plausible(gdb)) {
-    return 0u;
-  }
-  PPCContext lookup = refii::mods::Frame(*ctx);
-  lookup.r3.u32 = gdb;
-  lookup.r4.u32 = definition;
-  rex_GDBManager_FindEntryByHash(lookup, base);
-  return Plausible(lookup.r3.u32) ? lookup.r3.u32 : 0u;
+  return FindRecord(ctx, base, definition, nullptr);
 }
 
 /// The value word of an entry's property, INHERITED, and the type the database stores it as
@@ -3942,19 +4044,18 @@ extern "C" int32_t refii_mod_record_ref(PPCContext* ctx, uint8_t* base, uint32_t
 }
 
 extern "C" int32_t refii_mod_creature_tier(uint8_t* base, uint32_t entity) {
-  /// comp20 +0x1C IsLieutenant, +0x1D IsElite (the init's `addi r5,r31,0x1C` 0x823a3434 / `addi
-  /// r5,r31,0x1D` 0x823a3448; Creature.IsLieutenant / IsElite read them back).
-  constexpr uint32_t kCreatureIsLieutenant = 0x1C;
-  constexpr uint32_t kCreatureIsElite = 0x1D;
   const uint32_t creature = entity != 0 ? refii_mod_component(base, entity, kCreatureComponent) : 0u;
-  if (creature == 0u) {
+  uint32_t elite = 0u;
+  uint32_t lieutenant = 0u;
+  if (!LeafWord(base, kCreatureIsElite, creature, 0u, &elite) ||
+      !LeafWord(base, kCreatureIsLieutenant, creature, 0u, &lieutenant)) {
     return -1;
   }
   int32_t tier = 0;
-  if (refii::mods::LoadU8(base, creature + kCreatureIsElite) != 0) {
+  if ((elite & 0xFFu) != 0u) {
     tier |= REFII_CREATURE_ELITE;
   }
-  if (refii::mods::LoadU8(base, creature + kCreatureIsLieutenant) != 0) {
+  if ((lieutenant & 0xFFu) != 0u) {
     tier |= REFII_CREATURE_LIEUTENANT;
   }
   return tier;
@@ -4024,17 +4125,9 @@ extern "C" uint32_t refii_mod_spawn(PPCContext* ctx, uint8_t* base, uint32_t def
   if (ctx == nullptr || xyz == nullptr || definition == 0 || !Plausible(system)) {
     return 0;
   }
-  // The game creates an entity even for a hash its database lacks; refuse that here. The manager
-  // is g_GDBManager (TU1 0x83496DA0), its lookup GDBManager_FindEntryByHash (r3 manager, r4 hash).
-  const uint32_t gdb = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496DA0u));
-  if (!Plausible(gdb)) {
-    return 0;
-  }
-  PPCContext lookup = refii::mods::Frame(*ctx);
-  lookup.r3.u32 = gdb;
-  lookup.r4.u32 = definition;
-  rex_GDBManager_FindEntryByHash(lookup, base);
-  if (!Plausible(lookup.r3.u32)) {
+  // The game creates an entity even for a hash its database lacks; refuse that here (FindRecord),
+  // and create the record a name's hash names.
+  if (FindRecord(ctx, base, definition, &definition) == 0u) {
     return 0;
   }
   // The name argument is an LHString handle the entity's name is copied from: an empty handle,

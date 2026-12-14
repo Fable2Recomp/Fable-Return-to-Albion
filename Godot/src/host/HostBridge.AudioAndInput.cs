@@ -278,6 +278,33 @@ public static partial class HostBridge
 	}
 
 	/// <summary>
+	/// The caption line the guest draws over its movie now (a story movie's timed lines), or empty;
+	/// <paramref name="generation"/> changes whenever it does.
+	/// </summary>
+	public static string GetMovieCaption(out uint generation)
+	{
+		generation = 0;
+		if (TryGetAbiVersion() is null)
+		{
+			return string.Empty;
+		}
+
+		uint length = RefiiHostGetMovieCaption(_captionBuffer, (uint)_captionBuffer.Length, out generation);
+		if (generation == _captionGeneration)
+		{
+			return _caption;
+		}
+
+		_captionGeneration = generation;
+		_caption = length == 0 ? string.Empty : System.Text.Encoding.UTF8.GetString(_captionBuffer, 0, (int)length);
+		return _caption;
+	}
+
+	private static readonly byte[] _captionBuffer = new byte[1024];
+	private static uint _captionGeneration;
+	private static string _caption = string.Empty;
+
+	/// <summary>
 	/// Adds mouse-wheel notches made while the mouse is the camera's, rightward positive: a notch
 	/// down +1, up -1. Under a target lock a mod states switches by the wheel, each notch is one
 	/// switch to the next target that way; otherwise the guest drops them.
@@ -320,6 +347,9 @@ public static partial class HostBridge
 
 	[DllImport(Library)]
 	private static extern void RefiiHostPostMouseWheel(int notches);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostGetMovieCaption(byte[] outBuffer, uint capacity, out uint outGeneration);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetRequestedVideoName(

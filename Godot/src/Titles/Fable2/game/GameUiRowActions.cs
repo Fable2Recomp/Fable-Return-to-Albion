@@ -50,8 +50,7 @@ public partial class GameUi
 	/// A list's ROW ACTIONS (ui/templates.json "rowActions", keyed by the menu's template name):
 	/// the prompt beside the page buttons, X or Y pressed on the highlighted row. Every list runs
 	/// this — a screen list, the pause list, a mod's menu opened over either, a mod's standalone
-	/// menu — so a row action is one mechanism wherever its menu stands. The buttons it binds are
-	/// withheld from the guest while the list stands (<see cref="Fable2Input.RowActionHolds"/>).
+	/// menu — so a row action is one mechanism wherever its menu stands.
 	/// </summary>
 	private bool DriveRowActionsOn(
 		string menuName, Engine_UiExpandableMenu.Item? row, Engine_FrontEndMenuView? view, uint screen,
@@ -72,11 +71,6 @@ public partial class GameUi
 			row.EventType == (int)Engine_UiMenuConstants.EventType.Submenu)
 		{
 			return false;
-		}
-
-		foreach (Engine_UiRowActions.RowAction bound in actions)
-		{
-			Fable2Input.RowActionHolds |= bound.Button == "X" ? Fable2Input.PadButtonX : Fable2Input.PadButtonY;
 		}
 
 		int player = Engine_UiModMenus.MenuPlayer;

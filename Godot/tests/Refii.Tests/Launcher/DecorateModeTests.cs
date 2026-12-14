@@ -462,7 +462,9 @@ public class DecorateModeTests
             e.name=name e.upgrade=tonumber(string.match(def,"moved(%d)"))
             return e
         end}
-        Inventory={RemoveItemOfType=function() if consume then money=money-1 end end}
+        Inventory={RemoveItemOfType=function() if consume then money=money-1 end end,
+            GetAllItemsOfCategory=function(e,category) assert(e==hero and category==15)
+                return {{record='0x00000064'},{record='0x00000064'},{record='0x000000ff'},{}} end}
         local function fromHandle(e)
             if type(e)~='number' then return e end
             for _,v in ipairs(entities) do if tonumber(v.id,16)==e then return v end end
@@ -472,7 +474,8 @@ public class DecorateModeTests
             uid=function(e) return fromHandle(e).id end,handle=function(e) return tonumber(e.id,16) end,entity=fromHandle,
             hash=function(s) return s end,definition=function(e) return fromHandle(e).definition end,level_name=function() return place end,
             world_here=function() return true end,value=function() return 1 end,
-            item_count=function() return money end,_end_redecorating=function() end,_error=function() end,
+            item_count=function() return money end,_item_record=function(item) return item.record end,
+            _end_redecorating=function() end,_error=function() end,
             _by_uid=function(id) for _,e in ipairs(entities) do if e.id==id and e.alive then return e end end end}
         Refii._decorate_rotation=function(handle,x,y,z,w)
             local e=fromHandle(handle)
@@ -508,6 +511,9 @@ public class DecorateModeTests
         local function start() events.redecorating({player=1,on=1,building=house}) end
         start()
         assert(values['refii.decorate.count']==3, 'Expected the chair, vase and table, got '..tostring(values['refii.decorate.count']))
+        assert(values['refii.decorate.carriedcount']==1 and values['refii.decorate.carried1.record0']==0x64 and
+            values['refii.decorate.carried1.record1']==0 and values['refii.decorate.carried1.count']==2,
+            'Expected the one catalogued furniture card the inventory lists, once, with its count')
         assert(values['refii.decorate.building0']==1)
         assert(values['refii.decorate.room1.uid0']==3 and values['refii.decorate.room2.uid0']==7 and values['refii.decorate.room3.uid0']==8)
         D.Call('Select',3)
@@ -585,7 +591,7 @@ public class DecorateModeTests
         local relocated
         for _,item in pairs(saved.RefiiDecorate.levels.otherhome) do relocated=item end
         assert(relocated and relocated.uid==vase.id and relocated.qw==1)
-        print('PASS: storage, cancellation, failure rollback, contents, quaternion save/restore, cross-level inventory, ownerless decorations, native interior membership, fixtures and neighbouring homes excluded, static copy, dynamic instance preservation, grade-free save/restore')
+        print('PASS: carried cards, storage, cancellation, failure rollback, contents, quaternion save/restore, cross-level inventory, ownerless decorations, native interior membership, fixtures and neighbouring homes excluded, static copy, dynamic instance preservation, grade-free save/restore')
         """;
         var start = new System.Diagnostics.ProcessStartInfo(tool)
         {

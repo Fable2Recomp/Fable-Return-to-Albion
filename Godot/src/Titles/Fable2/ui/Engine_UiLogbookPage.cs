@@ -270,15 +270,34 @@ public static class Engine_UiLogbookPage
 	/// </summary>
 	public static OrbView? OtherPlayer { get; private set; }
 
+	/// <summary>
+	/// The hero's own counters as the same fill last read them through the hero's stats getter
+	/// (slot 0, `c57+12`), else null: the book's owner, so player two's on player two's book.
+	/// </summary>
+	public static int[]? OwnBook { get; private set; }
+
 	private const int OrbCounters = 124;
 
-	/// <summary>`@Logbook.Stats`: 0 for the hero's own book; 1, the name and 124 counters for another player's.</summary>
+	/// <summary>`@Logbook.Stats &lt;0|1&gt; &lt;name&gt; &lt;counter 0..123&gt;`: 0 for the hero's own book, 1 for another player's.</summary>
 	public static void StatsFilled(Engine_UiModel.GuiNativeCall call)
 	{
-		if (call.Argument(0).Text != "1" || call.Arguments.Count != OrbCounters + 2)
+		int[]? stats = StatedCounters(call);
+		if (call.Argument(0).Text == "1")
 		{
-			OtherPlayer = null;
+			OtherPlayer = stats is null ? null : new OrbView(stats, call.Argument(1).Text ?? string.Empty);
 			return;
+		}
+
+		OtherPlayer = null;
+		OwnBook = stats;
+	}
+
+	/// <summary>The 124 counters after the mode and the name, or null when the fill stated fewer.</summary>
+	public static int[]? StatedCounters(Engine_UiModel.GuiNativeCall call)
+	{
+		if (call.Arguments.Count != OrbCounters + 2)
+		{
+			return null;
 		}
 
 		var stats = new int[OrbCounters];
@@ -288,7 +307,7 @@ public static class Engine_UiLogbookPage
 				System.Globalization.CultureInfo.InvariantCulture, out stats[i]);
 		}
 
-		OtherPlayer = new OrbView(stats, call.Argument(1).Text ?? string.Empty);
+		return stats;
 	}
 
 	/// <summary>The detail values for the highlighted row, or blanks.</summary>
@@ -772,12 +791,13 @@ public static class Engine_UiLogbookPage
 			values.Remove("DogPage.Contents.LogBook.Title");
 		}
 
-		if (hero.StatsKnown)
+		if (OwnBook is { } own)
 		{
 			foreach ((int id, string path) in StatRows)
 			{
-				values[$"Stats.{path}"] =
-					hero.Stat(id).ToString(System.Globalization.CultureInfo.InvariantCulture);
+				values[$"Stats.{path}"] = id >= 0 && id < own.Length
+					? own[id].ToString(System.Globalization.CultureInfo.InvariantCulture)
+					: string.Empty;
 			}
 		}
 

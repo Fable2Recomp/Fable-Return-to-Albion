@@ -183,18 +183,14 @@ void Names(const refii::vfs::GuestArchive& a, uint8_t* base) {
   std::memcpy(base + SalesTag(a), "Sales", 6u);
 }
 
-/// The joiner's copy of hero one's tracker emptied as Deregister drops one entry: each entry's quest
-/// reference released (`sub_821B7B18(entry + 4)`), then the vector's end back to its begin.
+/// The joiner's copy of hero one's tracker emptied by the guest's own clear of its quest vector
+/// (tracker+12: begin +16, end +20, capacity +24), the one the tracker's destructor runs: TU1
+/// `8251BC74 addi r3,r31,0xC / 8251BC78 bl sub_82317E48`, disc `825F8634 / 825F8638 bl sub_82601418` —
+/// each entry's quest reference released (`addi r3,r31,4; bl sub_821B7B18`), the storage freed, the
+/// three words zeroed. The load (slot kSerialize, vf9) appends through `sub_821B6660`, which grows an
+/// empty vector (`821B666C lwz r10,4(r3); cmplwi; li r9,0`).
 void EmptyTracker(const refii::vfs::GuestArchive& a, uint8_t* base, uint32_t tracker) {
-  const uint32_t begin = LoadU32(base, tracker + 16u);
-  const uint32_t count = QuestCount(base, tracker);
-  if (count > 4096u) {
-    return;
-  }
-  for (uint32_t i = 0; i < count; ++i) {
-    CallAt(a, base, 0x821B7B18u, begin + i * kTrackerEntry + 4u, 0u, 0u);
-  }
-  refii::mods::StoreU32(base, tracker + 20u, begin);
+  CallAt(a, base, 0x82317E48u, tracker + 12u, 0u, 0u);
 }
 
 struct WorldState {

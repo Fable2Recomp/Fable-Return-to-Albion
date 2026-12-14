@@ -81,6 +81,10 @@ std::unordered_map<uint32_t, HostStandingPos> g_host_positions;
 std::unordered_map<uint32_t, StaticBaseline> g_baselines;
 std::unordered_map<uint32_t, PromotedRecord> g_promoted_records;
 std::unordered_map<uint64_t, uint32_t> g_uid_to_record_hash;
+/// Entities whose guest stated a model other than the one their definition placed. Their
+/// records draw through the dynamic path, which carries the live model; kept across region
+/// resets because the guest states the model once, when the entity activates.
+std::unordered_set<uint64_t> g_model_stated_uids;
 std::unordered_set<uint32_t> g_prev_deactivated_layers;
 std::unordered_set<uint64_t> g_prev_dead_uids;
 std::unordered_set<uint32_t> g_scratch_u32;
@@ -465,6 +469,14 @@ void refii_bridge_static_world_sync_dead_entities(const uint64_t* uids, uint32_t
   g_prev_dead_uids.swap(g_scratch_u64);
 }
 
+void refii_bridge_static_world_state_model_changed(uint64_t record_uid) {
+  if (record_uid == 0ull) {
+    return;
+  }
+  ConditionalProducerLock lock;
+  g_model_stated_uids.insert(record_uid);
+}
+
 int32_t refii_bridge_static_world_try_consume_stationary(
     uint32_t record_hash,
     uint64_t record_uid,
@@ -493,7 +505,8 @@ int32_t refii_bridge_static_world_try_consume_stationary(
     g_uid_to_record_hash.try_emplace(record_uid, record_hash);
   }
 
-  if (has_dynamic_component != 0) {
+  if (has_dynamic_component != 0 ||
+      (record_uid != 0ull && g_model_stated_uids.find(record_uid) != g_model_stated_uids.end())) {
     PromoteLocked(record_hash, record_uid, entity_addr);
     return 0;
   }

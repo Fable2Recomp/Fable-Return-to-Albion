@@ -39,16 +39,12 @@ namespace refii::frontend_lua {
 //
 // ONE STATE PER FRONT-END SCREEN: the title's or the main menu's, whichever the front end made
 // active (frontend_stated.cpp FrontEndActiveScreen, from the screens' own activates); each
-// activation starts fresh, as each had its own Gameface presentation state. (The GUI's
-// presentation set, GUI+56, holds no current presentation on the front end: its index there is
-// 31, past the 30 slots, and `lhGuiPresentationSet_GetCurrent` 0x823DCBE0 answers `a1[39]` = 0 or
-// `a1[3]` = 0.) Chunks run on the guest thread from the pump sites (mod_commands.cpp, mod_events.cpp), so a native that needs the guest (save_count,
+// activation starts fresh, as each had its own Gameface presentation state. Chunks run on the guest thread from the pump sites (mod_commands.cpp, mod_events.cpp), so a native that needs the guest (save_count,
 // screen) calls it with the pump's context. Before each chunk the state is asked whether it holds
 // the mods' front-end runtime; one that does not runs the host's composed chunk first
 // (refii/mod_frontend.lua, Engine_ModLua: the front-end preamble and every mod's
 // mod/frontend.lua). A chunk runs protected: an error is logged and never leaves it.
 
-PPC_EXTERN_FUNC(rex_lhGuiPresentationSet_GetCurrent);
 PPC_EXTERN_FUNC(rex_lhSaveManager_CountSavedGamesAllDevices);
 
 namespace {
@@ -57,7 +53,6 @@ namespace flua = refii::frontend_lua;
 
 using refii::mods::LoadU32;
 
-constexpr uint32_t kGuiObject = 0x83496B08u;
 constexpr uint32_t kGameRoot = 0x83496AB8u;
 
 constexpr const char* kChunkKey = "refii/mod_frontend.lua";
@@ -473,34 +468,27 @@ extern "C" int32_t refii_mod_save_count(PPCContext* ctx, uint8_t* base) {
   return static_cast<int32_t>(work.r3.u32);
 }
 
+// THE FRONT END'S SCREEN, from the stated model (frontend_stated.cpp): the screen the front-end GUI's own
+// SetActiveScreen made active, by the activate that ran in it — the title's `sub_826E30F0` / disc
+// `sub_826C6380` or the main menu's `sub_826E1F70` / `sub_826CA388`. Named after the presentation the
+// GUI's constructor hands each one (`FrontEndStartupScreen.bgf` to GUI+180, `FrontEndMainMenu.bgf` to
+// GUI+184). Not the GUI's presentation set: on the front end it holds no current presentation
+// (`lhGuiPresentationSet_GetCurrent` TU1 0x823DCBE0 answers 0 there, the set's index being 31).
 extern "C" int32_t refii_mod_frontend_screen(PPCContext* ctx, uint8_t* base, char* out, uint32_t size) {
   if (out == nullptr || size == 0) {
     return 0;
   }
   out[0] = 0;
-  if (ctx == nullptr || base == nullptr) {
+  (void)ctx;
+  (void)base;
+  const uint32_t active = refii::vfs::FrontEndActiveScreen(nullptr);
+  const char* name = active == 0u ? nullptr
+                     : active == refii::vfs::FrontEndTitleScreen() ? "FrontEndStartupScreen"
+                     : active == refii::vfs::FrontEndMenuScreen()  ? "FrontEndMainMenu"
+                                                                   : nullptr;
+  if (name == nullptr) {
     return 0;
   }
-  const uint32_t gui = LoadU32(base, refii::guest::Address(kGuiObject));
-  const uint32_t stack = Plausible(gui) ? LoadU32(base, gui + 56u) : 0u;
-  if (!Plausible(stack)) {
-    return 0;
-  }
-  PPCContext work = refii::mods::Frame(*ctx, 0x200u);
-  work.r3.u32 = stack;
-  rex_lhGuiPresentationSet_GetCurrent(work, base);
-  const uint32_t presentation = work.r3.u32;
-  // CPresentation+4 is its name, an AKString: `char*` at +0 (memory: the vtable is 0x82006D48;
-  // SetScriptVM is `stw r4,0x1C(r3)`, so +4/+12 are the name and the path).
-  const uint32_t text = Plausible(presentation) ? LoadU32(base, presentation + 4u) : 0u;
-  if (!Plausible(text)) {
-    return 0;
-  }
-  uint32_t n = 0;
-  while (n + 1u < size && base[text + n] != 0 && n < 255u) {
-    out[n] = static_cast<char>(base[text + n]);
-    ++n;
-  }
-  out[n] = 0;
-  return n != 0 ? 1 : 0;
+  std::snprintf(out, size, "%s", name);
+  return 1;
 }

@@ -21,6 +21,10 @@
 #include "core/refii_mod.h"
 #include "hooks/ppc_externs.h"
 
+REX_EXTERN(__imp__rex_CParticleQuadRenderData_SetMaterial);
+REX_EXTERN(__imp__rex_CParticleTrailRenderData_SetMaterial);
+REX_EXTERN(__imp__rex_CParticleTrail3RenderData_SetMaterial);
+
 // THE GUEST'S PARTICLE INSTANCES DRESSED BY THE MODS' EFFECTS, AND ITS BANK RELOADED LIVE.
 //
 // A mod effect (fx/effects/*.json) may state an effect-level `scale` and `tint`. The guest's
@@ -146,6 +150,9 @@ struct Dress {
   float scale = 1.0f;
   float tint[3] = {1.0f, 1.0f, 1.0f};
 };
+
+// The dress tint of the instance whose constructor is running on this thread, or null.
+thread_local const float* t_construction_tint = nullptr;
 
 struct Copy {
   uint32_t root = 0;  // the bank's own material this copy descends from
@@ -581,14 +588,18 @@ REX_EXTERN(rex_CParticleSystemEntityInstance_Ctor) {
     return;
   }
 
+  Dress dress;
+  const bool dressed = hash != 0u && DressFor(hash, dress);
+  const bool tinted = dressed && !(dress.tint[0] == 1.0f && dress.tint[1] == 1.0f && dress.tint[2] == 1.0f);
+  const float* const outer_tint = t_construction_tint;
+  t_construction_tint = tinted ? dress.tint : nullptr;
   __imp__rex_CParticleSystemEntityInstance_Ctor(ctx, base);
+  t_construction_tint = outer_tint;
   const uint32_t instance = ctx.r3.u32;
   if (!Plausible(instance)) {
     return;
   }
 
-  Dress dress;
-  const bool dressed = hash != 0u && DressFor(hash, dress);
   {
     std::lock_guard lock(g_mutex);
     if (dressed && dress.scale != 1.0f) {
@@ -603,8 +614,50 @@ REX_EXTERN(rex_CParticleSystemEntityInstance_Ctor) {
   if (dress.scale != 1.0f) {
     ApplyScale(ctx, base, instance, dress.scale);
   }
-  refii::vfs::TintFxInstance(ctx, base, instance, dress.tint);
   ctx.r3.u32 = instance;
+}
+
+// THE MATERIAL EACH EMITTER'S RENDER DATA IS BUILT WITH, stated as r4 to the builder the element
+// attach dispatches by the system's mode (TU1 sub_83228638 / disc sub_83221DC0: `lwz r30,0x38(r11)`
+// the system's material, then `mr r4,r30`), each the dispatcher's only caller:
+//   mode 1 quads   TU1 0x83223A58 `stw r4,0x30(r31)` (0x83223AC0) / disc 0x8321CAF0 (0x8321CB58)
+//   mode 2 trails  TU1 0x83222328 `stw r4,0x40(r31)` (0x832223A4) / disc 0x8321D258 (0x8321D2D4)
+//   mode 3 trails  TU1 0x83221C70 `stw r4,0x2C(r31)` (0x83221CB0) / disc 0x8321B3F8 (0x8321B438)
+// While a dressed instance is being constructed its emitters are built with the tinted copy.
+namespace {
+
+void StateTintedMaterial(PPCContext& ctx, uint8_t* base, uint32_t mode) {
+  const float* const tint = t_construction_tint;
+  if (tint == nullptr || !Plausible(ctx.r4.u32)) {
+    return;
+  }
+  const uint32_t copy = Tinted(ctx, base, ctx.r4.u32, mode, tint);
+  if (copy != 0u) {
+    ctx.r4.u64 = copy;
+  }
+}
+
+}  // namespace
+
+REX_EXTERN(rex_CParticleQuadRenderData_SetMaterial) {
+  refii::vfs::EnsureAlternateSignalStack();
+  REX_FUNC_PROLOGUE();
+  StateTintedMaterial(ctx, base, 1u);
+  __imp__rex_CParticleQuadRenderData_SetMaterial(ctx, base);
+}
+
+REX_EXTERN(rex_CParticleTrailRenderData_SetMaterial) {
+  refii::vfs::EnsureAlternateSignalStack();
+  REX_FUNC_PROLOGUE();
+  StateTintedMaterial(ctx, base, 2u);
+  __imp__rex_CParticleTrailRenderData_SetMaterial(ctx, base);
+}
+
+REX_EXTERN(rex_CParticleTrail3RenderData_SetMaterial) {
+  refii::vfs::EnsureAlternateSignalStack();
+  REX_FUNC_PROLOGUE();
+  StateTintedMaterial(ctx, base, 3u);
+  __imp__rex_CParticleTrail3RenderData_SetMaterial(ctx, base);
 }
 
 // SetParticleScale and its fourteen other callers: the stated scale times the effect's own.

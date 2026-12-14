@@ -1,5 +1,6 @@
 // Who may act on a property in co-op (Fable2/src/vfs/include/core/estate_owner_rule.h): the owner, or
 // the other hero while the two are married or business partners; a building no hero owns is open.
+// Redecorating and furniture swaps are the current owner's alone, partners included.
 // Build: c++ -std=c++20 -I Fable2/src/vfs/include tools/tests/estate_owner_rule_test.cpp && ./a.out
 
 #include <cassert>
@@ -11,10 +12,12 @@ using refii::coop::EstateAccess;
 using refii::coop::EstateAccessFor;
 using refii::coop::EstateActionAllowed;
 using refii::coop::EstateActsFor;
+using refii::coop::EstateMayDecorate;
 using refii::coop::EstateOwnerCopyServes;
 using refii::coop::EstatePartnerBinding;
 using refii::coop::EstatePartnerBindingFor;
 using refii::coop::EstatePartnershipHere;
+using refii::coop::EstateSwapPromptFor;
 
 int main() {
   // No hero owns it: open to either player, who may buy it and nothing else.
@@ -79,6 +82,36 @@ int main() {
   assert(EstatePartnerBindingFor(true, false, false, true) == EstatePartnerBinding::kNone);
   assert(EstatePartnerBindingFor(false, false, true, true) == EstatePartnerBinding::kNone);
   assert(EstatePartnerBindingFor(false, true, true, true) == EstatePartnerBinding::kNone);
+  // Redecorating and swaps: the current owner only, partners refused; nobody on a building no hero owns.
+  assert(EstateMayDecorate(1, 1));
+  assert(EstateMayDecorate(2, 2));
+  assert(!EstateMayDecorate(1, 2));
+  assert(!EstateMayDecorate(2, 1));
+  assert(!EstateMayDecorate(1, 0));
+  assert(!EstateMayDecorate(2, 0));
+  assert(!EstateMayDecorate(0, 0));
+  for (int partnership = 1; partnership <= 2; ++partnership) {
+    assert(EstateAccessFor(2, 1, partnership) == EstateAccess::kPartner);
+    assert(!EstateMayDecorate(2, 1));
+  }
+  // A redecorating stands while its starter owns the building; a sale or a departure ends it.
+  assert(EstateMayDecorate(2, 2));
+  assert(!EstateMayDecorate(2, 0));
+  assert(!EstateMayDecorate(1, 2));
+  // The swap prompt: only for a targeter who started the building's redecorating.
+  assert(EstateSwapPromptFor(true, false, 1));
+  assert(!EstateSwapPromptFor(true, false, 2));
+  assert(EstateSwapPromptFor(false, true, 2));
+  assert(!EstateSwapPromptFor(false, true, 1));
+  assert(EstateSwapPromptFor(true, true, 1));
+  assert(EstateSwapPromptFor(true, true, 2));
+  assert(EstateSwapPromptFor(false, false, 1));   // the lock-on path is hero one's
+  assert(!EstateSwapPromptFor(false, false, 2));
+  for (int a = 0; a <= 1; ++a) {
+    for (int b = 0; b <= 1; ++b) {
+      assert(!EstateSwapPromptFor(a != 0, b != 0, 0));
+    }
+  }
   std::puts("estate owner rule: ok");
   return 0;
 }

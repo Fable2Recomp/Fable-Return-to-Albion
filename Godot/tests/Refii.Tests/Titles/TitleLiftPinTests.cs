@@ -212,7 +212,6 @@ public class TitleLiftPinTests
 		}
 
 		Fable2UiSource reads = Fable2UiSource.Active;
-		AssertThat(reads.GetFrontEndDialog().HasValue).IsFalse();
 		AssertThat(reads.GetSpellWheel(1)).IsEqual(default(Engine_UiModel.SpellWheelState));
 		AssertThat(reads.GetSpellBlade()).IsEqual(default(Engine_UiModel.SpellWheelState));
 		AssertThat(reads.GetSpellAssign()).IsEqual(default(Engine_UiModel.SpellAssignState));
