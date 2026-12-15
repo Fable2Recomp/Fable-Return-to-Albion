@@ -22,6 +22,7 @@ uniform int fur_layer = 1;
 uniform float fur_occlusion = 0.0;
 uniform float fur_falloff = 0.35;
 uniform int fur_quality_tier = 1;
+uniform bool fur_card_mode = false;
 #ifndef FUR_SHELL_DEPTH
 global uniform int fable_light_debug;
 #endif
@@ -52,10 +53,14 @@ varying vec3 v_bin_frag;
 #endif
 
 void vertex() {
-	float h = float(fur_layer) / max(fur_shells, 1.0);
+	float h = fur_card_mode
+		? (float(fur_layer) / max(fur_shells - 1.0, 1.0))
+		: (float(fur_layer) / max(fur_shells, 1.0));
 	float share = COLOR.a;
-	float emerge = h + share - 1.0;
-	float reach = emerge * fur_length;
+	float emerge = fur_card_mode ? 1.0 : (h + share - 1.0);
+	float reach = fur_card_mode
+		? (h * fur_length * 0.44 * mix(1.0, 0.52, share))
+		: (emerge * fur_length);
 
 	// Signed reach: bare (share == 0) and un-emerged (emerge < 0) shell vertices tuck smoothly
 	// underneath the opaque base mesh instead of floating flush over eyes, nose, lips, and ankles.
@@ -64,13 +69,15 @@ void vertex() {
 
 	// Subtle gravity droop + world-space spring lag/bounce on Balanced+, smoothly gated off near
 	// bare skin boundaries and thin mouth/lip/belly creases so shells never detach or poke out.
-	float bend_mask = smoothstep(0.02, 0.25, emerge) * smoothstep(0.18, 0.55, share);
+	float bend_mask = fur_card_mode
+		? (smoothstep(0.10, 0.65, share) * mix(0.35, 1.0, h))
+		: (smoothstep(0.02, 0.25, emerge) * smoothstep(0.18, 0.55, share));
 	vec3 model_bend = vec3(0.0);
 	if (fur_quality_tier >= 1 && bend_mask > 0.001) {
 		vec3 world_bend = vec3(0.0, -0.14, 0.0) * fur_length + fur_displacement;
 		float into = min(dot(world_bend, world_normal), 0.0);
 		world_bend -= world_normal * into;
-		float max_bend = max(reach * 0.45, 1e-5);
+		float max_bend = max(reach * 0.45, fur_card_mode ? (fur_length * 0.35) : 1e-5);
 		float bend_len = length(world_bend);
 		if (bend_len > max_bend) {
 			world_bend *= max_bend / bend_len;
@@ -93,7 +100,7 @@ void vertex() {
 	// xy = root+drift fur UV, z = continuous emerge (h + share - 1.0), w = continuous share (COLOR.a)
 	v_fur_geom = vec4(CUSTOM0.xy + CUSTOM0.zw * h, emerge, share);
 	float inner = 1.0 - h;
-	v_skin_share = share >= 0.01 ? clamp(inner / share, 0.0, 1.0) : 1.0;
+	v_skin_share = fur_card_mode ? 0.0 : (share >= 0.01 ? clamp(inner / share, 0.0, 1.0) : 1.0);
 	v_world_normal = world_normal;
 	v_strand_view = normalize((MODELVIEW_MATRIX * vec4(strand_model, 0.0)).xyz);
 	fable_world = (MODEL_MATRIX * vec4(pushed, 1.0)).xyz;
@@ -115,7 +122,9 @@ void fragment() {
 #endif
 #endif
 
-	float h = float(fur_layer) / max(fur_shells, 1.0);
+	float h = fur_card_mode
+		? (float(fur_layer) / max(fur_shells - 1.0, 1.0))
+		: (float(fur_layer) / max(fur_shells, 1.0));
 	vec2 fur_uv = v_fur_geom.xy;
 	float emerge = v_fur_geom.z;
 	float share = clamp(v_fur_geom.w, 0.0, 1.0);
@@ -124,23 +133,31 @@ void fragment() {
 	// Stage 1: Multi-scale tuft clumping + tapered guard-hair cutout evaluated against global shell height `h`.
 	// Using global `h` matches how Fable II authored COLOR.a: short-fur edges (eyes/nose/lips/ankles)
 	// emerge only on outer shells and sample delicate wispy tips instead of opaque undercoat caps.
+	vec4 skin_sample = textureGrad(albedo_tex, UV, uv_dx, uv_dy);
 	vec4 coat_macro = textureGrad(fur_coat_tex, fur_uv, fur_uv_dx, fur_uv_dy);
 	vec2 clump_dir = coat_macro.gb * 2.0 - 1.0;
 	vec2 clumped_uv = fur_uv;
 	vec4 coat = coat_macro;
 #ifndef FABLE_LITE
 	if (fur_quality_tier >= 1) {
-		float clump_strength = pow(h, 1.35) * smoothstep(0.10, 0.45, share) * 0.028;
+		float clump_strength = fur_card_mode
+			? (pow(h, 1.25) * 0.024)
+			: (pow(h, 1.35) * smoothstep(0.10, 0.45, share) * 0.028);
 		clumped_uv = fur_uv + clump_dir * clump_strength;
 		coat = textureGrad(fur_coat_tex, clumped_uv, fur_uv_dx, fur_uv_dy);
 	}
 #endif
 	float grazing = 1.0 - abs(dot(NORMAL, VIEW));
-	float silhouette_fluff = (grazing * grazing) * 0.09 * smoothstep(0.16, 0.55, share) * (1.0 - 0.30 * h);
+	float silhouette_fluff = (grazing * grazing) * 0.09 * (fur_card_mode ? 1.0 : smoothstep(0.16, 0.55, share)) * (1.0 - 0.30 * h);
 	float taper = mix(1.0, 1.0 - 0.22 * clamp(fur_falloff, 0.0, 1.0) * h * h, h);
 	float emerge_feather = smoothstep(0.0, 0.06, emerge);
 	float effective_h = (coat.r * taper + silhouette_fluff) * mix(0.78, 1.0, emerge_feather);
-	bool should_discard = (emerge <= 0.001) || (share < 0.01) || (effective_h < h);
+	bool body_discard = (emerge <= 0.001) || (share < 0.01) || (effective_h < h);
+	float card_alpha = skin_sample.a;
+	float card_strand = mix(0.42, 1.0, coat.r * taper) + silhouette_fluff * 0.85;
+	float card_thresh = mix(0.14, 0.84, h);
+	bool card_discard = (card_alpha < 0.08) || ((card_alpha * card_strand) < card_thresh);
+	bool should_discard = fur_card_mode ? card_discard : body_discard;
 
 	ALBEDO = vec3(0.0);
 #ifdef FUR_SHELL_DEPTH
@@ -156,7 +173,7 @@ void fragment() {
 	v_bin_frag = BINORMAL;
 
 	if (!should_discard) {
-		vec3 skin = textureGrad(albedo_tex, UV, uv_dx, uv_dy).rgb;
+		vec3 skin = skin_sample.rgb;
 		if (is_pbr) {
 			skin = mix(skin / 12.92, pow((skin + vec3(0.055)) / 1.055, vec3(2.4)), step(vec3(0.04045), skin));
 		} else {
@@ -168,7 +185,9 @@ void fragment() {
 		// nose, and ankles match bare skin (1.0) with zero dark mask ring, while deep thick roots retain
 		// warm pigment-saturated volumetric depth (strictly unbounded linear HDR).
 		float inner = 1.0 - h;
-		float occ_strength = clamp(fur_occlusion, 0.25, 1.0) * 0.54 * smoothstep(0.05, 0.40, share);
+		float occ_strength = fur_card_mode
+			? (clamp(fur_occlusion, 0.25, 1.0) * 0.38)
+			: (clamp(fur_occlusion, 0.25, 1.0) * 0.54 * smoothstep(0.05, 0.40, share));
 		float depth_ao = 1.0 - occ_strength * (inner * inner);
 		float coat_ao = depth_ao * mix(0.90, 1.0, coat.a);
 		float strand_tone = mix(0.92, 1.08, coat.a) * mix(0.93, 1.06, h);
@@ -176,11 +195,11 @@ void fragment() {
 		vec3 root_pigment = mix(
 			coat_pigment,
 			coat_pigment * mix(vec3(1.0), scatter_tint, 0.30),
-			inner * smoothstep(0.15, 0.60, share));
+			inner * (fur_card_mode ? 0.65 : smoothstep(0.15, 0.60, share)));
 		vec3 albedo = max(root_pigment * coat_ao * strand_tone, vec3(0.0));
 
 		float fur_share = 1.0 - v_skin_share;
-		float fur_spec = coat_ao * fur_share * smoothstep(0.12, 0.60, h);
+		float fur_spec = coat_ao * fur_share * (fur_card_mode ? mix(0.45, 1.0, smoothstep(0.0, 0.65, h)) : smoothstep(0.12, 0.60, h));
 
 		// Perturb shell normals from the underlying skin normal map (full depth at roots, softened toward tips)
 		// so snout, ear, rib, and muscle relief read cleanly through the coat.
@@ -205,7 +224,7 @@ void fragment() {
 		vec3 strand_frag = mix(normalize(v_strand_view), mapped_view, 0.30);
 #ifndef FABLE_LITE
 		if (fur_quality_tier >= 2) {
-			vec3 tuft_splay = (TANGENT * clump_dir.x + BINORMAL * clump_dir.y) * (0.26 * fur_share * h);
+			vec3 tuft_splay = (TANGENT * clump_dir.x + BINORMAL * clump_dir.y) * ((fur_card_mode ? mix(0.18, 0.32, h) : 0.26 * h) * fur_share);
 			strand_frag = normalize(strand_frag + tuft_splay);
 		}
 #endif
@@ -342,9 +361,14 @@ void light() {
 			float fur_spec = v_light_params.y;
 			float combined_ao = v_light_params.z;
 			float wetness = v_light_params.w;
-			float h = float(fur_layer) / max(fur_shells, 1.0);
+			float h = fur_card_mode
+				? (float(fur_layer) / max(fur_shells - 1.0, 1.0))
+				: (float(fur_layer) / max(fur_shells, 1.0));
+			float eff_ndotl = fur_card_mode
+				? mix(n_dot_l, max(n_dot_l, -n_dot_l * 0.55), 0.65)
+				: n_dot_l;
 
-			float gate = clamp(2.0 * n_dot_l + 0.35, 0.0, 1.0);
+			float gate = clamp(2.0 * eff_ndotl + 0.35, 0.0, 1.0);
 			float atten = FABLE_LIGHT_LIVE(gate > 0.0)
 				? fable_attenuation_weighted(ATTENUATION, LIGHT_IS_DIRECTIONAL, SPECULAR_AMOUNT, fable_world, max(gate, 0.1))
 				  * fable_direct_ao_for_light(combined_ao, LIGHT_IS_DIRECTIONAL)
@@ -353,9 +377,9 @@ void light() {
 				// Scene-referred linear HDR physical radiance: NEVER clamped to [0, 1].
 				vec3 colour = atten * (LIGHT_COLOR / PI);
 #ifdef FABLE_LITE
-				float wrapped_nl = clamp((n_dot_l + 0.30) * (1.0 / 1.30), 0.0, 1.0);
+				float wrapped_nl = clamp((eff_ndotl + 0.30) * (1.0 / 1.30), 0.0, 1.0);
 				float fur_diffuse = gate * wrapped_nl * 0.92;
-				DIFFUSE_LIGHT += max(colour * mix(clamp(n_dot_l, 0.0, 1.0), fur_diffuse, fur_share), vec3(0.0));
+				DIFFUSE_LIGHT += max(colour * mix(clamp(eff_ndotl, 0.0, 1.0), fur_diffuse, fur_share), vec3(0.0));
 #else
 				vec3 t = normalize(v_strand_frag);
 				float t_dot_l = dot(t, LIGHT);
@@ -371,17 +395,17 @@ void light() {
 				}
 
 				// Wrapped hair fiber diffuse + pigment-tinted deep multiple scattering + grazing backlit TT rim velvet.
-				float wrapped_nl = clamp((n_dot_l + 0.34) * (1.0 / 1.34), 0.0, 1.0);
+				float wrapped_nl = clamp((eff_ndotl + 0.34) * (1.0 / 1.34), 0.0, 1.0);
 				float fiber_diff = wrapped_nl * mix(0.80, 1.08, sin_tl);
-				vec3 deep_scatter = v_scatter_tint * clamp((n_dot_l + 0.55) * 0.64, 0.0, 1.0) * (0.24 * h);
+				vec3 deep_scatter = v_scatter_tint * clamp((eff_ndotl + 0.55) * 0.64, 0.0, 1.0) * (0.24 * h);
 
 				float n_dot_v = abs(dot(NORMAL, VIEW));
 				float back_align = clamp(dot(-LIGHT, VIEW) * 0.5 + 0.5, 0.0, 1.0);
 				float rim_velvet = pow(1.0 - n_dot_v, 3.0) * (back_align * back_align)
-					* smoothstep(0.18, 0.95, h) * clamp(n_dot_l + 0.45, 0.0, 1.0) * 0.42;
+					* smoothstep(0.18, 0.95, h) * clamp(eff_ndotl + 0.45, 0.0, 1.0) * 0.42;
 
 				DIFFUSE_LIGHT += max(colour * shadow_tuft * (
-					mix(clamp(n_dot_l, 0.0, 1.0), fiber_diff, fur_share)
+					mix(clamp(eff_ndotl, 0.0, 1.0), fiber_diff, fur_share)
 					+ (deep_scatter + v_scatter_tint * rim_velvet) * fur_share), vec3(0.0));
 
 				if (fable_light_debug != 9) {
@@ -403,7 +427,7 @@ void light() {
 						lobes += v_trt_tint * (0.12 * pow(sin_th_trt, 22.0));
 					}
 
-					SPECULAR_LIGHT += max(colour * shadow_tuft * clamp(n_dot_l + 0.15, 0.0, 1.0)
+					SPECULAR_LIGHT += max(colour * shadow_tuft * clamp(eff_ndotl + 0.15, 0.0, 1.0)
 						* fur_spec * fable_specular_ao(combined_ao) * lobes, vec3(0.0));
 				}
 #endif

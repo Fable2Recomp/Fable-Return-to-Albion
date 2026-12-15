@@ -24,6 +24,7 @@ public static class Engine_ModernFur
 {
     private const string ShaderPath = "res://src/Engine/material/fur_shell.gdshader";
     private const string DepthShaderPath = "res://src/Engine/material/fur_shell_depth.gdshader";
+    private const int MaxCardShells = 10;
 
     private static readonly StringName ShellsName = "fur_shells";
     private static readonly StringName LengthName = "fur_length";
@@ -32,6 +33,7 @@ public static class Engine_ModernFur
     private static readonly StringName FalloffName = "fur_falloff";
     private static readonly StringName CoatTexName = "fur_coat_tex";
     private static readonly StringName QualityTierName = "fur_quality_tier";
+    private static readonly StringName CardModeName = "fur_card_mode";
     private static readonly StringName DisplacementName = "fur_displacement";
     private static readonly StringName AlbedoName = "albedo_tex";
     private static readonly StringName NormalName = "normal_tex";
@@ -90,6 +92,21 @@ public static class Engine_ModernFur
         public bool LinkedDepth;
         /// <summary>The depth-only passes, one per shell; made at the first faded frame.</summary>
         public ShaderMaterial[]? DepthPasses;
+
+        /// <summary>Optional secondary volumetric fur-card child (<c>Skin1</c> / <c>Fur1</c> / <c>wolf_fur3</c>).</summary>
+        public MeshInstance3D? CardShell;
+        public ShaderMaterial[]? CardPasses;
+        public ShaderMaterial[]? CardDepthPasses;
+        public ArrayMesh? CardShellMesh;
+        public ShaderMaterial? LastCardSkin;
+        public int CardSourceSurface = -1;
+        public bool HasCardMesh;
+        public int CardLinked = -1;
+        public bool CardLinkedDepth;
+        public int LastCardShells = -1;
+        public float LastCardLength = -1f;
+        public Vector3 LastCardDisplacement;
+        public bool CardSharedOnce;
     }
 
     private static readonly object StateGate = new();
@@ -174,17 +191,22 @@ public static class Engine_ModernFur
         int tierValue = (int)next;
         foreach (Furred furred in FurredById.Values)
         {
-            for (int i = 0; i < furred.Passes.Length; i++)
-            {
-                furred.Passes[i].SetShaderParameter(QualityTierName, tierValue);
-            }
-            if (furred.DepthPasses is not null)
-            {
-                for (int i = 0; i < furred.DepthPasses.Length; i++)
-                {
-                    furred.DepthPasses[i].SetShaderParameter(QualityTierName, tierValue);
-                }
-            }
+            SetQualityTierOnPasses(furred.Passes, tierValue);
+            SetQualityTierOnPasses(furred.DepthPasses, tierValue);
+            SetQualityTierOnPasses(furred.CardPasses, tierValue);
+            SetQualityTierOnPasses(furred.CardDepthPasses, tierValue);
+        }
+    }
+
+    private static void SetQualityTierOnPasses(ShaderMaterial[]? passes, int tierValue)
+    {
+        if (passes is null)
+        {
+            return;
+        }
+        for (int i = 0; i < passes.Length; i++)
+        {
+            passes[i].SetShaderParameter(QualityTierName, tierValue);
         }
     }
 
@@ -197,10 +219,14 @@ public static class Engine_ModernFur
             foreach (Furred f in FurredById.Values)
             {
                 shells += (f.Shown && f.HasFurMesh) ? Math.Max(f.Linked, 0) : 0;
+                shells += (f.Shown && f.HasCardMesh) ? Math.Max(f.CardLinked, 0) : 0;
             }
             return (FurredById.Count, shells);
         }
     }
+
+    private static ArrayMesh? SourceArrayMesh(MeshInstance3D mesh) =>
+        Refii.Entities.Engine_BodyVariants.SourceMesh(mesh) as ArrayMesh;
 
     private static bool HasFurSource(ArrayMesh source) =>
         source.HasMeta(Engine_MdlMesh.FurMeta) || Engine_ModernFurSynthesizer.IsEligible(source);
@@ -210,7 +236,9 @@ public static class Engine_ModernFur
         out ArrayMesh shellMesh,
         out float length,
         out float occlusion,
-        out float falloff)
+        out float falloff,
+        out ArrayMesh? cardShellMesh,
+        out int cardSourceSurface)
     {
         if (source.HasMeta(Engine_MdlMesh.FurMeta) &&
             Engine_ClassicFur.Shells(source) is { } authoredShell &&
@@ -221,17 +249,19 @@ public static class Engine_ModernFur
             length = fur[8];
             occlusion = fur[9];
             falloff = fur[16];
+            cardShellMesh = null;
+            cardSourceSurface = -1;
             return true;
         }
 
         return Engine_ModernFurSynthesizer.TryGetOrBuild(
-            source, out shellMesh, out length, out occlusion, out falloff);
+            source, out shellMesh, out length, out occlusion, out falloff, out cardShellMesh, out cardSourceSurface);
     }
 
     /// <summary>A lit instance; one whose mesh carries fur gets its shells at the next pump. Any thread.</summary>
     public static void Attach(GeometryInstance3D node)
     {
-        if (!Engine_ClassicMaterial.Active && node is MeshInstance3D mesh && mesh.Mesh is ArrayMesh source &&
+        if (!Engine_ClassicMaterial.Active && node is MeshInstance3D mesh && SourceArrayMesh(mesh) is { } source &&
             HasFurSource(source))
         {
             // Before the lighting this call precedes is written: Share reads it back (Engine_InstanceParams).
@@ -281,6 +311,12 @@ public static class Engine_ModernFur
             {
                 furred.Shown = shown;
                 furred.Shell.Visible = shown;
+            }
+            bool cardShown = shown && furred.HasCardMesh;
+            if (furred.CardShell is { } cardToggle && GodotObject.IsInstanceValid(cardToggle) &&
+                cardToggle.Visible != cardShown)
+            {
+                cardToggle.Visible = cardShown;
             }
             if (!shown)
             {
@@ -360,6 +396,34 @@ public static class Engine_ModernFur
                 furred.Shell.SetInstanceShaderParameter(DisplacementName, disp);
             }
             Link(furred, n - 1);
+            if (furred.HasCardMesh && furred.CardShell is { } cardShell && GodotObject.IsInstanceValid(cardShell))
+            {
+                if (furred.CardShell.Transparency != fade)
+                {
+                    cardShell.Transparency = fade;
+                }
+                if (cardShell.Layers != furred.Source.Layers)
+                {
+                    cardShell.Layers = furred.Source.Layers;
+                }
+                int cn = Math.Clamp((n + 1) / 2, 3, MaxCardShells);
+                if (furred.LastCardShells != cn)
+                {
+                    furred.LastCardShells = cn;
+                    cardShell.SetInstanceShaderParameter(ShellsName, (float)cn);
+                }
+                if (MathF.Abs(furred.LastCardLength - reach) > 1e-4f)
+                {
+                    furred.LastCardLength = reach;
+                    cardShell.SetInstanceShaderParameter(LengthName, reach);
+                }
+                if ((disp - furred.LastCardDisplacement).LengthSquared() > 1e-8f)
+                {
+                    furred.LastCardDisplacement = disp;
+                    cardShell.SetInstanceShaderParameter(DisplacementName, disp);
+                }
+                LinkCard(furred, cn);
+            }
             if ((_frame + furred.Stagger) % ShareFrames == 0)
             {
                 Share(furred);
@@ -373,12 +437,13 @@ public static class Engine_ModernFur
 
     private static void AttachNow(MeshInstance3D mesh)
     {
-        if (!GodotObject.IsInstanceValid(mesh) || mesh.Mesh is not ArrayMesh source ||
+        if (!GodotObject.IsInstanceValid(mesh) || SourceArrayMesh(mesh) is not { } source ||
             FurredById.ContainsKey(mesh.GetInstanceId()))
         {
             return;
         }
-        if (!TryResolveShells(source, out ArrayMesh shellMesh, out float furLength, out float furOcclusion, out float furFalloff))
+        if (!TryResolveShells(source, out ArrayMesh shellMesh, out float furLength, out float furOcclusion, out float furFalloff,
+            out ArrayMesh? cardShellMesh, out int cardSourceSurface))
         {
             return;
         }
@@ -390,28 +455,14 @@ public static class Engine_ModernFur
             return;
         }
 
-        ShaderMaterial? skin = SkinOf(mesh, shellMesh);
-        ImageTexture coatTex = Engine_ModernFurTexture.Get();
-        int qualityTier = (int)CurrentQuality;
-        var passes = new ShaderMaterial[Engine_FurQuality.MaxUltraShells - 1];
-        for (int i = 0; i < passes.Length; i++)
-        {
-            var pass = new ShaderMaterial
-            {
-                Shader = _shader,
-                RenderPriority = Engine_MdlMaterial.CutoutRenderPriority,
-            };
-            pass.SetShaderParameter(LayerName, i + 1);
-            pass.SetShaderParameter(OcclusionName, furOcclusion);
-            pass.SetShaderParameter(FalloffName, furFalloff);
-            pass.SetShaderParameter(CoatTexName, coatTex);
-            pass.SetShaderParameter(QualityTierName, qualityTier);
-            if (skin is not null)
-            {
-                CopySkinParameters(pass, skin);
-            }
-            passes[i] = pass;
-        }
+        ShaderMaterial? skin = SkinOf(mesh, source, shellMesh);
+        ShaderMaterial[] passes = CreateShellPasses(
+            Engine_FurQuality.MaxUltraShells - 1,
+            layerOffset: 1,
+            cardMode: false,
+            furOcclusion,
+            furFalloff,
+            skin);
         var shell = new MeshInstance3D
         {
             Name = "FurShells",
@@ -439,15 +490,127 @@ public static class Engine_ModernFur
             Length = furLength,
             Occlusion = furOcclusion,
             Falloff = furFalloff,
-            LocalBounds = mesh.Mesh?.GetAabb() ?? default,
+            LocalBounds = source.GetAabb(),
             Stagger = FurredById.Count % ShareFrames,
         };
+        if (cardShellMesh is not null && cardSourceSurface >= 0)
+        {
+            EnsureCardShell(furred, source, cardShellMesh, cardSourceSurface);
+        }
         Share(furred);
         FurredById[mesh.GetInstanceId()] = furred;
     }
 
+    private static ShaderMaterial[] CreateShellPasses(
+        int passCount,
+        int layerOffset,
+        bool cardMode,
+        float occlusion,
+        float falloff,
+        ShaderMaterial? skin)
+    {
+        ImageTexture coatTex = Engine_ModernFurTexture.Get();
+        int qualityTier = (int)CurrentQuality;
+        var passes = new ShaderMaterial[passCount];
+        for (int i = 0; i < passes.Length; i++)
+        {
+            var pass = new ShaderMaterial
+            {
+                Shader = _shader,
+                RenderPriority = Engine_MdlMaterial.CutoutRenderPriority,
+            };
+            pass.SetShaderParameter(LayerName, i + layerOffset);
+            pass.SetShaderParameter(CardModeName, cardMode);
+            pass.SetShaderParameter(OcclusionName, occlusion);
+            pass.SetShaderParameter(FalloffName, falloff);
+            pass.SetShaderParameter(CoatTexName, coatTex);
+            pass.SetShaderParameter(QualityTierName, qualityTier);
+            if (skin is not null)
+            {
+                CopySkinParameters(pass, skin);
+            }
+            passes[i] = pass;
+        }
+        return passes;
+    }
+
+    private static void EnsureCardShell(Furred furred, ArrayMesh source, ArrayMesh cardShellMesh, int cardSourceSurface)
+    {
+        ShaderMaterial? cardSkin = SkinOf(furred.Source, source, cardShellMesh);
+        if (furred.CardShell is null || !GodotObject.IsInstanceValid(furred.CardShell))
+        {
+            ShaderMaterial[] cardPasses = CreateShellPasses(
+                MaxCardShells,
+                layerOffset: 0,
+                cardMode: true,
+                furred.Occlusion,
+                furred.Falloff,
+                cardSkin);
+            var cardShell = new MeshInstance3D
+            {
+                Name = "FurCardShells",
+                Mesh = cardShellMesh,
+                Skin = furred.Source.Skin,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                GIMode = furred.Source.GIMode,
+                Layers = furred.Source.Layers,
+                MaterialOverride = cardPasses[0],
+            };
+            furred.Source.AddChild(cardShell);
+            Refii.Entities.Engine_CharacterLevers.Shell(furred.Source, cardShell);
+            if (furred.Source.GetNodeOrNull(furred.Source.Skeleton) is { } skeleton)
+            {
+                cardShell.Skeleton = cardShell.GetPathTo(skeleton);
+            }
+            furred.CardShell = cardShell;
+            furred.CardPasses = cardPasses;
+        }
+        else
+        {
+            furred.CardShell.Mesh = cardShellMesh;
+            furred.CardShell.Skin = furred.Source.Skin;
+            furred.CardShell.Skeleton = furred.Source.GetNodeOrNull(furred.Source.Skeleton) is { } skeleton
+                ? furred.CardShell.GetPathTo(skeleton)
+                : new NodePath();
+            if (furred.CardPasses is not null)
+            {
+                for (int i = 0; i < furred.CardPasses.Length; i++)
+                {
+                    furred.CardPasses[i].SetShaderParameter(OcclusionName, furred.Occlusion);
+                    furred.CardPasses[i].SetShaderParameter(FalloffName, furred.Falloff);
+                }
+            }
+            SetDepthFalloff(furred.CardDepthPasses, furred.Falloff);
+        }
+
+        furred.HasCardMesh = true;
+        furred.CardShellMesh = cardShellMesh;
+        furred.CardSourceSurface = cardSourceSurface;
+        furred.LastCardSkin = cardSkin;
+        furred.LastCardShells = -1;
+        furred.LastCardLength = -1f;
+        furred.CardSharedOnce = false;
+        Refii.Entities.Engine_HiddenClusters.SetFurCardSurfaces(furred.Source, UInt128.One << cardSourceSurface);
+    }
+
+    private static void ClearCardShell(Furred furred)
+    {
+        if (furred.CardSourceSurface >= 0)
+        {
+            Refii.Entities.Engine_HiddenClusters.SetFurCardSurfaces(furred.Source, UInt128.Zero);
+        }
+        furred.HasCardMesh = false;
+        furred.CardSourceSurface = -1;
+        furred.CardShellMesh = null;
+        furred.LastCardSkin = null;
+        if (furred.CardShell is { } cardShell && GodotObject.IsInstanceValid(cardShell))
+        {
+            cardShell.Visible = false;
+        }
+    }
+
     /// <summary>The skin material: the one the furred primitive's source surface draws with.</summary>
-    private static ShaderMaterial? SkinOf(MeshInstance3D mesh, ArrayMesh shellMesh)
+    private static ShaderMaterial? SkinOf(MeshInstance3D mesh, ArrayMesh source, ArrayMesh shellMesh)
     {
         if (!shellMesh.HasMeta(Engine_ClassicFur.SourceSurfacesMeta) ||
             shellMesh.GetMeta(Engine_ClassicFur.SourceSurfacesMeta).AsInt32Array() is not { Length: > 0 } surfaces)
@@ -455,8 +618,12 @@ public static class Engine_ModernFur
             return null;
         }
         int s = surfaces[0];
-        Material? material = mesh.MaterialOverride ?? mesh.GetSurfaceOverrideMaterial(s) ?? mesh.Mesh.SurfaceGetMaterial(s);
-        return material as ShaderMaterial;
+        Material? overrideMat = mesh.MaterialOverride;
+        if (overrideMat is null && ReferenceEquals(mesh.Mesh, source))
+        {
+            overrideMat = mesh.GetSurfaceOverrideMaterial(s);
+        }
+        return (overrideMat ?? source.SurfaceGetMaterial(s)) as ShaderMaterial;
     }
 
     /// <summary>
@@ -472,9 +639,30 @@ public static class Engine_ModernFur
         }
         furred.Linked = count;
         furred.LinkedDepth = depth is not null;
-        for (int i = 0; i < furred.Passes.Length; i++)
+        LinkPassChain(furred.Passes, depth, count);
+    }
+
+    private static void LinkCard(Furred furred, int count)
+    {
+        if (furred.CardPasses is null)
         {
-            furred.Passes[i].NextPass = i + 1 < count ? furred.Passes[i + 1]
+            return;
+        }
+        ShaderMaterial[]? depth = furred.Depth ? CardDepthPassesOf(furred) : null;
+        if (furred.CardLinked == count && furred.CardLinkedDepth == (depth is not null))
+        {
+            return;
+        }
+        furred.CardLinked = count;
+        furred.CardLinkedDepth = depth is not null;
+        LinkPassChain(furred.CardPasses, depth, count);
+    }
+
+    private static void LinkPassChain(ShaderMaterial[] passes, ShaderMaterial[]? depth, int count)
+    {
+        for (int i = 0; i < passes.Length; i++)
+        {
+            passes[i].NextPass = i + 1 < count ? passes[i + 1]
                 : i + 1 == count && depth is not null ? depth[0] : null;
             if (depth is not null)
             {
@@ -484,12 +672,18 @@ public static class Engine_ModernFur
     }
 
     /// <summary>The shells' depth passes, each on its colour pass's layer and coat parameters.</summary>
-    private static ShaderMaterial[]? DepthPassesOf(Furred furred)
+    private static ShaderMaterial[]? DepthPassesOf(Furred furred) =>
+        furred.DepthPasses ??= CreateDepthPasses(furred.Passes.Length, layerOffset: 1, cardMode: false, furred.Falloff, skin: null);
+
+    private static ShaderMaterial[]? CardDepthPassesOf(Furred furred) =>
+        furred.CardPasses is null
+            ? null
+            : furred.CardDepthPasses ??= CreateDepthPasses(
+                furred.CardPasses.Length, layerOffset: 0, cardMode: true, furred.Falloff, furred.LastCardSkin);
+
+    private static ShaderMaterial[]? CreateDepthPasses(
+        int count, int layerOffset, bool cardMode, float falloff, ShaderMaterial? skin)
     {
-        if (furred.DepthPasses is not null)
-        {
-            return furred.DepthPasses;
-        }
         if (_depthShader is null && !_depthTried)
         {
             _depthTried = true;
@@ -501,17 +695,34 @@ public static class Engine_ModernFur
         }
         ImageTexture coatTex = Engine_ModernFurTexture.Get();
         int qualityTier = (int)CurrentQuality;
-        var passes = new ShaderMaterial[furred.Passes.Length];
+        var passes = new ShaderMaterial[count];
         for (int i = 0; i < passes.Length; i++)
         {
             var pass = new ShaderMaterial { Shader = _depthShader, RenderPriority = (int)Material.RenderPriorityMin };
-            pass.SetShaderParameter(LayerName, i + 1);
-            pass.SetShaderParameter(FalloffName, furred.Falloff);
+            pass.SetShaderParameter(LayerName, i + layerOffset);
+            pass.SetShaderParameter(CardModeName, cardMode);
+            pass.SetShaderParameter(FalloffName, falloff);
             pass.SetShaderParameter(CoatTexName, coatTex);
             pass.SetShaderParameter(QualityTierName, qualityTier);
+            if (cardMode && skin is not null)
+            {
+                pass.SetShaderParameter(AlbedoName, skin.GetShaderParameter(AlbedoName));
+            }
             passes[i] = pass;
         }
-        return furred.DepthPasses = passes;
+        return passes;
+    }
+
+    private static void SetDepthFalloff(ShaderMaterial[]? depthPasses, float falloff)
+    {
+        if (depthPasses is null)
+        {
+            return;
+        }
+        for (int i = 0; i < depthPasses.Length; i++)
+        {
+            depthPasses[i].SetShaderParameter(FalloffName, falloff);
+        }
     }
 
     /// <summary>Copies albedo, normal, ORM, and PBR flags from the underlying skin surface onto a fur shell pass.</summary>
@@ -543,7 +754,7 @@ public static class Engine_ModernFur
             return;
         }
 
-        if (node.Mesh is ArrayMesh source && HasFurSource(source))
+        if (SourceArrayMesh(node) is { } source && HasFurSource(source))
         {
             Attach(node);
         }
@@ -552,11 +763,12 @@ public static class Engine_ModernFur
     /// <summary>The source's ambient probe, bake mode, skin maps and tint, onto the shells without calling GetInstanceShaderParameter.</summary>
     private static void Share(Furred furred, bool forceCopySkin = false)
     {
-        if (furred.Source.Mesh is ArrayMesh currentSource &&
-            !ReferenceEquals(furred.LastSourceMesh, currentSource))
+        ArrayMesh? currentSource = SourceArrayMesh(furred.Source);
+        if (currentSource is not null && !ReferenceEquals(furred.LastSourceMesh, currentSource))
         {
             furred.LastSourceMesh = currentSource;
-            if (TryResolveShells(currentSource, out ArrayMesh newShell, out float newLength, out float newOcclusion, out float newFalloff))
+            if (TryResolveShells(currentSource, out ArrayMesh newShell, out float newLength, out float newOcclusion, out float newFalloff,
+                out ArrayMesh? newCardShell, out int newCardSurface))
             {
                 furred.HasFurMesh = true;
                 furred.ShellMesh = newShell;
@@ -573,20 +785,23 @@ public static class Engine_ModernFur
                     furred.Passes[i].SetShaderParameter(OcclusionName, furred.Occlusion);
                     furred.Passes[i].SetShaderParameter(FalloffName, furred.Falloff);
                 }
-                if (furred.DepthPasses is not null)
-                {
-                    for (int i = 0; i < furred.DepthPasses.Length; i++)
-                    {
-                        furred.DepthPasses[i].SetShaderParameter(FalloffName, furred.Falloff);
-                    }
-                }
+                SetDepthFalloff(furred.DepthPasses, furred.Falloff);
                 furred.LastLength = -1f;
+                if (newCardShell is not null && newCardSurface >= 0)
+                {
+                    EnsureCardShell(furred, currentSource, newCardShell, newCardSurface);
+                }
+                else
+                {
+                    ClearCardShell(furred);
+                }
             }
             else
             {
                 furred.HasFurMesh = false;
                 furred.Shown = false;
                 furred.Shell.Visible = false;
+                ClearCardShell(furred);
             }
             furred.HasLastCenter = false;
             furred.SmoothedVelocity = Vector3.Zero;
@@ -603,19 +818,58 @@ public static class Engine_ModernFur
                 : new NodePath();
         }
 
-        ShaderMaterial? currentSkin = SkinOf(furred.Source, furred.ShellMesh);
-        if (currentSkin is not null && (forceCopySkin || !ReferenceEquals(currentSkin, furred.LastSkin)))
+        if (currentSource is not null)
         {
-            furred.LastSkin = currentSkin;
-            for (int i = 0; i < furred.Passes.Length; i++)
+            ShaderMaterial? currentSkin = SkinOf(furred.Source, currentSource, furred.ShellMesh);
+            if (currentSkin is not null && (forceCopySkin || !ReferenceEquals(currentSkin, furred.LastSkin)))
             {
-                CopySkinParameters(furred.Passes[i], currentSkin);
+                furred.LastSkin = currentSkin;
+                for (int i = 0; i < furred.Passes.Length; i++)
+                {
+                    CopySkinParameters(furred.Passes[i], currentSkin);
+                }
             }
         }
 
         if (furred.Shell.GIMode != furred.Source.GIMode)
         {
             furred.Shell.GIMode = furred.Source.GIMode;
+        }
+
+        MeshInstance3D? cardShell = furred.HasCardMesh && furred.CardShell is { } cs && GodotObject.IsInstanceValid(cs) ? cs : null;
+        if (cardShell is not null)
+        {
+            if (!ReferenceEquals(cardShell.Skin, furred.Source.Skin))
+            {
+                cardShell.Skin = furred.Source.Skin;
+                cardShell.Skeleton = furred.Source.GetNodeOrNull(furred.Source.Skeleton) is { } skeleton
+                    ? cardShell.GetPathTo(skeleton)
+                    : new NodePath();
+            }
+            if (currentSource is not null && furred.CardShellMesh is not null && furred.CardPasses is not null)
+            {
+                ShaderMaterial? currentCardSkin = SkinOf(furred.Source, currentSource, furred.CardShellMesh);
+                if (currentCardSkin is not null && (forceCopySkin || !ReferenceEquals(currentCardSkin, furred.LastCardSkin)))
+                {
+                    furred.LastCardSkin = currentCardSkin;
+                    for (int i = 0; i < furred.CardPasses.Length; i++)
+                    {
+                        CopySkinParameters(furred.CardPasses[i], currentCardSkin);
+                    }
+                    if (furred.CardDepthPasses is not null)
+                    {
+                        Variant cardAlbedo = currentCardSkin.GetShaderParameter(AlbedoName);
+                        for (int i = 0; i < furred.CardDepthPasses.Length; i++)
+                        {
+                            furred.CardDepthPasses[i].SetShaderParameter(AlbedoName, cardAlbedo);
+                        }
+                    }
+                }
+            }
+            if (cardShell.GIMode != furred.Source.GIMode)
+            {
+                cardShell.GIMode = furred.Source.GIMode;
+            }
         }
 
         Refii.Lighting.Engine_LevelBakedLighting.ReadInstanceLighting(
@@ -628,7 +882,9 @@ public static class Engine_ModernFur
             out Vector4 lightmapColour,
             out float ambientScale);
 
+        bool needCardSync = cardShell is not null && !furred.CardSharedOnce;
         if (hasProbe && (!furred.LastHasProbe ||
+            needCardSync ||
             furred.LastProbeR != probeR ||
             furred.LastProbeG != probeG ||
             furred.LastProbeB != probeB))
@@ -637,31 +893,47 @@ public static class Engine_ModernFur
             furred.LastProbeR = probeR;
             furred.LastProbeG = probeG;
             furred.LastProbeB = probeB;
-            furred.Shell.SetInstanceShaderParameter(ProbeRName, probeR);
-            furred.Shell.SetInstanceShaderParameter(ProbeGName, probeG);
-            furred.Shell.SetInstanceShaderParameter(ProbeBName, probeB);
+            SetProbeUniforms(furred.Shell, probeR, probeG, probeB);
+            if (cardShell is not null)
+            {
+                SetProbeUniforms(cardShell, probeR, probeG, probeB);
+            }
         }
 
-        if (!furred.SharedOnce || furred.LastLightmapColour != lightmapColour)
+        if (!furred.SharedOnce || needCardSync || furred.LastLightmapColour != lightmapColour)
         {
             furred.LastLightmapColour = lightmapColour;
             furred.Shell.SetInstanceShaderParameter(LightmapColourName, lightmapColour);
+            cardShell?.SetInstanceShaderParameter(LightmapColourName, lightmapColour);
         }
 
-        if (!furred.SharedOnce || MathF.Abs(furred.LastAmbientScale - ambientScale) > 1e-4f)
+        if (!furred.SharedOnce || needCardSync || MathF.Abs(furred.LastAmbientScale - ambientScale) > 1e-4f)
         {
             furred.LastAmbientScale = ambientScale;
             furred.Shell.SetInstanceShaderParameter(AmbientScaleName, ambientScale);
+            cardShell?.SetInstanceShaderParameter(AmbientScaleName, ambientScale);
         }
 
         Vector4 tint = Refii.Entities.Engine_EntityAppearance.GetModernTint(furred.Source);
-        if (furred.LastEntityTint != tint)
+        if (!furred.SharedOnce || needCardSync || furred.LastEntityTint != tint)
         {
             furred.LastEntityTint = tint;
             furred.Shell.SetInstanceShaderParameter(EntityTintName, tint);
+            cardShell?.SetInstanceShaderParameter(EntityTintName, tint);
         }
 
         furred.SharedOnce = true;
+        if (cardShell is not null)
+        {
+            furred.CardSharedOnce = true;
+        }
+    }
+
+    private static void SetProbeUniforms(MeshInstance3D target, Vector4 probeR, Vector4 probeG, Vector4 probeB)
+    {
+        target.SetInstanceShaderParameter(ProbeRName, probeR);
+        target.SetInstanceShaderParameter(ProbeGName, probeG);
+        target.SetInstanceShaderParameter(ProbeBName, probeB);
     }
 
     /// <summary>Drops all region-scoped Modern fur instances and queues on unload.</summary>

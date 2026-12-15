@@ -77,7 +77,7 @@ public static class Engine_ModernFurSynthesizer
             Occlusion: 0.82f,
             Falloff: 0.80f,
             RuffBoost: 1.12f,
-            EarCap: 0.22f),
+            EarCap: 0.30f),
         new(
             Key: "f3_collie_nofur",
             ModelToken: "fableiii_dog_collie_nofur.mdl",
@@ -85,7 +85,7 @@ public static class Engine_ModernFurSynthesizer
             Occlusion: 0.82f,
             Falloff: 0.80f,
             RuffBoost: 1.12f,
-            EarCap: 0.22f),
+            EarCap: 0.30f),
         new(
             Key: "f3_setter",
             ModelToken: "fableiii_dog.mdl",
@@ -93,7 +93,7 @@ public static class Engine_ModernFurSynthesizer
             Occlusion: 0.80f,
             Falloff: 0.82f,
             RuffBoost: 1.10f,
-            EarCap: 0.24f),
+            EarCap: 0.36f),
         new(
             Key: "f3_boxer",
             ModelToken: "fableiii_dog_boxer.mdl",
@@ -127,7 +127,7 @@ public static class Engine_ModernFurSynthesizer
             Occlusion: 0.84f,
             Falloff: 0.78f,
             RuffBoost: 1.12f,
-            EarCap: 0.28f),
+            EarCap: 0.40f),
 
         // Fable III wolves
         new(
@@ -137,7 +137,7 @@ public static class Engine_ModernFurSynthesizer
             Occlusion: 0.85f,
             Falloff: 0.78f,
             RuffBoost: 1.15f,
-            EarCap: 0.20f),
+            EarCap: 0.26f),
         new(
             Key: "f3_wolf_elite",
             ModelToken: "wolf_elite.mdl",
@@ -145,7 +145,7 @@ public static class Engine_ModernFurSynthesizer
             Occlusion: 0.86f,
             Falloff: 0.76f,
             RuffBoost: 1.18f,
-            EarCap: 0.22f),
+            EarCap: 0.26f),
     };
 
     private static readonly ConcurrentDictionary<string, string> CanonicalBonesByHash =
@@ -154,6 +154,8 @@ public static class Engine_ModernFurSynthesizer
     private sealed class SynthesizedFurResult
     {
         public required ArrayMesh ShellMesh;
+        public ArrayMesh? CardShellMesh;
+        public int CardSourceSurface = -1;
         public required float Length;
         public required float Occlusion;
         public required float Falloff;
@@ -358,6 +360,147 @@ public static class Engine_ModernFurSynthesizer
         return bestWithDiffuse >= 0 ? bestWithDiffuse : bestFallback;
     }
 
+    private static bool IsNonCoatFeatureSurface(string name, string? diffuseTexName)
+    {
+        if (name.Contains("eye", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("teeth", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("metal", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("scene_material", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("collar", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrEmpty(diffuseTexName))
+        {
+            string tex = diffuseTexName.Replace('\\', '/');
+            if (tex.Contains("_eye", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSecondaryFurCardTexture(string? diffuseTexName)
+    {
+        if (string.IsNullOrEmpty(diffuseTexName))
+        {
+            return false;
+        }
+
+        string tex = diffuseTexName.Replace('\\', '/');
+        return tex.EndsWith("_fur.tex", StringComparison.OrdinalIgnoreCase) ||
+            tex.EndsWith("_fur_elite.tex", StringComparison.OrdinalIgnoreCase) ||
+            tex.EndsWith("hair_polish.tex", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Selects an optional secondary alpha fur-card surface index (for example <c>Skin1</c> on Red Setter,
+    /// <c>Fur1</c> on Border Collie, or <c>wolf_fur3</c> on Wolves) so it can be upgraded into volumetric
+    /// Modern fur shells alongside the primary body coat. Returns -1 when the model has no secondary fur card.
+    /// Pure managed.
+    /// </summary>
+    public static int SelectFurCardSurface(
+        int surfaceCount,
+        ReadOnlySpan<int> partIndices,
+        int matchedPartIndex,
+        int bodySurface,
+        ReadOnlySpan<int> vertexCounts,
+        ReadOnlySpan<bool> skinnedFlags,
+        IReadOnlyList<string> surfaceNames,
+        ReadOnlySpan<bool> alphaScissorFlags,
+        IReadOnlyList<string>? diffuseTexNames)
+    {
+        int best = -1;
+        int bestVerts = -1;
+
+        for (int s = 0; s < surfaceCount; s++)
+        {
+            if (s == bodySurface)
+            {
+                continue;
+            }
+
+            int partIdx = s < partIndices.Length ? partIndices[s] : 0;
+            if (partIdx != matchedPartIndex)
+            {
+                continue;
+            }
+
+            int verts = s < vertexCounts.Length ? vertexCounts[s] : 0;
+            bool skinned = s < skinnedFlags.Length && skinnedFlags[s];
+            if (!skinned || verts <= 0)
+            {
+                continue;
+            }
+
+            string name = s < surfaceNames.Count ? surfaceNames[s] ?? string.Empty : string.Empty;
+            string? tex = diffuseTexNames is not null && s < diffuseTexNames.Count ? diffuseTexNames[s] : null;
+            if (IsNonCoatFeatureSurface(name, tex))
+            {
+                continue;
+            }
+
+            bool isCard = (s < alphaScissorFlags.Length && alphaScissorFlags[s]) || IsSecondaryFurCardTexture(tex);
+            if (!isCard)
+            {
+                continue;
+            }
+
+            if (verts > bestVerts)
+            {
+                bestVerts = verts;
+                best = s;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Computes normalized root-to-tip distance weights (<c>[0..1]</c>) for each secondary fur-card
+    /// vertex against the primary body mesh vertices so card bases remain anchored at the skin while
+    /// hanging tips flex smoothly. Pure managed.
+    /// </summary>
+    public static float[] ComputeCardTipFactors(
+        ReadOnlySpan<Vector3> cardVerts,
+        ReadOnlySpan<Vector3> bodyVerts,
+        float maxDist = 0.08f)
+    {
+        var factors = new float[cardVerts.Length];
+        if (cardVerts.Length == 0)
+        {
+            return factors;
+        }
+
+        if (bodyVerts.IsEmpty)
+        {
+            Array.Fill(factors, 0.5f);
+            return factors;
+        }
+
+        float invMax = 1f / MathF.Max(maxDist, 1e-4f);
+        for (int i = 0; i < cardVerts.Length; i++)
+        {
+            Vector3 p = cardVerts[i];
+            float bestDistSq = float.MaxValue;
+            for (int j = 0; j < bodyVerts.Length; j++)
+            {
+                float d2 = p.DistanceSquaredTo(bodyVerts[j]);
+                if (d2 < bestDistSq)
+                {
+                    bestDistSq = d2;
+                }
+            }
+
+            factors[i] = Math.Clamp(MathF.Sqrt(bestDistSq) * invMax, 0f, 1f);
+        }
+
+        return factors;
+    }
+
     /// <summary>
     /// Returns the synthesized shell mesh and breed coat parameters for <paramref name="source"/>,
     /// building and caching them once per mesh instance.
@@ -367,7 +510,21 @@ public static class Engine_ModernFurSynthesizer
         out ArrayMesh shellMesh,
         out float length,
         out float occlusion,
-        out float falloff)
+        out float falloff) =>
+        TryGetOrBuild(source, out shellMesh, out length, out occlusion, out falloff, out _, out _);
+
+    /// <summary>
+    /// Returns the synthesized body shell mesh, breed coat parameters, and optional secondary
+    /// fur-card shell mesh for <paramref name="source"/>, building and caching them once per mesh instance.
+    /// </summary>
+    public static bool TryGetOrBuild(
+        ArrayMesh source,
+        out ArrayMesh shellMesh,
+        out float length,
+        out float occlusion,
+        out float falloff,
+        out ArrayMesh? cardShellMesh,
+        out int cardSourceSurface)
     {
         ulong id = source.GetInstanceId();
         lock (CacheGate)
@@ -380,6 +537,8 @@ public static class Engine_ModernFurSynthesizer
                     length = cached.Length;
                     occlusion = cached.Occlusion;
                     falloff = cached.Falloff;
+                    cardShellMesh = cached.CardShellMesh;
+                    cardSourceSurface = cached.CardSourceSurface;
                     return true;
                 }
 
@@ -387,6 +546,8 @@ public static class Engine_ModernFurSynthesizer
                 length = 0f;
                 occlusion = 0f;
                 falloff = 0f;
+                cardShellMesh = null;
+                cardSourceSurface = -1;
                 return false;
             }
         }
@@ -403,6 +564,8 @@ public static class Engine_ModernFurSynthesizer
             length = built.Length;
             occlusion = built.Occlusion;
             falloff = built.Falloff;
+            cardShellMesh = built.CardShellMesh;
+            cardSourceSurface = built.CardSourceSurface;
             return true;
         }
 
@@ -410,6 +573,8 @@ public static class Engine_ModernFurSynthesizer
         length = 0f;
         occlusion = 0f;
         falloff = 0f;
+        cardShellMesh = null;
+        cardSourceSurface = -1;
         return false;
     }
 
@@ -681,7 +846,7 @@ public static class Engine_ModernFurSynthesizer
         }
         if (lower.Contains("ear", StringComparison.Ordinal))
         {
-            return Math.Min(0.14f, profile.EarCap);
+            return Math.Clamp(profile.EarCap, 0f, 1f);
         }
         if (lower.Contains("head", StringComparison.Ordinal) ||
             lower.Contains("jaw", StringComparison.Ordinal) ||
@@ -837,33 +1002,15 @@ public static class Engine_ModernFurSynthesizer
             return null;
         }
 
-        Godot.Collections.Array arrays = Engine_MdlSurfaceArrays.Of(source, bodySurface);
-        Vector3[] vertices = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
-        Vector3[] normals = arrays[(int)Mesh.ArrayType.Normal].VariantType == Variant.Type.PackedVector3Array
-            ? arrays[(int)Mesh.ArrayType.Normal].AsVector3Array()
-            : Array.Empty<Vector3>();
-        float[] tangents = arrays[(int)Mesh.ArrayType.Tangent].VariantType == Variant.Type.PackedFloat32Array
-            ? arrays[(int)Mesh.ArrayType.Tangent].AsFloat32Array()
-            : Array.Empty<float>();
-        Vector2[] uvs = arrays[(int)Mesh.ArrayType.TexUV].VariantType == Variant.Type.PackedVector2Array
-            ? arrays[(int)Mesh.ArrayType.TexUV].AsVector2Array()
-            : Array.Empty<Vector2>();
-        int[] bones = arrays[(int)Mesh.ArrayType.Bones].VariantType == Variant.Type.PackedInt32Array
-            ? arrays[(int)Mesh.ArrayType.Bones].AsInt32Array()
-            : Array.Empty<int>();
-        float[] weights = arrays[(int)Mesh.ArrayType.Weights].VariantType == Variant.Type.PackedFloat32Array
-            ? arrays[(int)Mesh.ArrayType.Weights].AsFloat32Array()
-            : Array.Empty<float>();
-        int[] indices = arrays[(int)Mesh.ArrayType.Index].VariantType == Variant.Type.PackedInt32Array
-            ? arrays[(int)Mesh.ArrayType.Index].AsInt32Array()
-            : Array.Empty<int>();
-
-        int vertexCount = vertices.Length;
-        if (vertexCount == 0 || indices.Length < 3)
+        if (!TryReadSurfaceGeometry(
+                source, bodySurface,
+                out Vector3[] vertices, out Vector3[] normals, out float[] tangents,
+                out Vector2[] uvs, out int[] bones, out float[] weights, out int[] indices))
         {
             return null;
         }
 
+        int vertexCount = vertices.Length;
         string[] rawBoneNames = source.HasMeta(Engine_MdlMesh.BoneNamesMeta)
             ? source.GetMeta(Engine_MdlMesh.BoneNamesMeta).AsStringArray()
             : Array.Empty<string>();
@@ -872,15 +1019,10 @@ public static class Engine_ModernFurSynthesizer
             : Array.Empty<int>();
         string[] boneNames = ResolveCanonicalBoneNames(rawBoneNames, boneParents);
         int influences = bones.Length == vertexCount * 8 ? 8 : 4;
-        bool hasTangents = tangents.Length == vertexCount * 4;
-        float uvScale = ComputeFurUvScale(vertices, uvs, indices);
 
         NeutralCoatTemplate? template = GetOrLoadTemplate();
         var primaryBones = new string[vertexCount];
         var shares = new float[vertexCount];
-        var outColours = new Color[vertexCount];
-        var outLanes = new float[vertexCount * 4];
-        var sweepDir = new Vector3(0f, -0.55f, 0.84f).Normalized();
 
         for (int v = 0; v < vertexCount; v++)
         {
@@ -898,6 +1040,113 @@ public static class Engine_ModernFurSynthesizer
         {
             SmoothCoatShares(shares, indices, primaryBones, passes: 2);
         }
+
+        ArrayMesh? shellMesh = BuildShellArrayMesh(
+            source, bodySurface, vertices, normals, tangents, uvs, bones, weights, indices, shares);
+        if (shellMesh is null)
+        {
+            return null;
+        }
+
+        int cardSurface = SelectFurCardSurface(
+            surfaceCount,
+            partIndices,
+            partIndex,
+            bodySurface,
+            vertexCounts,
+            skinnedFlags,
+            surfaceNames,
+            alphaScissorFlags,
+            diffuseTexNames);
+        ArrayMesh? cardShellMesh = cardSurface >= 0
+            ? BuildCardShellMesh(source, cardSurface, vertices)
+            : null;
+        if (cardShellMesh is null)
+        {
+            cardSurface = -1;
+        }
+
+        return new SynthesizedFurResult
+        {
+            ShellMesh = shellMesh,
+            CardShellMesh = cardShellMesh,
+            CardSourceSurface = cardSurface,
+            Length = profile.Length,
+            Occlusion = profile.Occlusion,
+            Falloff = profile.Falloff,
+        };
+    }
+
+    private static bool TryReadSurfaceGeometry(
+        ArrayMesh source,
+        int surface,
+        out Vector3[] vertices,
+        out Vector3[] normals,
+        out float[] tangents,
+        out Vector2[] uvs,
+        out int[] bones,
+        out float[] weights,
+        out int[] indices)
+    {
+        Godot.Collections.Array arrays = Engine_MdlSurfaceArrays.Of(source, surface);
+        vertices = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+        normals = arrays[(int)Mesh.ArrayType.Normal].VariantType == Variant.Type.PackedVector3Array
+            ? arrays[(int)Mesh.ArrayType.Normal].AsVector3Array()
+            : Array.Empty<Vector3>();
+        tangents = arrays[(int)Mesh.ArrayType.Tangent].VariantType == Variant.Type.PackedFloat32Array
+            ? arrays[(int)Mesh.ArrayType.Tangent].AsFloat32Array()
+            : Array.Empty<float>();
+        uvs = arrays[(int)Mesh.ArrayType.TexUV].VariantType == Variant.Type.PackedVector2Array
+            ? arrays[(int)Mesh.ArrayType.TexUV].AsVector2Array()
+            : Array.Empty<Vector2>();
+        bones = arrays[(int)Mesh.ArrayType.Bones].VariantType == Variant.Type.PackedInt32Array
+            ? arrays[(int)Mesh.ArrayType.Bones].AsInt32Array()
+            : Array.Empty<int>();
+        weights = arrays[(int)Mesh.ArrayType.Weights].VariantType == Variant.Type.PackedFloat32Array
+            ? arrays[(int)Mesh.ArrayType.Weights].AsFloat32Array()
+            : Array.Empty<float>();
+        indices = arrays[(int)Mesh.ArrayType.Index].VariantType == Variant.Type.PackedInt32Array
+            ? arrays[(int)Mesh.ArrayType.Index].AsInt32Array()
+            : Array.Empty<int>();
+
+        return vertices.Length > 0 && indices.Length >= 3;
+    }
+
+    private static ArrayMesh? BuildCardShellMesh(ArrayMesh source, int cardSurface, ReadOnlySpan<Vector3> bodyVertices)
+    {
+        if (!TryReadSurfaceGeometry(
+                source, cardSurface,
+                out Vector3[] vertices, out Vector3[] normals, out float[] tangents,
+                out Vector2[] uvs, out int[] bones, out float[] weights, out int[] indices))
+        {
+            return null;
+        }
+
+        float[] tipFactors = ComputeCardTipFactors(vertices, bodyVertices);
+        return BuildShellArrayMesh(
+            source, cardSurface, vertices, normals, tangents, uvs, bones, weights, indices, tipFactors);
+    }
+
+    private static ArrayMesh? BuildShellArrayMesh(
+        ArrayMesh source,
+        int sourceSurface,
+        Vector3[] vertices,
+        Vector3[] normals,
+        float[] tangents,
+        Vector2[] uvs,
+        int[] bones,
+        float[] weights,
+        int[] indices,
+        float[] shares)
+    {
+        int vertexCount = vertices.Length;
+        int influences = bones.Length == vertexCount * 8 ? 8 : 4;
+        bool hasTangents = tangents.Length == vertexCount * 4;
+        float uvScale = ComputeFurUvScale(vertices, uvs, indices);
+
+        var outColours = new Color[vertexCount];
+        var outLanes = new float[vertexCount * 4];
+        var sweepDir = new Vector3(0f, -0.55f, 0.84f).Normalized();
 
         for (int v = 0; v < vertexCount; v++)
         {
@@ -938,7 +1187,7 @@ public static class Engine_ModernFurSynthesizer
         }
 
         Godot.Collections.Dictionary? lods = Engine_FurShellLods.On
-            ? Engine_MdlMesh.SurfaceLods(source, bodySurface)
+            ? Engine_MdlMesh.SurfaceLods(source, sourceSurface)
             : null;
         var shellMesh = new ArrayMesh();
         Engine_ArrayMeshes.AddSurface(shellMesh, Mesh.PrimitiveType.Triangles, shellArrays, null, lods, format);
@@ -949,14 +1198,8 @@ public static class Engine_ModernFurSynthesizer
             return null;
         }
 
-        shellMesh.SetMeta(Engine_ClassicFur.SourceSurfacesMeta, new[] { bodySurface });
-        return new SynthesizedFurResult
-        {
-            ShellMesh = shellMesh,
-            Length = profile.Length,
-            Occlusion = profile.Occlusion,
-            Falloff = profile.Falloff,
-        };
+        shellMesh.SetMeta(Engine_ClassicFur.SourceSurfacesMeta, new[] { sourceSurface });
+        return shellMesh;
     }
 
     private static string ResolvePrimaryBoneName(

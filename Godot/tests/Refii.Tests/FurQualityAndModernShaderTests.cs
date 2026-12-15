@@ -187,6 +187,7 @@ public sealed class FurQualityAndModernShaderTests
 		AssertThat(incClean.Contains("uniform sampler2D fur_coat_tex : hint_default_white", StringComparison.Ordinal)).IsTrue();
 		AssertThat(incClean.Contains("uniform int fur_quality_tier", StringComparison.Ordinal)).IsTrue();
 		AssertThat(incClean.Contains("uniform float fur_falloff", StringComparison.Ordinal)).IsTrue();
+		AssertThat(incClean.Contains("uniform bool fur_card_mode = false;", StringComparison.Ordinal)).IsTrue();
 		AssertThat(incClean.Contains("instance uniform vec4 entity_tint = vec4(1.0);", StringComparison.Ordinal)).IsTrue();
 		AssertThat(incClean.Contains("instance uniform vec3 fur_displacement : instance_index(10)", StringComparison.Ordinal)).IsTrue();
 
@@ -521,5 +522,90 @@ public sealed class FurQualityAndModernShaderTests
 		AssertThat(dogPresets["dog_breed_alsatian"].LuaChunk).Contains("Dog Breed Set");
 		AssertThat(dogPresets["dog_breed_alsatian"].LuaChunk).Contains("GraphicAppearanceMorph.SetCharacterRecord");
 		AssertThat(dogPresets["dog_breed_clockwork"].LuaChunk).Contains("Traitor's Keep");
+	}
+
+	[TestCase]
+	public void Fable3SecondaryFurCardSelectionTipFactorsAndEarCaps()
+	{
+		// Red Setter: selects Skin1 (index 2) alongside Skin body (index 1).
+		AssertThat(Engine_ModernFurSynthesizer.SelectFurCardSurface(
+			surfaceCount: 3,
+			partIndices: new[] { 0, 0, 0 },
+			matchedPartIndex: 0,
+			bodySurface: 1,
+			vertexCounts: new[] { 983, 3594, 812 },
+			skinnedFlags: new[] { true, true, true },
+			surfaceNames: new[] { "Metal_Shiny", "Skin", "Skin1" },
+			alphaScissorFlags: new[] { false, false, true },
+			diffuseTexNames: new[] { "dog_polish.tex", "dog_polish.tex", "hair_polish.tex" })).IsEqual(2);
+
+		// Border Collie: selects Fur1 (index 0) alongside Body1 body (index 1).
+		AssertThat(Engine_ModernFurSynthesizer.SelectFurCardSurface(
+			surfaceCount: 2,
+			partIndices: new[] { 0, 0 },
+			matchedPartIndex: 0,
+			bodySurface: 1,
+			vertexCounts: new[] { 598, 4711 },
+			skinnedFlags: new[] { true, true },
+			surfaceNames: new[] { "Fur1", "Body1" },
+			alphaScissorFlags: new[] { true, false },
+			diffuseTexNames: new[] { "fableiii_dog_collie_fur.tex", "fableiii_dog_collie.tex" })).IsEqual(0);
+
+		// Wolf: selects wolf_fur3 (index 2) while skipping Wolf3 body (0) and Eyes (1).
+		AssertThat(Engine_ModernFurSynthesizer.SelectFurCardSurface(
+			surfaceCount: 3,
+			partIndices: new[] { 0, 0, 0 },
+			matchedPartIndex: 0,
+			bodySurface: 0,
+			vertexCounts: new[] { 5014, 482, 1704 },
+			skinnedFlags: new[] { true, true, true },
+			surfaceNames: new[] { "Wolf3", "Eyes", "wolf_fur3" },
+			alphaScissorFlags: new[] { false, false, true },
+			diffuseTexNames: new[] { "wolf_fur_body.tex", "wolf_eyes.tex", "wolf_fur.tex" })).IsEqual(2);
+
+		// Single-coat breeds return -1 (Alsatian eyes / Doberman TeethEyes never misclassified as fur cards).
+		AssertThat(Engine_ModernFurSynthesizer.SelectFurCardSurface(
+			surfaceCount: 2,
+			partIndices: new[] { 0, 0 },
+			matchedPartIndex: 0,
+			bodySurface: 0,
+			vertexCounts: new[] { 4354, 231 },
+			skinnedFlags: new[] { true, true },
+			surfaceNames: new[] { "Material3", "Material2" },
+			alphaScissorFlags: new[] { false, true },
+			diffuseTexNames: new[] { "f3_dlc_alsatian.tex", "f3_dlc_alsatian_eyes_diff.tex" })).IsEqual(-1);
+
+		AssertThat(Engine_ModernFurSynthesizer.SelectFurCardSurface(
+			surfaceCount: 2,
+			partIndices: new[] { 0, 0 },
+			matchedPartIndex: 0,
+			bodySurface: 1,
+			vertexCounts: new[] { 1109, 3491 },
+			skinnedFlags: new[] { true, true },
+			surfaceNames: new[] { "TeethEyes", "Fur" },
+			alphaScissorFlags: new[] { false, false },
+			diffuseTexNames: new[] { "f3_dlc_doberman.tex", "f3_dlc_doberman.tex" })).IsEqual(-1);
+
+		// Root-to-tip distance normalization anchors root vertices (~0) and frees tips (1.0).
+		float[] tips = Engine_ModernFurSynthesizer.ComputeCardTipFactors(
+			cardVerts: new[] { Vector3.Zero, new Vector3(0f, 0.04f, 0f), new Vector3(0f, 0.12f, 0f) },
+			bodyVerts: new[] { Vector3.Zero },
+			maxDist: 0.08f);
+		AssertThat(tips[0]).IsEqual(0f);
+		AssertThat(MathF.Abs(tips[1] - 0.5f)).IsLess(1e-4f);
+		AssertThat(tips[2]).IsEqual(1f);
+
+		// Shaggy breeds honor their configured EarCap rather than clamping at 0.14f.
+		AssertThat(Engine_ModernFurSynthesizer.TryMatchProfile(
+			new[] { "art/creatures/pet/dotxsi/fableiii_dog/fableiii_dog.mdl" },
+			out DogBreedFurProfile setter,
+			out _)).IsTrue();
+		AssertThat(Engine_ModernFurSynthesizer.TryMatchProfile(
+			new[] { "art/creatures/pet/dotxsi/fableiii_dog_boxer/fableiii_dog_boxer.mdl" },
+			out DogBreedFurProfile boxer,
+			out _)).IsTrue();
+		AssertThat(Engine_ModernFurSynthesizer.EvaluateFallbackBoneShare("Shadow_L_earBone2", in setter)).IsEqual(setter.EarCap);
+		AssertThat(setter.EarCap).IsGreater(0.25f);
+		AssertThat(Engine_ModernFurSynthesizer.EvaluateFallbackBoneShare("Shadow_L_earBone2", in boxer)).IsEqual(0.14f);
 	}
 }
