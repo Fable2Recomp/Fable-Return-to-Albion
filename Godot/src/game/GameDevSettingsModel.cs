@@ -178,8 +178,7 @@ public static class GameDevSettingsModel
 			bool isBookkeeping = def.Name is GraphicsPresets.Key
 				or GraphicsPresets.RevisionKey
 				or GraphicsPresets.LegacyDesktopKey
-				or GraphicsPresets.LegacyDesktopRevisionKey
-				or "lighting_preset";
+				or GraphicsPresets.LegacyDesktopRevisionKey;
 
 			bool isRetired = isBookkeeping
 				|| !def.AppliesTo(activeTitle)

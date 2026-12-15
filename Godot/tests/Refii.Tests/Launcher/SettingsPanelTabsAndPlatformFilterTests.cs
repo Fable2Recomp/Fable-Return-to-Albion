@@ -50,7 +50,7 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 		foreach (string promoted in new[]
 		{
 			"fps_counter", Refii.Game.GameStartup.SkipVideosKey, "vibration_strength", "shader_variant",
-			"tree_billboards", "android_composite_cache",
+			"tree_billboards", Refii.Textures.Engine_CompositeCache.ConfigKey,
 		})
 		{
 			RuntimeCVarDefinition def = RuntimeCVarSet.All.First(d => d.Name == promoted);
@@ -74,7 +74,7 @@ public sealed class SettingsPanelTabsAndPlatformFilterTests
 		// Newly registered CVars + Ultra Low shader option
 		foreach (string newlyRegistered in new[]
 		{
-			"android_composite_cache", "touch_opacity", "hide_touch_controls", "android_skip_launcher", "lite_extra_defines",
+			Refii.Textures.Engine_CompositeCache.ConfigKey, "touch_opacity", "hide_touch_controls", Refii.Launcher.LauncherApp.SkipLauncherKey, "lite_extra_defines",
 		})
 		{
 			AssertThat(RuntimeCVarSet.All.Any(d => d.Name == newlyRegistered))

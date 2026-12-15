@@ -565,7 +565,6 @@ public static class SettingMetadata
         Refii.Lighting.Engine_BakePolicy.Key,
         Refii.Game.GameStartup.SkipVideosKey,
         "camera_invert_x",
-        "camera_invert_y",
         "controller_vibration",
         Refii.Game.GameInput.VibrationStrengthKey,
         Refii.AndroidRuntime.AndroidQuickSettings.TouchOpacityKey,
@@ -590,7 +589,7 @@ public static class SettingMetadata
     {
         "sun_shadow_filter",
         "android_tex_upload_cache", "android_eac_normals", "android_render_thread", "region_cache_budget_mb",
-        "shader_variant", "android_optimize_index_order", "lite_shadowless", "lite_bake_variants",
+        "shader_variant", Refii.Models.Engine_MdlIndexOrder.Key, "lite_shadowless", "lite_bake_variants",
         "lite_material_folds", "lite_material_folds_low_ram",
         Refii.Models.Engine_ShaderSpecialisation.VegetationFoldsKey, "lite_terrain_single_fetch",
         Refii.Models.Engine_ShaderSpecialisation.TerrainBitLoopKey,
@@ -627,7 +626,6 @@ public static class SettingMetadata
         Refii.Models.Engine_MdlAutoLod.SkinnedKey, Refii.Models.Engine_CharacterFarLods.Key,
         Refii.Entities.Engine_CharacterLevers.LodBiasKey, Refii.Entities.Engine_CharacterLevers.FarShadingKey,
         Refii.Entities.Engine_CharacterLevers.FarSinglePassKey,
-        Refii.Entities.Engine_EntityPropLevers.BatchesKey, Refii.Entities.Engine_EntityPropLevers.CellKey,
         Refii.Entities.Engine_EntityPropLevers.LodBiasKey, Refii.Entities.Engine_EntityPropLevers.DistanceKey,
         Refii.Models.Engine_CharacterShading.LiteKey, Refii.Models.Engine_CharacterShading.NormalMapsKey,
         Refii.Models.Engine_CharacterShading.FragmentWorldKey, Refii.Models.Engine_CharacterShading.GroundAoKey,
@@ -643,7 +641,7 @@ public static class SettingMetadata
         Refii.Models.Engine_MdlAutoLod.FarKey, Refii.Level.Engine_LevelProps.PropCellKey,
         Refii.Fx.Engine_FxLightLimit.Key, Refii.Renderer.Mobile.MobileNearFog.Key,
         Refii.Lighting.Engine_LeanModern.Key, Refii.Lighting.Engine_LeanModern.LampReachKey, Refii.Lighting.Engine_LeanModern.LampFadeKey,
-        Refii.Lighting.Engine_InteriorSun.Key, "android_pipeline_warmup",
+        Refii.Lighting.Engine_InteriorSun.Key, Refii.Models.Engine_PipelineWarmup.ConfigKey,
         Refii.Models.Engine_MeshCompression.Key,
         "android_guest_prime_core", "android_dotnet_gc", Refii.AndroidRuntime.AndroidPoolSpin.Key,
         "android_host_off_prime", Refii.AndroidRuntime.AndroidGuestPlacement.FollowCeilingKey,
@@ -651,15 +649,15 @@ public static class SettingMetadata
         "foliage_density", Refii.Level.Engine_LevelProps.FoliageThinFixKey,
         "android_guest_real_clock",
         Refii.Core.Engine_GuestIdleWaits.ShortSleepsKey, Refii.Core.Engine_GuestIdleWaits.TickWaitKey,
-        Refii.Core.Engine_GuestIdleWaits.CompletionKey, Refii.Core.Engine_GuestIdleWaits.RexNetIdleKey,
+        Refii.Core.Engine_GuestIdleWaits.RexNetIdleKey,
         Refii.Core.Engine_GuestIdleWaits.WaitCheckKey,
         Refii.Physics.Engine_ClothLand.Key, Refii.Game.GameIdlePower.ScreenMinutesKey,
         "hdr_2d", Refii.Game.GameCanvasResolution.Key, Refii.AndroidRuntime.AndroidGraphicsPresets.ScreenScaleKey,
-        "android_loh_compaction", "android_memory_release",
+        "loh_compaction", Refii.Core.Engine_MemoryTier.Key,
         Refii.Core.Engine_MemoryTier.BigCoreThreadKey, Refii.Core.Engine_MemoryTier.NonBlockingKey, Refii.Core.Engine_MemoryTier.CeilingKey,
         Refii.Core.Engine_MemoryTier.LowRamModeKey,
         "fx_prefetch_prepare", "canvas_lean",
-        Refii.Fx.Engine_FxDepthReads.HardAllKey, Refii.Fx.Engine_ParticleVertexLighting.Key,
+        Refii.Fx.Engine_FxDepthReads.HardAllKey,
         Refii.Models.Engine_FlatLeaves.Key,
         Refii.Level.Engine_TreeCards.Key, Refii.Level.Engine_TreeCards.StartKey,
         Refii.Level.Engine_TreeCards.PerFrameKey, Refii.Level.Engine_TreeCards.TurnKey,
@@ -673,12 +671,10 @@ public static class SettingMetadata
     private static readonly Dictionary<string, (string Label, string? About)> PlainLanguageMetadata = new(StringComparer.Ordinal)
     {
         [GraphicsPresets.Key] = ("Graphics preset",
-            "The picture's settings as one choice. Low gives up shadows, sharpness and some detail for the "
-            + "most frame rate; Low and Medium draw far trees as pictures; Medium adds sharpness, lamps and distance back; High "
-            + "adds the sun's shadows; Ultra is sharper still with longer shadows and more distance, for the "
-            + "fastest phones. Low runs the modern lighting, tuned for phones, and the others the original "
-            + "game's; a change of lighting applies at the next start. Changing one of the settings afterwards "
-            + "reads as Custom."),
+            "The picture's settings as one choice across Ultra Low, Low, Balanced, High, and Ultra. Lower tiers "
+            + "trade shadows, detail, and draw distance for higher frame rate; Ultra Low, Low, and Balanced render "
+            + "distant trees as flat cards on desktop, while High and Ultra keep full 3D trees farther out. "
+            + "Changing an individual setting afterwards reads as Custom."),
         ["max_fps"] = ("Frame limit",
             "The most frames a second the game draws; 0 is no limit. An even 30 keeps a device cooler and "
             + "steadier than an uneven higher rate."),
@@ -701,7 +697,6 @@ public static class SettingMetadata
             + "first time you enter it, with up to a minute of stutter, and the soft shadow where objects meet the "
             + "ground is left out. Off: no baking and no space used. Applies the next time you start the game."),
         ["camera_invert_x"] = ("Invert left/right", "Turns the camera the other way when you drag or push the stick sideways."),
-        ["camera_invert_y"] = ("Invert up/down", "Tilts the camera the other way when you drag or push the stick up or down."),
         ["controller_vibration"] = ("Vibration", "Rumble on the handheld vibrator, or on a controller."),
         [Refii.Game.GameInput.VibrationStrengthKey] = ("Vibration strength", "How strong the rumble is, as a percentage of what the game asks for."),
         [Refii.AndroidRuntime.AndroidQuickSettings.TouchOpacityKey] = ("Touch controls opacity", "How transparent the on-screen touch controls are."),
@@ -804,10 +799,10 @@ public static class SettingMetadata
         ["fx_no_depth_reads"] = ("Lighter effects", "Effects that need no soft edges drawn more cheaply."),
         [Refii.Fx.Engine_FxDepthReads.HardAllKey] = ("Hard-edged effects",
             "Smoke, steam and dust drawn without their soft edge where they meet walls and the ground. Faster; those edges show."),
-        ["android_pipeline_warmup"] = ("Prepare shaders while loading", "Avoids pauses the first time things are seen, for a slightly longer loading screen."),
+        [Refii.Models.Engine_PipelineWarmup.ConfigKey] = ("Prepare shaders while loading", "Avoids pauses the first time things are seen, for a slightly longer loading screen."),
         ["android_guest_prime_core"] = ("Fastest core for the game", "Keeps the game's own work on the phone's fastest processor core."),
         ["android_dotnet_gc"] = ("Memory manager tuning", "Settings for the memory manager. Leave as the preset sets it."),
-        ["android_loh_compaction"] = ("Tidy memory after loading", "Packs memory together after each loading screen, which frees some."),
+        ["loh_compaction"] = ("Tidy memory after loading", "Packs memory together after each loading screen, which frees some."),
         ["anim_collapse_constant_tracks"] = ("Lighter animations", "Animation data that never changes is stored once. The same motion."),
         ["fx_prefetch_prepare"] = ("Prepare effects in the background", "Effect images are readied ahead instead of when first seen."),
         ["region_cache_budget_mb"] = ("Texture memory between regions", "How many MiB of textures to keep for the next area. Zero frees the cache on travel."),
@@ -831,8 +826,6 @@ public static class SettingMetadata
         [Refii.Entities.Engine_CharacterLevers.LodBiasKey] = ("People's detail distance", "When people and creatures switch to their simpler versions: lower switches nearer. 1 keeps the shared rule."),
         [Refii.Entities.Engine_CharacterLevers.FarShadingKey] = ("Distant people's bumps", "Past this many metres, people and creatures drop the small bumps on their clothes and skin. 0 keeps them everywhere."),
         [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = ("Distant people's hair", "Past this many metres, people's hair and lace are drawn once, with hard edges, instead of twice. 0 draws them twice everywhere."),
-        [Refii.Entities.Engine_EntityPropLevers.BatchesKey] = ("Batched still objects", "Still objects such as crates and stall parts drawn in groups. Auto, Off, On (large groups) or Cells (small groups). The same objects drawn."),
-        [Refii.Entities.Engine_EntityPropLevers.CellKey] = ("Object group size", "The size, in metres, of the groups Cells draws still objects in."),
         [Refii.Entities.Engine_EntityPropLevers.LodBiasKey] = ("Objects' detail distance", "When crates, stalls and other placed objects switch to their simpler versions: lower switches nearer. 1 keeps the shared rule."),
         [Refii.Entities.Engine_EntityPropLevers.DistanceKey] = ("Objects' draw distance", "How far crates, stalls and other placed objects are drawn, against their usual distance. People keep theirs."),
         [Refii.Models.Engine_CharacterShading.LiteKey] = ("Lean people's shaders", "People and creatures drawn by shaders without what they never use. The same picture. Takes effect at the next start."),
@@ -845,7 +838,6 @@ public static class SettingMetadata
         [Refii.Lighting.Engine_LightTable.OneRowKey] = ("Packed light table", "Each lamp's data is read in one go. The same picture. Applies at the next start."),
         [Refii.Renderer.Mobile.MobileNoSpotLights.Key] = ("No spot lights", "Spot lights are not drawn. Faster; spot-lit areas lose that light. Applies at the next start."),
         [Refii.Models.Engine_MdlTreeStreams.LeanKey] = ("Lean tree data", "Stores trees' wind data in a quarter of the memory. The same picture."),
-        [Refii.Fx.Engine_ParticleVertexLighting.Key] = ("Simpler smoke lighting", "Smoke and fire lit at their corners, as the original game does. Nearly the same picture. Applies at the next start."),
         [Refii.Level.Engine_TreeCards.Key] = ("Far tree pictures", "Draws distant trees as flat pictures of themselves, as the original game did: much faster in forests. Applies the next time you start the game."),
         [Refii.Level.Engine_TreeCards.StartKey] = ("Tree pictures start", "How far away the tree pictures take over, as a multiple of the original game's distance. Higher keeps real trees further out and costs more. Applies the next time you start the game."),
         [Refii.Level.Engine_TreeCards.PerFrameKey] = ("Tree pictures a frame", "How many kinds of tree are pictured a frame when the pictures are redrawn. 0 does them all at once; a few at a time avoids a slow frame. Applies the next time you start the game."),
@@ -879,18 +871,17 @@ public static class SettingMetadata
         ["android_host_off_prime"] = ("Keep the fastest core free", "Moves the app's own work off the fastest processor core."),
         [Refii.Core.Engine_GuestIdleWaits.YieldBackoffKey] = ("Waiting threads sleep", "A guest thread that keeps waiting sleeps between checks instead of staying busy."),
         [Refii.AndroidRuntime.AndroidGuestPlacement.FollowCeilingKey] = ("Game on the fastest core now", "Moves the game's own work to the cores the phone lets run fastest at the moment."),
-        ["android_optimize_index_order"] = ("Faster model drawing order", "Reorders each solid model's triangles so the graphics chip reuses more of its work. The same picture; a little longer loading."),
+        [Refii.Models.Engine_MdlIndexOrder.Key] = ("Faster model drawing order", "Reorders each solid model's triangles so the graphics chip reuses more of its work. The same picture; a little longer loading."),
         [Refii.AndroidRuntime.AndroidLoadPlacement.Key] = ("Load on the big cores", "Loading screens use only the phone's faster cores."),
         [Refii.AndroidRuntime.AndroidPoolSpin.Key] = ("Worker spin", "How long idle worker threads wait for more work before sleeping."),
         ["android_guest_real_clock"] = ("Real-time game clock", "The game reads the real clock directly, with less waiting between its threads. The same game. Applies the next time you start the game."),
         [Refii.Core.Engine_GuestIdleWaits.ShortSleepsKey] = ("Short game sleeps", "The game's sleeps under a millisecond last as long as it asked instead of none. Less spinning; its timing changes slightly. Applies the next time you start the game."),
         [Refii.Core.Engine_GuestIdleWaits.TickWaitKey] = ("Game tick wait", "Microseconds the game's main thread sleeps between checks while it waits for its next tick. Higher wakes it less often; a tick may start that much later. Applies the next time you start the game."),
-        [Refii.Core.Engine_GuestIdleWaits.CompletionKey] = ("Frame report interval", "Milliseconds between reports that a frame is finished. Higher wakes threads less often; a report may come that much later. Applies the next time you start the game."),
         [Refii.Core.Engine_GuestIdleWaits.RexNetIdleKey] = ("Online idle wait", "Milliseconds the online service sleeps between checks when no other player is sending. Anything that arrives still wakes it at once. Applies the next time you start the game."),
         [Refii.Core.Engine_GuestIdleWaits.WaitCheckKey] = ("Game wait check", "Milliseconds a waiting game thread goes between checks. 1 checks every millisecond, as before; higher lets waiting threads sleep until they are woken, checking only that often. Applies the next time you start the game."),
         [Refii.Physics.Engine_ClothLand.Key] = ("Later cloth collection", "Cloth is collected just before the frame is drawn, so its work overlaps more of the frame. The same picture. Applies the next time you start the game."),
         [Refii.Game.GameIdlePower.ScreenMinutesKey] = ("Screen timeout while idle", "Minutes before the screen may turn off when nothing is touched."),
-        ["android_memory_release"] = ("Release memory while loading", "Hands memory back during loading screens."),
+        [Refii.Core.Engine_MemoryTier.Key] = ("Release memory while loading", "Hands memory back during loading screens."),
         [Refii.Core.Engine_MemoryTier.BigCoreThreadKey] = ("Memory manager on a big core", "Runs the memory manager on one of the faster cores."),
         [Refii.Core.Engine_MemoryTier.NonBlockingKey] = ("Background memory clean-up", "Cleans up memory without pausing the game where it can."),
         [Refii.Core.Engine_MemoryTier.CeilingKey] = ("Loading memory ceiling", "Megabytes the memory manager may hold during a load before it cleans up."),
@@ -909,7 +900,7 @@ public static class SettingMetadata
         ["far_rig_pose_spread"] = ("Spread distant animation", "Spreads distant people's pose updates over several frames."),
         ["far_rig_pose_hz"] = ("Distant animation rate", "How often distant people update their pose; 0 follows the game."),
         [Refii.Game.GameEntities.PoseFullRateRadiusKey] = ("Full-rate animation distance", "People nearer than this many metres move every frame; farther ones at the distant rate. 0 keeps 55."),
-        ["entity_still_reconcile_scale"] = ("Still scenery checks", "How often scenery that isn't moving is checked again."),
+        ["anim_facial_distance"] = ("Facial animation distance", "How far away characters and townsfolk keep full expressive facial animation."),
         [Refii.Textures.Engine_CompositeCache.ConfigKey] = ("Disk composite texture cache", "Keeps prepared composite textures on disk so level loads skip rebuilding them. Applies at the next start."),
         ["android_tex_upload_cache"] = ("GPU texture upload cache", "Keeps each texture's GPU-ready form on disk so later loads skip conversion."),
         ["android_eac_normals"] = ("EAC RG11 normal compression", "Stores normal maps as EAC RG11 instead of RG8 on mobile GPUs without BC, using half the memory."),
@@ -1032,10 +1023,6 @@ public static class SettingMetadata
                 new NumericRange(0.0, 2.0, 0.05, " ticks", "Auto"), Order: 550),
 
             // ==================== GRAPHICS TAB ====================
-            ["lighting_preset"] = new(
-                SettingsTab.Graphics, "Lighting & Shadows", SettingTier.Essential, "Lighting & Shadow Range",
-                "Controls torch/lamp draw reach, shadow fade distance, and contact AO resolution.",
-                Order: 10),
             ["sdfgi_enabled"] = new(
                 SettingsTab.Graphics, "Lighting & Shadows", SettingTier.Essential, "Global Illumination (SDFGI)",
                 "Real-time bounced sky and surface light. Turn off for a major FPS boost on integrated GPUs.",
@@ -1089,11 +1076,11 @@ public static class SettingMetadata
             ["entity_draw_distance_scale"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Character & NPC Draw Distance",
                 "Multiplier on how far townsfolk, enemies, and carried props stay visible (1x = Xbox 360).",
-                new NumericRange(0.5, 3.0, 0.25, "x"), Order: 210),
+                new NumericRange(0.25, 3.0, 0.05, "x"), Order: 210),
             ["prop_draw_distance_scale"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Scenery Draw Distance",
                 "Multiplier on foliage, rocks, and distant scenery draw distances (1x = Xbox 360).",
-                new NumericRange(0.5, 3.0, 0.25, "x"), Order: 220),
+                new NumericRange(0.25, 3.0, 0.05, "x"), Order: 220),
             [Refii.Physics.Engine_ClothBody.DistanceScaleKey] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Cloth & Banner Wind Distance",
                 "Multiplier on how far banners, flags, and garments blow in the wind (1x = Xbox 360; 0 = Off).",
@@ -1102,14 +1089,22 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Corpse Persistence Time",
                 "How long fallen enemy and creature corpses remain visible before fading out (0 = original game; no upper cap in config).",
                 new NumericRange(0, 3600, 5, "s", ZeroLabel: "Default", AllowGreater: true), Order: 225),
+            ["anim_facial_distance"] = new(
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "Facial Animation Distance",
+                "Distance in metres where townsfolk and creature facial expressions stay animated.",
+                new NumericRange(4.0, 48.0, 1.0, " m"), Order: 226),
             ["fx_freeze_distance"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "Particle Freeze Distance",
                 "Distance in metres at which distant particle effects freeze simulation.",
-                new NumericRange(10, 200, 5, "m", AllowGreater: true), Order: 227),
+                new NumericRange(10, 200, 5, " m", AllowGreater: true), Order: 227),
             ["decal_fade_distance"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "Decal Fade Distance",
                 "Distance in metres where Modern world decals finish fading out.",
-                new NumericRange(16, 256, 8, "m", AllowGreater: true), Order: 228),
+                new NumericRange(16, 256, 2, " m", AllowGreater: true), Order: 228),
+            [Refii.Fx.Engine_FxLightLimit.Key] = new(
+                SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Advanced, "FX Particle Light Limit",
+                "Maximum simultaneous spell, fire, and torch particle lights (0 = Unlimited).",
+                new NumericRange(0, 64, 1, "", "Unlimited", AllowGreater: true), Order: 229),
             ["fx_weapon_augment_always_active"] = new(
                 SettingsTab.Graphics, "World Detail & Atmosphere", SettingTier.Essential, "Continuous Weapon Augment Glow",
                 "Keeps elemental weapon augment particles active while walking and running.",
@@ -1217,7 +1212,7 @@ public static class SettingMetadata
             ["mesh_lod_pixels"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Mesh LOD Switch Threshold",
                 "Higher switches distant models to simpler meshes sooner (1.0 = Xbox 360).",
-                new NumericRange(0.5, 4.0, 0.25), Order: 720),
+                new NumericRange(0.25, 4.0, 0.05), Order: 720),
             ["prop_cull_distance_scale"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Small Clutter Cull Scale",
                 null, new NumericRange(0.0, 2.0, 0.05, "x", "Off"), Order: 730),
@@ -1233,15 +1228,23 @@ public static class SettingMetadata
             ["tree_card_far_levels"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Extra-Far Tree Crown Thinning",
                 Order: 765),
+            [Refii.Level.Engine_TreeReach.TreeHandoverKey] = new(
+                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Tree 3D-to-LOD1 Handover Scale",
+                "Multiplier on where full-detail trees simplify to LOD1 (1.0x = original game; higher keeps full 3D trees farther out).",
+                new NumericRange(0.25, 2.5, 0.05, "x"), Order: 766),
             ["tree_far_reach"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Maximum Tree Draw Distance",
                 null, new NumericRange(0, 1500, 50, " m", "Level Default"), Order: 770),
             ["tree_lod_bias"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Distant Tree LOD Bias",
-                null, new NumericRange(0.25, 2.0, 0.25), Order: 780),
+                null, new NumericRange(0.25, 2.0, 0.05), Order: 780),
+            ["prop_far_shading_metres"] = new(
+                SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Prop Normal-Map Cutoff",
+                "Distance in metres beyond which distant props drop bump/normal maps to save shading cost (0 = Keep Everywhere).",
+                new NumericRange(0.0, 120.0, 5.0, " m", "Everywhere", AllowGreater: true), Order: 785),
             ["terrain_lod_bias"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Terrain Geometry LOD Bias",
-                null, new NumericRange(0.25, 2.0, 0.25), Order: 790),
+                null, new NumericRange(0.25, 2.0, 0.05), Order: 790),
             ["terrain_normal_maps"] = new(
                 SettingsTab.Graphics, "Advanced Geometry & Culling", SettingTier.Advanced, "Terrain Bump & Cavity Maps",
                 Order: 800),
@@ -1342,9 +1345,6 @@ public static class SettingMetadata
                 SettingsTab.Controls, "Mouse & Camera", SettingTier.Essential, "Confine Mouse Cursor to Window",
                 "Locks the cursor inside the game window during active gameplay.",
                 Order: 30),
-            ["camera_invert_y"] = new(
-                SettingsTab.Controls, "Mouse & Camera", SettingTier.Essential, "Invert Camera Vertical (Y-Axis)",
-                Order: 40),
             ["camera_invert_x"] = new(
                 SettingsTab.Controls, "Mouse & Camera", SettingTier.Essential, "Invert Camera Horizontal (X-Axis)",
                 Order: 50),
@@ -1458,9 +1458,6 @@ public static class SettingMetadata
             ["gc_heaps"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, ".NET GC Worker Heaps",
                 null, new NumericRange(0, 16, 1, "", "Single-Threaded"), Order: 220),
-            ["entity_still_reconcile_scale"] = new(
-                SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Still Entity Reconcile Interval",
-                null, new NumericRange(1, 8, 1, "x"), Order: 240),
             ["far_rig_pose_hz"] = new(
                 SettingsTab.Developer, "Engine & Streaming Internals", SettingTier.Advanced, "Distant Character Pose Rate",
                 null, new NumericRange(0, 30, 0.5, " Hz", "Default"), Order: 260),

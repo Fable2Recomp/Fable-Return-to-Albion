@@ -98,9 +98,6 @@ public static partial class RuntimeCVarsGodot
             + "The same picture. Live.",
             Capabilities: SettingCapabilities.Touch),
 
-        new(Refii.Game.GameIdlePower.ScreenMinutesKey, DisplayCategory, RuntimeCVarType.Int, "10",
-            "Minutes with no input until play pauses and the screen may turn off (0 keeps the screen awake)."),
-
         // ==================== Android OS ====================
         ..Refii.AndroidRuntime.AndroidGraphicsPresets.Settings(),
 
@@ -147,26 +144,16 @@ public static partial class RuntimeCVarsGodot
             Capabilities: SettingCapabilities.AndroidOs,
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("android_loh_compaction", DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Memory: compact the .NET large-object heap after loading screens to reclaim gaps."),
-
-        new("android_memory_release", DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Memory: periodically collect unneeded build allocations during loading and between areas."),
+        new(Refii.Game.GameSession.RealClockKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Android CPU: the game reads the real clock directly instead of through the stepped clock lock. "
+            + "Less contention between threads. Takes effect at the next launch.",
+            Capabilities: SettingCapabilities.AndroidOs,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Core.Engine_MemoryTier.BigCoreThreadKey, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Android memory: with android_memory_release, run level-load collections on a faster-core thread. "
+            "Android memory: with load_memory_release, run level-load collections on a faster-core thread. "
             + "Applies at the next level load.",
             Capabilities: SettingCapabilities.AndroidOs,
-            ApplyTiming: SettingApplyTiming.NextLevelLoad),
-
-        new(Refii.Core.Engine_MemoryTier.NonBlockingKey, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Memory: with android_memory_release, run level-load collections in the background instead of blocking workers. "
-            + "Applies at the next level load.",
-            ApplyTiming: SettingApplyTiming.NextLevelLoad),
-
-        new(Refii.Core.Engine_MemoryTier.CeilingKey, DisplayCategory, RuntimeCVarType.Int, "0",
-            "Memory: with android_memory_release, collect when managed heap reaches this many MB (0 triggers every 200 MB of growth). "
-            + "Applies at the next level load.",
             ApplyTiming: SettingApplyTiming.NextLevelLoad),
     ];
 }

@@ -14,66 +14,55 @@ using Refii.Lighting;
 public class LightingSettingsTests
 {
     [TestCase]
-    public void TestLightingPresetsResolveCorrectly()
+    public void TestLightingRangesFollowMainGraphicsPresets()
     {
-        var model = new RuntimeSettingsModel();
+        var ultraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.DesktopForwardPlus)!;
+        AssertThat(ultraLow["placed_light_range"]).IsEqual("45.0");
+        AssertThat(ultraLow["placed_shadow_range"]).IsEqual("30.0");
+        AssertThat(ultraLow["terrain_ao_resolution"]).IsEqual("2048");
+        AssertThat(ultraLow["static_shadow_resolution"]).IsEqual("2048");
 
-        // 1. Performance preset
-        model.ApplyLightingPreset("performance");
-        AssertThat(model.CurrentLightingPreset()).IsEqual("performance");
-        AssertThat(model.Values["placed_light_range"]).IsEqual("45.0");
-        AssertThat(model.Values["placed_shadow_range"]).IsEqual("30.0");
-        AssertThat(model.Values["terrain_ao_resolution"]).IsEqual("2048");
-        AssertThat(model.Values["static_shadow_resolution"]).IsEqual("2048");
+        var balanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
+        AssertThat(balanced["placed_light_range"]).IsEqual("65.0");
+        AssertThat(balanced["placed_shadow_range"]).IsEqual("50.0");
+        AssertThat(balanced["terrain_ao_resolution"]).IsEqual("4096");
+        AssertThat(balanced["static_shadow_resolution"]).IsEqual("2048");
 
-        // 2. Balanced preset
-        model.ApplyLightingPreset("balanced");
-        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
-        AssertThat(model.Values["placed_light_range"]).IsEqual("65.0");
-        AssertThat(model.Values["placed_shadow_range"]).IsEqual("50.0");
-        AssertThat(model.Values["terrain_ao_resolution"]).IsEqual("4096");
-        AssertThat(model.Values["static_shadow_resolution"]).IsEqual("2048");
-
-        // 3. Quality preset
-        model.ApplyLightingPreset("quality");
-        AssertThat(model.CurrentLightingPreset()).IsEqual("quality");
-        AssertThat(model.Values["placed_light_range"]).IsEqual("85.0");
-        AssertThat(model.Values["placed_shadow_range"]).IsEqual("70.0");
-        AssertThat(model.Values["terrain_ao_resolution"]).IsEqual("8192");
-        AssertThat(model.Values["static_shadow_resolution"]).IsEqual("4096");
+        var ultra = GraphicsPresets.Values(GraphicsPresets.Ultra, SettingMetadata.DesktopForwardPlus)!;
+        AssertThat(ultra["placed_light_range"]).IsEqual("85.0");
+        AssertThat(ultra["placed_shadow_range"]).IsEqual("70.0");
+        AssertThat(ultra["terrain_ao_resolution"]).IsEqual("8192");
+        AssertThat(ultra["static_shadow_resolution"]).IsEqual("4096");
     }
 
     [TestCase]
-    public void TestModifyingAnySettingSwitchesToCustom()
+    public void TestModifyingLightingRangeSwitchesGraphicsPresetToCustom()
     {
-        var model = new RuntimeSettingsModel();
-        model.ApplyLightingPreset("balanced");
-        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        GraphicsPresets.Apply(GraphicsPresets.Balanced, values, SettingMetadata.DesktopForwardPlus);
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
 
-        // Tweak light range
-        model.Values["placed_light_range"] = "50.0";
-        AssertThat(model.CurrentLightingPreset()).IsEqual("custom");
+        // Tweak light range -> custom
+        values["placed_light_range"] = "50.0";
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Custom);
 
-        // Restore it
-        model.Values["placed_light_range"] = "65.0";
-        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
+        // Restore it -> balanced
+        values["placed_light_range"] = "65.0";
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
 
-        // Tweak shadow range
-        model.Values["placed_shadow_range"] = "40.0";
-        AssertThat(model.CurrentLightingPreset()).IsEqual("custom");
+        // Tweak shadow range -> custom
+        values["placed_shadow_range"] = "40.0";
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Custom);
 
-        // Restore it
-        model.Values["placed_shadow_range"] = "50.0";
-        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
+        // Restore it -> balanced
+        values["placed_shadow_range"] = "50.0";
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
     }
 
     [TestCase]
     public void TestLightingCategoryAndHdrPlacement()
     {
-        RuntimeCVarDefinition? presetDef = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "lighting_preset");
-        AssertThat(presetDef).IsNotNull();
-        AssertThat(presetDef!.Category).IsEqual(RuntimeCVarsGodot.LightingCategory);
-        AssertThat(RuntimeSettingsModel.IsAdvanced(presetDef)).IsFalse();
+        AssertThat(RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "lighting_preset")).IsNull();
 
         RuntimeCVarDefinition? hdrDef = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "hdr_output");
         AssertThat(hdrDef).IsNotNull();
@@ -98,7 +87,7 @@ public class LightingSettingsTests
         AssertThat(lightingGroup).IsNotNull();
 
         var names = lightingGroup!.Definitions.Select(d => d.Name).ToList();
-        AssertThat(names).Contains("lighting_preset");
+        AssertThat(names).NotContains("lighting_preset");
         AssertThat(names).Contains("hdr_output");
         AssertThat(names).NotContains("placed_shadow_range");
         AssertThat(names).NotContains("sun_shadows");

@@ -45,7 +45,7 @@ namespace Refii.Models;
 public static class Engine_MeshCompression
 {
     /// <summary>The refii.toml setting. Off unless set: it is being measured.</summary>
-    public const string Key = "android_compress_mesh_attributes";
+    public const string Key = "mesh_compress_attributes";
 
     /// <summary>The largest UV magnitude, on either channel, a compressed surface may carry.</summary>
     public const float UvLimit = 8f;

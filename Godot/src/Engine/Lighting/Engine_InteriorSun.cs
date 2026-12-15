@@ -27,7 +27,7 @@ namespace Refii.Lighting;
 /// </remarks>
 public static class Engine_InteriorSun
 {
-	public const string Key = "android_interior_no_sun";
+	public const string Key = "interior_no_sun";
 
 	private static bool? _enabled;
 	private static bool _hooked;

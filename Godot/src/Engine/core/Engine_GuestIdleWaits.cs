@@ -17,32 +17,28 @@ namespace Refii.Core;
 public static class Engine_GuestIdleWaits
 {
     /// <summary>A guest sleep under 1 ms lasts as asked instead of becoming a yield (xthread.cpp, Delay).</summary>
-    public const string ShortSleepsKey = "android_guest_short_sleeps";
+    public const string ShortSleepsKey = "guest_short_sleeps";
 
     /// <summary>
     /// Whether a guest yield that keeps spinning sleeps instead (guest_yield_backoff.cpp; the native default). False sets
     /// REFII_YIELD_BACKOFF=0: every guest yield stays a plain yield, so a waiting thread stays busy and its core's clock up.
     /// </summary>
-    public const string YieldBackoffKey = "android_guest_yield_backoff";
+    public const string YieldBackoffKey = "guest_yield_backoff";
 
     /// <summary>The longest sleep in the game thread's wait for its next tick, in microseconds (the SwitchToThread hook).</summary>
-    public const string TickWaitKey = "android_guest_tick_wait_us";
-
-    /// <summary>The frame-completion poll's period, in milliseconds (host_bridge.cpp, Fable2Initialized).</summary>
-    public const string CompletionKey = "android_guest_completion_ms";
+    public const string TickWaitKey = "guest_tick_wait_us";
 
     /// <summary>RexNet's event-pump wait after two seconds without an event, in milliseconds (ffi.rs, rexnet_wait_event).</summary>
-    public const string RexNetIdleKey = "android_rexnet_idle_wait_ms";
+    public const string RexNetIdleKey = "rexnet_idle_wait_ms";
 
     /// <summary>
     /// How often, in milliseconds, a guest thread in an alertable or multi-object wait looks again
     /// (threading_posix.cpp, BlockingWaitCheck). 1 is the old polling, every millisecond; from 2 the
     /// wait sleeps until it is signalled or sent an APC, looking again only that often.
     /// </summary>
-    public const string WaitCheckKey = "android_guest_wait_check_ms";
+    public const string WaitCheckKey = "guest_wait_check_ms";
 
     public const int TickWaitDefault = 500, TickWaitMax = 8000;
-    public const int CompletionDefault = 1, CompletionMax = 8;
     public const int RexNetIdleDefault = 16, RexNetIdleMax = 1000;
     public const int WaitCheckDefault = 1, WaitCheckMax = 100;
 
@@ -56,7 +52,6 @@ public static class Engine_GuestIdleWaits
         if (Engine_RefiiConfig.Bool(values, ShortSleepsKey, false))
             variables.Add(("REFII_GUEST_SHORT_SLEEPS", "1"));
         Add(variables, "REFII_TICK_WAIT_SLEEP_US", Clamped(values, TickWaitKey, TickWaitDefault, TickWaitMax), TickWaitDefault);
-        Add(variables, "REFII_COMPLETION_PERIOD_MS", Clamped(values, CompletionKey, CompletionDefault, CompletionMax), CompletionDefault);
         Add(variables, "REFII_REXNET_IDLE_WAIT_MS", Clamped(values, RexNetIdleKey, RexNetIdleDefault, RexNetIdleMax), RexNetIdleDefault);
         Add(variables, "REFII_GUEST_WAIT_CHECK_MS", Clamped(values, WaitCheckKey, WaitCheckDefault, WaitCheckMax), WaitCheckDefault);
         return variables;

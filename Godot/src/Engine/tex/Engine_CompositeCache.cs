@@ -25,7 +25,7 @@ namespace Refii.Textures;
 public static class Engine_CompositeCache
 {
     /// <summary>The config key that turns this off.</summary>
-    public const string ConfigKey = "android_composite_cache";
+    public const string ConfigKey = "composite_texture_cache";
 
     /// <summary>A 512 x 512 composite is about 350 KB, and a level builds 80-130 of them.</summary>
     private const long BudgetBytes = 256L * 1048576;

@@ -352,6 +352,7 @@ public static class RuntimeConfig
         changed |= PopulateDefaultRoots(values, configPath);
         changed |= AdoptFixtureShadowDefault(values, existed, forwardPlus);
         changed |= AdoptVolumetricFogAndInteriorFogDefault(values, existed, forwardPlus);
+        changed |= GraphicsPresets.MigrateRenamedAndRetiredKeys(values);
         changed |= DropMovedOutKeys(values);
 
         if (!existed)

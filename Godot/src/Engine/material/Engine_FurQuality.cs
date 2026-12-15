@@ -22,7 +22,7 @@ namespace Refii.Models;
 public static class Engine_FurShells
 {
     /// <summary>The refii.toml key; 0 (the title's 16 to 30) unless set.</summary>
-    public const string Key = "android_fur_max_shells";
+    public const string Key = "fur_max_shells";
 
     /// <summary>The fewest layers a cap may ask for: one shell pass.</summary>
     public const int MinLayers = 2;
@@ -109,7 +109,7 @@ public static class Engine_FurShells
 /// </remarks>
 public static class Engine_FurShellLods
 {
-    public const string Key = "android_fur_shell_lods";
+    public const string Key = "fur_shell_lods";
 
     private static readonly Lazy<bool> Chosen = new(Read, LazyThreadSafetyMode.ExecutionAndPublication);
     private static int _levels;

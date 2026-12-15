@@ -102,7 +102,6 @@ public sealed class GraphicsPresetTests
         var model = new RuntimeSettingsModel();
         AssertThat(model.ApplyGraphicsPreset(GraphicsPresets.Balanced)).IsTrue();
         AssertThat(model.CurrentGraphicsPreset()).IsEqual(GraphicsPresets.Balanced);
-        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
 
         model.Values["sdfgi_enabled"] = "true";
         AssertThat(model.RefreshGraphicsPreset("sdfgi_enabled")).IsTrue();

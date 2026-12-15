@@ -3213,15 +3213,40 @@ public partial class GameEntities : Node3D
     /// <summary>Set by the world while it holds the guest for the region build.</summary>
     public bool LoadHold { get; set; }
 
-    /// <summary>Re-evaluates visibility ranges across unrigged dressing entity nodes.</summary>
+    /// <summary>Re-evaluates visibility ranges across unrigged dressing props and rigged characters.</summary>
     public void UpdateAllVisibilityRanges()
     {
         foreach (DynamicEntityRecord rec in _entities.Values)
         {
-            if (rec.HasFlag(EntityStateFlags.Unrigged) &&
-                rec.Node is { } node && GodotObject.IsInstanceValid(node) && node.Mesh is not null)
+            if (rec.Node is not { } node || !GodotObject.IsInstanceValid(node) || node.Mesh is null)
+            {
+                continue;
+            }
+
+            if (!rec.HasFlag(EntityStateFlags.Principal) && rec.HasFlag(EntityStateFlags.HasDrawRange))
+            {
+                rec.DrawRange = Refii.Level.Engine_PropDrawRange.EntityRange(rec.DrawDistance, rec.DrawFadeFactor);
+                if (rec.DrawRange is { } range)
+                {
+                    Refii.Level.Engine_PropDrawRange.StampEntity(node, range);
+                }
+                else
+                {
+                    node.RemoveMeta(Refii.Level.Engine_PropDrawRange.Meta);
+                }
+            }
+
+            if (rec.HasFlag(EntityStateFlags.Unrigged))
             {
                 Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, node.Mesh);
+            }
+            else if (rec.DrawRange is not null)
+            {
+                Refii.Level.Engine_PropDrawRange.Apply(node);
+            }
+            else if (node.VisibilityRangeEnd != 0f)
+            {
+                node.VisibilityRangeEnd = 0f;
             }
         }
     }
@@ -3785,7 +3810,7 @@ public partial class GameEntities : Node3D
     public static float PoseFullRateRadius = 55f;
 
     /// <summary>Runtime config key controlling <see cref="PoseFullRateRadius"/>; 0 keeps the default 55 m.</summary>
-    public const string PoseFullRateRadiusKey = "android_pose_full_rate_m";
+    public const string PoseFullRateRadiusKey = "pose_full_rate_metres";
 
     /// <summary>Default full-rate skeleton pose radius in metres.</summary>
     public const float DefaultPoseFullRateRadius = 55f;

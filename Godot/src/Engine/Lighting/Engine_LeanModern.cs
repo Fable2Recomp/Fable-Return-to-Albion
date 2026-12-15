@@ -12,13 +12,13 @@ namespace Refii.Lighting;
 /// </summary>
 public static class Engine_LeanModern
 {
-    public const string Key = "android_lean_modern";
+    public const string Key = "lean_modern";
 
     /// <summary>refii.toml's lamp reach under lean modern, a multiple of the shipped reach.</summary>
-    public const string LampReachKey = "android_lean_modern_lamp_reach";
+    public const string LampReachKey = "lean_modern_lamp_reach";
 
     /// <summary>refii.toml's share of a lamp's fade distance it fades over under lean modern; 0 is the modern model's.</summary>
-    public const string LampFadeKey = "android_lean_modern_lamp_fade";
+    public const string LampFadeKey = "lean_modern_lamp_fade";
 
     /// <summary>The shipped reach: 1.5 x 0.667.</summary>
     public const float DefaultLampReach = 1.0f;

@@ -23,7 +23,7 @@ namespace Refii.Game;
 public partial class GameIdlePower : Node
 {
     /// <summary>The refii.toml key: minutes without input until the screen is let go; 0 never.</summary>
-    public const string ScreenMinutesKey = "android_idle_screen_minutes";
+    public const string ScreenMinutesKey = "idle_screen_minutes";
 
     /// <summary>The default of <see cref="ScreenMinutesKey"/>: past the longest scene nobody touches.</summary>
     public const int DefaultScreenMinutes = 10;

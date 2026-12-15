@@ -122,7 +122,7 @@ public class AndroidQuickSettingsTests
             AssertThat(AndroidQuickSettings.SkipLauncher(config)).IsFalse();
             AndroidQuickSettings.SetSkipLauncher(config, true);
             AssertThat(AndroidQuickSettings.SkipLauncher(config)).IsTrue();
-            AssertThat(RuntimeConfig.ReadValues(config)["android_skip_launcher"]).IsEqual("true");
+            AssertThat(RuntimeConfig.ReadValues(config)["skip_launcher"]).IsEqual("true");
             AssertThat(RuntimeConfig.ReadValues(config)["max_fps"]).IsEqual("30");
             AndroidQuickSettings.SetSkipLauncher(config, false);
             AssertThat(AndroidQuickSettings.SkipLauncher(config)).IsFalse();
@@ -207,7 +207,7 @@ public class AndroidQuickSettingsTests
         AssertThat(AndroidGraphicsOptions.Writes(Row("mesh_lod_pixels"), "4"))
             .ContainsExactly(("mesh_lod_pixels", "4"), ("tree_lod_bias", "0.5"), ("terrain_lod_bias", "0.5"));
         AssertThat(AndroidGraphicsOptions.Writes(Row("mesh_lod_pixels"), "1"))
-            .ContainsExactly(("mesh_lod_pixels", "1"), ("tree_lod_bias", "1"), ("terrain_lod_bias", "1"));
+            .ContainsExactly(("mesh_lod_pixels", "1"), ("tree_lod_bias", "1"), ("terrain_lod_bias", "1.25"));
         // The sun shadow's quality and softness change nothing while the shadow distance is 0.
         AssertThat(AndroidGraphicsOptions.Applies(Row("sun_shadow_filter"), _ => "0")).IsFalse();
         AssertThat(AndroidGraphicsOptions.Applies(Row("sun_shadow_map"), _ => "80")).IsTrue();

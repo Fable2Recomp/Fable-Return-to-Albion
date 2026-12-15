@@ -25,12 +25,34 @@ public static class Engine_SkyCosts
     public const string RadianceLeanRequestKey = "skyRadianceLean";
 
     private static bool? _radianceLean;
+    private static bool _hooked;
 
-    /// <summary>Main thread. The setting at first use; the debug channel may change it.</summary>
+    /// <summary>Main thread. The setting at first use; the debug channel and live config changes may update it.</summary>
     public static bool RadianceLean
     {
-        get => _radianceLean ??= Configured(RadianceLeanKey);
+        get
+        {
+            EnsureHook();
+            return _radianceLean ??= Configured(RadianceLeanKey);
+        }
         set => _radianceLean = value;
+    }
+
+    private static void EnsureHook()
+    {
+        if (_hooked || Refii.Core.Engine_AppRoot.IsTestHost)
+        {
+            return;
+        }
+
+        _hooked = true;
+        Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
+        {
+            if (name.Equals(RadianceLeanKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _radianceLean = null;
+            }
+        };
     }
 
     /// <summary>The size the lean map is held at: Godot's smallest.</summary>

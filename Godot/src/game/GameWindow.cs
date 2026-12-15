@@ -970,7 +970,8 @@ public partial class GameWindow : Node
 
 		bool canvasLayout = GameCanvasResolution.Apply(
 			root,
-			Engine_RefiiConfig.Bool(config, GameCanvasResolution.Key, false),
+			Refii.Launcher.Core.SettingMetadata.IsTouchLayout &&
+				Engine_RefiiConfig.Bool(config, GameCanvasResolution.Key, false),
 			out float stretch,
 			out Vector2I renderedSize);
 		Vector2I physicalSize = canvasLayout ? renderedSize : actualWindowSize;
@@ -1032,7 +1033,8 @@ public partial class GameWindow : Node
 		System.Collections.Generic.IReadOnlyDictionary<string, string> config = Engine_RefiiConfig.Read(out _);
 		bool canvasLayout = GameCanvasResolution.Apply(
 			root,
-			Engine_RefiiConfig.Bool(config, GameCanvasResolution.Key, false),
+			Refii.Launcher.Core.SettingMetadata.IsTouchLayout &&
+				Engine_RefiiConfig.Bool(config, GameCanvasResolution.Key, false),
 			out float stretch,
 			out Vector2I renderedSize);
 		Vector2I physicalSize = canvasLayout ? renderedSize : root.Size;

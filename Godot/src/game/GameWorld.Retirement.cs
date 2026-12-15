@@ -54,13 +54,13 @@ public partial class GameWorld
 		return true;
 	}
 
-	/// <summary>Whether `android_loh_compaction` requests LOH compaction; on when unset.</summary>
+	/// <summary>Whether `loh_compaction` requests LOH compaction; on when unset.</summary>
 	private static bool CompactsLargeObjects()
 	{
 		try
 		{
 			return Refii.Core.Engine_RefiiConfig.Bool(
-				Refii.Core.Engine_RefiiConfig.Read(out _), "android_loh_compaction", true);
+				Refii.Core.Engine_RefiiConfig.Read(out _), "loh_compaction", true);
 		}
 		catch (System.Exception)
 		{

@@ -284,8 +284,8 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Models.Engine_VertexLitProps.NoSpecularKey, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "With lite_vertex_lit_props: objects lit at their corners skip Godot's per-corner highlight "
-            + "(every material but authored PBR). Applies at the next launch.",
+            "Objects skip Godot's per-pixel/per-vertex specular highlight (every material but authored PBR). "
+            + "Applies at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Models.Engine_VertexLitProps.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
@@ -300,15 +300,10 @@ public static partial class RuntimeCVarsGodot
             + "guest boot, which can hang the launch after any shader change.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("android_pipeline_warmup", DisplayCategory, RuntimeCVarType.Bool, "true",
+        new(Refii.Models.Engine_PipelineWarmup.ConfigKey, DisplayCategory, RuntimeCVarType.Bool, "true",
             "Under each level's loading screen, every surface the level draws is drawn "
             + "once more beside the camera under each light count it can meet in play, "
             + "so walking compiles no pipelines. Applies at the next level load.",
             ApplyTiming: SettingApplyTiming.NextLevelLoad),
-
-        new(Refii.Fx.Engine_ParticleVertexLighting.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "Effects: the game's own smoke, fire and trail particles are lit at their "
-            + "corners instead of at every pixel, as the original game lights them. Takes effect at the next launch.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
     ];
 }

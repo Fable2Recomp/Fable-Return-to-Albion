@@ -79,24 +79,30 @@ public static class AndroidGraphicsOptions
         {
             Linked = new[]
             {
-                ("tree_lod_bias", new[] { "0.5", "0.5", "0.75", "1", "1", "1" }),
-                ("terrain_lod_bias", new[] { "0.5", "0.75", "1", "1", "1", "1" }),
+                ("tree_lod_bias", new[] { "0.5", "0.6", "0.75", "1", "1.25", "1.5" }),
+                ("terrain_lod_bias", new[] { "0.5", "0.75", "1", "1.25", "1.5", "1.75" }),
             },
         },
         // 0 lifts the size culling altogether.
         new("prop_cull_distance_scale", "Object distance", AndroidGraphicsImpact.Medium,
             "How far away small objects (crates, barrels, produce, furniture, fences) are still drawn, as a share of the PC version's distances. All draws every object at any distance.",
-            new[] { "0.4", "0.5", "0.6", "0.8", "1", "1.25", "1.5", "2", "0" },
-            v => v == 0 ? "All" : Number(v * 100) + "%"),
+            new[] { "0.45", "0.6", "0.8", "1", "1.15", "1.5", "2", "0" },
+            v => v == 0 ? "All" : Number(v * 100) + "%")
+        {
+            Linked = new[]
+            {
+                ("prop_draw_distance_scale", new[] { "0.6", "0.75", "0.9", "1", "1.25", "1.5", "1.75", "1.75" }),
+            },
+        },
         // 0 keeps every tree's stated reach (up to about a kilometre).
         new("tree_far_reach", "Tree distance", AndroidGraphicsImpact.Medium,
             "How far away trees are still drawn. Distant trees are many small leaves, which an older phone pays for whatever the resolution; a shorter distance thins the far tree line. With far trees drawn as pictures it costs little.",
             new[] { "200", "250", "300", "350", "500", "0" },
             v => v == 0 ? "All" : Number(v) + " m"),
-        // A share of each tree's stated hand-over distance, held at 40 m or more (Engine_TreeReach).
+        // A share of each tree's stated hand-over distance, held at 40 m or more for scale < 1 (Engine_TreeReach).
         new(Refii.Level.Engine_TreeReach.TreeHandoverKey, "Full-detail tree distance", AndroidGraphicsImpact.Medium,
             "How far away trees keep their full models before the game's simpler far models take over, as a share of the usual distance. Lower is faster in forests; nearby trees look a little plainer.",
-            new[] { "0.5", "0.75", "1" },
+            new[] { "0.5", "0.75", "1", "1.15", "1.35" },
             v => Number(v * 100) + "%"),
         new(Refii.Level.Engine_LevelProps.FoliageDensityKey, "Plant density", AndroidGraphicsImpact.Medium,
             "How much of the grass, ferns and nettles is drawn, thinned evenly. Trees stay whole. Takes effect at the next loading screen.",
@@ -253,14 +259,9 @@ internal static class AndroidGraphicsPresets
         Set("glass_quality", "low", "low", "low", "balanced", "high");
         Set("anisotropic_filtering", "2", "2", "4", "8", "16");
 
-        All("entity_draw_distance_scale", "1");
         Set("corpse_lifetime_seconds", "10", "15", "25", "45", "120");
         All("tree_shadow_reach", "stated");
-        Set("mesh_lod_pixels", "4", "3", "2", "1", "0.75");
-        Set("tree_lod_bias", "0.5", "0.5", "0.75", "1", "1");
-        Set("terrain_lod_bias", "0.5", "0.75", "1", "1", "1");
         Set(Refii.Level.Engine_TreeSwayFar.Key, "150", "150", "150", "0", "0");
-        Set("prop_cull_distance_scale", "0.5", "0.6", "0.8", "1", "1");
         Set(Refii.Level.Engine_LevelProps.FoliageDensityKey, "0.75", "0.75", "0.75", "1", "1");
         Set(Refii.Level.Engine_LevelProps.FoliageCellKey, "16", "16", "0", "0", "0");
         Set("terrain_normal_maps", "false", "false", "false", "true", "true");
@@ -280,7 +281,6 @@ internal static class AndroidGraphicsPresets
         All("tree_card_lod", "true");
         All(Refii.Models.Engine_TreeCardLods.ClusterKey, "true");
         All(Refii.Models.Engine_TreeCardLods.TrunkKey, "true");
-        Set(Refii.Level.Engine_TreeReach.TreeHandoverKey, "0.5", "0.75", "1", "1", "1");
         All(Refii.Level.Engine_TreeCards.Key, "true");
         Set(Refii.Level.Engine_TreeCards.StartKey, "1", "1", "1", "1.5", "1.5");
 
@@ -305,9 +305,9 @@ internal static class AndroidGraphicsPresets
         Set(Refii.Models.Engine_LeanVaryings.PackLightmapUvKey, "true", "false", "false", "false", "false");
         Set(Refii.Models.Engine_ShaderVariant.FoldModernModelKey, "true", "false", "false", "false", "false");
 
-        Set(Refii.Entities.Engine_CharacterLevers.LodBiasKey, "0.5", "0.75", "1", "1", "1");
         Set(Refii.Entities.Engine_CharacterLevers.FarShadingKey, "12", "18", "0", "0", "0");
         Set(Refii.Entities.Engine_CharacterLevers.FarSinglePassKey, "15", "20", "25", "40", "0");
+        GraphicsPresets.ApplyMobileTierTable(UltraLow, Low, Balanced, High, Ultra);
     }
 
     private static void All(string key, string value) => Set(key, value, value, value, value, value);

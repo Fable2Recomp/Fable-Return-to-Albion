@@ -77,7 +77,7 @@ public static class Engine_FableAmbientOff
 /// </summary>
 public static class Engine_ModernAmbientFold
 {
-    public const string Key = "android_modern_ambient_fold";
+    public const string Key = "lite_modern_ambient_fold";
     public const string Define = "FABLE_LITE_AMBIENT_FOLD";
     public const string RenderModeWord = "ambient_light_disabled";
     public const string GlobalName = "fable_godot_ambient";

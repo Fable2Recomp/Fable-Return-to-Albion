@@ -65,6 +65,29 @@ public static class MobileEnginePatchSwitches
 	}
 
 	private static readonly Dictionary<string, object> Applied = new(StringComparer.Ordinal);
+	private static bool _hooked;
+
+	private static void EnsureHook()
+	{
+		if (_hooked || Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		_hooked = true;
+		Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
+		{
+			if (name.Equals(SunShadowBeyondFadeKey, StringComparison.OrdinalIgnoreCase) ||
+				name.Equals(SunShadowFacingAwayKey, StringComparison.OrdinalIgnoreCase) ||
+				name.Equals(LampOutOfRangeKey, StringComparison.OrdinalIgnoreCase) ||
+				name.Equals(LampBufferSkipsUnlitKey, StringComparison.OrdinalIgnoreCase) ||
+				name.Equals(FrontToBackReachKey, StringComparison.OrdinalIgnoreCase) ||
+				name.Equals(DepthNotStoredKey, StringComparison.OrdinalIgnoreCase))
+			{
+				Apply(Refii.Core.Engine_RefiiConfig.Read(out _));
+			}
+		};
+	}
 
 	/// <summary>
 	/// Mirrors the keys into the engine's settings, each only when it changed and only when the engine
@@ -72,6 +95,7 @@ public static class MobileEnginePatchSwitches
 	/// </summary>
 	public static void Apply(IReadOnlyDictionary<string, string> values)
 	{
+		EnsureHook();
 		(bool[] bools, int reach) = Wanted(values);
 		for (int i = 0; i < bools.Length; ++i)
 		{

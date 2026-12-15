@@ -383,12 +383,14 @@ public partial class Engine_PropStreamer
         }
 
         float cullScale = ReadCullDistanceScale();
+        float propDrawScale = Engine_PropDrawRange.DistanceScale;
+        float effectiveCullScale = cullScale > 0f ? cullScale * propDrawScale : 0f;
         string modelPath = instance.HasMeta(ModelPathMeta)
             ? instance.GetMeta(ModelPathMeta, string.Empty).AsString()
             : mesh.ResourceName;
         if (IsInteriorMeshPath(modelPath))
         {
-            float doorRange = 45f * Math.Clamp(cullScale > 0f ? cullScale : 1f, 0.7f, 1.5f) * reachScale;
+            float doorRange = 45f * Math.Clamp(effectiveCullScale > 0f ? effectiveCullScale : 1f, 0.7f, 2.0f) * reachScale;
             if (instance.VisibilityRangeEnd > 0f)
             {
                 doorRange = MathF.Min(instance.VisibilityRangeEnd, doorRange);
@@ -447,10 +449,10 @@ public partial class Engine_PropStreamer
               unspreadMeta[2] > 0f
                 ? unspreadMeta[2]
                 : 0f;
-        perPlantDrawDist = ComputeIndirectFoliageMaxDrawDist(extent, cullScale, reachScale, statedPerInstanceEnd);
+        perPlantDrawDist = ComputeIndirectFoliageMaxDrawDist(extent, effectiveCullScale, reachScale, statedPerInstanceEnd);
 
         float cappedSpread = MathF.Min(spread, 24f);
-        float tieredEnd = CalculateTieredCullDistance(extent, cullScale) * reachScale;
+        float tieredEnd = CalculateTieredCullDistance(extent, effectiveCullScale) * reachScale;
         if (tieredEnd > 0f)
         {
             float end = tieredEnd + cappedSpread;
@@ -476,14 +478,14 @@ public partial class Engine_PropStreamer
             return MathF.Max(end - cappedSpread, 0f);
         }
 
-        // Non-building props >= 2.5 m (stalls, carts, fences, mid-facades): when cullScale reduces reach
+        // Non-building props >= 2.5 m (stalls, carts, fences, mid-facades): when effectiveCullScale reduces reach
         // (< 1.0), scale/cap stated or legacy distances instead of drawing them out to 550-850 m.
-        if (cullScale > 0f && cullScale < 0.99f && extent >= 2.5f)
+        if (effectiveCullScale > 0f && effectiveCullScale < 0.99f && extent >= 2.5f)
         {
             float baseEnd = hasStated && instance.VisibilityRangeEnd > 0f
                 ? instance.VisibilityRangeEnd
                 : MathF.Min(extent * PixelsPerMetreAtOneMetre / MathF.Max(CullMinPixels, 1f) * reachScale, CullFarthestMetres);
-            float scaledEnd = MathF.Max(MathF.Min(baseEnd * cullScale, MathF.Max(65f, extent * 36f * cullScale)), MathF.Max(extent * 16f, 60f)) + cappedSpread;
+            float scaledEnd = MathF.Max(MathF.Min(baseEnd * effectiveCullScale, MathF.Max(65f, extent * 36f * effectiveCullScale)), MathF.Max(extent * 16f, 60f)) + cappedSpread;
             if (instance.VisibilityRangeEnd > 0f)
             {
                 scaledEnd = MathF.Min(instance.VisibilityRangeEnd, scaledEnd);
@@ -499,7 +501,7 @@ public partial class Engine_PropStreamer
             return MathF.Max(scaledEnd - cappedSpread, 0f);
         }
 
-        // When cullScale >= 1.0 or disabled, keep stated range for >= 2.5 m props.
+        // When effectiveCullScale >= 1.0 or disabled, keep stated range for >= 2.5 m props.
         if (hasStated || CullMinPixels <= 0f)
         {
             return 0f;
@@ -518,8 +520,8 @@ public partial class Engine_PropStreamer
     }
 
     /// <summary>
-    /// Re-evaluates visibility ranges on all streamed props across all live streamers
-    /// (e.g. when <c>prop_cull_distance_scale</c> is updated at runtime).
+    /// Re-evaluates visibility ranges on all streamed props across all live streamers, tree cards,
+    /// dynamic entities, and cast-only shadow twins after live draw-distance or cull CVar changes.
     /// </summary>
     public static void UpdateAllVisibilityRanges()
     {
@@ -537,7 +539,10 @@ public partial class Engine_PropStreamer
             }
         }
 
+        Engine_TreeCards.ReapplyLiveStamps();
         Refii.Game.GameEntities.Current?.UpdateAllVisibilityRanges();
+        Engine_PropShadow.RefreshNativeShadowRanges();
+        Refii.Entities.Engine_ShadowProxy.RefreshStaticNativeShadowRanges();
     }
 
     private static void UpdateContainerVisibilityRanges(Node container)
@@ -546,10 +551,12 @@ public partial class Engine_PropStreamer
         {
             if (child is MeshInstance3D single && single.Mesh is not null)
             {
+                Engine_PropDrawRange.RestampLive(single);
                 ApplyVisibilityRange(single, single.Mesh);
             }
             else if (child is MultiMeshInstance3D multi && multi.Multimesh?.Mesh is not null)
             {
+                Engine_PropDrawRange.RestampLive(multi);
                 ApplyVisibilityRange(multi, multi.Multimesh.Mesh, 1f, out float perPlantDrawDist);
                 if (Engine_GpuIndirectFoliage.UpdateBatchMaxDrawDist(multi, perPlantDrawDist))
                 {

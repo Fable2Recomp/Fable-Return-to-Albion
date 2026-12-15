@@ -75,19 +75,24 @@ public static partial class RuntimeCVarsGodot
             new("developer_menu_enabled", DeveloperCategory, RuntimeCVarType.Bool, "false",
                 "Show the Refii debug overlay in game \u2014 guest state, the save loader and "
                 + "the Lua console. Off is the shipping default; the overlay is a development "
-                + "fixture and draws over the game's own UI.",
+                + "fixture and draws over the game's own UI. Takes effect at the next launch.",
                 // Read only by Titles/Fable2/game/GameUi.cs.
-                OwnerTitle: Refii.Core.Engine_Title.Fable2.Folder),
+                OwnerTitle: Refii.Core.Engine_Title.Fable2.Folder,
+                ApplyTiming: SettingApplyTiming.NextLaunch),
             new("video_skip", VideoCategory, RuntimeCVarType.Bool, "true",
                 "Let a mouse click or the A button skip a full-screen movie. The game's own "
-                + "rules still apply to the movies it marks unskippable."),
+                + "rules still apply to the movies it marks unskippable. Takes effect at the next launch.",
+                ApplyTiming: SettingApplyTiming.NextLaunch),
             new("video_skip_after", VideoCategory, RuntimeCVarType.Double, "0.35",
                 "Seconds a movie has to be on screen before a click or A can skip it, so the "
-                + "press that started it does not also end it."),
+                + "press that started it does not also end it. Takes effect at the next launch.",
+                ApplyTiming: SettingApplyTiming.NextLaunch),
             new(Refii.Game.GameStartup.SkipVideosKey, VideoCategory, RuntimeCVarType.Bool, "false",
-                "Skip the logo videos when the game starts."),
+                "Skip the logo videos when the game starts. Takes effect at the next launch.",
+                ApplyTiming: SettingApplyTiming.NextLaunch),
             new(Refii.Launcher.LauncherApp.SkipLauncherKey, VideoCategory, RuntimeCVarType.Bool, "false",
-                "Skip the launcher window on startup when a ready installation exists and launch directly into the game."),
+                "Skip the launcher window on startup when a ready installation exists and launch directly into the game. Takes effect at the next launch.",
+                ApplyTiming: SettingApplyTiming.NextLaunch),
             new("fx_weapon_augment_always_active", "Gameplay", RuntimeCVarType.Bool, "true",
                 "Keep weapon augmentation particle effects (sparkles, elemental glows) active and playing continuously "
                 + "while moving (walking and running) rather than stopping like the original 2008 release. Default is on.",
@@ -111,7 +116,8 @@ public static partial class RuntimeCVarsGodot
                 ApplyTiming: SettingApplyTiming.NextLaunch),
             new("debug_channel", DeveloperCategory, RuntimeCVarType.Bool, "false",
                 "Open the loopback debug channel at launch and publish its handshake file, "
-                + "the same as launching with REFII_DEBUG_PORT=1. Off for players."),
+                + "the same as launching with REFII_DEBUG_PORT=1. Off for players. Takes effect at the next launch.",
+                ApplyTiming: SettingApplyTiming.NextLaunch),
             new("tracy", DeveloperCategory, RuntimeCVarType.Bool, "false",
                 "The game's own Tracy profiler: captures are started, read and saved in the dev "
                 + "menu (F6). It records the game and its threads only, inside the game. Takes effect at the next launch.",
@@ -123,14 +129,13 @@ public static partial class RuntimeCVarsGodot
             new("postfx_dump_period", DeveloperCategory, RuntimeCVarType.Int, "0",
                 "Print the tone-mapping histogram, the adapted bounds, the exposure and the "
                 + "bloom coverage every N frames. 0 is off. This reads back from the GPU and "
-                + "stalls the device, so it is a diagnostic, not something to leave on."),
+                + "stalls the device, so it is a diagnostic, not something to leave on. Takes effect at the next launch.",
+                ApplyTiming: SettingApplyTiming.NextLaunch),
             new("postfx_flicker_trap", DeveloperCategory, RuntimeCVarType.Double, "0",
                 "Arm the flicker trap: keep the last 48 rendered frames on the GPU and write "
                 + "them out as PNGs under user://flicker when the scene's mean luminance jumps "
-                + "by more than this ratio between consecutive frames (0 is off)."),
-            new("camera_invert_y", ControlsCategory, RuntimeCVarType.Bool, "false",
-                "Invert the camera's up and down, as the console's own profile setting: a new " +
-                "game starts from it, and the game's Controls page overrides it per save."),
+                + "by more than this ratio between consecutive frames (0 is off). Takes effect at the next launch.",
+                ApplyTiming: SettingApplyTiming.NextLaunch),
             new("camera_invert_x", ControlsCategory, RuntimeCVarType.Bool, "false",
                 "Invert the camera's left and right, on the stick and the mouse. The game has no " +
                 "setting of its own for this."),
@@ -170,7 +175,8 @@ public static partial class RuntimeCVarsGodot
                 "vertical|Vertical (side by side),horizontal|Horizontal (top and bottom)"),
             new("discord_presence", PresenceCategory, RuntimeCVarType.Bool, "true",
                 "Show the game you are playing and the level you are in on your "
-                + "Discord profile while Discord is running."),
+                + "Discord profile while Discord is running. Takes effect at the next launch.",
+                ApplyTiming: SettingApplyTiming.NextLaunch),
             ..KeyBindings(),
             new("glyph_style", ControlsCategory, RuntimeCVarType.String, "auto",
                 "The button prompts on the controller: Automatic draws the glyphs of the controller "

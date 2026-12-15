@@ -1570,6 +1570,9 @@ public static partial class Engine_LevelProps
         /// <summary>The LOD model came from the level's tree block for the same model, not the definition.</summary>
         public bool PlacedTreeBorrowsLod { get; set; }
 
+        /// <summary>Placements originated from <c>.save</c> entity records whose <c>Draw</c> takes <c>entity_draw_distance_scale</c>.</summary>
+        public bool IsEntityDraw { get; set; }
+
         public List<Transform3D> Instances { get; } = new();
 
         /// <summary>The distances the level file states for each instance; null where the source states none.</summary>
@@ -1765,7 +1768,7 @@ public static partial class Engine_LevelProps
                 }
             }
 
-            Engine_PropDrawRange.Stamp(node, stated, ModelClass, role, LodModelPath.Length != 0, spread);
+            Engine_PropDrawRange.Stamp(node, stated, ModelClass, role, LodModelPath.Length != 0, spread, IsEntityDraw);
         }
     }
 
@@ -1852,10 +1855,11 @@ public static partial class Engine_LevelProps
                     : d.ShadowModelHash != 0 ? $"UNRESOLVED {d.ShadowModelHash:X8}" : "none"));
         }
         stats.SaveTreesRanged++;
+        block.IsEntityDraw = true;
         // A borrowed LOD model stands in for the impostor: the main model to F, the LOD beyond.
         float lod = block.PlacedTreeBorrowsLod && d.LodDistance <= 0f ? d.BillboardDistance : d.LodDistance;
         return new StatedRange(
-            Draw: d.MaxDrawDistance * Engine_PropDrawRange.EntityDistanceScale,
+            Draw: d.MaxDrawDistance,
             Fade: d.FadeRangeFactor,
             NearDraw: d.FadeInDistance,
             NearFade: d.FadeInRangeFactor,

@@ -11,7 +11,7 @@ namespace Refii.Fx;
 /// </summary>
 public static class Engine_FxLightLimit
 {
-	public const string Key = "android_fx_light_limit";
+	public const string Key = "fx_light_limit";
 
 	/// <summary>Seconds between full re-rankings, about 4 Hz.</summary>
 	public const double Interval = 0.25;

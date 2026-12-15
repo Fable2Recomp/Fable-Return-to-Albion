@@ -112,7 +112,7 @@ public static class Engine_MdlTreeStreams
         into[to + 3] = data[at] / 255f;
     }
 
-    public const string LeanKey = "android_lean_tree_streams";
+    public const string LeanKey = "lean_tree_streams";
 
     private static int _leanState = -1; // -1 unread, 0 false, 1 true
     private static int _leanHooked;

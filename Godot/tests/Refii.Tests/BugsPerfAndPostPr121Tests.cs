@@ -137,7 +137,7 @@ public sealed class BugsPerfAndPostPr121Tests
         AssertThat(balanced["sun_shadow_splits"]).IsEqual("4");
         AssertThat(balanced["sun_shadow_filter"]).IsEqual("2");
         AssertThat(balanced["sun_shadow_distance"]).IsEqual("120");
-        AssertThat(balanced["anisotropic_filtering"]).IsEqual("4");
+        AssertThat(balanced["anisotropic_filtering"]).IsEqual("8");
     }
 
     [TestCase]

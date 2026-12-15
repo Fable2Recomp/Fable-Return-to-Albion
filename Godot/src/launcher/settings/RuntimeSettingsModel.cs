@@ -84,7 +84,7 @@ public sealed class RuntimeSettingsModel
             return !SettingMetadata.IsTouchEssential(definition.Name);
         }
         if (definition.Name is "lighting_model" or "texture_upscaling_enabled"
-            or "lighting_preset" or "hdr_output" or "bloom_scale" or GraphicsPresets.Key)
+            or "hdr_output" or "bloom_scale" or GraphicsPresets.Key)
         {
             return false;
         }
@@ -152,60 +152,6 @@ public sealed class RuntimeSettingsModel
         Save();
     }
 
-    public sealed record LightingPreset(
-        double LightRange,
-        double ShadowRange);
-
-    public static readonly IReadOnlyDictionary<string, LightingPreset> Presets =
-        new Dictionary<string, LightingPreset>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["performance"] = new(45.0, 30.0),
-            ["balanced"] = new(65.0, 50.0),
-            ["quality"] = new(85.0, 70.0),
-        };
-
-    /// <summary>The lighting preset the current range values match, or "custom".</summary>
-    public string CurrentLightingPreset()
-    {
-        double lightRange = ParseDouble(GetValueOrDefault("placed_light_range", "65.0"), "65.0");
-        double shadowRange = ParseDouble(GetValueOrDefault("placed_shadow_range", "50.0"), "50.0");
-
-        foreach ((string name, LightingPreset preset) in Presets)
-        {
-            if (Math.Abs(lightRange - preset.LightRange) < 1.0 &&
-                Math.Abs(shadowRange - preset.ShadowRange) < 1.0)
-            {
-                return name;
-            }
-        }
-
-        return "custom";
-    }
-
-    /// <summary>Applies a named preset to individual lighting and shadow range CVars.</summary>
-    public void ApplyLightingPreset(string presetName)
-    {
-        if (Presets.TryGetValue(presetName, out LightingPreset? preset))
-        {
-            string lower = presetName.ToLowerInvariant();
-            Values["lighting_preset"] = lower;
-            Values["placed_light_range"] = preset.LightRange.ToString("0.0", CultureInfo.InvariantCulture);
-            Values["placed_shadow_range"] = preset.ShadowRange.ToString("0.0", CultureInfo.InvariantCulture);
-            Values["terrain_ao_resolution"] = lower switch
-            {
-                "performance" => "2048",
-                "quality" => "8192",
-                _ => "4096",
-            };
-            Values["static_shadow_resolution"] = lower == "quality" ? "4096" : "2048";
-            if (Values.ContainsKey(GraphicsPresets.Key) || GraphicsPresets.Values(GraphicsPresets.DefaultPreset) is not null)
-            {
-                Values[GraphicsPresets.Key] = CurrentGraphicsPreset();
-            }
-            Save();
-        }
-    }
-
     /// <summary>Returns the unified graphics preset matching <see cref="Values"/>, or <c>"custom"</c>.</summary>
     public string CurrentGraphicsPreset() => GraphicsPresets.Current(Values);
 
@@ -217,7 +163,6 @@ public sealed class RuntimeSettingsModel
             return false;
         }
 
-        Values["lighting_preset"] = CurrentLightingPreset();
         Save();
         return true;
     }
@@ -225,6 +170,15 @@ public sealed class RuntimeSettingsModel
     /// <summary>Updates <c>graphics_preset</c> when one of its member settings changes.</summary>
     public bool RefreshGraphicsPreset(string changedSetting)
     {
+        if (changedSetting == "fur_quality" &&
+            Values.TryGetValue("fur_quality", out string? furQuality) &&
+            !string.Equals(furQuality, "low", StringComparison.OrdinalIgnoreCase) &&
+            Values.TryGetValue(Refii.Models.Engine_FurShells.Key, out string? shells) &&
+            shells != "0")
+        {
+            Values[Refii.Models.Engine_FurShells.Key] = "0";
+        }
+
         if (!GraphicsPresets.Members.Contains(changedSetting))
         {
             return false;
@@ -363,6 +317,33 @@ public sealed class RuntimeSettingsModel
             {
                 StatusMessage = "Failed to prepare " + System.IO.Path.GetFileName(path) + ": " + error;
             }
+
+            Refii.Core.Engine_Title otherTitle = fable3 ? Refii.Core.Engine_Title.Fable2 : Refii.Core.Engine_Title.Fable3;
+            string otherPath = fable3 ? ConfigPath : SecondaryConfigPath;
+            if (!string.IsNullOrEmpty(otherPath) &&
+                !string.Equals(otherPath, path, StringComparison.OrdinalIgnoreCase) &&
+                System.IO.File.Exists(otherPath))
+            {
+                IReadOnlyDictionary<string, string> originalOther = RuntimeConfig.ReadValues(otherPath);
+                var upgradedOther = new Dictionary<string, string>(originalOther, StringComparer.OrdinalIgnoreCase);
+                if (GraphicsPresets.Upgrade(upgradedOther))
+                {
+                    var changed = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach ((string k, string v) in upgradedOther)
+                    {
+                        if (!originalOther.TryGetValue(k, out string? prev) || !GraphicsPresets.SameValue(prev, v))
+                        {
+                            changed[k] = v;
+                        }
+                    }
+
+                    var removed = originalOther.Keys.Where(k => !upgradedOther.ContainsKey(k)).ToList();
+                    if (changed.Count != 0 || removed.Count != 0)
+                    {
+                        RuntimeConfig.EditValuesForTitle(otherTitle, otherPath, changed, removed, out _);
+                    }
+                }
+            }
         }
 
         _fable2StoredValues = RuntimeConfig.ReadValues(ConfigPath);
@@ -407,7 +388,6 @@ public sealed class RuntimeSettingsModel
             Values["placed_light_range"] = (parsedLr <= 1.1 ? 40.0 : parsedLr >= 1.9 ? 80.0 : 60.0).ToString("0.0", CultureInfo.InvariantCulture);
         }
 
-        Values["lighting_preset"] = CurrentLightingPreset();
         ReadGraphicsPreset();
         _loadedValues = new SortedDictionary<string, string>(Values, StringComparer.Ordinal);
     }
@@ -604,7 +584,6 @@ public sealed class RuntimeSettingsModel
         }
 
         ApplyInitialPresetDefaults();
-        Values["lighting_preset"] = CurrentLightingPreset();
         Save();
     }
 
@@ -642,7 +621,6 @@ public sealed class RuntimeSettingsModel
             }
         }
 
-        Values["lighting_preset"] = CurrentLightingPreset();
         ReadGraphicsPreset();
         Save();
     }
@@ -786,7 +764,7 @@ public sealed class RuntimeSettingsModel
             // All advanced lighting settings live in the LightingSettingsDialog
             // accessed via the "Advanced..." button under Lighting Preset.
             if (definition.Category == RuntimeCVarsGodot.LightingCategory &&
-                definition.Name is not ("lighting_preset" or "hdr_output" or "bloom_scale"))
+                definition.Name is not ("hdr_output" or "bloom_scale"))
             {
                 continue;
             }

@@ -98,14 +98,14 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void ConfigRevision24MigratesStalePromotedLosslessCVarsAndPreservesOptOuts()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(33);
+        AssertThat(GraphicsPresets.Revision).IsEqual(34);
 
         (string Key, string LegacyDefault)[] crossPlatformKeys =
         {
-            ("android_displacement_in_view", "false"),
-            ("android_displacement_rect", "false"),
-            ("android_lean_tree_streams", "false"),
-            ("android_water_zenith_once", "false"),
+            ("displacement_in_view", "false"),
+            ("displacement_rect", "false"),
+            ("lean_tree_streams", "false"),
+            ("water_zenith_once", "false"),
             ("lite_bake_variants", "false"),
             ("lite_fable_ambient_off", "false"),
             ("lite_fog_trims", "false"),
@@ -117,10 +117,10 @@ public sealed class LiveUltraLowBugAndHitchTests
             ("lite_vegetation_folds", "false"),
             ("mesh_auto_lod_far", "false"),
             ("prop_shadow_twin_whole", "false"),
-            ("android_cloth_land_predraw", "false"),
-            ("android_interior_no_sun", "false"),
-            ("android_loh_compaction", "false"),
-            ("android_pipeline_warmup", "false"),
+            ("cloth_land_predraw", "false"),
+            ("interior_no_sun", "false"),
+            ("loh_compaction", "false"),
+            ("pipeline_warmup", "false"),
             ("anim_collapse_constant_tracks", "false"),
             ("fx_no_depth_reads", "false"),
             ("fx_prefetch_prepare", "false"),
@@ -486,34 +486,32 @@ public sealed class LiveUltraLowBugAndHitchTests
     }
 
     [TestCase]
-    public void Revision26UpdatesUltraLowPopInDefaultsAndMigratesStaleEntityTuning()
+    public void Revision34UpdatesUltraLowDefaultsAndStripsRetiredEntityTuning()
     {
         IReadOnlyDictionary<string, string>? ultraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.DesktopForwardPlus);
         AssertThat(ultraLow).IsNotNull();
-        AssertThat(ultraLow!["mesh_lod_pixels"]).IsEqual("1.5");
-        AssertThat(ultraLow["anisotropic_filtering"]).IsEqual("4");
-        AssertThat(ultraLow["prop_cull_distance_scale"]).IsEqual("0.7");
-        AssertThat(ultraLow["terrain_lod_bias"]).IsEqual("1");
-        AssertThat(ultraLow["tree_lod_bias"]).IsEqual("1");
+        AssertThat(ultraLow!["mesh_lod_pixels"]).IsEqual("2.5");
+        AssertThat(ultraLow["anisotropic_filtering"]).IsEqual("2");
+        AssertThat(ultraLow["prop_cull_distance_scale"]).IsEqual("0.6");
+        AssertThat(ultraLow["prop_draw_distance_scale"]).IsEqual("0.75");
+        AssertThat(ultraLow["terrain_lod_bias"]).IsEqual("0.5");
+        AssertThat(ultraLow["tree_lod_bias"]).IsEqual("0.5");
         AssertThat(ultraLow["placed_light_limit"]).IsEqual("12");
 
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             [GraphicsPresets.Key] = GraphicsPresets.UltraLow,
-            [GraphicsPresets.RevisionKey] = "25",
+            [GraphicsPresets.RevisionKey] = "33",
             ["entity_still_reconcile_scale"] = "1",
-            [Engine_EntityPropLevers.CellKey] = "8",
+            ["android_entity_batch_cell_metres"] = "8",
+            ["lighting_preset"] = "performance",
         };
         AssertThat(GraphicsPresets.Upgrade(values, SettingCapabilities.None)).IsTrue();
         AssertThat(values[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-        AssertThat(values["entity_still_reconcile_scale"]).IsEqual("4");
-        AssertThat(values[Engine_EntityPropLevers.CellKey]).IsEqual("24");
-        AssertThat(values["mesh_lod_pixels"]).IsEqual("1.5");
-
-        // User opt-out after reaching current revision is preserved.
-        values[Engine_EntityPropLevers.CellKey] = "8";
-        AssertThat(GraphicsPresets.Upgrade(values, SettingCapabilities.None)).IsFalse();
-        AssertThat(values[Engine_EntityPropLevers.CellKey]).IsEqual("8");
+        AssertThat(values.ContainsKey("entity_still_reconcile_scale")).IsFalse();
+        AssertThat(values.ContainsKey("android_entity_batch_cell_metres")).IsFalse();
+        AssertThat(values.ContainsKey("lighting_preset")).IsFalse();
+        AssertThat(values["mesh_lod_pixels"]).IsEqual("2.5");
     }
 
     [TestCase]
@@ -589,7 +587,7 @@ public sealed class LiveUltraLowBugAndHitchTests
 
         IReadOnlyDictionary<string, string>? balanced =
             GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus);
-        AssertThat(balanced!["anisotropic_filtering"]).IsEqual("4");
+        AssertThat(balanced!["anisotropic_filtering"]).IsEqual("8");
         AssertThat(balanced["debanding"]).IsEqual("true");
         AssertThat(balanced["placed_light_limit"]).IsEqual("32");
 
@@ -601,6 +599,6 @@ public sealed class LiveUltraLowBugAndHitchTests
         };
         AssertThat(GraphicsPresets.Upgrade(rev27Balanced, SettingMetadata.DesktopForwardPlus)).IsTrue();
         AssertThat(rev27Balanced[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-        AssertThat(rev27Balanced["anisotropic_filtering"]).IsEqual("4");
+        AssertThat(rev27Balanced["anisotropic_filtering"]).IsEqual("8");
     }
 }

@@ -12,27 +12,32 @@ public static partial class RuntimeCVarsGodot
             + "single-band circle."),
 
         new("texture_upscaling_enabled", Category, RuntimeCVarType.Bool, Refii.AndroidRuntime.AndroidPhoneLauncher.TextureUpscalingDefault,
-            "Enhance textures at runtime. Off keeps the original assets exactly as shipped."),
+            "Enhance textures at runtime. Off keeps the original assets exactly as shipped. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_upscaling_model", Category, RuntimeCVarType.String, "resample",
             "Which upscaler to use: 'resample' is the built-in classical filter, "
-            + "'realesrgan' the neural one (falls back to resample if unavailable).",
-            "resample,realesrgan"),
+            + "'realesrgan' the neural one (falls back to resample if unavailable). Takes effect at the next launch.",
+            "resample,realesrgan",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_upscaling_workers", Category, RuntimeCVarType.Int, "0",
-            "Textures enhanced at once; 0 picks half the CPU cores. Clamped to 1-4 — measured to stop scaling past four."),
+            "Textures enhanced at once; 0 picks half the CPU cores. Clamped to 1-4 — measured to stop scaling past four. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_upscaling_weights", Category, RuntimeCVarType.String, "realesr-general-x4v3",
             "Base name of the neural weights beside the build (.param/.bin). The scale is "
-            + "read from this name."),
+            + "read from this name. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_upscaling_when", Category, RuntimeCVarType.String, "boot",
             "When textures are enhanced — all of them: props, UI and terrain alike. "
             + "'boot' prepares the whole game behind the start-up screen, so everything "
             + "is sharp from the first frame; 'play' spreads the cost through play — "
             + "props and menus sharpen moments after they appear, terrain pays a longer "
-            + "FIRST load per region; 'off' turns enhancement off everywhere.",
-            "boot,play,off"),
+            + "FIRST load per region; 'off' turns enhancement off everywhere. Takes effect at the next launch.",
+            "boot,play,off",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_orm_enabled", Category, RuntimeCVarType.Bool, "true",
             "Modernized materials: occlusion, roughness, metallic and height packed into one "
@@ -43,26 +48,31 @@ public static partial class RuntimeCVarsGodot
 
         new("texture_orm_ao_strength_percent", Category, RuntimeCVarType.Int, "50",
             "How strongly cavity occlusion derived from the normal map fills the ORM's red "
-            + "channel. 0 disables it; the original game applies no occlusion at all."),
+            + "channel. 0 disables it; the original game applies no occlusion at all. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("texture_orm_metallic_strength_percent", Category, RuntimeCVarType.Int, "100",
             "How strongly a metallic channel is derived from the specular map's colour, which "
             + "is a Fresnel term in all but name — bright and coloured is metal, grey and dim is "
             + "not. 0 disables it. About a fifth of the game's specular maps describe metal; the "
-            + "rest are untouched whatever this says. Needs texture_orm_enabled."),
+            + "rest are untouched whatever this says. Needs texture_orm_enabled. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("texture_orm_height_enabled", Category, RuntimeCVarType.Bool, "true",
             "Solve a height field from the normal map into the ORM's alpha channel, so "
             + "surfaces can take parallax. 89.8% of materials have a normal map to derive it "
             + "from. Off buys back half the ORM's bytes — a varying alpha forces a larger "
-            + "block format. Needs texture_orm_enabled."),
+            + "block format. Needs texture_orm_enabled. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("texture_cache_enabled", Category, RuntimeCVarType.Bool, "true",
-            "Keep decoded and enhanced textures on disk so the work happens once per asset."),
+            "Keep decoded and enhanced textures on disk so the work happens once per asset. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_cache_max_mb", Category, RuntimeCVarType.Int, "0",
             "Disk the texture cache may hold; 0 picks 4 GB, or 12 GB with upscaling on. "
-            + "The oldest entries are evicted above it."),
+            + "The oldest entries are evicted above it. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Textures.Engine_CompositeCache.ConfigKey, Category, RuntimeCVarType.Bool, "true",
             "Keep prepared multi-layer composite textures on disk so level loads skip rebuilding them. "
@@ -70,32 +80,31 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("android_tex_upload_cache", DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Mobile renderer: keep each texture's GPU-ready form on disk so later loads skip the conversion.",
-            Capabilities: SettingCapabilities.MobileRenderer),
+            "Mobile renderer: keep each texture's GPU-ready form on disk so later loads skip the conversion. Applies at the next launch.",
+            Capabilities: SettingCapabilities.MobileRenderer,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("android_eac_normals", DisplayCategory, RuntimeCVarType.Bool, "false",
             "Mobile GPUs without BC: store normal maps as EAC RG11 rather than RG8, at half the "
-            + "memory. A one-time conversion cost as each is first loaded.",
-            Capabilities: SettingCapabilities.MobileRenderer),
+            + "memory. A one-time conversion cost as each is first loaded. Applies at the next launch.",
+            Capabilities: SettingCapabilities.MobileRenderer,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("pubgame_vector_shapes", Category, RuntimeCVarType.Bool, "true",
             "Draw the pub games (Keystone and friends) as vector geometry, so their artwork "
             + "is sharp at any window size. Off falls back to drawing it into bitmaps at the "
-            + "size it was authored at, which is softer, slower and uses more memory.",
-            OwnerTitle: Fable2PubGames),
+            + "size it was authored at, which is softer, slower and uses more memory. Applies at the next launch.",
+            OwnerTitle: Fable2PubGames,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("pubgame_raster_scale_percent", Category, RuntimeCVarType.Int, "100",
             "How sharply the pub games (Keystone and friends) draw their Flash artwork. "
             + "100 is the size it was authored at; 0 follows the window. Higher is sharper "
             + "but slower to load — Keystone measures 4.6 s and 109 MB at 100, and 11.9 s "
             + "and 348 MB at 250, because the artwork is drawn on the CPU. Ignored unless "
-            + "pubgame_vector_shapes is off.",
-            OwnerTitle: Fable2PubGames),
-
-        new("lighting_preset", LightingCategory, RuntimeCVarType.String, "balanced",
-            "Overall lighting and shadow fidelity preset: Performance, Balanced, Quality, or Custom. "
-            + "Controls light and shadow budgets and reach.",
-            "performance|Performance,balanced|Balanced,quality|Quality,custom|Custom"),
+            + "pubgame_vector_shapes is off. Applies at the next launch.",
+            OwnerTitle: Fable2PubGames,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("hdr_output", LightingCategory, RuntimeCVarType.Bool, "false",
             "Output HDR to a display that supports it: highlights the SDR picture clips at "
@@ -296,7 +305,8 @@ public static partial class RuntimeCVarsGodot
             "2048|2048 (Performance),4096|4096 (Balanced),8192|8192 (Quality)"),
 
         new("screen_space_ao", LightingCategory, RuntimeCVarType.Bool, "true",
-            "Enable GTAO (Screen-Space Ambient Occlusion / SSAO) contact & crevice darkening in Modern mode."),
+            "Enable GTAO (Screen-Space Ambient Occlusion / SSAO) contact & crevice darkening in Modern mode.",
+            Capabilities: SettingCapabilities.ForwardPlus),
 
         new("baked_ao_enabled", LightingCategory, RuntimeCVarType.Bool, "true",
             "Enable Baked Ambient Occlusion (pre-baked model self-AO and cropped GPU ground contact AO) in Modern mode."),
@@ -404,17 +414,20 @@ public static partial class RuntimeCVarsGodot
             + "to the live sun, lamps and their shadows, which is what makes their "
             + "shadows READ; 1.0 is the shipped richness exactly. In the modern model "
             + "interior lightmaps ignore this (they have no live sun to fall back on), "
-            + "and the probe ambient and flat ambient floor are never scaled."),
+            + "and the probe ambient and flat ambient floor are never scaled. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("prop_probe_bake_weight", LightingCategory, RuntimeCVarType.Bool, "false",
             "FABLE MODEL ONLY: the modern model emits no probe fill to weight. Apply baked_light_weight to STATIC PROPS the artists never baked, which fall "
-            + "back to probe ambient — a silver birch, a barrel, a door."),
+            + "back to probe ambient — a silver birch, a barrel, a door. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("fx_additive_gain", LightingCategory, RuntimeCVarType.Double, "1.0",
             "How strongly the additive particle layer (fire, sparkles, spell cores — every "
             + "ONE/ONE effect) joins the scene before the bloom extract and the tonemap. "
             + "The original composited that layer scaled by its framebuffer brightness; "
-            + "1.0 adds it as scene radiance."),
+            + "1.0 adds it as scene radiance. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Renderer.Mobile.MobileNearFog.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
             "Mobile renderer, modern lighting model: keep the haze near the camera. The modern model takes "
@@ -430,11 +443,11 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Lighting.Engine_LeanModern.LampReachKey, DisplayCategory, RuntimeCVarType.Double, "1",
-            "Modern lighting model with android_lean_modern: how far lamps, torches and "
+            "Modern lighting model with lean_modern: how far lamps, torches and "
             + "effect lights reach, as a multiple of the original game's reach (0.5 to 1.5). Takes effect live."),
 
         new(Refii.Lighting.Engine_LeanModern.LampFadeKey, DisplayCategory, RuntimeCVarType.Double, "0",
-            "Modern lighting model with android_lean_modern: the share of a lamp's fade "
+            "Modern lighting model with lean_modern: the share of a lamp's fade "
             + "distance over which it fades out. 0 keeps the modern model's; 0.05 to 1. Takes effect live."),
 
         new(Refii.Lighting.Engine_InteriorSun.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
