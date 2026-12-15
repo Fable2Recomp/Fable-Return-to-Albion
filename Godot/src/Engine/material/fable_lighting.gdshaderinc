@@ -1132,17 +1132,16 @@ vec3 fable_specular(
 	if (cosine <= 0.0) {
 		return vec3(0.0);
 	}
-	float p = max(specular_power, 1.0);
 	float c2 = cosine * cosine;
-	FABLE_LITE_MP float lobe = abs(p - 4.0) < 1e-3
+	FABLE_LITE_MP float lobe = abs(specular_power - 4.0) < 1e-3
 		? (c2 * c2)
-		: pow(cosine, p);
+		: pow(cosine, max(specular_power, 1.0));
 	FABLE_LITE_MP vec3 n = normal, l = light, c = light_colour, s = specular_colour;
 	FABLE_LITE_MP float a = attenuation;
 	FABLE_LITE_MP float gate = clamp(FABLE_SPEC_ANGLE_GATE * dot(n, l), 0.0, 1.0);
 	FABLE_LITE_MP float spec_boost = 1.0;
 	if (FABLE_UNIFIED > 0.5) {
-		FABLE_LITE_MP float focus = clamp((p + 2.0) * 0.055, 1.0, 3.5);
+		FABLE_LITE_MP float focus = clamp((max(specular_power, 1.0) + 2.0) * 0.055, 1.0, 3.5);
 		FABLE_LITE_MP float ndotv = clamp(dot(n, view), 0.0, 1.0);
 		FABLE_LITE_MP float omv = 1.0 - ndotv;
 		FABLE_LITE_MP float omv2 = omv * omv;
