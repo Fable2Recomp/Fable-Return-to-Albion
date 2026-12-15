@@ -56,6 +56,30 @@ public static partial class Engine_VisibilityOracle
     }
 
     /// <summary>
+    /// True when the caster intersects the extruded camera hull AND its sun-swept shadow AABB
+    /// intersects the active view frustum. Rejects short casters far behind the camera whose
+    /// finite shadow length cannot physically reach the camera frustum. Pure, zero-allocation.
+    /// </summary>
+    public static bool IsSunShadowCasterInView(
+        ReadOnlySpan<Plane> frustumPlanes,
+        ReadOnlySpan<Plane> shadowHullPlanes,
+        Vector3 center,
+        Vector3 halfExtents,
+        Vector3 lightTravelWorld,
+        float effectiveReach)
+    {
+        if (!AabbIntersectsFrustum(shadowHullPlanes, center, halfExtents, 0.35f))
+        {
+            return false;
+        }
+
+        Aabb sweptShadow = ComputeSunSweptShadowAabb(center, halfExtents, lightTravelWorld, effectiveReach);
+        Vector3 sweptCenter = sweptShadow.Position + (sweptShadow.Size * 0.5f);
+        Vector3 sweptHalf = sweptShadow.Size * 0.5f;
+        return AabbIntersectsFrustum(frustumPlanes, sweptCenter, sweptHalf, 0.35f);
+    }
+
+    /// <summary>
     /// Builds the exact convex Extruded Camera Shadow Hull <c>H</c> by sweeping the active camera
     /// frustum (capped at <paramref name="sunFarDepth"/>) backward toward the sun/moon
     /// (<c>-lightTravelWorld</c>) by <paramref name="maxExtrusionMetres"/>. Any caster outside
@@ -433,7 +457,13 @@ public static partial class Engine_VisibilityOracle
             sunFarDepth,
             hull,
             maxExtrusionMetres: effectiveReach);
-        return AabbIntersectsFrustum(hull.Slice(0, hullCount), center, halfExtents, 0.35f);
+        return IsSunShadowCasterInView(
+            frustumPlanes,
+            hull.Slice(0, hullCount),
+            center,
+            halfExtents,
+            lightTravelWorld,
+            effectiveReach);
     }
 
     /// <summary>
@@ -583,11 +613,13 @@ public static partial class Engine_VisibilityOracle
             }
 
             EnsureShadowHullLocked(v, lightTravelWorld, sunFarDepth);
-            if (AabbIntersectsFrustum(
+            if (IsSunShadowCasterInView(
+                    view.Planes,
                     Views[v].ShadowHullPlanes.AsSpan(0, Views[v].ShadowHullPlaneCount),
                     s.Center,
                     s.HalfExtents,
-                    0.35f))
+                    lightTravelWorld,
+                    effectiveReach))
             {
                 inAnyHull = true;
                 break;

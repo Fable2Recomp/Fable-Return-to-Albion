@@ -43,7 +43,7 @@
 
 #include "res://src/Engine/material/fable_lighting.gdshaderinc"
 #include "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc"
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 #include "res://src/Engine/level/environment/dynamic/dynamic_surface_weather.gdshaderinc"
 varying vec3 v_weather_normal;
 varying float v_weather_specular;
@@ -210,7 +210,7 @@ void vertex() {
 	v_fog_t = fog_t;
 	v_fog_c = fog_c;
 #endif
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 	v_weather_normal = normalize(MODEL_NORMAL_MATRIX * NORMAL);
 #endif
 #ifndef FABLE_NO_MIRROR_CLIP
@@ -274,7 +274,7 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 #else
 	bool live = (!fable_zero_cliff_work || (cliff_live && mp.z > 0.0)) && (cliff_w > 1e-4);
 #endif
-#ifdef FABLE_LITE_NO_CLIFF
+#if defined(FABLE_LITE_NO_CLIFF) || defined(FABLE_SPEC_NO_CLIFF)
 	bool skip_ground = false;
 #else
 	bool skip_ground = live && (cliff_w >= 0.9999);
@@ -329,7 +329,7 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 #endif
 	cavity = aoh.r;
 
-#ifndef FABLE_LITE_NO_CLIFF
+#if !defined(FABLE_LITE_NO_CLIFF) && !defined(FABLE_SPEC_NO_CLIFF)
 	if (live) {
 		vec2 uv_x;
 		vec2 uv_z;
@@ -398,7 +398,7 @@ void fragment() {
     vec2 page_dy = dFdy(UV);
     vec3 geom_cross = cross(dFdx(VERTEX), dFdy(VERTEX));
     vec3 geom_normal = normalize(v_local_normal);
-#ifdef FABLE_LITE_NO_CLIFF
+#if defined(FABLE_LITE_NO_CLIFF) || defined(FABLE_SPEC_NO_CLIFF)
     // The chunk was proven flat at build (Engine_TerrainSplatMaterial.ForChunk): every vertex
     // normal, so every interpolated one, is inside the ground band and this is exactly zero.
     float slope_w = 0.0;
@@ -686,7 +686,7 @@ void fragment() {
 	ROUGHNESS = 1.0;
 	METALLIC = 0.0;
 	SPECULAR = 0.0;
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 	v_weather_specular = 0.0;
 	v_weather_power = 70.0;
 	vec3 weather_weights = vec3(0.0);
@@ -720,7 +720,7 @@ void fragment() {
 #endif
 	}
 #endif
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 	if (max(weather_weights.y, weather_weights.z) > 0.001) {
 		vec2 ripple = surface_ripple(fable_world) * weather_weights.z;
 #if !defined(FABLE_LITE_TERRAIN_NM_ANALYTIC) || defined(FABLE_LITE_FLAT_TERRAIN)
@@ -1009,7 +1009,7 @@ void light() {
 				NORMAL, LIGHT,
 				atten,
 				LIGHT_COLOR);
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 			if (v_weather_specular > 0.001) {
 				SPECULAR_LIGHT += fable_specular(NORMAL, LIGHT, VIEW,
 					atten * spec_amb * fable_specular_ao(v_combined_ao),

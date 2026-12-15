@@ -231,6 +231,84 @@ public static class Engine_ShaderSpecialisation
         return defines.ToArray();
     }
 
+    /// <summary>Material facts used for lossless compile-time specialisation of Full surface shaders.</summary>
+    public readonly record struct FullMaterialFacts(
+        bool Pbr,
+        bool Orm,
+        bool Emission,
+        bool Premultiplied,
+        bool NormalMap,
+        bool GrassBend,
+        bool Specular,
+        bool Envmap,
+        bool Glass,
+        bool Foliage,
+        bool Grass,
+        bool FoliageNormals,
+        bool Tree);
+
+    /// <summary>
+    /// Computes the lossless compile-time define set for a Full surface shader pass based on its
+    /// static material facts and dynamic sky/weather flags. Pure.
+    /// </summary>
+    public static string[] FullDefines(FullMaterialFacts facts, bool surfaceWeather, bool cloudShadows)
+    {
+        var defines = new List<string>(16);
+        if (!facts.Glass) defines.Add("FABLE_SPEC_NO_GLASS");
+        if (!surfaceWeather) defines.Add("FABLE_SPEC_NO_WEATHER");
+        if (!cloudShadows) defines.Add("FABLE_SPEC_NO_CLOUD_SHADOW");
+        if (!facts.Envmap) defines.Add("FABLE_SPEC_NO_ENVMAP");
+        if (!facts.Specular && !facts.Pbr && !facts.Orm && !surfaceWeather)
+        {
+            defines.Add("FABLE_SPEC_NO_SPECULAR");
+        }
+
+        defines.AddRange(FoldDefines(
+            facts.Pbr,
+            facts.Orm,
+            facts.Emission,
+            facts.Premultiplied,
+            facts.NormalMap,
+            facts.GrassBend));
+        defines.AddRange(VegetationDefines(
+            facts.Foliage,
+            facts.Grass,
+            facts.FoliageNormals,
+            facts.Tree));
+        return defines.ToArray();
+    }
+
+    /// <summary>
+    /// Computes the lossless compile-time defines for Full terrain splat shaders. Pure.
+    /// </summary>
+    public static string[] TerrainFullDefines(bool surfaceWeather, bool cloudShadows, bool noCliff = false)
+    {
+        var defines = new List<string>(3);
+        if (!surfaceWeather) defines.Add("FABLE_SPEC_NO_WEATHER");
+        if (!cloudShadows) defines.Add("FABLE_SPEC_NO_CLOUD_SHADOW");
+        if (noCliff) defines.Add("FABLE_SPEC_NO_CLIFF");
+        return defines.ToArray();
+    }
+
+    internal static (bool SurfaceWeather, bool CloudShadows) ReadDynamicWeatherFlags()
+    {
+        try
+        {
+            return (
+                Refii.Level.Engine_DynamicSurfaceWeather.Enabled,
+                Refii.Level.Engine_DynamicSky.Enabled && Refii.Level.Engine_DynamicSky.CloudShadows);
+        }
+        catch (Exception)
+        {
+            return (false, false);
+        }
+    }
+
+    internal static bool IsDynamicWeatherConfigKey(string name) =>
+        string.Equals(name, Refii.Level.Engine_DynamicSky.SwitchKey, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, Refii.Level.Engine_DynamicSurfaceWeather.SwitchKey, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, Refii.Level.Engine_DynamicSky.CloudShadowsKey, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// The defines for the lite terrain splat (not the vista page, which has no loop):
     /// FABLE_SPEC_TERRAIN_ONE_SAMPLE under `lite_terrain_single_fetch`, then the ground levers
@@ -426,7 +504,7 @@ public static class Engine_ShaderSpecialisation
     {
         // A define every lite build states already (`lite_normal_maps = "off"`) would only split a build.
         string[] sorted = Array.FindAll(Normalise(defines), d => !Engine_ShaderVariant.ProcessWide(d));
-        bool shadowless = Shadowless;
+        bool shadowless = Engine_ShaderVariant.Lite && Shadowless;
         if (sorted.Length == 0 && !shadowless)
         {
             return file ?? LoadFile(path);

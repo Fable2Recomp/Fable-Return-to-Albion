@@ -48,7 +48,10 @@ public static partial class Engine_MdlMaterial
     /// <summary>The authored-PBR bit, the third of the shader-build bits above.</summary>
     private const int FactPbr = 4;
 
-    /// <summary>Sets or clears fact bits on a lite pass (a no-op off lite).</summary>
+    /// <summary>A pass of a model with a glass surface (`is_glass = true`).</summary>
+    internal const int FactGlass = 65536;
+
+    /// <summary>Sets or clears fact bits on a pass.</summary>
     private static void SetFacts(ShaderMaterial pass, int bits, bool on)
     {
         if (pass.HasMeta(LiteFactsMeta))
@@ -59,18 +62,15 @@ public static partial class Engine_MdlMaterial
     }
 
     /// <summary>
-    /// Starts a fresh modern material's facts from the maps it binds, under the lite variant; the
-    /// ORM's bits follow through <see cref="SetFacts"/> where one is bound. A no-op under "full".
+    /// Starts a fresh modern material's facts from the maps it binds, for both Full and Lite
+    /// variants; the ORM's bits follow through <see cref="SetFacts"/> where one is bound.
     /// </summary>
     private static void CaptureLiteFacts(
         ShaderMaterial result, Texture? specular, Texture? envmap, Texture? normal, Texture? emissive)
     {
-        if (Engine_ShaderVariant.Lite)
-        {
-            result.SetMeta(LiteFactsMeta,
-                (specular is not null ? 1 : 0) | (envmap is not null ? 2 : 0) |
-                (normal is not null ? FactNormal : 0) | (emissive is not null ? FactEmission : 0));
-        }
+        result.SetMeta(LiteFactsMeta,
+            (specular is not null ? 1 : 0) | (envmap is not null ? 2 : 0) |
+            (normal is not null ? FactNormal : 0) | (emissive is not null ? FactEmission : 0));
     }
 
     /// <summary>
@@ -81,6 +81,145 @@ public static partial class Engine_MdlMaterial
         Engine_ShaderVariant.ModelPath(family, false, false, false, false) is { } lite
             ? Engine_ShaderSpecialisation.Load(lite, null, LoadShared(lite))
             : null;
+
+    private static readonly object FullWeatherGate = new();
+    private static readonly List<WeakReference<ShaderMaterial>> FullSpecialisedPasses = new();
+    private static bool _fullWeatherHooked;
+    private static (bool SurfaceWeather, bool CloudShadows) _lastFullWeatherFlags;
+
+    private static void EnsureFullWeatherHook()
+    {
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
+        {
+            return;
+        }
+
+        lock (FullWeatherGate)
+        {
+            if (_fullWeatherHooked)
+            {
+                return;
+            }
+
+            _fullWeatherHooked = true;
+            _lastFullWeatherFlags = Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+            Refii.Core.Engine_RefiiConfig.OnConfigChanged += static (name, _) =>
+            {
+                if (Engine_ShaderSpecialisation.IsDynamicWeatherConfigKey(name))
+                {
+                    Callable.From(RefreshFullWeatherSpecialisations).CallDeferred();
+                }
+            };
+        }
+    }
+
+    private static void TrackFullPass(ShaderMaterial pass)
+    {
+        lock (FullWeatherGate)
+        {
+            for (int i = FullSpecialisedPasses.Count - 1; i >= 0; i--)
+            {
+                if (!FullSpecialisedPasses[i].TryGetTarget(out ShaderMaterial? existing) || ReferenceEquals(existing, pass))
+                {
+                    if (ReferenceEquals(existing, pass))
+                    {
+                        return;
+                    }
+
+                    FullSpecialisedPasses.RemoveAt(i);
+                }
+            }
+
+            FullSpecialisedPasses.Add(new WeakReference<ShaderMaterial>(pass));
+        }
+    }
+
+    private static void RefreshFullWeatherSpecialisations()
+    {
+        if (Engine_ShaderVariant.Lite)
+        {
+            return;
+        }
+
+        (bool surfaceWeather, bool cloudShadows) next = Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+        List<ShaderMaterial> live;
+        lock (FullWeatherGate)
+        {
+            if (next == _lastFullWeatherFlags)
+            {
+                return;
+            }
+
+            _lastFullWeatherFlags = next;
+            live = new List<ShaderMaterial>(FullSpecialisedPasses.Count);
+            for (int i = FullSpecialisedPasses.Count - 1; i >= 0; i--)
+            {
+                if (FullSpecialisedPasses[i].TryGetTarget(out ShaderMaterial? pass))
+                {
+                    live.Add(pass);
+                }
+                else
+                {
+                    FullSpecialisedPasses.RemoveAt(i);
+                }
+            }
+        }
+
+        foreach (ShaderMaterial pass in live)
+        {
+            ApplyFullSpecialisationToPass(pass, next.surfaceWeather, next.cloudShadows);
+        }
+    }
+
+    /// <summary>Loads the common lossless Full specialised shaders on startup to avoid mid-play stalls.</summary>
+    private static void WarmFullShaders()
+    {
+        if (Engine_ShaderVariant.Lite)
+        {
+            return;
+        }
+
+        EnsureFullWeatherHook();
+        (bool surfaceWeather, bool cloudShadows) = Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+        bool ormEnabled = Refii.Textures.Engine_TexSettings.OrmEnabled;
+
+        ReadOnlySpan<(string Path, bool Normal, bool Specular, bool Orm)> common =
+        [
+            (Engine_ShaderFamily.StandardCulledPath, true, true, ormEnabled),
+            (Engine_ShaderFamily.StandardCulledPath, false, false, false),
+            (Engine_ShaderFamily.StandardCulledPath, true, false, ormEnabled),
+            (Engine_ShaderFamily.StandardCulledPath, false, true, ormEnabled),
+            (Engine_ShaderFamily.StandardPath, true, true, ormEnabled),
+            (Engine_ShaderFamily.StandardPath, false, false, false),
+            (Engine_ShaderFamily.StandardCutoutCulledPath, true, true, ormEnabled),
+            (Engine_ShaderFamily.StandardTranslucentPath, true, true, ormEnabled),
+            (Engine_ShaderFamily.StandardTreePath, true, false, false),
+            (Engine_ShaderFamily.StandardWindPath, true, false, false),
+        ];
+
+        foreach ((string path, bool normal, bool specular, bool orm) in common)
+        {
+            bool tree = path == Engine_ShaderFamily.StandardTreePath;
+            var facts = new Engine_ShaderSpecialisation.FullMaterialFacts(
+                Pbr: false,
+                Orm: orm,
+                Emission: false,
+                Premultiplied: false,
+                NormalMap: normal,
+                GrassBend: false,
+                Specular: specular,
+                Envmap: false,
+                Glass: false,
+                Foliage: tree,
+                Grass: path == Engine_ShaderFamily.StandardWindPath,
+                FoliageNormals: false,
+                Tree: tree);
+            _ = Engine_ShaderSpecialisation.Load(
+                path,
+                Engine_ShaderSpecialisation.FullDefines(facts, surfaceWeather, cloudShadows),
+                LoadShared(path));
+        }
+    }
 
     /// <summary>Loads the lite model shaders this process can use (WarmShaders); nothing under "full".</summary>
     private static void WarmLiteShaders()
@@ -179,7 +318,22 @@ public static partial class Engine_MdlMaterial
     {
         // The opaque pass's draw order class (Engine_MobileOpaqueOrder); a no-op outside Mobile renderer or while its key is 0.
         Engine_MobileOpaqueOrder.Model(built);
-        if (!Engine_ShaderVariant.Lite || (!Engine_ShaderSpecialisation.Any && !HasExplicitCullBackFact(built)))
+        if (!Engine_ShaderVariant.Lite)
+        {
+            EnsureFullWeatherHook();
+            (bool surfaceWeather, bool cloudShadows) = Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+            for (Material? pass = built; pass is ShaderMaterial shaded; pass = shaded.NextPass)
+            {
+                if (ApplyFullSpecialisationToPass(shaded, surfaceWeather, cloudShadows))
+                {
+                    TrackFullPass(shaded);
+                }
+            }
+
+            return;
+        }
+
+        if (!Engine_ShaderSpecialisation.Any && !HasExplicitCullBackFact(built))
         {
             return;
         }
@@ -202,6 +356,43 @@ public static partial class Engine_MdlMaterial
                 shaded.Shader = special;
             }
         }
+    }
+
+    private static bool ApplyFullSpecialisationToPass(ShaderMaterial shaded, bool surfaceWeather, bool cloudShadows)
+    {
+        if (shaded.Shader is not { } current || !shaded.HasMeta(LiteFactsMeta))
+        {
+            return false;
+        }
+
+        string path = Engine_ShaderSpecialisation.PathOf(current);
+        if (!Engine_ShaderVariant.IsFullModelPath(path))
+        {
+            return false;
+        }
+
+        int facts = shaded.GetMeta(LiteFactsMeta).AsInt32();
+        var fullFacts = new Engine_ShaderSpecialisation.FullMaterialFacts(
+            Pbr: (facts & FactPbr) != 0,
+            Orm: (facts & FactOrm) != 0,
+            Emission: (facts & FactEmission) != 0,
+            Premultiplied: (facts & FactPremultiplied) != 0,
+            NormalMap: (facts & FactNormal) != 0,
+            GrassBend: (facts & FactGrassBend) != 0,
+            Specular: (facts & 1) != 0,
+            Envmap: (facts & 2) != 0,
+            Glass: (facts & FactGlass) != 0,
+            Foliage: (facts & FactFoliage) != 0,
+            Grass: (facts & FactGrass) != 0,
+            FoliageNormals: (facts & FactFoliageNormals) != 0,
+            Tree: path == Engine_ShaderFamily.StandardTreePath);
+        string[] defines = Engine_ShaderSpecialisation.FullDefines(fullFacts, surfaceWeather, cloudShadows);
+        if (Engine_ShaderSpecialisation.Load(path, defines, LoadShared(path)) is { } special)
+        {
+            shaded.Shader = special;
+        }
+
+        return true;
     }
 
     /// <summary>

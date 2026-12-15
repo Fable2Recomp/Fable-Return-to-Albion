@@ -299,10 +299,13 @@ public static class Engine_ShaderVariant
     public static bool ShouldComposeFull(string path) =>
         IsFullSurfaceOrTerrainPath(path) && (ModernDirect || FullZeroPermutationDefines().Count > 0);
 
-    private static bool IsFullSurfaceOrTerrainPath(string path) =>
-        Models.ContainsKey(path) || path == TerrainFullPath ||
+    public static bool IsFullModelPath(string path) =>
+        Models.ContainsKey(path) ||
         path == Engine_ShaderFamily.StandardCutoutCulledPath ||
         path == Engine_ShaderFamily.StandardTranslucentCulledPath;
+
+    private static bool IsFullSurfaceOrTerrainPath(string path) =>
+        IsFullModelPath(path) || path == TerrainFullPath;
 
     /// <summary>
     /// Prepends <c>#define FABLE_MODERN_DIRECT</c> (plus folded modern model/AO constants when applicable)

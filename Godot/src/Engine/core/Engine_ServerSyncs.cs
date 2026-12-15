@@ -290,8 +290,11 @@ public static class Engine_ServerSyncs
 				return 0;
 			}
 
+			const long GameplayPumpByteCap = 2L * 1024L * 1024L;
+			bool loadCover = LoadCoverActive;
+			double effectiveBudgetMs = loadCover ? budgetMs : System.Math.Min(budgetMs, 2.0);
 			long start = Stopwatch.GetTimestamp();
-			long maxTicks = (long)(System.Math.Max(0.5, budgetMs) * (Stopwatch.Frequency / 1000.0));
+			long maxTicks = (long)(System.Math.Max(0.5, effectiveBudgetMs) * (Stopwatch.Frequency / 1000.0));
 			if (Engine_RdHealth.IsDeviceLost)
 			{
 				while (_workerUploads.TryDequeue(out GpuUploadWorkItem? cancelled))
@@ -304,15 +307,20 @@ public static class Engine_ServerSyncs
 			int drained = 0;
 			while (true)
 			{
+				if (drained > 0 && (Stopwatch.GetTimestamp() - start) >= maxTicks)
+				{
+					break;
+				}
+
 				if (!_workerUploads.TryPeek(out GpuUploadWorkItem? next))
 				{
-					if (!waitForWorkers || !LoadCoverActive)
+					if (!waitForWorkers || !loadCover)
 					{
 						break;
 					}
 
 					long waitMaxBytes = EffectiveMaxUploadBytesPerFrame(
-						LoadCoverActive, Refii.Textures.Engine_TextureUpload.IsD3D12Driver);
+						loadCover, Refii.Textures.Engine_TextureUpload.IsD3D12Driver);
 					if (Interlocked.Read(ref _frameUploadBytes) >= waitMaxBytes)
 					{
 						break;
@@ -355,10 +363,13 @@ public static class Engine_ServerSyncs
 					continue;
 				}
 
-				long maxBytes = EffectiveMaxUploadBytesPerFrame(
-					LoadCoverActive, Refii.Textures.Engine_TextureUpload.IsD3D12Driver);
+				long maxBytes = loadCover
+					? EffectiveMaxUploadBytesPerFrame(true, Refii.Textures.Engine_TextureUpload.IsD3D12Driver)
+					: System.Math.Min(
+						EffectiveMaxUploadBytesPerFrame(false, Refii.Textures.Engine_TextureUpload.IsD3D12Driver),
+						GameplayPumpByteCap);
 				long currentBytes = Interlocked.Read(ref _frameUploadBytes);
-				if (currentBytes >= maxBytes && currentBytes > 0)
+				if (drained > 0 && currentBytes >= maxBytes)
 				{
 					break;
 				}

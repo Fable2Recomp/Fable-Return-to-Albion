@@ -279,6 +279,7 @@ public static partial class Engine_MdlMaterial
         LoadShared(Engine_ShaderFamily.StandardTranslucentCulledPath);
         LoadShared(Engine_ShaderFamily.TreeCanopyPath);
         WarmLiteShaders();
+        WarmFullShaders();
     }
 
     /// <summary>
@@ -885,11 +886,13 @@ public static partial class Engine_MdlMaterial
                     second.RenderPriority = 0;
                     second.SetShaderParameter("alpha_scissor_on", false);
                     second.SetShaderParameter("is_glass", isGlass);
+                    SetFacts(second, FactGlass, isGlass);
                     mat.NextPass = second;
                 }
                 else if (!translucent && isGlass && !Engine_ShaderVariant.Lite && twoSided is null)
                 {
                     mat.SetShaderParameter("is_glass", true);
+                    SetFacts(mat, FactGlass, true);
                 }
 
                 if (applySharedPostSteps && info is not null)

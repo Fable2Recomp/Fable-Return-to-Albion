@@ -92,9 +92,11 @@ public partial class GameEntities
 
             if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
             {
-                bool parentCulled = !principalHolder && !IsPrincipal(child) &&
+                bool parentMeshCulled = !principalHolder && !IsPrincipal(child) &&
                     parentRec is { } pRec && pRec.HasFlag(EntityStateFlags.OracleMeshCulled);
-                if (parentCulled && node.Mesh is { } attachedMesh)
+                bool parentShadowCulled = parentMeshCulled || (!principalHolder && !IsPrincipal(child) &&
+                    parentRec is { } pRecS && pRecS.HasFlag(EntityStateFlags.OracleShadowCulled));
+                if ((parentMeshCulled || parentShadowCulled) && node.Mesh is { } attachedMesh)
                 {
                     Transform3D worldXform = node.IsInsideTree() ? node.GlobalTransform : placed;
                     Aabb childWb = worldXform * GetCachedMeshAabb(attachedMesh);
@@ -107,12 +109,13 @@ public partial class GameEntities
                             Refii.Core.Engine_VisibilityOracle.AabbSurfaceDistanceSquared(
                                 camEye, childCenter, childHalf) <= 2.25f)
                         {
-                            parentCulled = false;
+                            parentMeshCulled = false;
+                            parentShadowCulled = false;
                             break;
                         }
                     }
                 }
-                SetOracleCullState(childRec, node, cullMesh: parentCulled, cullShadow: parentCulled);
+                SetOracleCullState(childRec, node, cullMesh: parentMeshCulled, cullShadow: parentShadowCulled);
             }
         }
 

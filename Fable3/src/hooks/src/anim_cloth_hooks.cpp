@@ -88,10 +88,6 @@ bool ShouldPublishPoseInModern(const uint8_t* base, uint32_t comp6) {
     if (base[comp3 + 234u] != 0u || base[comp3 + 235u] != 0u) {
       return true;
     }
-    const refii::fable3::walk::RenderableFields look(view, comp3);
-    if (refii::fable3::walk::HighlightWord(look) != 0x000000FFu) {
-      return true;
-    }
   }
   return false;
 }

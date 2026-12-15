@@ -53,6 +53,44 @@ public partial class FableFx : Node3D
 
 	public const string AddLayerShaderPath = "res://src/Engine/fx/fx_particle_addone.gdshader";
 
+	private const double GameplayBuildBudgetMs = 1.5;
+	private static long _frameBuildTicks;
+	private static int _frameBuildCount;
+
+	internal static void BeginBuildBudgetFrame()
+	{
+		_frameBuildTicks = 0L;
+		_frameBuildCount = 0;
+	}
+
+	private static bool CanStartBuildThisFrame()
+	{
+		if (Refii.Core.Engine_ServerSyncs.LoadCoverActive || _frameBuildCount == 0)
+		{
+			return true;
+		}
+
+		double spentMs = _frameBuildTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+		return spentMs < GameplayBuildBudgetMs;
+	}
+
+	internal static void WarmShaders()
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		LoadSharedShader(MixShaderPath);
+		LoadSharedShader(AddShaderPath);
+		LoadSharedShader(MixAlphaShaderPath);
+		LoadSharedShader(DarkenShaderPath);
+		LoadSharedShader(SubShaderPath);
+		LoadSharedShader(DispShaderPath);
+		LoadSharedShader(AddLayerShaderPath);
+		LoadSharedShader(MeshDispShaderPath);
+	}
+
 	public const string TextureFolder = "art/fx/pfx_textures/";
 
 	[Export]
@@ -961,8 +999,16 @@ public partial class FableFx : Node3D
 		ref long lapAt = ref LapAt;
 		if (!_built || _builtName != _effectName)
 		{
+			if (!CanStartBuildThisFrame())
+			{
+				return;
+			}
+
+			long buildFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 			FrameWork.Lap(1, ref lapAt);
 			EnsureBuilt();
+			_frameBuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - buildFrom;
+			++_frameBuildCount;
 			FrameWork.Lap(0, ref lapAt);
 		}
 
@@ -2526,14 +2572,17 @@ public partial class FableFx : Node3D
 
 		// Decoded already by the level-load prefetch: the same bytes through the same decode,
 		// only the texture object is made here.
-		if (PrefetchedImages.TryTake(name, out Image taken) && TakePrefetched(name, taken) is { } prefetched)
+		if (CanStartBuildThisFrame() && PrefetchedImages.TryTake(name, out Image taken) && TakePrefetched(name, taken) is { } prefetched)
 		{
 			bool uploaded = false;
+			long uploadFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 			try
 			{
 				var ready = Engine_TextureUpload.CreateTexture(prefetched);
 				uploaded = true;
 				SharedTextures[name] = ready;
+				_frameBuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - uploadFrom;
+				++_frameBuildCount;
 				Refii.Core.Engine_SpikeNotes.Since(Refii.Core.Engine_SpikeNotes.Kind.FxTexture, madeFrom);
 				return ready;
 			}

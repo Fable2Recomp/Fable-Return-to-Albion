@@ -1064,6 +1064,21 @@ public partial class GameEntities : Node3D
             }
             else
             {
+            bool hasPreExistingNode = rec.Node is { } preNode && GodotObject.IsInstanceValid(preNode);
+            if (!hasPreExistingNode && !LoadHold &&
+                Refii.Entities.Engine_EntityCreateBudget.Defer(
+                    _createdThisFrame,
+                    MaxCreationsPerFrame,
+                    _createTicksThisFrame * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
+                    DefaultEntityCreateBudgetMs))
+            {
+                ++_creationsDeferred;
+                ++_awaitingCreate;
+                prologueTicks += SectionClock() - prologueFrom;
+                continue;
+            }
+
+            long resolveFrom = !hasPreExistingNode ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
             Mesh? resolvedMesh;
             if (entity.RecordHash != 0)
             {
@@ -1288,6 +1303,10 @@ public partial class GameEntities : Node3D
                 continue;
             }
             mesh = resolvedMesh;
+            if (!hasPreExistingNode && resolveFrom != 0L)
+            {
+                _createTicksThisFrame += System.Diagnostics.Stopwatch.GetTimestamp() - resolveFrom;
+            }
             DueLap(DueResolve);
 
             created = false;
@@ -1393,9 +1412,13 @@ public partial class GameEntities : Node3D
                     TryStartPendingCrumble(rec, node, mesh, toWorld, entity.ModelHash, entity.UniqueId);
                 }
 
-                if (Refii.Physics.Engine_ClothBody.Attach(node, mesh, PartPathsOf(mesh)) is { } cloth)
+                bool deferPostCreate = !LoadHold && !IsPrincipal(entity.Address);
+                if (!deferPostCreate)
                 {
-                    LightEntity(cloth);
+                    if (Refii.Physics.Engine_ClothBody.Attach(node, mesh, PartPathsOf(mesh)) is { } cloth)
+                    {
+                        LightEntity(cloth);
+                    }
                 }
 
                 AttachDisplacementParts(rec, node, mesh);
@@ -1409,7 +1432,14 @@ public partial class GameEntities : Node3D
                 {
                     Refii.Fx.Engine_DisplacementMeshes.Adopt(entity.RecordHash, node, mesh);
                 }
-                Refii.Entities.Engine_ShadowProxy.Sync(node);
+                if (deferPostCreate)
+                {
+                    _postCreateQueue.Enqueue((rec, node, mesh));
+                }
+                else
+                {
+                    Refii.Entities.Engine_ShadowProxy.Sync(node);
+                }
                 SyncInteriorMesh(rec, in entity, node);
                 long createTicks = System.Diagnostics.Stopwatch.GetTimestamp() - createFrom;
                 _createTicksThisFrame += createTicks;
@@ -1919,9 +1949,18 @@ public partial class GameEntities : Node3D
                         {
                             float itemExtent = System.MathF.Max(boundsHalf.X, System.MathF.Max(boundsHalf.Y, boundsHalf.Z)) * 2.0f;
                             bool canCastShadow = rec.CasterFlags == 0xFFFFFFFFu || (rec.CasterFlags & 0x40u) == 0u;
-                            float baseReach = (!entityIndoors && canCastShadow)
-                                ? (itemExtent >= 8.0f ? 1000.0f : Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(itemExtent, 1.0f))
-                                : 0f;
+                            float reach = itemExtent >= 8.0f
+                                ? 1000.0f
+                                : Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(itemExtent, 1.0f);
+                            if (rec.Skeleton is not null && itemExtent < 8.0f)
+                            {
+                                float skinnedCap = Refii.Lighting.Engine_ShadowReach.ComputeSkinnedShadowRange(1.0f, 0f);
+                                if (skinnedCap > 0f)
+                                {
+                                    reach = System.MathF.Min(reach, skinnedCap);
+                                }
+                            }
+                            float baseReach = (!entityIndoors && canCastShadow) ? reach : 0f;
                             Refii.Core.Engine_VisibilityOracle.SetShadowMetadata(visSlot, baseReach, entityIndoors);
                             visTier = Refii.Core.Engine_VisibilityOracle.UpdateAndQueryRig(
                                 visSlot,
@@ -2159,6 +2198,7 @@ public partial class GameEntities : Node3D
 
         CloseRow();
         ApplyNonSkeletonOracleVisibility();
+        DrainPostCreateWork();
 
         long batchFrom = System.Diagnostics.Stopwatch.GetTimestamp();
         _poseBatch.Finish();
@@ -3559,6 +3599,52 @@ public partial class GameEntities : Node3D
             ? _tickCompletedThisWalk
             : Refii.Entities.Engine_FarRigPoseRate.Due(_tickCompletedThisWalk, _farRigFromSeconds,
                 _farRigToSeconds, _farRigHz, FarRigPoseSpread, address, sinceWriteMs);
+
+    private const double PostCreateBudgetMs = 2.0;
+    private readonly Queue<(DynamicEntityRecord Rec, MeshInstance3D Node, Mesh Mesh)> _postCreateQueue = new();
+
+    private void DrainPostCreateWork()
+    {
+        if (_postCreateQueue.Count == 0)
+        {
+            return;
+        }
+
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        long budgetTicks = (long)(PostCreateBudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+        int processed = 0;
+        while (_postCreateQueue.Count > 0)
+        {
+            if (!LoadHold && processed > 0 && (System.Diagnostics.Stopwatch.GetTimestamp() - start) >= budgetTicks)
+            {
+                break;
+            }
+
+            (DynamicEntityRecord rec, MeshInstance3D node, Mesh mesh) = _postCreateQueue.Dequeue();
+            if (!GodotObject.IsInstanceValid(node) || !_entities.ContainsKey(rec.Address))
+            {
+                continue;
+            }
+
+            Mesh activeMesh = node.Mesh ?? mesh;
+            if (Refii.Physics.Engine_ClothBody.Attach(node, activeMesh, PartPathsOf(activeMesh)) is { } cloth)
+            {
+                LightEntity(cloth);
+            }
+
+            Refii.Entities.Engine_ShadowProxy.Sync(node);
+            if (!IsPrincipal(rec.Address))
+            {
+                bool meshCulled = rec.HasFlag(EntityStateFlags.OracleMeshCulled);
+                bool shadowCulled = rec.HasFlag(EntityStateFlags.OracleShadowCulled);
+                if (meshCulled || shadowCulled)
+                {
+                    SetOracleCullState(rec, node, meshCulled, shadowCulled);
+                }
+            }
+            ++processed;
+        }
+    }
 
     /// <summary>Fixed gameplay entity-creation frame budget in ms (first creation always allowed).</summary>
     public const float DefaultEntityCreateBudgetMs = 2.5f;

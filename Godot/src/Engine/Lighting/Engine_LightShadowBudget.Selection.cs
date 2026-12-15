@@ -389,10 +389,40 @@ public partial class Engine_LightShadowBudget
 	/// Off-camera lights are never eligible. With a <see cref="LightBudget"/>, the nearest in-frustum
 	/// lights fill it, keeping already-visible on-screen lights within <see cref="LightSlack"/>.
 	/// </summary>
+	/// <summary>
+	/// Ascending sort key weighting squared distance inversely against fixture energy and reach
+	/// so bright nearby lights win budget slots over dim closer-by accents. Pure.
+	/// </summary>
+	public static float ComputePerceptualLightSortKey(float distanceMetres, float baseEnergy, float range) =>
+		MathF.Max(distanceMetres * distanceMetres, 1.0f) / MathF.Max(baseEnergy * MathF.Max(range, 0.5f), 1e-4f);
+
+	/// <summary>
+	/// Conservative outdoor daylight cull for far (&gt; 35 m) weak fixtures whose attenuated
+	/// contribution falls below 0.8% of direct midday sun. Never touches night, dusk, interiors,
+	/// or indoor fixtures. Pure.
+	/// </summary>
+	public static bool IsLightPerceptuallyNegligibleInDaylight(
+		float distanceMetres,
+		float baseEnergy,
+		float range,
+		bool isIndoorLight,
+		bool levelInterior,
+		float sunEnergy)
+	{
+		if (levelInterior || isIndoorLight || sunEnergy < 1.5f || distanceMetres <= 35.0f)
+		{
+			return false;
+		}
+
+		float effective = (baseEnergy * MathF.Max(range, 0.5f)) / MathF.Max(distanceMetres * distanceMetres, 1.0f);
+		return effective < (sunEnergy * 0.008f);
+	}
+
 	private static void ChooseVisible(int view, Vector3 eye, Plane[] frustum, bool viewerIndoors, uint heroZone, ulong nowMs)
 	{
 		byte bit = (byte)(1 << view);
 		bool interior = Engine_LightingFrame.CurrentInterior;
+		float sunEnergy = Engine_LightingFrame.CurrentSunEnergy;
 		int n = 0;
 		for (int i = 0; i < _count; i++)
 		{
@@ -415,6 +445,11 @@ public partial class Engine_LightShadowBudget
 				continue;
 			}
 
+			if (IsLightPerceptuallyNegligibleInDaylight(distance, f.BaseEnergy, f.Range, isIndoorLight, interior, sunEnergy))
+			{
+				continue;
+			}
+
 			if (IsFixtureOccludedByOracle(f.VisibilitySlot))
 			{
 				continue;
@@ -430,7 +465,11 @@ public partial class Engine_LightShadowBudget
 
 			if (LightsEnabled && f.BaseEnergy > 0.0001f && Refii.Renderer.Mobile.MobileNoSpotLights.Shown(f.Omni, Refii.Renderer.Mobile.MobileNoSpotLights.Active))
 			{
-				_candidates[n++] = new Candidate { Fixture = i, Key = distance };
+				_candidates[n++] = new Candidate
+				{
+					Fixture = i,
+					Key = ComputePerceptualLightSortKey(distance, f.BaseEnergy, f.Range),
+				};
 			}
 		}
 

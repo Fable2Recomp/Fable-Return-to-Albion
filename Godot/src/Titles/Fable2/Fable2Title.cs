@@ -414,6 +414,25 @@ public sealed class Fable2Title : Engine_TitleGame
 			"return 'Dog breed swapped to ' .. " + labelLiteral;
 	}
 
+	internal static readonly Refii.Game.GameDevLuaLevelOption[] DevMenuLevels =
+	{
+		new("BWSMarket", "Bowerstone Market"),
+		new("BWSSlums", "Bowerstone Old Town"),
+		new("FairfaxCastleGardens", "Fairfax Castle Gardens"),
+		new("BWSCemetary", "Bowerstone Cemetery"),
+		new("BowerLake", "Bower Lake"),
+		new("Caves\\BowerLake\\ThagsCave", "Guild Cave"),
+		new("Ravenscar", "Oakfield"),
+		new("DunecrestNew", "Rookridge"),
+		new("Brightwood", "Brightwood"),
+		new("Westcliff", "Westcliff"),
+		new("Wraithmarsh", "Wraithmarsh"),
+		new("Bloodstone", "Bloodstone"),
+		new("TatteredSpire", "The Tattered Spire"),
+		new("Crucible", "The Crucible"),
+		new("ChamberOfSeasons", "Chamber of Seasons"),
+	};
+
 	private static readonly Refii.Game.GameDevLuaTitleKit DevKit = BuildDevKit();
 
 	private static Refii.Game.GameDevLuaTitleKit BuildDevKit()
@@ -517,24 +536,7 @@ public sealed class Fable2Title : Engine_TitleGame
 			Items: System.Array.Empty<Refii.Game.GameDevLuaSpawnOption>(),
 			BuildGiveItemChunk: (recordName, count) =>
 				Refii.Game.GameDevLuaShared.BuildGiveItemChunk(recordName, count, "QuestManager.HeroEntity", isFable3: false),
-			Levels: new Refii.Game.GameDevLuaLevelOption[]
-			{
-				new("BWSMarket", "Bowerstone Market"),
-				new("BWSSlums", "Bowerstone Old Town"),
-				new("BWSCastle", "Bowerstone Castle"),
-				new("BWSCemetery", "Bowerstone Cemetery"),
-				new("BowerLake", "Bower Lake"),
-				new("GuildCave", "Guild Cave"),
-				new("Oakfield", "Oakfield"),
-				new("Rookridge", "Rookridge"),
-				new("Brightwood", "Brightwood"),
-				new("Westcliff", "Westcliff"),
-				new("Wraithmarsh", "Wraithmarsh"),
-				new("Bloodstone", "Bloodstone"),
-				new("FairfaxGardens", "Fairfax Gardens"),
-				new("TatteredSpire", "The Tattered Spire"),
-				new("Ravenscar", "Ravenscar Keep"),
-			},
+			Levels: DevMenuLevels,
 			BuildTeleportLevelChunk: (world, levelKey, scenario) =>
 				Refii.Game.GameDevLuaShared.BuildLevelTeleportChunk("Albion", world, levelKey, scenario),
 			ReloadLevelChunk: Refii.Game.GameDevLuaShared.ReloadLevelChunk,

@@ -33,10 +33,11 @@ layout(set = 0, binding = 4) uniform sampler2D dof_tex;
 layout(set = 0, binding = 5) uniform sampler2D depth_tex;
 // g_SaturationMaskSampler (Engine_PostFxSaturationMask): 1 where a SetSaturationMask entity drew.
 layout(set = 0, binding = 6) uniform sampler2D satmask_tex;
+layout(set = 0, binding = 7) uniform sampler2D rays_tex;
 
 layout(push_constant, std430) uniform Params {
 	ivec2 size;
-	float pad0;
+	float rays_gain;
 	float pad1;
 	vec4 depth;
 } push;
@@ -46,6 +47,7 @@ const int S_SM_BLACK = 3;
 const int S_SM_MID = 4;
 const int S_SM_WHITE = 5;
 const int S_SM_P99 = 6;
+const int S_EXPOSURE_FRAME = 15;
 const int S_APPLIED_FRAME = 16;
 const int S_CURVE_SCALE = 29;
 const int S_INV_WHITE_SQ = 30;
@@ -269,6 +271,11 @@ void main() {
 	float applied = classic ? 1.0 : max(state.v[S_APPLIED_FRAME], 1e-4);
 	vec3 c = texel.rgb;
 	vec2 uv = (vec2(coord) + 0.5) / vec2(push.size);
+	if (push.rays_gain > 1e-6) {
+		vec3 rays = texture(rays_tex, uv).rgb;
+		rays = (any(isnan(rays)) || any(isinf(rays))) ? vec3(0.0) : max(rays, vec3(0.0));
+		c += rays * (push.rays_gain / max(state.v[S_EXPOSURE_FRAME], 1e-4));
+	}
 	// THE CEILING IS THE DISPLAY'S (params.reserved0.z): 1 in SDR, peak / reference white with HDR
 	// output, where highlights above paper white roll off up to the display's peak.
 	float headroom = max(params.reserved0.z, 1.0);

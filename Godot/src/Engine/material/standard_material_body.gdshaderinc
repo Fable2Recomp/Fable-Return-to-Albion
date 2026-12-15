@@ -32,6 +32,11 @@
 #define FABLE_LITE
 #endif
 #endif
+// Lossless specular strip for Full shaders without forcing FABLE_LITE (keeps parallax, full normal maps, debug views).
+// Keep v_specular alive while dynamic surface weather is active, because rain wetness writes specular reflectance.
+#if defined(FABLE_LITE_NO_SPEC) || (defined(FABLE_SPEC_NO_SPECULAR) && (defined(FABLE_LITE) || defined(FABLE_TRANSLUCENT) || defined(FABLE_SPEC_NO_WEATHER)))
+#define FABLE_NO_SPEC_PATH
+#endif
 // Prop vertex-space and normal-map switches (must precede fable_lighting so FABLE_MODEL_HEIGHT marks FABLE_VARY_PROPS).
 #ifdef FABLE_LITE_WORLD_VERTEX
 render_mode world_vertex_coords;
@@ -52,7 +57,7 @@ render_mode world_vertex_coords;
 #endif
 #endif
 
-#if defined(FABLE_TRANSLUCENT) || (!defined(FABLE_LITE) && !defined(FABLE_TREE_WIND) && !defined(FABLE_WIND))
+#if (defined(FABLE_TRANSLUCENT) || (!defined(FABLE_LITE) && !defined(FABLE_TREE_WIND) && !defined(FABLE_WIND))) && !defined(FABLE_SPEC_NO_GLASS)
 #define FABLE_GLASS_ENABLED
 #endif
 
@@ -63,7 +68,7 @@ render_mode depth_prepass_alpha;
 #include "res://src/Engine/material/fable_lighting.gdshaderinc"
 #include "res://src/Engine/material/fable_dither.gdshaderinc"
 #include "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc"
-#if !defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT)
+#if !defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT) && !defined(FABLE_SPEC_NO_WEATHER)
 #include "res://src/Engine/level/environment/dynamic/dynamic_surface_weather.gdshaderinc"
 #endif
 #ifndef FABLE_NO_MIRROR_CLIP
@@ -300,7 +305,7 @@ instance uniform vec4 entity_tint = vec4(1.0);
 instance uniform bool entity_no_alpha_depth : instance_index(7) = false;
 #define FABLE_TWIN_ALPHA_REF_FROM 0.75
 
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
 varying vec3 v_specular;
 varying float v_specular_power;
 #endif
@@ -518,7 +523,7 @@ void fragment() {
     METALLIC = 0.0;
     ROUGHNESS = 1.0;
     SPECULAR = 0.0;
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
     v_specular = vec3(0.0);
     v_specular_power = 1.0;
 #endif
@@ -706,7 +711,7 @@ void fragment() {
     FABLE_LITE_MP vec3 spec_colour = vec3(0.0);
     float spec_power = spec_power_min;
 
-#ifdef FABLE_LITE_NO_SPEC
+#ifdef FABLE_NO_SPEC_PATH
     ROUGHNESS = 1.0;
     SPECULAR = 0.0;
 #else
@@ -742,7 +747,7 @@ void fragment() {
     // ORM HAS NOWHERE TO PUT A SPECULAR COLOUR, so the pair is reconstructed from what it does
     // carry: the exponent inverts the `sqrt(2 / (power + 2))` mapping above, and the colour is
     // the dielectric/metal split. Ours, not the guest's — it has no packed path.
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
     v_specular = spec_colour;
     v_specular_power = spec_power;
     // Legacy / upscaled vanilla assets (`!FABLE_IS_PBR`) carry their authored (and upscaled)
@@ -812,7 +817,7 @@ void fragment() {
         SPECULAR = 0.5;
     }
 
-#if !defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT)
+#if !defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT) && !defined(FABLE_SPEC_NO_WEATHER)
     vec3 weather_weights = surface_weights(fable_world, world_normal);
     surface_material(weather_weights, fable_world, alb.rgb, ROUGHNESS, METALLIC);
     ALBEDO = alb.rgb;
@@ -941,14 +946,14 @@ void fragment() {
 #ifdef FABLE_GLASS_ENABLED
     if (is_glass) {
         float pane_mask = 1.0;
-#if !defined(FABLE_TRANSLUCENT) && !defined(FABLE_LITE_NO_SPEC)
+#if !defined(FABLE_TRANSLUCENT) && !defined(FABLE_NO_SPEC_PATH)
         if (has_specular) {
             float spec_luma = clamp(dot(spec_colour, LUMA), 0.0, 1.0);
             pane_mask = smoothstep(0.015, 0.14, spec_luma);
         }
 #endif
         float glass_rough = mix(0.10, 0.24, clamp(alb.a, 0.0, 1.0));
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
         if (has_specular && (spec_power_max > (spec_power_min + 0.5))) {
             glass_rough = clamp(sqrt(2.0 / (spec_power + 2.0)), 0.04, 0.55);
         } else if (has_specular) {
@@ -1004,7 +1009,7 @@ void fragment() {
         vec3 glass_env = vec3(0.0);
         float amb_luma = dot(glass_ambient_ref, LUMA);
         float env_mood = mix(0.45, 1.10, clamp(amb_luma * 3.5, 0.0, 1.0));
-#ifndef FABLE_LITE_NO_ENVMAP
+#if !defined(FABLE_LITE_NO_ENVMAP) && !defined(FABLE_SPEC_NO_ENVMAP)
         if (has_envmap) {
             float glass_mip = (fable_glass_quality >= 1) ? (glass_rough * 3.5) : 0.0;
             vec3 c = textureLod(envmap_tex, g_reflected, glass_mip).rgb;
@@ -1042,7 +1047,7 @@ void fragment() {
         }
 
         float spec_hint = 0.90;
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
         spec_hint = has_specular ? mix(0.55, 1.35, clamp(dot(spec_colour, LUMA) * 2.5, 0.0, 1.0)) : 0.90;
 #endif
         if (fable_glass_quality >= 1) {
@@ -1069,8 +1074,8 @@ void fragment() {
     } else
 #endif
     {
-#ifndef FABLE_LITE_NO_SPEC
-#ifndef FABLE_LITE_NO_ENVMAP
+#ifndef FABLE_NO_SPEC_PATH
+#if !defined(FABLE_LITE_NO_ENVMAP) && !defined(FABLE_SPEC_NO_ENVMAP)
     if (has_envmap && any(greaterThan(spec_colour, vec3(0.0)))) {
         // THE REFLECTION, exactly as the guest builds it:
         //
@@ -1105,7 +1110,7 @@ void fragment() {
     // `r1.xyz = r5.xyz * g_StandardMaterialTintColour.xyz` sits.
     ALBEDO *= entity_tint.rgb;
     EMISSION *= entity_tint.rgb;
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
     v_specular *= entity_tint.rgb;
 #endif
 
@@ -1316,7 +1321,7 @@ void light() {
             // 0524 is never reached), and a one-light tree has no specular (559 also serves SP1).
             DIFFUSE_LIGHT += fable_direct(NORMAL, LIGHT, atten, LIGHT_COLOR);
             // A black specular colour (no map, grass, a black texel) takes no highlight.
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
 #ifdef FABLE_LITE
             if (!FABLE_FOLIAGE && any(notEqual(v_specular, vec3(0.0)))) {
 #else

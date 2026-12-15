@@ -76,6 +76,7 @@ public sealed partial class Engine_FxDriver : Node
     {
         ProcessPriority = 520;
         _current = this;
+        FableFx.WarmShaders();
         SetSelfStepping(false);
     }
 
@@ -119,6 +120,7 @@ public sealed partial class Engine_FxDriver : Node
 
         using var fxFrame = FableFx.FrameWork.BeginFrame();
         using var _framePhase = Refii.Core.Engine_FramePhases.Measure("fablefx");
+        FableFx.BeginBuildBudgetFrame();
 
         // The window's camera, resolved once for the whole list; every system shares it, and
         // each culls against it and every other view drawing the world (Engine_Views).

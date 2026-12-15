@@ -293,7 +293,12 @@ public partial class Engine_PostFxEffect
 
         bool ultraLowPost = Engine_PostFxParams.IsUltraLowPost;
         bool bloomOn = Engine_PostFxParams.Bloom && !ultraLowPost;
-        bool raysOn = Engine_PostFxParams.Rays && !ultraLowPost;
+        bool raysOn = ShouldRunRaysPass(
+            Engine_PostFxParams.Rays,
+            ultraLowPost,
+            ClassicPost,
+            bloomOn,
+            Engine_PostFxParams.SunShafts);
         bool dofOn = !ultraLowPost && Engine_PostFxParams.DofAllowed && (_derived.DofNearBlur > 0.0f || _derived.DofFarBlur > 0.0f);
         bool snap = _firstFrame || _historyResetSeen != _historyResetGeneration;
         bool meterThisFrame = ClassicPost || snap || (ultraLowPost ? (_frameIndex & 3) == 0 : (_frameIndex & 1) == 0);
@@ -343,6 +348,7 @@ public partial class Engine_PostFxEffect
 
         for (uint view = 0; view < views; view++)
         {
+            bool foldRaysInComposite = false;
             Rid sceneColour = buffers.GetColorLayer(view, false);
             Rid colour = sceneColour;
             if (staged)
@@ -499,7 +505,14 @@ public partial class Engine_PostFxEffect
                 Radial(1, sunUv);
                 if (Engine_PostFxParams.SunShafts > 0.0f)
                 {
-                    AddLayer(colour, size, _rays[0], _shaftAddSet, 1.0f, ShaftLayerSpace);
+                    if (ShouldFoldSunShaftsIntoComposite(ClassicPost, dofReady, Engine_PostFxParams.SunShafts))
+                    {
+                        foldRaysInComposite = true;
+                    }
+                    else
+                    {
+                        AddLayer(colour, size, _rays[0], _shaftAddSet, 1.0f, ShaftLayerSpace);
+                    }
                 }
             }
             else
@@ -571,7 +584,7 @@ public partial class Engine_PostFxEffect
             }
 
             BeginBatch();
-            Composite(colour, depth, size, invProjection);
+            Composite(colour, depth, size, invProjection, foldRaysInComposite);
             if (meterThisFrame)
             {
                 Histogram();
@@ -1518,7 +1531,21 @@ public partial class Engine_PostFxEffect
             (_quarterSize.Y + 7) / 8);
     }
 
-    private void Composite(Rid colour, Rid depth, Vector2I size, Projection inverse)
+    internal static bool ShouldRunRaysPass(
+        bool raysEnabled,
+        bool ultraLowPost,
+        bool classicPost,
+        bool bloomOn,
+        float sunShafts) =>
+        raysEnabled && !ultraLowPost && (classicPost || bloomOn || sunShafts > 0.0f);
+
+    internal static bool ShouldFoldSunShaftsIntoComposite(
+        bool classicPost,
+        bool dofReady,
+        float sunShafts) =>
+        !classicPost && !dofReady && sunShafts > 0.0f;
+
+    private void Composite(Rid colour, Rid depth, Vector2I size, Projection inverse, bool foldRaysInComposite = false)
     {
         if (ClassicPost)
         {
@@ -1537,13 +1564,16 @@ public partial class Engine_PostFxEffect
                 Sampler(_linearSampler, _dof[1].IsValid ? _dof[1] : _exposureRd, 4),
                 Sampler(_nearestSampler, depth, 5),
                 Sampler(_nearestSampler, _satMask?.Texture ?? _exposureRd, 6),
+                Sampler(_linearSampler, _rays[0].IsValid ? _rays[0] : _exposureRd, 7),
             });
         }
 
+        byte[] push = PushSizeDepth(size, inverse);
+        BitConverter.TryWriteBytes(push.AsSpan(8), foldRaysInComposite ? 1.0f : 0.0f);
         Dispatch(
             _compositePipeline,
             _compositeSet.Set,
-            PushSizeDepth(size, inverse),
+            push,
             (size.X + 7) / 8,
             (size.Y + 7) / 8);
     }

@@ -3848,11 +3848,36 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // The guest's channels change only on its frames; between them the walk re-places the
         // pieces from the values gliding on Godot's clock (Engine_HudValues.Advance).
         bool read = !_refreshed || Refii.Core.Engine_GuestFrame.Changed;
+        if (read && ReadsValues)
+        {
+            Values.Read();
+        }
+
+        ulong readGeneration = Values.EffectiveReadGeneration;
+        ulong liveFeedDigest = ComputeLiveFeedDigest();
+        bool splitStateChanged = Seat != Engine_UiSeats.Seat.Whole &&
+            (Suppressed != _placedSuppressed || ExpressionPlayers != _placedExpression);
+        if (ShouldSkipHudWalk(
+                refreshed: _refreshed,
+                valuesSeeking: Values.Seeking,
+                lifting: _lifting,
+                valuesChanged: readGeneration != _placedReadGeneration,
+                statedVersionChanged: statedVersion != _placedStatedVersion,
+                liveFeedChanged: liveFeedDigest != _placedLiveDigest,
+                pipChanged: ExpressionPip != _placedPip,
+                layoutChanged: Window != _placedWindow || Seat != _placedSeat || frame != _placedFrame || NoticeSeat != _placedNotice || JobPlayer != _placedJob,
+                splitStateChanged: splitStateChanged,
+                hasModPieces: _modPieces is { Pieces.Count: > 0 }))
+        {
+            return;
+        }
 
         // Zero-allocation pip-only fast path: between guest frames, when only the timing-meter
         // pip advanced on the host clock, update the cached ExpressionMeter piece alone rather
         // than walking all 69 HUD pieces.
         if (_refreshed && !read && !Values.Seeking && !_lifting &&
+            readGeneration == _placedReadGeneration &&
+            liveFeedDigest == _placedLiveDigest &&
             statedVersion == _placedStatedVersion &&
             Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame &&
             NoticeSeat == _placedNotice && JobPlayer == _placedJob &&
@@ -3891,13 +3916,11 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         _placedExpression = ExpressionPlayers;
         _placedPip = ExpressionPip;
         _placedStatedVersion = statedVersion;
+        _placedReadGeneration = readGeneration;
+        _placedLiveDigest = liveFeedDigest;
         _refreshed = true;
         ++Walks;
         long walkMark = Engine_UiCloneBinding.Mark();
-        if (read && ReadsValues)
-        {
-            Values.Read();
-        }
 
         Engine_UiCloneBinding.Lap(ref TicksValues, ref walkMark);
 
@@ -4481,6 +4504,147 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private (string Binding, float Degrees)? _placedPip;
 
     private ulong _placedStatedVersion = ulong.MaxValue;
+
+    private ulong _placedReadGeneration = ulong.MaxValue;
+
+    private ulong _placedLiveDigest = ulong.MaxValue;
+
+    /// <summary>True when all HUD inputs, seeks, and live arrays are unchanged since the last walk. Pure.</summary>
+    public static bool ShouldSkipHudWalk(
+        bool refreshed,
+        bool valuesSeeking,
+        bool lifting,
+        bool valuesChanged,
+        bool statedVersionChanged,
+        bool liveFeedChanged,
+        bool pipChanged,
+        bool layoutChanged,
+        bool splitStateChanged,
+        bool hasModPieces) =>
+        refreshed &&
+        !valuesSeeking &&
+        !lifting &&
+        !valuesChanged &&
+        !statedVersionChanged &&
+        !liveFeedChanged &&
+        !pipChanged &&
+        !layoutChanged &&
+        !splitStateChanged &&
+        !hasModPieces;
+
+    private ulong ComputeLiveFeedDigest()
+    {
+        const ulong Offset = 14695981039346656037ul;
+        const ulong Prime = 1099511628211ul;
+        ulong h = Offset;
+
+        static ulong Mix(ulong state, ulong value) => (state ^ value) * Prime;
+
+        if (Resolve is { } res)
+        {
+            h = Mix(h, (uint)res.SlideRevision);
+            bool[] drawn = res.Drawn;
+            float[] op = res.Opacity;
+            h = Mix(h, (uint)drawn.Length);
+            for (int i = 0; i < drawn.Length; ++i)
+            {
+                h = Mix(h, drawn[i] ? 1ul : 0ul);
+            }
+            for (int i = 0; i < op.Length; ++i)
+            {
+                h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(op[i]));
+            }
+        }
+
+        if (LiveSlides is { } slides)
+        {
+            h = Mix(h, (uint)slides.Count);
+            for (int i = 0; i < slides.Count; ++i)
+            {
+                h = Mix(h, (uint)slides[i]);
+            }
+        }
+
+        if (ElementActive is { } active)
+        {
+            h = Mix(h, (uint)active.Length);
+            for (int i = 0; i < active.Length; ++i)
+            {
+                h = Mix(h, active[i] ? 1ul : 0ul);
+            }
+        }
+
+        if (StatedOpacity is { } statedOp)
+        {
+            h = Mix(h, (uint)statedOp.Count);
+            for (int i = 0; i < statedOp.Count; ++i)
+            {
+                float? v = statedOp[i];
+                h = Mix(h, v is { } f ? (uint)System.BitConverter.SingleToInt32Bits(f) : 0x7FC00001u);
+            }
+        }
+
+        if (LiveTextures is { } textures)
+        {
+            h = Mix(h, (uint)textures.Length);
+            for (int i = 0; i < textures.Length; ++i)
+            {
+                h = Mix(h, textures[i]);
+            }
+        }
+
+        if (LiveTexts is { } texts)
+        {
+            h = Mix(h, (uint)texts.Length);
+            for (int i = 0; i < texts.Length; ++i)
+            {
+                string? s = texts[i];
+                h = Mix(h, s is null ? 0ul : (uint)string.GetHashCode(System.MemoryExtensions.AsSpan(s), System.StringComparison.Ordinal));
+            }
+        }
+
+        if (LiveTransform is { } transforms)
+        {
+            h = Mix(h, (uint)transforms.Count);
+            for (int i = 0; i < transforms.Count; ++i)
+            {
+                if (transforms[i] is { } arr)
+                {
+                    h = Mix(h, (uint)arr.Length);
+                    for (int j = 0; j < arr.Length; ++j)
+                    {
+                        float? tv = arr[j];
+                        h = Mix(h, tv is { } tf ? (uint)System.BitConverter.SingleToInt32Bits(tf) : 0x7FC00002u);
+                    }
+                }
+                else
+                {
+                    h = Mix(h, 0x9E3779B9ul);
+                }
+            }
+        }
+
+        if (LiveColours is { } colours)
+        {
+            h = Mix(h, (uint)colours.Count);
+            for (int i = 0; i < colours.Count; ++i)
+            {
+                if (colours[i] is { } c)
+                {
+                    h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(c.R));
+                    h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(c.G));
+                    h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(c.B));
+                    h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(c.A));
+                }
+                else
+                {
+                    h = Mix(h, 0x9E3779B1ul);
+                }
+            }
+        }
+
+        return h;
+    }
 
     private ulong _lastSteppedFrame = ulong.MaxValue;
 

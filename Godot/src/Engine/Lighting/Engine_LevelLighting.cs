@@ -835,6 +835,7 @@ public static class Engine_LevelLighting
 		// The gate is the theme stating no main light; the interior dials are remaster choices.
 		bool interior = Engine_LightingFrame.ModernModel && !frame.HasSky;
 		Engine_LightingFrame.CurrentInterior = interior;
+		Engine_LightingFrame.CurrentSunEnergy = frame.HasSky ? frame.SunEnergy : 0f;
 
 		float ambientScale = Engine_LevelBakedLighting.AmbientScale;
 		if (unified)

@@ -17,7 +17,7 @@
 // FABLE_LITE (the mobile lite variant, Engine_ShaderVariant) compiles out the dynamic sky's cloud
 // shadow on the sun, in either lighting model: the variant is refused while cloud shadows or
 // surface weather are on.
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_CLOUD_SHADOW)
 #include "res://src/Engine/level/environment/dynamic/dynamic_cloud_receiver.gdshaderinc"
 #endif
 #include "res://src/Engine/core/fable_hdr_emissive.gdshaderinc"
@@ -928,7 +928,7 @@ float fable_attenuation_weighted_spec(
 		if (godot_attenuation <= 1e-4) {
 			return 0.0;
 		}
-#ifdef FABLE_LITE
+#if defined(FABLE_LITE) || defined(FABLE_SPEC_NO_CLOUD_SHADOW)
 		return godot_attenuation;
 #else
 		return godot_attenuation * surface_cloud_transmission(world);
@@ -962,6 +962,9 @@ float fable_attenuation_weighted_spec(
 #else
 		vec4 record = texelFetch(fable_light_table, ivec2(slot, 0), 0);
 		float d = distance(world, record.xyz);
+		if (d >= record.w) {
+			return 0.0;
+		}
 		vec4 row1 = texelFetch(fable_light_table, ivec2(slot, 1), 0);
 		float stated = row1.x;
 		if (d >= stated) {
@@ -1004,9 +1007,10 @@ float fable_attenuation_weighted_spec(
 #ifdef FABLE_LITE_NO_STATIC_SHADOW
 		return atten;
 #else
-		if (row1.w > 0.0) {
+		float weighted_atten = atten * surface_weight;
+		if (row1.w > 0.0 && weighted_atten > 0.004) {
 			float static_shadow = fable_sample_static_shadow_tiered(
-				world - record.xyz, d, atten * surface_weight, row1.yzw, row2.x);
+				world - record.xyz, d, weighted_atten, row1.yzw, row2.x);
 			return atten * static_shadow;
 		}
 		return atten;

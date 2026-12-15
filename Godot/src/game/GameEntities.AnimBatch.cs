@@ -781,7 +781,9 @@ public partial class GameEntities
         }
     }
 
-    private void SetOracleCullState(DynamicEntityRecord rec, MeshInstance3D node, bool cullMesh, bool cullShadow)
+    private readonly System.Collections.Generic.List<uint> _shadowChildScratch = new();
+
+    private void SetOracleCullState(DynamicEntityRecord rec, MeshInstance3D node, bool cullMesh, bool cullShadow, bool propagateToChildren = true)
     {
         bool noShadowFlag = rec.CasterFlags != 0xFFFFFFFFu && (rec.CasterFlags & 0x40u) != 0u;
         MeshInstance3D? proxy = Refii.Entities.Engine_ShadowProxy.ProxyOf(node);
@@ -902,6 +904,23 @@ public partial class GameEntities
                 !Refii.Entities.Engine_ShadowProxy.IsProxied(node.GetInstanceId()))
             {
                 node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
+            }
+        }
+
+        if (propagateToChildren && rec.Address != 0u && !IsPrincipal(rec.Address))
+        {
+            _attachments.ChildrenOfParent(rec.Address, _shadowChildScratch);
+            for (int c = 0; c < _shadowChildScratch.Count; ++c)
+            {
+                uint childAddr = _shadowChildScratch[c];
+                if (childAddr == 0u || IsPrincipal(childAddr) ||
+                    !_entities.TryGetValue(childAddr, out DynamicEntityRecord? childRec) ||
+                    childRec.Node is not { } childNode || !GodotObject.IsInstanceValid(childNode))
+                {
+                    continue;
+                }
+
+                SetOracleCullState(childRec, childNode, cullMesh: cullMesh, cullShadow: cullShadow, propagateToChildren: false);
             }
         }
     }

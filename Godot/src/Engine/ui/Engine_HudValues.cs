@@ -675,17 +675,100 @@ public sealed class Engine_HudValues
 
         // The script store holds a tag id, not a string: without the book it is unresolvable
         // and the name is left to the registry.
-        if (Strings is null)
+        if (Strings is not null)
+        {
+            foreach ((uint hash, uint tag) in scriptTexts)
+            {
+                if (!_texts.ContainsKey(hash) && Strings.TryGetString(tag, out string display))
+                {
+                    _texts[hash] = display;
+                }
+            }
+        }
+
+        CommitReadSnapshotIfChanged();
+    }
+
+    private readonly Dictionary<uint, float> _prevMeters = new();
+    private readonly Dictionary<uint, string> _prevTexts = new();
+    private readonly Dictionary<uint, float> _prevPulsers = new();
+    private readonly HashSet<uint> _prevStoppedPulsers = new();
+    private bool _hasReadSnapshot;
+
+    /// <summary>Bumps on every <see cref="Read"/> that changes at least one meter, text, or pulser.</summary>
+    public ulong ReadGeneration { get; private set; }
+
+    /// <summary>Combined read generation including any underlying feed.</summary>
+    public ulong EffectiveReadGeneration => unchecked(ReadGeneration + (Under?.EffectiveReadGeneration ?? 0ul));
+
+    private void CommitReadSnapshotIfChanged()
+    {
+        bool changed = !_hasReadSnapshot ||
+            !FloatDictEquals(_meters, _prevMeters) ||
+            !StringDictEquals(_texts, _prevTexts) ||
+            !FloatDictEquals(_pulsers, _prevPulsers) ||
+            !_stoppedPulsers.SetEquals(_prevStoppedPulsers);
+
+        if (!changed)
         {
             return;
         }
 
-        foreach ((uint hash, uint tag) in scriptTexts)
+        _hasReadSnapshot = true;
+        CopyDict(_meters, _prevMeters);
+        CopyDict(_texts, _prevTexts);
+        CopyDict(_pulsers, _prevPulsers);
+        _prevStoppedPulsers.Clear();
+        foreach (uint h in _stoppedPulsers)
         {
-            if (!_texts.ContainsKey(hash) && Strings.TryGetString(tag, out string display))
+            _prevStoppedPulsers.Add(h);
+        }
+
+        ++ReadGeneration;
+    }
+
+    private static bool FloatDictEquals(IReadOnlyDictionary<uint, float> a, Dictionary<uint, float> b)
+    {
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        foreach (KeyValuePair<uint, float> kv in a)
+        {
+            if (!b.TryGetValue(kv.Key, out float bv) || bv != kv.Value)
             {
-                _texts[hash] = display;
+                return false;
             }
+        }
+
+        return true;
+    }
+
+    private static bool StringDictEquals(IReadOnlyDictionary<uint, string> a, Dictionary<uint, string> b)
+    {
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        foreach (KeyValuePair<uint, string> kv in a)
+        {
+            if (!b.TryGetValue(kv.Key, out string? bv) || !string.Equals(bv, kv.Value, System.StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void CopyDict<TValue>(IReadOnlyDictionary<uint, TValue> source, Dictionary<uint, TValue> dest)
+    {
+        dest.Clear();
+        foreach (KeyValuePair<uint, TValue> kv in source)
+        {
+            dest[kv.Key] = kv.Value;
         }
     }
 
