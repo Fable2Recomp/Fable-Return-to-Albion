@@ -94,16 +94,17 @@ std::array<uint32_t, 4> g_doomed{};
 std::atomic<bool> g_said_bind{false};
 std::atomic<bool> g_said_global{false};
 
-/// The id-2 Player holds `hero_two` as its body (`sub_8229EE78` on it: Player+0x10 the weak block,
-/// `*block` the body), or there is no id-2 Player (an online host's; the guest's lookup answers 0 and
-/// SetTitleAsFreeToBuy skips the read). False from the new hero's creation until SetupCamera.
-bool PartnerPlayerHoldsBody(uint8_t* base, uint32_t hero_two) {
+/// The id-2 Player holds `hero_two` as its body, as its getter answers (`sub_8229EE78` / disc `sub_82455F20`, r3 the
+/// Player), or there is no id-2 Player (an online host's; the guest's lookup answers 0 and SetTitleAsFreeToBuy
+/// skips the read). False from the new hero's creation until SetupCamera.
+bool PartnerPlayerHoldsBody(PPCContext* ctx, uint8_t* base, uint32_t hero_two) {
   const uint32_t player = RefiiCoopPlayerWithId(base, 2u);
   if (player == 0u) {
     return true;
   }
-  const uint32_t block = refii::vfs::LoadGuestU32(base, player + 0x10u);
-  return Plausible(block) && refii::vfs::LoadGuestU32(base, block) == hero_two;
+  PPCContext work = refii::mods::Frame(*ctx);
+  work.r3.u64 = player;
+  return refii::mods::CallGuest(work, base, refii::guest::Address(0x8229EE78u)) && work.r3.u32 == hero_two;
 }
 
 /// Whose master a dog gets at a hero-one pick: player two for player two's dog, else `hero_one`.
@@ -316,7 +317,7 @@ void Tick(PPCContext* ctx, uint8_t* base, float) {
     facts.hero_one_has_dog = RefiiCoopPlayerDog(base, 1) != 0u;
     uint32_t definition = 0u;
     facts.kit_stated = RefiiCoopPartnerDogKit(&definition, nullptr, nullptr, nullptr, 0u) != 0u;
-    facts.partner_bound = PartnerPlayerHoldsBody(base, hero_two);
+    facts.partner_bound = PartnerPlayerHoldsBody(ctx, base, hero_two);
     if (!facts.partner_bound && facts.hero_one_has_dog && !said_unbound) {
       said_unbound = true;
       REXLOG_INFO("coop dogs: player two's dog waits for player two's Player to hold their hero (0x{:08X})",

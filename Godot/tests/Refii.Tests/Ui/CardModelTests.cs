@@ -67,10 +67,31 @@ public class CardModelTests
 			AssertThat(record.OwnedElsewhere.Count).IsGreater(0);
 		}
 
-		foreach (uint screen in new uint[] { 8, 13, 21, 29 })
+		foreach (uint screen in new uint[] { 13, 21, 29 })
 		{
 			AssertThat(Fable2CardLayouts.For(screen)).IsNull();
 		}
+	}
+
+	/// <summary>
+	/// The received-item card is a box card: no book, no chrome, its two sides placed by the template at
+	/// `receiveitemsscreen.bgf`'s numbers (`Layer` carries no transform), front first.
+	/// </summary>
+	[TestCase]
+	public void TheReceivedItemCardPlacesItsTwoSidesAtTheFilesNumbers()
+	{
+		Engine_UiScreenTemplate record = Fable2UiTemplates.AuthoredDefaults().Screens[8];
+		Engine_UiCardLayout? layout = Fable2CardLayouts.For(8);
+		AssertThat(layout).IsNotNull();
+		AssertThat(layout!.Presentation).IsEqual(record.BoxPresentation);
+		AssertThat(record.ChromeUnits.Count).IsEqual(0);
+		AssertThat(layout.Pieces.Count).IsEqual(2);
+		AssertThat(layout.Pieces[0].Art).IsEqual("Foreground");
+		AssertThat(layout.Pieces[0].X).IsEqual(0f);
+		AssertThat(layout.Pieces[0].Y).IsEqual(0f);
+		AssertThat(layout.Pieces[1].Art).IsEqual("CardBack");
+		AssertThat(layout.Pieces[1].Y).IsEqual(-2.88672f);
+		AssertThat(layout.Pieces[1].Z).IsEqual(0f);
 	}
 
 	[TestCase]

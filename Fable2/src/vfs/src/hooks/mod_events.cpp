@@ -52,6 +52,8 @@
 #include "hooks/gui_screen_stub_support.h"
 #include "hooks/gui_screen_stubs.h"
 #include "hooks/ppc_externs.h"
+#include "hooks/wheel_open_stated.h"
+#include "hooks/world_frame_stated.h"
 #include "vfs_hooks_private.h"
 
 PPC_EXTERN_FUNC(__imp__rex_CPlayerActionReceiver_ProcessAction);
@@ -2517,18 +2519,9 @@ void DispatchCutsceneEdges(PPCContext& ctx, uint8_t* base) {
 }
 
 
-/// The quick menu's wheel-open byte (+35, `stb` 1 in the open, 0 in the close), per build.
-uint32_t WheelOpenByte(uint32_t quick) { return quick + refii::guest::GuiOwnerField(35u); }
-
-/// The wheel controller at *(*(GUI + 32) + 60) and its player (+24), as refii_mod_selected_expression reads it.
-int32_t WheelPlayer(uint8_t* base) {
-  const uint32_t gui = Load32(base, refii::guest::Address(0x83496B08u));
-  const uint32_t hud = gui >= 0x10000u && gui < 0xC0000000u ? Load32(base, gui + 32u) : 0u;
-  const uint32_t wheel = hud >= 0x10000u && hud < 0xC0000000u ? Load32(base, hud + 60u) : 0u;
-  return wheel >= 0x10000u && wheel < 0xC0000000u ? static_cast<int32_t>(Load32(base, wheel + 24u)) : 0;
-}
-
-/// The wheel the last open stated, and the highlight last raised for it (0 player: none up).
+/// The wheel's player as the open states it (its record's +0x24, which the open hands the wheel's only player
+/// setter: `lwz r4,0x24(r30)` / `bl sub_826A9A60` 0x8236F324 / 0x8236F330, `stw r4,0x18(r30)` 0x826A9A80; disc
+/// 0x82337524 / 0x82337530, sub_8258D1A0 0x8258D1C0), and the highlight last raised for it (0 player: none up).
 int32_t g_wheel_player = 0;
 uint32_t g_wheel_highlighted = 0;
 
@@ -4949,10 +4942,10 @@ REX_EXTERN(rex_lhGuiManager_OpenExpressionWheel) {
   REX_FUNC_PROLOGUE();
   const uint32_t quick = ctx.r3.u32;
   const uint32_t record = ctx.r4.u32;
-  const bool was_open = quick != 0 && Load8(base, refii::vfs::WheelOpenByte(quick)) != 0;
+  const bool was_open = refii::vfs::StatedWheelOpen(quick);
   const PPCContext entry = ctx;
   __imp__rex_lhGuiManager_OpenExpressionWheel(ctx, base);
-  if (quick == 0 || was_open || Load8(base, refii::vfs::WheelOpenByte(quick)) == 0 || record == 0) {
+  if (quick == 0 || was_open || !refii::vfs::StatedWheelOpen(quick) || record == 0) {
     return;
   }
   refii::vfs::g_wheel_player = static_cast<int32_t>(Load32(base, record + 36u));
@@ -4968,8 +4961,8 @@ REX_EXTERN(rex_lhGuiManager_OpenExpressionWheel) {
 REX_EXTERN(rex_lhGuiManager_CloseExpressionWheel) {
   REX_FUNC_PROLOGUE();
   const uint32_t quick = ctx.r3.u32;
-  if (quick != 0 && Load8(base, refii::vfs::WheelOpenByte(quick)) != 0) {
-    const int32_t player = refii::vfs::WheelPlayer(base);
+  if (refii::vfs::StatedWheelOpen(quick)) {
+    const int32_t player = refii::vfs::g_wheel_player;
     refii::vfs::g_wheel_player = 0;
     refii_bridge_set_expression_wheel_player(0);
     refii::vfs::g_wheel_highlighted = 0;
@@ -7276,8 +7269,8 @@ extern "C" int32_t RefiiEstateBuyerOpens(PPCContext* ctx, uint8_t* base, int32_t
     // and so do the rows (0x829983D4 / disc 0x828ECCE4) and both pages (0x82999060 / 0x828ED970, 0x8299B110 /
     // 0x828EFA28), each behind the component's presence bit. The viewer's own hero has it,
     // and its target IS the sign the viewer used (`target`, from the same call above). So the screen is
-    // bound to the viewer, and the owner's properties are lent in place of the viewer's comp69 while the
-    // screen runs (coop_estate_owner.cpp EstateTargetScope): every read of "the bound hero's properties"
+    // bound to the viewer, and the owner's properties answer the screen's four inline comp69 lookups while it
+    // runs (coop_estate_owner.cpp RefiiEstateLentProperties; nothing is written): every read of "the bound hero's properties"
     // — the binding's h+0x94 (`lbz r10,0x45(r11)` 0x826B1BCC / 0x82596E7C), the rows' and page 1's owned
     // tests and records (0x82998734 / 0x828ED044, 0x829993EC / 0x828EDCFC), the helpers' `sub_828D14E8(h+0x94,
     // …)` — is the owner's
@@ -7651,7 +7644,7 @@ int32_t g_household_context = 0;
 /// (`say:<speaker uid>:<text key>`), who plays the same key on its own copy of the speaker.
 std::unordered_map<uint32_t, uint32_t> g_speech_forward;  // speaker → world frame it lapses at
 
-uint32_t WorldFrame(uint8_t* base) { return Load32(base, refii::guest::Address(0x83319650u)); }
+uint32_t WorldFrame(uint8_t* /*base*/) { return refii::vfs::GuestWorldFrame(); }
 
 void ForwardSpeech(uint8_t* base, uint32_t speaker, uint32_t text) {
   if (speaker == 0u || g_speech_forward.empty() || refii_mod_coop_mode(base) != 2) {
@@ -8706,7 +8699,7 @@ bool ReplayHouseholdOnline(PPCContext& ctx, uint8_t* base, std::string_view acti
     post.r9.u64 = static_cast<uint32_t>(value);
     CallGuest(post, base, refii::guest::Address(0x82279B80u));
     // The same TransitoryGifts entry the native keeps: {hash, now + tick rate × 10}.
-    const uint32_t now = Load32(base, refii::guest::Address(0x83319650u));
+    const uint32_t now = refii::vfs::GuestWorldFrame();
     double rate = 15.0;
     uint64_t bits = (static_cast<uint64_t>(Load32(base, refii::guest::Address(0x83319660u))) << 32) |
                     Load32(base, refii::guest::Address(0x83319660u) + 4u);
@@ -8766,7 +8759,15 @@ namespace refii::vfs {
 // guest scratch from the sale sign (`sub_8229EE78(sign comp142)` the building), the helper called
 // under hero two's household scope (the wedding reads hero one inline: its event, its movie gate),
 // the presentation suppressed, and the household stashed at once so the joiner's mirror follows.
+// coop_host_player_two.cpp: `prules|…` from the host, made on this joiner's hero.
+bool PlayerRulesFromHost(PPCContext& ctx, uint8_t* base, const std::string& text);
+
 bool ReplayEstateIntent(PPCContext& ctx, uint8_t* base, const std::string& text) {
+  // The host's script rules for this machine's hero: run before the henchman drop (the rules are any hero two's).
+  if (text.rfind("prules|", 0) == 0) {
+    PlayerRulesFromHost(ctx, base, text);
+    return true;
+  }
   // A joiner's carried use, run here for hero two. Player two's as a hero; the plain henchman's uses
   // stay the 360's.
   if (text.rfind("carry|", 0) == 0) {
@@ -9211,7 +9212,7 @@ REX_EXTERN(rex_CECOnActionUse_Use) {
   if (thing != 0u && refii_mod_component(base, thing, 142u) != 0u) {
     REXLOG_INFO("Refii estate: sale sign {:08X} used by player {} (user {:08X}) from 0x{:08X}, frame {}", thing,
                 PlayerOf(base, ctx.r4.u32), ctx.r4.u32, static_cast<uint32_t>(ctx.lr),
-                Load32(base, refii::guest::Address(0x83319650u)));
+                refii::vfs::GuestWorldFrame());
   }
   const uint32_t presser = t_use_presser;
   t_use_presser = ctx.r4.u32;
@@ -9278,7 +9279,7 @@ struct TravellerNote {
 TravellerNote g_traveller;
 constexpr uint32_t kTravellerFrames = 600u;
 
-uint32_t GuestFrame(uint8_t* base) { return Load32(base, refii::guest::Address(0x83319650u)); }
+uint32_t GuestFrame(uint8_t* /*base*/) { return refii::vfs::GuestWorldFrame(); }
 
 int32_t TakeTraveller(uint8_t* base) {
   const TravellerNote note = g_traveller;

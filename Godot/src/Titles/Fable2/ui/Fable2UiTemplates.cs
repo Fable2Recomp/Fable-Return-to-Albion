@@ -1376,16 +1376,18 @@ public static class Fable2UiTemplates
 			ChromeUnits = { "Foreground" },
 
 			// Godot owns the row list and its cursor; the rest of the assembly is guest art,
-			// riding in on the guest's stated position for `ExpandableMenu`.
-			OwnedElsewhere = { "ExpandableMenu.Buttons", "MenuHighlight" },
+			// riding in on the guest's stated position for `ExpandableMenu`. Each page's title,
+			// rule, text and bar are the template page's (`Page`); the book keeps the paper and
+			// the A prompt its provider switches.
+			OwnedElsewhere =
+			{
+				"ExpandableMenu.Buttons", "MenuHighlight",
+				"Page1.Contents.Title", "Page1.Contents.motifs", "Page1.Contents.Text", "Page1.Contents.Scrollbar",
+				"Page2.Contents.Title", "Page2.Contents.motifs", "Page2.Contents.Text", "Page2.Contents.Scrollbar",
+				"Page3.Contents.Title", "Page3.Contents.motifs", "Page3.Contents.Text", "Page3.Contents.Scrollbar",
+			},
 			PageRootUnit = "Pages", BackdropUnit = "background_grey",
-
-			// Each crime page scrolls its text — `sub_82991338`, `sub_82991500`, `sub_829915A0`
-			// register `PageN.Contents.Text` under `Mask` after writing it.
-			ScrollContent = "Foreground.Book.Pages.Page1.Contents.Text|Foreground.Book.Pages.Page2.Contents.Text|Foreground.Book.Pages.Page3.Contents.Text",
-			ScrollMask = "Mask|Mask|Mask",
-			ScrollBar =
-				"Foreground.Book.Pages.Page1.Contents.Scrollbar|Foreground.Book.Pages.Page2.Contents.Scrollbar|Foreground.Book.Pages.Page3.Contents.Scrollbar",
+			Page = CrimePage(),
 		});
 
 		// The SHOP's panel: `PriceValue` is the full chain of base price, shop multiplier,
@@ -2125,6 +2127,29 @@ public static class Fable2UiTemplates
 			Ride = 1,
 		};
 	}
+
+	/// <summary>
+	/// THE CRIME BOOK'S PAGE, on each of its three pages (<see cref="Engine_UiBookPageModel"/>): art by
+	/// path under the page, places as `crimescreen.bgf` authors Page1 (`Pages` and every `PageN.Contents`
+	/// at the canvas origin): the title (207, 279), divider (207, 236), text (35, 194) and scroll bar
+	/// (379, -189). Each page writes its text once and registers it under `Mask` with its bar (TU1
+	/// `sub_82991338` / `sub_82991500` / `sub_829915A0`: `lhGuiElement_SetText` 0x829913e4 / 0x82991570 /
+	/// 0x829916e8, then `sub_828C3250` and `sub_828C33F0`; disc `sub_828DECE0` / `sub_828DEEA8` /
+	/// `sub_828DEF48`: 0x828ded8c / 0x828def18 / 0x828df090, `sub_82833C38`, `sub_82833DD8`); no title
+	/// is written, so each keeps its `TextID`. The window is `Mask` (pos (194, 0), scale (4, 4) of the
+	/// 100-unit quad).
+	/// </summary>
+	private static Engine_UiPageLayout CrimePage() => new()
+	{
+		Pieces =
+		{
+			new Engine_UiPageLayout.Piece { Role = "rule", Art = "Contents.motifs", At = new Vector2(207f, 236f) },
+			new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.TitleRole, Art = "Contents.Title", At = new Vector2(207f, 279f) },
+			new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.BodyRole, Art = "Contents.Text", At = new Vector2(35f, 194f) },
+			new Engine_UiPageLayout.Piece { Role = Engine_UiPageLayout.ScrollBarRole, Art = "Contents.Scrollbar", At = new Vector2(379f, -189f) },
+		},
+		Window = new Vector4(-6f, -200f, 394f, 200f),
+	};
 
 	private static void StatePurses(Dictionary<uint, Engine_UiScreenTemplate> screens)
 	{

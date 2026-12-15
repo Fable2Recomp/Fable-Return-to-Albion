@@ -1138,8 +1138,11 @@ public partial class Engine_UiReceiveItems : Node3D, IUiSurfaceView
 		}
 
 		int cloned = 0;
-		foreach (string piece in new[] { FrontName, BackName })
+		Engine_UiCardLayout? layout = Refii.Core.Engine_TitleGame.Active.CardLayout(8u);
+		string[] sides = { FrontName, BackName };
+		for (int side = 0; side < sides.Length; ++side)
 		{
+			string piece = sides[side];
 			Node3D? source = book.ArtSourceNode(piece);
 			Node3D? clone = book.Art(piece);
 			if (source is null || clone is null)
@@ -1147,7 +1150,7 @@ public partial class Engine_UiReceiveItems : Node3D, IUiSurfaceView
 				continue;
 			}
 
-			Engine_UiTheme.StandAtSource(clone, source);
+			Stand(clone, source, layout, side);
 			Engine_UiStatedPanel.CoverWindow(clone, piece);
 			panel.AddChild(clone);
 			if (piece == FrontName)
@@ -1176,6 +1179,24 @@ public partial class Engine_UiReceiveItems : Node3D, IUiSurfaceView
 		panel.LastReport = $"{cloned}/2 authored groups cloned" +
 			$"{(panel._iconMaterial is null ? ", icon material NOT owned" : string.Empty)}";
 		return panel;
+	}
+
+	/// <summary>
+	/// A side where the title's card template places it (<see cref="Refii.Core.Engine_TitleGame.CardLayout"/>,
+	/// its pieces front then back); art the template was not written for stands where it was authored.
+	/// </summary>
+	private static void Stand(Node3D clone, Node3D source, Engine_UiCardLayout? layout, int side)
+	{
+		if (layout is null || layout.Presentation != Presentation || side >= layout.Pieces.Count)
+		{
+			Engine_UiTheme.StandAtSource(clone, source);
+			return;
+		}
+
+		Engine_UiCardPiece place = layout.Pieces[side];
+		clone.Transform = new Transform3D(Basis.Identity,
+			new Vector3(place.X, place.Y, Engine_UiSceneBuilder.ToGodotZ(place.Z)));
+		Engine_UiElementBasis.Rebase(clone, Engine_UiElementBasis.ChainThrough(source));
 	}
 
 	/// <summary>Puts the guest's stated card on screen: strings, icon, and which side is up.</summary>

@@ -1,6 +1,7 @@
 // c++ -std=c++20 -Wall -Wextra -Werror -I Fable2/src/vfs/include tools/tests/coop_hero_seed_rule_test.cpp
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 
 #include "core/coop_hero_seed_rule.h"
 
@@ -62,6 +63,26 @@ int main() {
 
   Seed empty{};
   CHECK(empty.Held() == 0u && !empty.Arm(kInventory));
+
+  // The kinds the record writes: every seeded hash once, in the hero's order, with its GetECType id.
+  static_assert(std::size(kKinds) == std::size(kSeeded));
+  static_assert(kKinds[0].id == 13u && kKinds[0].hash == kInventory && kKinds[1].id == 15u &&
+                kKinds[1].hash == kModifiers && kKinds[2].id == 56u && kKinds[2].hash == kSpells &&
+                kKinds[3].id == 154u && kKinds[3].hash == kExpressions);
+  Seed record{{kKinds[0].hash, kKinds[1].hash, kKinds[2].hash, kKinds[3].hash}};
+  CHECK(record.Held() == 4u && record.Arm(kInventory) && record.Arm(kModifiers) && record.Arm(kSpells) &&
+        record.Arm(kExpressions));
+
+  // Hero two's creation at a join: no flag, no archive. Hero one's build in a save load: flag 1 and the save's.
+  static_assert(BuildTakes(Build::kJoin, 2u, 0u, 0u, 0u));
+  static_assert(!BuildTakes(Build::kJoin, 2u, 0u, 1u, 0u));
+  static_assert(!BuildTakes(Build::kJoin, 2u, 0u, 0u, 0x40001000u));
+  static_assert(!BuildTakes(Build::kJoin, 1u, 0u, 0u, 0u));
+  static_assert(BuildTakes(Build::kLoad, 1u, 0u, 1u, 0x40001000u));
+  static_assert(!BuildTakes(Build::kLoad, 1u, 0u, 1u, 0u));
+  static_assert(!BuildTakes(Build::kLoad, 1u, 0u, 0u, 0x40001000u));
+  static_assert(!BuildTakes(Build::kLoad, 2u, 0u, 1u, 0x40001000u));
+  static_assert(!BuildTakes(Build::kLoad, 1u, 3u, 1u, 0x40001000u));
 
   std::puts("coop_hero_seed_rule: ok");
   return 0;

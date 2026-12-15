@@ -2073,15 +2073,19 @@ impl Engine {
         }
     }
 
-    /// A session is up and addresses must not move: we host one, a peer is
-    /// in one with us by invite (for INVITE_DEFER_MAX), or a peer exchanged
+    /// A partner holds our addresses and they must not move: a peer is in a
+    /// session with us by invite (for INVITE_DEFER_MAX), or a peer exchanged
     /// title datagrams with us inside TITLE_TRAFFIC_WINDOW. A warmed or
     /// tunnelled game plane that carries nothing is not a game: counting it
     /// pinned every shard member's address for as long as the shard lived.
+    ///
+    /// A session we host with nobody in it is not a game either. Every join
+    /// path ends in an accepting InviteReply, which puts the joiner in
+    /// `session_peers` before its first datagram, so an empty hosted session
+    /// pins nothing. Counting it kept a host that its partner had left on the
+    /// old /24 while the shard moved on, and a joiner deriving the host's
+    /// address from the current shard named one the host did not hold.
     fn game_in_progress(&self) -> bool {
-        if self.local_session.is_some() {
-            return true;
-        }
         let now = Instant::now();
         if self
             .session_peers
@@ -2418,8 +2422,9 @@ impl Engine {
                 }
             }
             Some(current) => {
-                // A session no longer pins the shard (see above): it pins the
-                // addresses, which a move made mid-game keeps.
+                // A session no longer pins the shard (see above): its partners
+                // pin the addresses (game_in_progress), which a move made
+                // mid-game keeps.
                 let session_active = self.local_session.is_some();
                 if !self.shard_cooldown_elapsed() {
                     tracing::debug!("shard settle skipped (migration cooldown)");

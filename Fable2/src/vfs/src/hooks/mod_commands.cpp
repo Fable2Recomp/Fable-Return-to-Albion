@@ -174,8 +174,8 @@
 //                        instance of effect HASH (its bank key), at X Y Z or riding handle ENTITY
 //                        (0 for none) in its frame, offset by OX OY OZ along its axes and turned
 //                        with it (guest_fx below); SCALE and INTENSITY the instance's own
-//                        setters; LOOP 1 spawns it again each time it retires; R G B the tint, on
-//                        the instance's own material copy (particle_dress.cpp TintFxInstance)
+//                        setters; LOOP 1 spawns it again each time it retires; R G B the tint, stated
+//                        to the instance's constructor (particle_dress.cpp ExchangeSpawnTint)
 //   fx_stop ID           ends it: the guest's kill (a zero-frame fade) and our reference released
 //   fx_reload            the guest's particle bank read again through its own loader after a
 //                        remount (particle_dress.cpp ReloadParticleBank)
@@ -224,7 +224,7 @@ extern "C" uint32_t refii_household_resolve_uid(PPCContext* ctx, uint8_t* base, 
 
 namespace refii::vfs {
 // particle_dress.cpp
-void TintFxInstance(const PPCContext& ctx, uint8_t* base, uint32_t instance, const float* rgb);
+const float* ExchangeSpawnTint(const float* rgb);
 bool ReloadParticleBank(PPCContext& ctx, uint8_t* base);
 // gdb_hot_reload.cpp
 void GdbReload(PPCContext& ctx, uint8_t* base, const std::string& path);
@@ -919,7 +919,7 @@ void RaiseMenuRow(PPCContext& ctx, uint8_t* base, const std::vector<std::string>
 // instance+52 and every emitter's +408, behind SetParticleAlpha (0x8276701c). There is no colour
 // on an instance (the constructor initialises +48, +52 and +68 as single floats; a particle's
 // colour is its system's material keyframe table), so a TINT is the instance's emitters pointed at
-// a tinted copy of that material (particle_dress.cpp TintFxInstance).
+// a tinted copy of that material (particle_dress.cpp ExchangeSpawnTint).
 //
 // END OF LIFE: `sub_83232048(inst, frames)` sets every element's +0xC0 = +0xC4 = frames; zero fails
 // the liveness test at once and the retire pass `sub_83234338` drops the instance, writing -1 back
@@ -1199,7 +1199,9 @@ bool Start(PPCContext& ctx, uint8_t* base, Played& p) {
   if (!Where(ctx, base, p, xyz)) {
     return false;
   }
+  const float* const outer_tint = refii::vfs::ExchangeSpawnTint(p.tint);
   p.holder = Spawn(ctx, base, p.hash);
+  refii::vfs::ExchangeSpawnTint(outer_tint);
   const uint32_t instance = Instance(base, p.holder);
   if (instance == 0u) {
     Drop(ctx, base, p.holder);
@@ -1211,8 +1213,6 @@ bool Start(PPCContext& ctx, uint8_t* base, Played& p) {
     SetFloat(ctx, base, instance, kSetScale, p.scale);
   }
   SetFloat(ctx, base, instance, kSetIntensity, p.intensity);
-  // On top of the effect's own tint, which the constructor hook has already put on its material.
-  refii::vfs::TintFxInstance(ctx, base, instance, p.tint);
   return true;
 }
 
@@ -1763,34 +1763,6 @@ std::atomic<int32_t> g_camera_mode[2] = {-1, -1};
 /// LookAt), as the chunk states them.
 std::atomic<int32_t> g_camera_held[2] = {0, 0};
 
-/// The camera manager of the player keyed `player` (1 or 2) in the guest's player map: game+0x9C
-/// ({key, Player, _} from container+8 to +0xC), Player+4 the holder, holder+4 the manager — the
-/// hops the split-screen tick takes. 0 when there is none.
-uint32_t CameraManagerOf(uint8_t* base, int32_t player) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  const uint32_t root = refii::mods::LoadU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = plausible(root) ? refii::mods::LoadU32(base, root + 0xCu) : 0u;
-  const uint32_t map = plausible(game) ? refii::mods::LoadU32(base, game + 0x9Cu) : 0u;
-  if (!plausible(map)) {
-    return 0u;
-  }
-  const uint32_t begin = refii::mods::LoadU32(base, map + 0x8u);
-  const uint32_t end = refii::mods::LoadU32(base, map + 0xCu);
-  if (!plausible(begin) || end <= begin || end - begin > 0x1000u) {
-    return 0u;
-  }
-  for (uint32_t entry = begin; entry + 12u <= end; entry += 12u) {
-    if (refii::mods::LoadU32(base, entry) != static_cast<uint32_t>(player)) {
-      continue;
-    }
-    const uint32_t record = refii::mods::LoadU32(base, entry + 4u);
-    const uint32_t holder = plausible(record) ? refii::mods::LoadU32(base, record + 4u) : 0u;
-    const uint32_t manager = plausible(holder) ? refii::mods::LoadU32(base, holder + 4u) : 0u;
-    return plausible(manager) ? manager : 0u;
-  }
-  return 0u;
-}
-
 }  // namespace
 
 extern "C" int32_t refii_mod_camera_mode(int32_t player) {
@@ -1813,13 +1785,14 @@ extern "C" int32_t refii_mod_camera_override(int32_t player, int32_t mode, float
   return 1;
 }
 
-extern "C" float refii_mod_camera_fov(uint8_t* base, int32_t player) {
-  const uint32_t manager = base != nullptr && (player == 1 || player == 2) ? CameraManagerOf(base, player) : 0u;
-  if (manager == 0u) {
+/// The FOV of the block the camera manager's getter last stated for `player` (rex_lhCameraManager_Block, TU1
+/// 0x82265F90 / disc 0x82265F50, `addi r3,r31,0x90` its answer, FOV at +0x30; refii_mod_camera_stated).
+extern "C" float refii_mod_camera_fov(uint8_t* /*base*/, int32_t player) {
+  float block[11];
+  if (refii_mod_camera_stated(player, block) == 0) {
     return 0.0f;
   }
-  const float radians = refii::mods::LoadF32(base, manager + 0xC0u);
-  return std::isfinite(radians) && radians > 0.0f ? radians * (180.0f / 3.14159265f) : 0.0f;
+  return std::isfinite(block[9]) && block[9] > 0.0f ? block[9] : 0.0f;
 }
 
 namespace refii::vfs {

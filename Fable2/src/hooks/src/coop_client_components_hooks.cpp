@@ -54,6 +54,7 @@
 
 #include "core/guest_build.h"
 #include "core/guest_state.h"
+#include "core/refii_mod.h"
 
 extern "C" uint8_t* RefiiGuestBase(void);
 
@@ -89,10 +90,12 @@ bool Plausible(uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; }
 
 bool IsNil(uint8_t* base, uint32_t node) { return !Plausible(node) || refii::vfs::LoadGuestU8(base, node + 0x11u) != 0u; }
 
-/// A component hash's kind, as `sub_82630218` (TU1; disc `sub_82644968`) finds it: the registry
-/// `*(*(*(*(root)+0xC)+0x58)+4)+4` holds 24-byte records [+8, +0xC) sorted by hash (+0); the kind is
-/// the found record's +0x14 (the factory at +4, its +0x10). 0 when the hash is not registered.
-uint32_t KindOf(uint8_t* base, uint32_t hash) {
+/// A component hash's kind, as the build loop finds it: the registry the loop loads inline
+/// (`*(*(*(*(root)+0xC)+0x58)+4)+4`, TU1 0x8238DEF0..0x8238DF00 / disc 0x823936C0..0x823936D0; no getter), its
+/// lookup `sub_82630218(registry, hash)` (disc `sub_82644968`; the factory, or 0), the kind at the factory's +0x10
+/// (0x8238DF10 / 0x823936E0). The lookup keeps two words below its caller's stack pointer, so it runs below
+/// `sp`, the build loop's frame. 0 when the hash is not registered.
+uint32_t KindOf(uint8_t* base, uint32_t sp, uint32_t hash) {
   using refii::vfs::LoadGuestU32;
   uint32_t at = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
   for (uint32_t offset : {0xCu, 0x58u, 0x4u, 0x4u}) {
@@ -104,23 +107,14 @@ uint32_t KindOf(uint8_t* base, uint32_t hash) {
   if (!Plausible(at)) {
     return 0u;
   }
-  uint32_t first = LoadGuestU32(base, at + 8u);
-  const uint32_t last = LoadGuestU32(base, at + 0xCu);
-  if (!Plausible(first) || last < first || (last - first) % 0x18u != 0u || (last - first) > 0x18u * 4096u) {
+  PPCContext work{};
+  work.r1.u64 = (sp - 0x100u) & ~0xFu;
+  work.r3.u64 = at;
+  work.r4.u64 = hash;
+  if (!refii::mods::CallGuest(work, base, refii::guest::Address(0x82630218u)) || !Plausible(work.r3.u32)) {
     return 0u;
   }
-  uint32_t count = (last - first) / 0x18u;
-  while (count > 0u) {
-    const uint32_t half = count / 2u;
-    const uint32_t middle = first + half * 0x18u;
-    if (LoadGuestU32(base, middle) < hash) {
-      first = middle + 0x18u;
-      count -= half + 1u;
-    } else {
-      count = half;
-    }
-  }
-  return first != last && LoadGuestU32(base, first) == hash ? LoadGuestU32(base, first + 0x14u) : 0u;
+  return LoadGuestU32(base, work.r3.u32 + 0x10u);
 }
 
 /// The node after `node` in the definition's map, as `sub_82300128` steps it (left +0, parent +4,
@@ -153,7 +147,7 @@ bool DefinitionLists(uint8_t* base, uint32_t sp, uint32_t want) {
   }
   uint32_t node = LoadGuestU32(base, head);
   for (uint32_t steps = 0u; Plausible(node) && node != head && !IsNil(base, node) && steps < 1024u; ++steps) {
-    if (KindOf(base, LoadGuestU32(base, node + 0xCu)) == want) {
+    if (KindOf(base, sp, LoadGuestU32(base, node + 0xCu)) == want) {
       return true;
     }
     node = NextNode(base, node);

@@ -28,6 +28,7 @@
 #include "core/guest_build.h"
 #include "core/guest_state.h"
 #include "core/gui_native_calls.h"
+#include "hooks/display_box_router_stated.h"
 #include "hooks/menu_box_stated.h"
 #include "hooks/ppc_externs.h"
 
@@ -472,9 +473,10 @@ REX_EXTERN(rex_lhAcceptHoldBox_Close) {
 
 // A BOX DESTROYED WHILE OPEN. The queues hold their boxes by counted pointer, whose deleter
 // (`sub_82529238`) runs the class's slot 0. The queue's tick releases its current box only once its
-// slot 5 answers 0, after a Close; the owner's teardown (`sub_82373458` 0x82373588 / 0x823735a0,
-// inlined on disc at `sub_82335218` 0x823353bc / 0x823353d4) releases both queues' current boxes
-// with no Close. Slot 0 is `sub_823CF618` for query, adjuster, intermission, acceptance and button
+// slot 5 answers 0, after a Close; the owner's teardown (`sub_82373458` 0x82373588 / 0x823735a0, disc
+// `sub_82307830` 0x82307960 / 0x82307978) and the GuiManager ctor replacing an old owner (0x8236D220 /
+// 0x8236D238, disc `sub_82335218` 0x823353bc / 0x823353d4) release both queues' current boxes with no
+// Close. Slot 0 is `sub_823CF618` for query, adjuster, intermission, acceptance and button
 // (disc `sub_828422C0`), `sub_823CFB70` for the quest box (disc `sub_823BE1B0`) and `sub_8299E400`
 // for the hold-to-accept card (disc `sub_82841B80`); each states `@DisplayBox.Close` for a box whose
 // open byte still stands.
@@ -673,7 +675,8 @@ void StateMenuBoxClose(uint8_t* base, uint32_t box) {
 // by name (`sub_826B9D00`, released at 0x826B9A64 / 0x8240D4CC), and otherwise pushes, TU1
 // `0x826B9A78 mr r4,r31; 0x826B9A7C addi r3,r30,4; 0x826B9A80 bl sub_822F5948` / disc 0x8240D4E0..
 // 0x8240D4E8 `bl sub_827F18F0`. RefiiBoxQueued sits on the `addi` (not the branch target before it):
-// r31 holds the caller's box reference, its first word the box.
+// r31 holds the caller's box reference, its first word the box; r30 the queue, whose waiting count the
+// router's state keeps (hooks/display_box_router_stated.cpp).
 // ---------------------------------------------------------------------------------------------
 
 namespace {
@@ -698,6 +701,23 @@ void PostSeat(uint32_t box, int32_t player) {
     refii::vfs::PostGuiNativeCall(std::move(call));
 }
 
+// THE SEAT ON THE CALL FEED. A styled `GUI.DisplayInfoBoxParams` queues no box: it pushes its record
+// straight onto the TopBox manager inside the call — TU1 `0x823036E8 lwz r10,0x20(r11)` /
+// `0x823036EC lwz r3,0x58(r10)` / `0x823036F0 bl sub_8230C908` (disc 0x82905378..0x82905380
+// `bl sub_82332D48`), the record's +0 the FNV-1 of its `Name` (0x823035FC `bl Fnv1HashWithBasis`,
+// basis 0x811C9DC5; `stw r4,0(r31)` 0x8230B588; disc 0x8290528C / 0x823319C8). No player is an
+// argument, so RefiiBoxQueued never sees it. The scope is stated on the feed itself, in order with
+// the calls it brackets: `@Gui.Seat <player>` (0 when no scope is open).
+void PostCallSeat(int32_t player) {
+    refii::vfs::GuiNativeCall call;
+    call.name = "@Gui.Seat";
+    refii::vfs::GuiNativeArgument seat;
+    seat.kind = refii::vfs::GuiNativeArgument::Kind::kString;
+    seat.text = std::to_string(player);
+    call.arguments.push_back(std::move(seat));
+    refii::vfs::PostGuiNativeCall(std::move(call));
+}
+
 }  // namespace
 
 namespace refii::vfs {
@@ -707,17 +727,20 @@ void BoxSeatEnter(uint8_t* /*base*/, int32_t player) {
         return;
     }
     t_seat_scopes.push_back(player);
+    PostCallSeat(player);
 }
 
 void BoxSeatLeave(uint8_t* /*base*/) {
     if (!t_seat_scopes.empty()) {
         t_seat_scopes.pop_back();
+        PostCallSeat(t_seat_scopes.empty() ? 0 : t_seat_scopes.back());
     }
 }
 
 }  // namespace refii::vfs
 
-void RefiiBoxQueued(PPCRegister& r31) {
+void RefiiBoxQueued(PPCRegister& r31, PPCRegister& r30) {
+    refii::vfs::DisplayBoxQueued(r30.u32);
     uint8_t* base = RefiiGuestBase();
     if (t_seat_scopes.empty() || base == nullptr || r31.u32 < 0x10000u) {
         return;

@@ -68,7 +68,6 @@
 
 /// Player two brought a hero (a character from a save) rather than standing as the plain henchman.
 extern "C" int RefiiCoopGetOwnHero(void);
-extern "C" uint8_t* RefiiGuestBase(void);
 /// mod_events.cpp: on the online host, hero two's use target as the joiner states it.
 extern "C" int32_t refii_household_joiner_use_target(PPCContext* ctx, uint8_t* base, uint32_t comp77, uint32_t* out);
 
@@ -107,42 +106,14 @@ Session g_open;
 thread_local uint32_t t_owner_use = 0u;
 thread_local uint32_t t_owner_target = 0u;
 
-/// Inside a partner's screen bound to the viewer (kViewerOwnersProperties): the owner's player, and how
-/// deep the lend is (only the outermost scope lends and restores).
+/// Inside a partner's screen bound to the viewer (kViewerOwnersProperties): the viewer's hero, the owner's
+/// properties its lookups answer (RefiiEstateLentProperties), and the owner's player.
+thread_local uint32_t t_lend_hero = 0u;
+thread_local uint32_t t_lend_props = 0u;
 thread_local int32_t t_lend_owner = 0;
-thread_local uint32_t t_lend_depth = 0u;
 
-/// The (kind, component) pair entry the guest reads for `entity`'s component `kind`, its address: the
-/// entity's index table at +0x8C (a byte per kind naming the pair, `lbz r10,<kind>(r11)`), the pairs from
-/// +0x48 to +0x4C, 8 bytes each with the component at +4 (`lwz r11,0x48(r6) ; rotlwi r10,r10,3 ; add ;
-/// lwz …,4(r9)`, the binding 0x826B1ABC..0x826B1AD0 / disc 0x82596D6C), else the pairs searched by kind
-/// (the binding's own fallback, 0x826B1AE0..0x826B1B94). 0 when the entity has no such component: the
-/// presence bit `entity+0x24 + kind/32·4`, bit kind%32 (`lwz r11,0x2C(r6) ; extrwi r10,r11,1,18` for 77).
-uint32_t PairSlot(uint8_t* base, uint32_t entity, uint32_t kind) {
-  using refii::vfs::LoadGuestU32;
-  if (!Heap(entity) || kind >= 256u ||
-      ((LoadGuestU32(base, entity + 0x24u + (kind / 32u) * 4u) >> (kind % 32u)) & 1u) == 0u) {
-    return 0u;
-  }
-  const uint32_t pairs = LoadGuestU32(base, entity + 0x48u);
-  const uint32_t end = LoadGuestU32(base, entity + 0x4Cu);
-  if (!Heap(pairs) || end < pairs || end - pairs > 8u * 512u) {
-    return 0u;
-  }
-  const uint32_t index = LoadGuestU32(base, entity + 0x8Cu);
-  if (Heap(index)) {
-    const uint32_t at = pairs + 8u * base[index + kind];
-    if (at + 8u <= end && LoadGuestU32(base, at) == kind) {
-      return at;
-    }
-  }
-  for (uint32_t at = pairs; at + 8u <= end; at += 8u) {
-    if (LoadGuestU32(base, at) == kind) {
-      return at;
-    }
-  }
-  return 0u;
-}
+/// The r1 of page 1's call that is about to run (RefiiEstatePageOneCall), 0 none.
+thread_local uint32_t t_page_one_call = 0u;
 
 }  // namespace
 
@@ -172,48 +143,32 @@ const EstateSession* EstateSessionOf(uint32_t screen) {
   return screen != 0u && g_open.screen == screen ? &g_open.facts : nullptr;
 }
 
-EstateTargetScope::EstateTargetScope(uint32_t screen) : use_(t_owner_use), target_(t_owner_target) {
+EstateTargetScope::EstateTargetScope(uint32_t screen)
+    : use_(t_owner_use), target_(t_owner_target), lend_hero_(t_lend_hero), lend_props_(t_lend_props),
+      lend_owner_(t_lend_owner) {
   const EstateSession* facts = EstateSessionOf(screen);
-  if (facts != nullptr && facts->access == static_cast<uint8_t>(refii::coop::EstateAccess::kPartner) &&
-      facts->owner_use != 0u && facts->target != 0u) {
+  if (facts == nullptr || facts->access != static_cast<uint8_t>(refii::coop::EstateAccess::kPartner)) {
+    return;
+  }
+  if (facts->owner_use != 0u && facts->target != 0u) {
     t_owner_use = facts->owner_use;
     t_owner_target = facts->target;
   }
   // THE OWNER'S PROPERTIES IN THE VIEWER'S PLACE (mod_events.cpp RefiiEstateBuyerOpens, kViewerOwnersProperties):
-  // the viewer's comp69 pair points at the owner's properties until the outermost scope ends, so the screen's
-  // own reads of its bound hero's properties are the owner's. Nothing outside the screen's four slots
-  // (OnEnter, Update, OnMenuEvent, the confirm) runs inside the scope.
-  uint8_t* base = RefiiGuestBase();
-  if (facts == nullptr || base == nullptr || facts->access != static_cast<uint8_t>(refii::coop::EstateAccess::kPartner) ||
-      facts->lend_hero == 0u || facts->lend_props == 0u) {
-    return;
-  }
-  if (t_lend_depth++ != 0u) {
-    nested_ = true;  // an outer scope lent it
-    return;
-  }
-  lent_slot_ = PairSlot(base, facts->lend_hero, 69u);
-  if (lent_slot_ != 0u) {
-    lent_was_ = refii::vfs::LoadGuestU32(base, lent_slot_ + 4u);
-    refii::mods::StoreU32(base, lent_slot_ + 4u, facts->lend_props);
+  // the screen's own lookups of its bound hero's properties answer the owner's (RefiiEstateLentProperties).
+  if (facts->lend_hero != 0u && facts->lend_props != 0u) {
+    t_lend_hero = facts->lend_hero;
+    t_lend_props = facts->lend_props;
     t_lend_owner = facts->owner;
   }
-  counted_ = true;
 }
 
 EstateTargetScope::~EstateTargetScope() {
   t_owner_use = use_;
   t_owner_target = target_;
-  if (!counted_ && !nested_) {
-    return;
-  }
-  --t_lend_depth;
-  if (counted_ && lent_slot_ != 0u) {
-    if (uint8_t* base = RefiiGuestBase()) {
-      refii::mods::StoreU32(base, lent_slot_ + 4u, lent_was_);
-    }
-    t_lend_owner = 0;
-  }
+  t_lend_hero = lend_hero_;
+  t_lend_props = lend_props_;
+  t_lend_owner = lend_owner_;
 }
 
 int32_t EstateOwnerPlayer(const PPCContext& ctx, uint8_t* base, uint32_t building) {
@@ -228,6 +183,45 @@ int32_t EstateOwnerPlayer(const PPCContext& ctx, uint8_t* base, uint32_t buildin
 
 }  // namespace refii::vfs
 
+// PAGE 1'S OWN CALLS. Page 1 (`rex_lhGuiRealEstatePage1_Fill`, TU1 0x82998FB0 / disc 0x828ED8C0) calls the
+// three estate getters these hooks answer differently for it at exactly these sites, each `bl` preceded by its
+// argument setup and reached by no jump:
+//   Owner     `mr r3,r25` / `bl Lua_Building_GetBuildingOwner` 0x829996B4 (disc 0x828EDFC4)
+//   Occupant  `mr r3,r25` / `bl sub_8282D5D8` 0x82999738 (disc `bl sub_8274F908` 0x828EE048)
+//   GetTitle  `bl Lua_Stats_GetTitle` 0x829995DC, 0x82999690, 0x829996A8 (disc 0x828EDEEC, 0x828EDFA0, 0x828EDFB8)
+// RefiiEstatePageOneCall sits on each `bl` with page 1's r1; the callee's hook sees the same r1 at its entry
+// (TakeEstatePageOneCall), a call made deeper (Owner's own Occupant call) a lower one.
+void RefiiEstatePageOneCall(PPCRegister& r1) { t_page_one_call = r1.u32; }
+
+// THE BOUND HERO'S PROPERTIES, as the screen looks them up: comp 69 found inline (the presence bit `extrwi
+// r10,r11,1,26` of +0x2C, then the table `lbz r10,0x45(r11)` or the pairs' lower bound), at these four sites,
+// each at `lwz r11,0x8C(<hero>)` after the presence test, the table path's continuation the jump target:
+//   binding `sub_826B1A08`  0x826B1BC0 / disc 0x82596E70, hero r6,  r11 → `stw r11,0x94(r30)` 0x826B1BE0 / 0x82596E90
+//   rows    `sub_82998300`  0x82998728 / disc 0x828ED038, hero r20, r29 → `li r11,1` 0x8299874C / 0x828ED05C
+//   page 1  `sub_82998FB0`  0x829993E0 / disc 0x828EDCF0, hero r28, r31 → `li r11,1` 0x82999404 / 0x828EDD14
+//   tick    `sub_8299A728`  0x8299AB48 / disc 0x828EF460, hero r31, r30 → `li r11,1` 0x8299AB6C / 0x828EF484
+// Inside a lend (EstateTargetScope) the viewer's lookup answers the owner's properties: true jumps to the table
+// path's own continuation with <answer> set.
+bool RefiiEstateLentProperties(PPCRegister& hero, PPCRegister& answer) {
+  if (t_lend_props == 0u || hero.u32 != t_lend_hero) {
+    return false;
+  }
+  answer.u64 = t_lend_props;
+  return true;
+}
+
+namespace refii::vfs {
+
+bool TakeEstatePageOneCall(uint32_t r1) {
+  if (t_page_one_call == 0u || r1 != t_page_one_call) {
+    return false;
+  }
+  t_page_one_call = 0u;
+  return true;
+}
+
+}  // namespace refii::vfs
+
 namespace {
 /// Page 1's frame (its r1) whose owner caption, a wide string at r1+0x64 (`addi r3,r1,0x100+var_9C`,
 /// TU1 0x829996E8 / disc 0x828EDFF8), holds the host's stated owner text; 0 none.
@@ -236,7 +230,7 @@ constexpr uint32_t kCaptionOffset = 0x64u;
 }  // namespace
 
 // TU1 0x8282D410 / disc 0x8274F740 (r3 the CECBuilding, the owner entity in r3). On an online joiner, asked
-// by page 1 (return address TU1 0x829996B8 / disc 0x828EDFC8) for a building whose owner is no hero: the
+// by page 1 (its call at TU1 0x829996B4 / disc 0x828EDFC4, TakeEstatePageOneCall) for a building whose owner is no hero: the
 // caption is the text the host's page shows (EstateStatedCaptionText), made into page 1's own caption string
 // (EstateCaptionFromText) and handed over by RefiiEstateOwnerStatedText (below). When the host stated none,
 // this machine's own answer stands (its replica, else "Unknown").
@@ -246,6 +240,7 @@ constexpr uint32_t kCaptionOffset = 0x64u;
 REX_EXTERN(rex_CECBuilding_Owner) {
   const uint32_t record = ctx.r3.u32;
   const PPCContext entry = ctx;
+  const bool page_one = refii::vfs::TakeEstatePageOneCall(entry.r1.u32);
   __imp__rex_CECBuilding_Owner(ctx, base);
   if (!Heap(record)) {
     return;
@@ -257,7 +252,6 @@ REX_EXTERN(rex_CECBuilding_Owner) {
     ctx.r3.u64 = refii_mod_player_hero(base, owner);
     return;
   }
-  const bool page_one = static_cast<uint32_t>(entry.lr) == refii::guest::Address(0x829996B8u);
   if (page_one && Heap(building) && refii_mod_player_here(1) != 0) {
     const uint64_t uid = (static_cast<uint64_t>(refii::vfs::LoadGuestU32(base, building + 0x14u)) << 32) |
                          refii::vfs::LoadGuestU32(base, building + 0x18u);
@@ -535,9 +529,8 @@ REX_EXTERN(rex_lhEntity_DisplayName) {
 // made into the CharString the call returns (`*out` the rep, as `lhCharString_CtorFromCStr` makes it). A
 // titleless owner gives the empty tag, as page 1 does for a titleless viewer.
 REX_EXTERN(rex_lhStats_GetTitle) {
-  const uint32_t ret = static_cast<uint32_t>(ctx.lr);
-  if (t_lend_owner == 0 || (ret != refii::guest::Address(0x829995E0u) && ret != refii::guest::Address(0x82999694u) &&
-                            ret != refii::guest::Address(0x829996ACu))) {
+  const bool page_one = refii::vfs::TakeEstatePageOneCall(ctx.r1.u32);
+  if (t_lend_owner == 0 || !page_one) {
     __imp__rex_lhStats_GetTitle(ctx, base);
     return;
   }

@@ -115,6 +115,8 @@ bool StatedPubGameProfile(uint32_t* out, char* name, uint32_t name_capacity, cha
 
 // Fable2/src/vfs/src/core/sim_clock_state.cpp — the game loop's clock and tick as the guest last stored them.
 bool StatedSimClock(double* out_seconds, uint32_t* out_tick);
+// Same file — the world frame counter as its writers stored it (hooks/world_frame_stated.cpp).
+uint32_t StatedWorldFrame();
 // Fable2/src/vfs/src/core/culture_state.cpp — row `index`'s locale code as the XLip getter wrote it.
 uint32_t StatedCultureCode(uint32_t index, char* out, uint32_t capacity);
 // Fable2/src/vfs/src/core/environment_state.cpp — the clock, precipitation and theme lists of the

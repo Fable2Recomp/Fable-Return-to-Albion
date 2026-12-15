@@ -182,14 +182,16 @@ void RefiiCoopJobMeterPlayer(PPCRegister& r3) {
 // `bl sub_82264230` 0x8230C5C0..0x8230C5D0, then `lwz r11,0x28(r3)` / `lwz r10,0x28(r23)` / `cmpw` / `bne` → not
 // handled (0x8230C5E0..0x8230C5EC; disc 0x82332A00..0x82332A2C), and holds only while that Player's hero stands
 // (`bl sub_8229EE78` 0x8230C5F0, its speed against 1.0). After the `bl` (`r3`, Player 1): player two's while a job
-// sign's acceptance box is player two's (core Lua `Refii._job_asker` 2), so their hold of A takes the job.
-void RefiiCoopTopBoxPlayer(PPCRegister& r3) {
+// sign's acceptance box is player two's (core Lua `Refii._job_asker` 2) AND the press (r23, its pad at +0x28) came
+// from player two's pad, so their hold of A takes the job; player one's own press always stays player one's.
+void RefiiCoopTopBoxPlayer(PPCRegister& r3, PPCRegister& r23) {
   uint8_t* base = RefiiGuestBase();
-  if (base == nullptr || RefiiCoopJobAsker() != 2 || RefiiCoopGetOwnHero() == 0) {
+  if (base == nullptr || RefiiCoopJobAsker() != 2 || RefiiCoopGetOwnHero() == 0 || !Plausible(r23.u32)) {
     return;
   }
   const uint32_t two = PlayerWithId(base, 2u);
-  if (Plausible(two)) {
+  if (Plausible(two) && refii::vfs::LoadGuestU32(base, two + 0x28u) < 4u &&
+      refii::vfs::LoadGuestU32(base, two + 0x28u) == refii::vfs::LoadGuestU32(base, r23.u32 + 0x28u)) {
     r3.u64 = two;
   }
 }

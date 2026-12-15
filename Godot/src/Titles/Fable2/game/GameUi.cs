@@ -7822,9 +7822,11 @@ public partial class GameUi : Node, IGameTitleUi
 						_presentation?.Strings, hostNotice);
 
 					// Whose the box is on a split screen: the window's (drawn once, where the shared screen
-					// has it), or the one player a Refii notice is addressed to (drawn in that half only).
+					// has it), or the one player its guest call was made for or a Refii notice is addressed
+					// to (drawn in that half only).
 					int noticeSeat = Engine_HudLayout.NoticeSeat(
-						topFront.Present, hostNotice is not null, noticePlayer);
+						topFront.Present, hostNotice is not null, noticePlayer,
+						topFront.Present ? _boxes.TopBoxSeatOf(topFront.NameHash) : 0);
 					_hud.NoticeSeat = noticeSeat;
 					if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
 					{
@@ -7867,8 +7869,11 @@ public partial class GameUi : Node, IGameTitleUi
 						_hudTwo.JobPlayer = jobSeat;
 					}
 
+					// A job's meter is its stated worker's (value 26): the job scripts' StartExpressionMeterPip always arms pip A
+					// (`li r4,1`, TU1 0x82307068 / disc 0x82908970) and its press test asks Player 1 (TU1 0x823D1218 / disc
+					// 0x824F0F58), so the arm bytes never name player two. Mode 1-3 is set only by those natives (qj001-qj003).
 					int armed = (meter.ArmedA ? 1 : 0) | (meter.ArmedB ? 2 : 0);
-					_hud.ExpressionPlayers = armed != 0 ? armed : jobSeat == 2 ? 2 : 1;
+					_hud.ExpressionPlayers = jobSeat is 1 or 2 && meter.Mode != 0 ? jobSeat : armed != 0 ? armed : jobSeat == 2 ? 2 : 1;
 					_hud.WheelPlayer = _cachedWheelPlayer;
 					if (Engine_Views.Split && _hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
 					{

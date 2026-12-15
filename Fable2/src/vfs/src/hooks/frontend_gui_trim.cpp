@@ -1,14 +1,23 @@
-// THE FRONT-END GUI'S ENTER AND UPDATE, TRIMMED (Fable 2). Godot draws the front end; the guest's own Enter
-// (`lhFrontEnd_Enter`, TU1 0x82378618 / disc 0x823790B8) and Update (`lhFrontEnd_Update`, TU1 0x82379170 /
-// disc 0x82379C10) run forwarded, and these jumps step over what only made pixels. The bodies are the same
-// instructions on both builds, the disc's at +0xAA0. Kept by construction: the input handler's
-// registration, the screens' bind / activate and park gates, the backdrop load and its bind
-// (`lhFrontEnd_BindScrollingElement`, which Godot's backdrop follows), the music, the last profile's gamma
-// and volumes, the save-naming flag `byte_83319641` and the save limit (RefiiFrontEndSaveLimit), the
-// GUI clocks, the panorama branch and the active screen's Update.
+// THE FRONT-END GUI'S PRELOAD, ENTER AND UPDATE, TRIMMED (Fable 2). Godot draws the front end; the guest's own
+// preload (TU1 `sub_82378500` / disc `sub_82378FA0`), Enter (`lhFrontEnd_Enter`, TU1 0x82378618 / disc
+// 0x823790B8) and Update (`lhFrontEnd_Update`, TU1 0x82379170 / disc 0x82379C10) run forwarded, and these jumps
+// step over what only made pixels. The three bodies are the same instructions on both builds, the disc's at
+// +0xAA0. Kept by construction: the input handler's registration, the screens'
+// bind / activate and park gates, the backdrop load and its bind (`lhFrontEnd_BindScrollingElement`, which
+// Godot's backdrop follows), the music, the last profile's gamma and volumes, the save-naming flag
+// `byte_83319641` and the save limit (RefiiFrontEndSaveLimit), the GUI clocks, the particle-system update
+// under GUI+0xCC (`sub_83234C38` / `sub_8322E3C0`, simulation) and the active screen's Update.
 #include <cstdint>
 
 #include "vfs_hooks_private.h"
+
+// Enter, the preview scene's stage lights (`lwz r3,8(r28)` 0x8237862C; `bl
+// lhGui_PreviewScene_CreateSceneObjects` 0x82378630 / disc 0x823790D0): four render creates into the scene's
+// +0x68, +0x60, +0x64 and its +0x54 list (`stw r3,0x68(r30)` 0x826D5E94, +0x60 0x826D5F94, +0x64 0x826D608C).
+// Godot's figure stage lights its own figures. The scene keeps the constructor's -1 handles and empty list
+// (`li r11,-1`; `stw r11,0x60/0x64/0x68(r3)` 0x826DA6C8.. / disc 0x8241AB38..), which its destructor tests
+// (`cmpwi r11,-1`) before any release. The next call, LoadTunableVectorGlobals, sets r3 itself.
+void RefiiFrontEndEnterSkipPreviewScene() {}
 
 // Enter, the two streamed textures (fe_f2logo, the A button) into GUI+0x104 / +0x10C and the ten FX
 // textures pushed onto GUI+0xF8: `li r3,0xC` 0x82378778 .. `blt` 0x82378A54, to `lwz r11,0xC8(r28)`
@@ -53,3 +62,12 @@ void RefiiFrontEndUpdateSkipCamera() {}
 // `lwz r3,0x10(r31)` 0x823793B8 to the epilogue `addi r1,r1,0xA0` 0x8237947C (disc 0x82379E58 →
 // 0x82379F1C).
 void RefiiFrontEndUpdateSkipTail() {}
+
+// Preload, the title's and the main menu's presentation particles: `lwz r3,0(r30)` .. `bl sub_826E3F30`
+// (GetRootElement, then the "ParticleEffect" element walk that pushes a descriptor per element onto the
+// screen's +28 list), 0x82378540 to `lwz r10,0xB4(r31)` 0x82378554 and 0x8237859C to `lwz r10,0xB8(r31)`
+// 0x823785B0 (disc `bl sub_826CAFA8`: 0x82378FE0 -> 0x82378FF4, 0x8237903C -> 0x82379050). The title's Bind
+// drops the same call on a rebuilt GUI, so both entries leave the list empty. r3 and r4 are set again before
+// the next use (`lwz r3,0x14(r10)`, `li r4,1`).
+void RefiiFrontEndPreloadSkipTitleParticles() {}
+void RefiiFrontEndPreloadSkipMenuParticles() {}

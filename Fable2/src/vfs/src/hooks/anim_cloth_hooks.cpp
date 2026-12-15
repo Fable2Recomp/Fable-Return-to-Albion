@@ -6,6 +6,7 @@
 #include "core/entity_component.h"
 #include "core/guest_build.h"
 #include "core/payload_bridge.h"
+#include "hooks/preview_pose_read.h"
 
 REX_EXTERN(__imp__rex_lhSkinning_BuildGpuPalette);
 REX_EXTERN(__imp__rex_lhSkeleton_FoldAndPublishPose);
@@ -50,7 +51,8 @@ bool ShouldFoldPoseInModern(const uint8_t* base, uint32_t comp6) {
   }
   const uint32_t comp3 = refii::fable2::EntityComponentAt(base, entity, 3u);
   if (comp3 != 0u) {
-    if (LoadGuestU8(base, comp3 + 132u) != 0u || LoadGuestU8(base, comp3 + 202u) != 0u ||
+    if (LoadGuestU8(base, comp3 + 132u) != 0u || refii::vfs::IsPosedPreviewFigure(entity) ||
+        LoadGuestU8(base, comp3 + 202u) != 0u ||
         RefiiPoseGateKeepsAnimated(base, comp3)) {
       return true;
     }

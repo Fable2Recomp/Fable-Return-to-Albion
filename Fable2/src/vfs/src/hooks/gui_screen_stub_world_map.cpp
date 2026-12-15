@@ -14,6 +14,7 @@
 
 #include <rex/logging.h>
 
+#include "core/entity_component.h"
 #include "core/guest_build.h"
 #include "core/refii_mod.h"
 #include "hooks/gui_screen_stub_support.h"
@@ -130,33 +131,11 @@ REX_EXTERN(rex_lhGuiWorldMapScreen_OnEnter) {
       Call(ctx, base, s.frame, 0x82193E38u, {entry + 0x68u});
     }
   }
-  if (hero != 0u && (base[hero + 0x90u] & 0x40u) != 0u && ((LoadU32(base, hero + 0x40u) >> 26) & 1u) != 0u) {
-    const uint32_t definition = LoadU32(base, hero + 0x8Cu);
-    const uint32_t begin = LoadU32(base, hero + 0x48u);
-    uint32_t component = 0u;
-    bool found = false;
-    if (definition != 0u) {
-      component = LoadU32(base, begin + 8u * base[definition + 0xFAu] + 4u);
-      found = true;
-    } else {
-      const uint32_t end = LoadU32(base, hero + 0x4Cu);
-      uint32_t at = begin;
-      int32_t count = static_cast<int32_t>(end - begin) >> 3;
-      while (count > 0) {
-        const int32_t half = count >> 1;
-        if (static_cast<int32_t>(LoadU32(base, at + 8u * static_cast<uint32_t>(half))) < 250) {
-          at += 8u * static_cast<uint32_t>(half) + 8u;
-          count -= half + 1;
-        } else {
-          count = half;
-        }
-      }
-      if (at != end && static_cast<int32_t>(LoadU32(base, at)) <= 250) {
-        component = LoadU32(base, at + 4u);
-        found = true;
-      }
-    }
-    if (found) {
+  // Component 250 of the hero standing in the world, as the OnEnter's inline lookup takes it (`lbz r10,0x90` /
+  // `rlwinm` 0x826C5C24, presence `extrwi r9,r10,1,5` on +0x40 0x826C5C50, the table / lower_bound 0x826C5C5C..
+  // 0x826C5D34; disc 0x825A1BBC..), then `bl sub_827FD9D8` 0x826C5D68.
+  if (hero != 0u && (base[hero + 0x90u] & 0x40u) != 0u) {
+    if (const uint32_t component = refii::fable2::EntityComponentAt(base, hero, 250u); component != 0u) {
       Call(ctx, base, s.frame, 0x827FD9D8u, {component});
     }
   }

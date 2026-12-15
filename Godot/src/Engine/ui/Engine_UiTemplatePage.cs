@@ -25,6 +25,9 @@ public sealed class Engine_UiTemplatePage
 	/// <summary>The page, parented by its screen in front of the book's plane.</summary>
 	public Node3D Root { get; }
 
+	/// <summary>The title piece's authored text (its `TextID` resolved), empty when the page has no title.</summary>
+	public string AuthoredTitle { get; private set; } = string.Empty;
+
 	private readonly Engine_UiTheme _art;
 
 	private readonly Engine_UiPageLayout _layout;
@@ -88,6 +91,7 @@ public sealed class Engine_UiTemplatePage
 				case Engine_UiPageLayout.TitleRole:
 					_title = clone as MeshInstance3D;
 					_titleRest = clone.Transform;
+					AuthoredTitle = clone.HasMeta("text") ? (string)clone.GetMeta("text") : string.Empty;
 					Root.AddChild(clone);
 					break;
 				case Engine_UiPageLayout.BodyRole:

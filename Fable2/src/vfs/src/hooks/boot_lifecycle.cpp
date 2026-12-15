@@ -91,30 +91,31 @@ void ReacquireFableCriticalSectionForStartupVideoWait(
   }
 }
 
-bool ShouldTraceGameDataBootBoundary(uint32_t lr) {
-  if (!refii::vfs::kTraceFrontendHandoffDiagnostics ||
-      !refii::vfs::VfsTracingEnabled()) {
-    return false;
-  }
+bool ShouldTraceGameDataBootBoundary() {
+  return refii::vfs::kTraceFrontendHandoffDiagnostics && refii::vfs::VfsTracingEnabled();
+}
 
-  switch (refii::guest::ToTu1(lr)) {
-  case 0x822F4094:
-  case 0x822F40CC:
-  case 0x822F4124:
-  case 0x822F413C:
-  case 0x822F4140:
-  case 0x822F4170:
-  case 0x822F41B0:
-  case 0x822F41F0:
-  case 0x822F4208:
-  case 0x822F443C:
-  case 0x822F49E8:
-    return true;
-  default:
+// THE CALLS THESE HOOKS TREAT AS THEIR OWN, named at the call site:
+//   the startup frame's wait: lhBinkMoviePlayer_Ctor's `bctrl` / `bl lhRenderer_SuspendThread` TU1 0x823890E4 /
+//     0x823890E8, disc 0x8236CF7C / 0x8236CF80 (RefiiStartupFrameWaitCall, r1 the Ctor's frame);
+//   GameData's final close: lhGameData_Init's `addi r3,r1,0xF0+var_90` / `bl lhFile_CloseAndRelease` 0x822F4200 /
+//     0x822F4204, disc 0x822F3D10 / 0x822F3D14, its only call of it (RefiiGameDataFinalClose, r3 the file).
+// Each callee's hook takes its mark when its entry matches (the same r1, the same file) and clears it.
+thread_local uint32_t t_startup_frame_wait_call = 0u;
+thread_local uint32_t t_game_data_final_close = 0u;
+
+bool TakeMark(uint32_t& mark, uint32_t value) {
+  if (mark == 0u || value != mark) {
     return false;
   }
+  mark = 0u;
+  return true;
 }
 } // namespace
+
+void RefiiStartupFrameWaitCall(PPCRegister& r1) { t_startup_frame_wait_call = r1.u32; }
+
+void RefiiGameDataFinalClose(PPCRegister& r3) { t_game_data_final_close = r3.u32; }
 
     // Ring-buffer init latch & synchronous InsertCallback live in src/payload/src/core/d3d_no_gpu.cpp.
 
@@ -125,7 +126,7 @@ REX_EXTERN(rex_lhRenderer_SuspendThread) {
   const uint32_t owner_guest = original_ctx.r3.u32;
   const uint32_t handoff_guest =
       owner_guest != 0 ? refii::vfs::LoadGuestU32(base, owner_guest + 4) : 0;
-  const bool native_startup_frame_wait = original_ctx.lr == refii::guest::Address(0x823890ECu);
+  const bool native_startup_frame_wait = TakeMark(t_startup_frame_wait_call, original_ctx.r1.u32);
 
   const bool tracing = refii::vfs::VfsTracingEnabled();
   const bool measure_time = tracing || native_startup_frame_wait;
@@ -140,7 +141,7 @@ REX_EXTERN(rex_lhRenderer_SuspendThread) {
                          "StartupVideoFrame_823889A8") ||
                      (refii::vfs::kTraceNonVfsBootFrameProbes &&
                       refii::vfs::VfsTracingEnabled() &&
-                      (original_ctx.lr == refii::guest::Address(0x823890ECu) ||
+                      (native_startup_frame_wait ||
                        refii::vfs::ShouldTracePostVideoBoundaryProbe(
                            "PostVideoFrame_823889A8")));
   if (trace) {
@@ -346,9 +347,10 @@ REX_EXTERN(rex_lhBinkPlayer_Draw) {
 REX_EXTERN(rex_lhBinkMoviePlayer_Ctor) {
   REX_FUNC_PROLOGUE();
 
+  // The Ctor's one caller is lhApp_RunStartupLoop (`bl` TU1 0x82377CD0 / disc 0x82378770; its other
+  // reference is its .pdata entry), so every call is the startup frame's construct.
   const PPCContext original_ctx = ctx;
-  const bool native_startup_frame_construct =
-      original_ctx.lr == refii::guest::Address(0x82377CD4u);
+  constexpr bool native_startup_frame_construct = true;
   const bool measure_time = native_startup_frame_construct || refii::vfs::VfsTracingEnabled();
   const auto begin = measure_time ? std::chrono::steady_clock::now()
                                   : std::chrono::steady_clock::time_point{};
@@ -357,11 +359,7 @@ REX_EXTERN(rex_lhBinkMoviePlayer_Ctor) {
       ShouldLogNativeStartupPlaybackAudit("NativeStartupFrame_82389040", 4, 1);
   const bool trace =
       refii::vfs::ShouldTracePostVideoTextureOwnedHandoffProbe(
-          "StartupVideoFrame_82389040") ||
-      (refii::vfs::kTraceNonVfsBootFrameProbes &&
-       refii::vfs::VfsTracingEnabled() && original_ctx.lr != refii::guest::Address(0x82377CD4u) &&
-       refii::vfs::ShouldTracePostVideoBoundaryProbe(
-           "PostVideoFrame_82389040"));
+          "StartupVideoFrame_82389040");
   if (native_startup_audit && !trace) {
     REXLOG_INFO(
         "Refii VFS native startup frame construct enter sub_82389040 "
@@ -480,7 +478,7 @@ REX_EXTERN(rex_lhFile_CloseAndRelease) {
   // original at the end is the passthrough for the guest's own objects.
 
   const PPCContext original_ctx = ctx;
-  const bool trace = ShouldTraceGameDataBootBoundary(original_ctx.lr);
+  const bool trace = ShouldTraceGameDataBootBoundary();
   if (trace) {
     REXLOG_INFO("VFS trace GameData file close/release enter lr=0x{:08X} "
                 "file=0x{:08X} words=0x{:08X} 0x{:08X} 0x{:08X} 0x{:08X}",
@@ -499,7 +497,7 @@ REX_EXTERN(rex_lhFile_CloseAndRelease) {
                     : 0);
   }
 
-  if (original_ctx.lr == refii::guest::Address(0x822F4208u) &&
+  if (TakeMark(t_game_data_final_close, original_ctx.r3.u32) &&
       refii::vfs::LooksLikeGuestPointer(original_ctx.r3.u32)) {
     const uint32_t vtable = refii::vfs::LoadGuestU32(base, original_ctx.r3.u32);
     const uint32_t total_stream =

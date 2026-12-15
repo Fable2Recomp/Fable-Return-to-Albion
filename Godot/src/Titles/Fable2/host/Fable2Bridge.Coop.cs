@@ -322,7 +322,8 @@ public static partial class Fable2Bridge
 	/// entity, kept when it lands on an entity whose byte +144 has 0x40. `sub_821AA080` runs it
 	/// on the hero to scale the light shafts by `flt_833191F8` indoors. Its answer is cached on
 	/// the hero's component 128 — a weak reference at +12 (node pointer at +16) stamped at +20
-	/// with the frame counter `dword_83319650` — and that cached answer is what is read here.
+	/// with the frame counter `dword_83319650` (<see cref="HostBridge.SimTick"/>, stated at its stores) — and
+	/// that cached answer is what is read here.
 	/// Hero: `World = *(*(*(*(0x83496AB8)+12)+88)+4)`, node `*(*(World)+108)`, entity `*node`;
 	/// component: entity+52 bit 0, slot byte at `*(entity+140)+128`, pointer at
 	/// `*(entity+72) + slot*8 + 4` — all as `sub_821AA080` walks them.
@@ -374,7 +375,7 @@ public static partial class Fable2Bridge
 
 		Span<uint> cache = stackalloc uint[2];
 		int cacheCount = Peek(component + 16u, cache);
-		uint frame = Word(GuestAddress(0x83319650u));
+		uint frame = HostBridge.SimTick;
 		if (cacheCount != 2 || frame - cache[1] > 2u)
 		{
 			return null;

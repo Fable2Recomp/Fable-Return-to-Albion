@@ -60,7 +60,6 @@ bool ShouldTracePostVideoTextureOwnedHandoffProbe(std::string_view api);
 bool RefiiPostVideoVfsHandoffTraceActive();
 std::string FormatPostVideoBoundaryArgs(uint8_t* base,
                                         const PPCContext& ctx);
-std::string FormatStartupVideoRenderPollDispatchState(uint8_t* base);
 std::string FormatStartupVideoUpdateTimingState(uint8_t* base,
                                                 uint32_t update_guest);
 std::string FormatPostVideoFrameWaitState(uint8_t* base,

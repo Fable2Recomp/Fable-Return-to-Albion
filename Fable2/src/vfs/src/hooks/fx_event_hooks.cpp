@@ -24,30 +24,22 @@ REX_EXTERN(__imp__rex_CECParticleEmitter_SetEnabled);
 REX_EXTERN(__imp__rex_CECParticleEmitter_AttachToEntity);
 REX_EXTERN(__imp__rex_CParticleEmitter_SimulateAndWriteVB);
 REX_EXTERN(__imp__rex_ParticleSubEmitter_Step);
-REX_EXTERN(__imp__rex_CParticleEmitterInstance_IsBusy);
 
 extern "C" uint8_t* RefiiGuestBase(void);
 
 namespace {
 
 constexpr uint32_t kEntityRecordHashOffset = 0x1Cu;
-// CParticleEmitterInstance: emitting +0xC4, dying +0x104, age +0xFC, fade +0x108 (vf6's own reads).
-constexpr uint32_t kEmitterEmitting = 0xC4u;
-constexpr uint32_t kEmitterAge = 0xFCu;
-constexpr uint32_t kEmitterDying = 0x104u;
-constexpr uint32_t kEmitterFade = 0x108u;
 constexpr uint32_t kVtableSimulateSlot = 0x68u;
 constexpr uint32_t kSimulateAndWriteVBTu1 = 0x8322D720u;
 constexpr uint32_t kSplineEmitterSimulateTu1 = 0x83230D50u;
 
 using refii::guestmem::LoadGuestF32;
 using refii::guestmem::LoadGuestU32;
-using refii::guestmem::LoadGuestU8;
 using refii::guestmem::PlausibleGuest;
 
 bool Plausible(uint32_t address) { return PlausibleGuest(address); }
 uint32_t LoadU32(const uint8_t* base, uint32_t address) { return LoadGuestU32(base, address); }
-uint8_t LoadU8(const uint8_t* base, uint32_t address) { return LoadGuestU8(base, address); }
 float LoadF32(const uint8_t* base, uint32_t address) { return LoadGuestF32(base, address); }
 
 void MatrixRowsToQuat(const float* m, float* out_quat, bool& out_identity) {
@@ -154,15 +146,6 @@ void PushSplineFromVector(const uint8_t* base, uint32_t handle, uint32_t emitter
     }
   }
   refii_bridge_fx_ev_spline_for_emitter(handle, emitter_id, pts, count, flags);
-}
-
-/// vf6's first test: the emitter still emits (not stopped, and not dying past its fade).
-bool StillEmitting(const uint8_t* base, uint32_t emitter) {
-  if (LoadU32(base, emitter + kEmitterEmitting) == 0u) {
-    return false;
-  }
-  return LoadU8(base, emitter + kEmitterDying) == 0u ||
-         !(LoadF32(base, emitter + kEmitterAge) > LoadF32(base, emitter + kEmitterFade));
 }
 
 /// Whether this emitter's simulation slot (vtable +0x68) is one the modern look skips, so its live
@@ -375,17 +358,17 @@ REX_EXTERN(rex_CParticleEmitter_SimulateAndWriteVB) {
   __imp__rex_CParticleEmitter_SimulateAndWriteVB(ctx, base);
 }
 
-// THE EMITTER'S BUSY TEST, vf6 (TU1 0x8322EB88 / disc 0x832261B8, identical): busy while it emits
-// (`lwz r11,0xC4(r3)`, `lbz r11,0x104(r3)`, `lfs f0,0xFC(r3)` / `lfs f13,0x108(r3)` / `fcmpu`), else
-// while particles live (`lwz r11,0x154(r3)` / `cntlzw` / `xori r3,r9,1`). The retire test
+// THE EMITTER'S BUSY TEST, vf6 (TU1 0x8322EB88 / disc 0x832261B8, identical), past its emitting
+// test: busy while particles live, `lwz r11,0x154(r3)` then `cntlzw r10,r11` / `extrwi` /
+// `xori r3,r9,1` (TU1 0x8322EBC8 / 0x8322EBCC, disc 0x832261F8 / 0x832261FC). The retire test
 // sub_832299C8 (disc 0x83223150) calls it through vtable +24. Under the modern look the emitter's
-// simulation slot is skipped, so its live count never drains: a stopped emitter answers not busy.
-REX_EXTERN(rex_CParticleEmitterInstance_IsBusy) {
-  const uint32_t emitter = ctx.r3.u32;
-  __imp__rex_CParticleEmitterInstance_IsBusy(ctx, base);
-  if (ctx.r3.u32 != 0u && refii_bridge_is_classic_renderer() == 0 && base != nullptr &&
-      Plausible(emitter) && SimulationSkipped(base, emitter) && !StillEmitting(base, emitter)) {
-    ctx.r3.u64 = 0u;
+// simulation slot is skipped, so the live count it loaded never drains: it is answered 0.
+// r3 = the emitter, r11 = the count, at the `cntlzw`.
+void RefiiEmitterLiveCount(PPCRegister& r3, PPCRegister& r11) {
+  const uint8_t* base = RefiiGuestBase();
+  if (base != nullptr && refii_bridge_is_classic_renderer() == 0 && Plausible(r3.u32) &&
+      SimulationSkipped(base, r3.u32)) {
+    r11.u64 = 0u;
   }
 }
 

@@ -91,6 +91,7 @@
 #include "host_tracy.h"
 #include "hang_watchdog.h"
 #include "core/stated_static_world.h"
+#include "core/twin_matrix_state.h"
 #include "core/traced_mutex.h"
 #include "core/audio_state.h"
 #include "core/mod_values.h"
@@ -242,13 +243,23 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDecals(uint32_t* out, uint32_t capaci
     auto* memory = SafeKernelMemory();
     const uint8_t* base = memory != nullptr ? memory->virtual_membase() : nullptr;
     const bool classic = refii_bridge_is_classic_renderer() != 0;
+    const bool stated_twin_matrix = Title().stated_twin_matrix;
     uint32_t written = 0u;
     for (uint32_t i = 0u; i < count && (written + 1u) * kDecalRowWords <= capacity; ++i) {
         uint32_t* row = out + written * kDecalRowWords;
         std::memcpy(row, stated + i * REFII_WORLD_DECAL_WORDS, REFII_WORLD_DECAL_WORDS * sizeof(uint32_t));
         const uint32_t owner = row[1];
         const uint32_t owner_entity = row[15];
-        if ((classic || owner_entity == 0u) && base != nullptr && owner >= 0x10000u && owner < 0xC0000000u) {
+        const bool wants_owner = (classic || owner_entity == 0u) && owner >= 0x10000u && owner < 0xC0000000u;
+        float stated_owner[12];
+        if (wants_owner && stated_twin_matrix) {
+            // The owner twin's world matrix as the guest's writers stated it (core/twin_matrix_state.h).
+            if (refii_bridge_twin_matrix(owner, stated_owner) != 0u) {
+                std::memcpy(row + REFII_WORLD_DECAL_WORDS, stated_owner, sizeof(stated_owner));
+            } else {
+                std::memset(row + REFII_WORLD_DECAL_WORDS, 0, 12u * sizeof(uint32_t));
+            }
+        } else if (wants_owner && base != nullptr) {
             CopyGuest(base, owner + 336u, row + REFII_WORLD_DECAL_WORDS, 12u * sizeof(uint32_t));
             rex::memory::copy_and_swap_32_unaligned(
                 row + REFII_WORLD_DECAL_WORDS, row + REFII_WORLD_DECAL_WORDS, 12u);

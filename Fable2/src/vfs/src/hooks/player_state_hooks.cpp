@@ -82,6 +82,7 @@
 #include "hooks/gui_screen_stub_support.h"
 #include "hooks/mpsave_dog.h"
 #include "hooks/ppc_externs.h"
+#include "hooks/visit_record.h"
 #include "vfs_hooks_private.h"
 
 PPC_EXTERN_FUNC(__imp__rex_lhSaveManager_WritePackage);
@@ -108,6 +109,7 @@ uint32_t EntityComponent(uint8_t* base, uint32_t entity, uint32_t id);
 }  // namespace refii::vfs
 
 extern "C" void RefiiCoopSavedPickLoaded(void);
+extern "C" int32_t RefiiCoopIsJoiner(uint8_t* base);
 
 namespace {
 
@@ -241,6 +243,7 @@ REX_EXTERN(rex_lhSaveManager_WritePackage) {
     refii::saves::PackageWritten(static_cast<int32_t>(player), fail_quest);
     if (player == 1u) {
       refii::mpsave::DogPackageWritten();
+      refii::mpsave::VisitPackageWritten();
     }
   }
   Written(ctx, base, name_at, player, ok);
@@ -248,6 +251,13 @@ REX_EXTERN(rex_lhSaveManager_WritePackage) {
 
 // The hero save alone: the same arguments. TU1 0x82445A28. Player two's hero into the save player one
 // plays (SaveMgr+0) is not written (see the head note): r3 = 0, the writer's "not written".
+// On an online joiner every hero save is the joiner's own hero into its own pick: the dispatcher takes key 2
+// on a client (`lbz r9,0x34(r11)` / `lbz r11,0x36(r11)` / `li r4,2` / `bl sub_82264230` 0x824453F0..0x82445428,
+// disc 0x824E89E8..0x824E8A20), names SaveMgr+4 (`sub_82444C40` 0x82444CFC / disc 0x824E82F4) and writes the
+// hero save only (`bl lhSaveManager_WriteHeroPackage` 0x8244553C / 0x824E8B34); player two's write-back runs
+// only in local co-op (`lwz r10,0x11C(r11)` / `cmpwi cr6,r10,2` 0x8244562C / 0x824E8C24). Its leave writes one
+// too (HandleLostConnection `bl sub_8232D400` / `bl sub_82445398` 0x8232DE94 / 0x8232DEC0, disc 0x8231086C /
+// 0x82310898). So the visit record goes with each of them (hooks/visit_record.h).
 REX_EXTERN(rex_lhSaveManager_WriteHeroPackage) {
   REX_FUNC_PROLOGUE();
   EnsureScopeRule();
@@ -267,8 +277,13 @@ REX_EXTERN(rex_lhSaveManager_WriteHeroPackage) {
   const bool ok = (ctx.r3.u32 & 0xFFu) != 0u;
   if (ok) {
     refii::saves::HeroPackageWritten(static_cast<int32_t>(player));
-    if (player == 2u && LocalCoop(ctx, base)) {
+    const bool local_two = player == 2u && LocalCoop(ctx, base);
+    if (local_two) {
       refii::mpsave::DogHeroPackageWritten(base);
+    }
+    if (local_two || RefiiCoopIsJoiner(base) != 0) {
+      PPCContext work = ctx;
+      refii::mpsave::VisitHeroPackageWritten(work, base, LhText(base, name_at));
     }
   }
   Written(ctx, base, name_at, player, ok);
@@ -294,8 +309,11 @@ REX_EXTERN(rex_lhSaveManager_LoadFromDevice) {
   if (!asked.empty()) {
     refii_bridge_player_load_saved(1, asked.c_str());
     refii::saves::SaveLoading(fail_quest);
+    PPCContext work = ctx;
+    refii::mpsave::VisitSaveLoading(work, base, asked, fail_quest);
   }
   __imp__rex_lhSaveManager_LoadFromDevice(ctx, base);
+  refii::mpsave::VisitSaveLoaded(base, (ctx.r3.u32 & 0xFFu) != 0u);
   const std::string name = (ctx.r3.u32 & 0xFFu) != 0u ? LhText(base, manager) : std::string();
   if (!name.empty()) {
     refii_bridge_player_load_saved(1, name.c_str());
@@ -336,6 +354,7 @@ REX_EXTERN(rex_lhFrontEnd_CommitNewGame) {
   }
   refii::saves::NewGame();
   refii::mpsave::DogNewGame();
+  refii::mpsave::VisitNewGame();
   __imp__rex_lhFrontEnd_CommitNewGame(ctx, base);
 }
 

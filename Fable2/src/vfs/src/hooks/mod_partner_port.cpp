@@ -63,7 +63,8 @@ bool Plausible(uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; }
 constexpr uint32_t kRoot = 0x83496AB8u;            // disc 0x83496920: root +0xC the game
 constexpr uint32_t kGui = 0x83496B08u;             // disc 0x834968A4: GUI +0x1C the game flow
 constexpr uint32_t kGamePlayers = 0x9Cu;           // the player map, `lwz r3,0x9C(r31)` 0x82403974
-constexpr uint32_t kGameCoopMode = 0x11Cu;         // 0 alone, 1 online, 2 local co-op (0x82403998)
+/// Lua_Global_GetGameMode(game) `lwz r3,0x11C(r3); blr`: 0 alone, 1 online, 2 local co-op (the word 0x82403998 tests).
+constexpr uint32_t kGetGameMode = 0x82312DC8u;     // disc 0x8233D248
 constexpr uint32_t kFindPlayer = 0x82264230u;      // disc 0x822641F0: (players, id, -1) -> Player
 constexpr uint32_t kPlayerPad = 0x28u;             // Player +0x28, matched against the event's +0x28
 constexpr uint32_t kBackHandler = 0x82403920u;     // disc 0x823B4B60
@@ -171,7 +172,9 @@ int32_t HeroToPartner(PPCContext& ctx, uint8_t* base, uint32_t game, uint32_t mo
   if (!Plausible(gui) || CallBool(ctx, base, kIsGuiActive, LoadU32(base, gui + 0x1Cu))) {
     return REFII_PARTNER_REFUSED;
   }
-  if (LoadU32(base, game + kGameCoopMode) == 0u) {
+  PPCContext mode = refii::mods::Frame(ctx);
+  mode.r3.u64 = game;
+  if (!refii::mods::CallGuest(mode, base, refii::guest::Address(kGetGameMode)) || mode.r3.u32 == 0u) {
     return REFII_PARTNER_REFUSED;
   }
   // The destination: its player component's flags, its component 111, not falling.

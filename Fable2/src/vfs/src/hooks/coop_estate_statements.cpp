@@ -21,20 +21,28 @@
 //               count +128), the owner the page names when no hero owns it (coop_estate_owner.cpp) and
 //               the tenant of a rented one (page 1 0x82999738 / disc 0x828EE048);
 //   decoration  read inline: `lwz r10,0x2C(r25)` and `lfs f0,0x74(r25)` (0x829997D4 / 0x829997D8,
-//               disc 0x828EE0E4 / 0x828EE0E8), multiplied at 0x829997FC / 0x828EE10C.
+//               disc 0x828EE0E4 / 0x828EE0E8), multiplied at 0x829997FC / 0x828EE10C. +0x2C is derived:
+//               the sum of the building's furniture levels and trophies, added by `sub_8282CC10` / disc
+//               `sub_8274EF40` (`lwz r11,0x2C(r3) / add r9,r11,r4 / stw r9,0x2C(r3)`) and rebuilt by
+//               `sub_8282E710` / `sub_82750A40`; +0x74 is RealEstateGlobals.FurnitureValueModifier, read
+//               by vf8 (0x828296B8 / 0x8274B9F8), the same data on both machines;
+//   rent level  +0x5C, saved by vf9 ("IncomeModifier"), set only by the screen's Confirm (`stw r11,0x5C(r9)`
+//               0x826B2A08 / 0x82597CA8; no callable setter on either build), stated by Lua
+//               Building.GetIncomeModifier's member `sub_8282C108` / `sub_8274E438` (`lwz r3,0x5C(r3)`).
 // So the host asks each getter for the building as the joiner's screen there would — under the household
 // of the hero that screen acts for (core/estate_owner_rule.h EstateActsFor): player one's for a building of
 // player one's while the two are partners (the joiner's screen is then the owner's, and the host replays
 // its actions as player one's, mod_events.cpp ReplayEstateIntent), else player two's, the buyer and owner
 // the host charges — and states the answers. The getters read the hero through the players record's hero
 // slot the household scope lends (the opinion adjustment `sub_8282C610`:
-// `lhEntity_GetModel(**(*(*(G+12)+88)+4))` 0x8282C6FC, disc `sub_8274E940`); on the joiner the same getter answers the host's value for that building, and the three
-// inline fields (+44, +116, +92) are written as the host has them. The joiner's own screen, rows and
+// `lhEntity_GetModel(**(*(*(G+12)+88)+4))` 0x8282C6FC, disc `sub_8274E940`); on the joiner the same getter answers the host's value for that building, and each inline read
+// of the decoration (+0x2C) and the rent level (+0x5C) answers the host's value at the read (the midasms
+// at the end of this file). The joiner's copy of the building is never written. Its own screen, rows and
 // tick then state what the host's would.
 //
 // THE STATEMENT is a world blob of player one's store, `refii.estate.buildings`, which reaches the
 // joiner as the player store's blobs do: per building its UID, its occupant's UID (0 none), the eight
-// getter values, the decoration, its scale and the rent level. The host restates it once a second
+// getter values, the decoration, an unused word (once +0x74) and the rent level. The host restates it once a second
 // when any of it changed, and at once after a replayed estate action, for every building on either
 // hero's property list and every one the joiner looked at this session (`look:<sign uid>:0`, sent
 // before the joiner's sale-sign script runs, CoopHeroLua.cs). Off line, and on the host, every getter
@@ -78,6 +86,8 @@
 #include "vfs_hooks_private.h"
 
 extern "C" uint32_t refii_household_resolve_uid(PPCContext* ctx, uint8_t* base, uint64_t uid);
+extern "C" uint8_t* RefiiGuestBase(void);
+PPC_EXTERN_FUNC(__imp__rex_CECBuilding_IncomeModifier);
 PPC_EXTERN_FUNC(rex_lhNetManager_FindEntityByNetId);
 PPC_EXTERN_FUNC(rex_lhWideString_Dtor);
 /// `body` run as `hero`'s household (mod_events.cpp HouseholdScope).
@@ -117,7 +127,6 @@ struct Record {
   uint64_t occupant = 0u;
   std::array<int32_t, kValues> values{};
   uint32_t decoration = 0u;
-  uint32_t scale = 0u;  // the float's bits
   uint32_t level = 0u;
 
   bool operator==(const Record&) const = default;
@@ -273,16 +282,20 @@ void AskAll(PPCContext* ctx, uint8_t* base, void* arg) {
     for (uint32_t i = 0; i < kValues; ++i) {
       record.values[i] = static_cast<int32_t>(call(kGetters[i]));
     }
+    // The decoration has no getter: the sum the adder `sub_8282CC10` keeps (`lwz r11,0x2C(r3) / add r9,r11,r4 /
+    // stw r9,0x2C(r3)`), read inline by every reader (page 1 0x829997D4 / disc 0x828EE0E4).
     record.decoration = LoadGuestU32(base, building + 0x2Cu);
-    record.scale = LoadGuestU32(base, building + 0x74u);
-    record.level = LoadGuestU32(base, building + 0x5Cu);
+    PPCContext level = refii::mods::Frame(*ctx);
+    level.r3.u64 = building;
+    __imp__rex_CECBuilding_IncomeModifier(level, base);
+    record.level = level.r3.u32;
     Put64(asked.bytes, record.building);
     Put64(asked.bytes, record.occupant);
     for (const int32_t value : record.values) {
       Put32(asked.bytes, static_cast<uint32_t>(value));
     }
     Put32(asked.bytes, record.decoration);
-    Put32(asked.bytes, record.scale);
+    Put32(asked.bytes, 0u);  // +0x74's slot: RealEstateGlobals data, the same on both machines; unread
     Put32(asked.bytes, record.level);
   }
 }
@@ -351,40 +364,21 @@ void DriveHost(PPCContext& ctx, uint8_t* base, float seconds) {
 
 // ---- THE JOINER --------------------------------------------------------------------------------
 
-struct Stated {
-  Record record;
-  uint32_t applied_to = 0u;  // the building entity its fields were last written into
-};
-
 struct Joiner {
   std::vector<uint8_t> loaded;
-  std::unordered_map<uint64_t, Stated> buildings;
-  double check_in = 0.0;
+  std::unordered_map<uint64_t, Record> buildings;
 };
 
 Joiner g_joiner;
 
-/// The host's inline fields onto this machine's copy of the building.
-void Apply(PPCContext& ctx, uint8_t* base, Stated& stated) {
-  const uint32_t entity = refii_household_resolve_uid(&ctx, base, stated.record.building);
-  const uint32_t building = entity != 0u ? refii_mod_component(base, entity, 67u) : 0u;
-  if (building == 0u || entity == stated.applied_to) {
-    return;
-  }
-  refii::mods::StoreU32(base, building + 0x2Cu, stated.record.decoration);
-  refii::mods::StoreU32(base, building + 0x74u, stated.record.scale);
-  refii::mods::StoreU32(base, building + 0x5Cu, stated.record.level);
-  stated.applied_to = entity;
-}
-
-void DriveJoiner(PPCContext& ctx, uint8_t* base, float seconds) {
+void DriveJoiner() {
   const int32_t size = refii_bridge_player_blob_get(1, kBlobKey, nullptr, 0u);
   std::vector<uint8_t> bytes(size > 0 ? static_cast<size_t>(size) : 0u);
   if (size > 0) {
     refii_bridge_player_blob_get(1, kBlobKey, bytes.data(), static_cast<uint32_t>(bytes.size()));
   }
   if (bytes != g_joiner.loaded) {
-    std::unordered_map<uint64_t, Stated> next;
+    std::unordered_map<uint64_t, Record> next;
     for (size_t at = 0; at + kRecordBytes <= bytes.size(); at += kRecordBytes) {
       const uint8_t* p = bytes.data() + at;
       Record record;
@@ -394,35 +388,21 @@ void DriveJoiner(PPCContext& ctx, uint8_t* base, float seconds) {
         record.values[i] = static_cast<int32_t>(Get32(p + 16 + 4 * i));
       }
       record.decoration = Get32(p + 16 + 4 * kValues);
-      record.scale = Get32(p + 20 + 4 * kValues);
       record.level = Get32(p + 24 + 4 * kValues);
-      Stated stated{record, 0u};
       const auto old = g_joiner.buildings.find(record.building);
-      if (old != g_joiner.buildings.end() && old->second.record == record) {
-        stated.applied_to = old->second.applied_to;  // unchanged: this machine's own writes stand
-      }
       constexpr uint32_t kRent = static_cast<uint32_t>(refii::vfs::EstateValue::kRent);
       if (old != g_joiner.buildings.end() &&
-          (old->second.record.values[kRent] != record.values[kRent] || old->second.record.level != record.level)) {
+          (old->second.values[kRent] != record.values[kRent] || old->second.level != record.level)) {
         // An open property page restates its rent / profit line from the rent getter each Update (page 1's
         // `sub_8299A728`: `bl sub_8282C110`, which answers this statement); this line says when it changed.
         REXLOG_INFO("Refii estate: the host's statement of building {:016X}: rent {} -> {}, level {} -> {}",
-                    record.building, old->second.record.values[kRent], record.values[kRent],
-                    static_cast<int32_t>(old->second.record.level), static_cast<int32_t>(record.level));
+                    record.building, old->second.values[kRent], record.values[kRent],
+                    static_cast<int32_t>(old->second.level), static_cast<int32_t>(record.level));
       }
-      next[record.building] = stated;
+      next[record.building] = record;
     }
     g_joiner.buildings = std::move(next);
     g_joiner.loaded = std::move(bytes);
-    g_joiner.check_in = 0.0;
-  }
-  g_joiner.check_in -= seconds;
-  if (g_joiner.check_in > 0.0) {
-    return;
-  }
-  g_joiner.check_in = kRestateSeconds;
-  for (auto& [uid, stated] : g_joiner.buildings) {
-    Apply(ctx, base, stated);
   }
 }
 
@@ -432,7 +412,7 @@ const Record* StatedFor(uint8_t* base, uint32_t building) {
     return nullptr;
   }
   const auto found = g_joiner.buildings.find(Uid(base, LoadGuestU32(base, building + 4u)));
-  return found != g_joiner.buildings.end() ? &found->second.record : nullptr;
+  return found != g_joiner.buildings.end() ? &found->second : nullptr;
 }
 
 }  // namespace
@@ -450,7 +430,7 @@ void DriveEstateStatements(PPCContext& ctx, uint8_t* base, float seconds) {
   if (mode == 2) {
     DriveHost(ctx, base, seconds);
   } else if (mode == 3) {
-    DriveJoiner(ctx, base, seconds);
+    DriveJoiner();
   }
   // Each machine's own hero's title, for the other machine's pages (coop_estate_owner.cpp).
   static double title_in = 0.0;
@@ -611,20 +591,77 @@ REFII_ESTATE_GETTER(rex_CECBuilding_OwnerKilledAdjustment, kOwnerKilled)
 
 // The occupant, TU1 0x8282D5D8 / disc 0x8274F908.
 PPC_EXTERN_FUNC(__imp__rex_CECBuilding_Occupant);
-// Asked by page 1's renter caption (return address TU1 0x8299973C / disc 0x828EE04C) on an online joiner, the
+namespace refii::vfs {
+bool TakeEstatePageOneCall(uint32_t r1);
+}  // namespace refii::vfs
+// Asked by page 1's renter caption (its call at TU1 0x82999738 / disc 0x828EE048, coop_estate_owner.cpp
+// TakeEstatePageOneCall) on an online joiner, the
 // host's stated tenant text is made into the caption (coop_estate_owner.cpp EstateCaptionFromText; the midasm
 // RefiiEstateTenantStatedText hands it over), whether or not the tenant resolves here.
 REX_EXTERN(rex_CECBuilding_Occupant) {
   const PPCContext entry = ctx;
+  const bool page_one = refii::vfs::TakeEstatePageOneCall(entry.r1.u32);
   uint32_t occupant = 0u;
   if (refii::vfs::EstateStatedOccupant(ctx, base, ctx.r3.u32, &occupant)) {
     ctx.r3.u64 = occupant;
     std::string text;
-    if (static_cast<uint32_t>(entry.lr) == refii::guest::Address(0x8299973Cu) &&
+    if (page_one &&
         refii::vfs::EstateStatedCaptionText(base, entry.r3.u32, true, &text) && !text.empty()) {
       refii::vfs::EstateCaptionFromText(entry, base, text);
     }
     return;
   }
   __imp__rex_CECBuilding_Occupant(ctx, base);
+}
+
+// ---- THE INLINE READS (an online joiner: the host's decoration and rent level, the building unwritten) ----
+
+namespace {
+
+/// `value` takes the host's stated field of `building` (+0x2C the decoration, else +0x5C the rent level).
+void StatedField(PPCRegister& value, uint32_t building, bool decoration) {
+  if (const Record* record = StatedFor(RefiiGuestBase(), building)) {
+    value.u64 = decoration ? record->decoration : record->level;
+  }
+}
+
+}  // namespace
+
+// Page 1's decoration, before `lfs f0,0x74(r25)` (TU1 0x829997D8 / disc 0x828EE0E8) after `lwz r10,0x2C(r25)`;
+// r25 the CECBuilding the economy getter was just asked for (`mr r3,r25 / bl sub_8282C1C0` 0x829997CC).
+void RefiiEstateStatedDecoration(PPCRegister& r10, PPCRegister& r25) { StatedField(r10, r25.u32, true); }
+
+// The property screen's rent and profits adjusters' first value, before `lwz r30,0x1C(r11)` (TU1 0x826B2044 /
+// 0x826B208C, disc 0x825972F4 / 0x8259733C) after `lwz r31,0x5C(r10)`; r10 the screen's building (+0xA8).
+void RefiiEstateStatedLevelAdjuster(PPCRegister& r10, PPCRegister& r31) { StatedField(r31, r10.u32, false); }
+
+// CECBuilding vf13's property record level, before `bl sub_828D2AC8` (TU1 0x8282AA98 / disc 0x8274CDD0) after
+// `lwz r5,0x5C(r31)`; r31 this.
+void RefiiEstateStatedLevelRecord(PPCRegister& r5, PPCRegister& r31) { StatedField(r5, r31.u32, false); }
+
+// The income-data row for a level (`sub_828CDB70` / disc `sub_828AD1C0`), before `stw r11,0x3C(r28)` (TU1
+// 0x828CDD40 / disc 0x828AD390) after `lwz r11,0x5C(r31)`; r31 the building just passed to the rent getter.
+void RefiiEstateStatedLevelIncomeRow(PPCRegister& r11, PPCRegister& r31) { StatedField(r11, r31.u32, false); }
+
+// PayIncome's row (`sub_828CDF60` / disc `sub_828AD5B0`), at `lwz r11,0x5C(r11)` (TU1 0x828CE0DC / disc
+// 0x828AD72C); r11 the comp 67 of the building's component lookup. True jumps past the load (TU1 0x828CE0E0 /
+// disc 0x828AD730) with r11 the host's level.
+bool RefiiEstateStatedLevelPaid(PPCRegister& r11) {
+  const Record* record = StatedFor(RefiiGuestBase(), r11.u32);
+  if (record == nullptr) {
+    return false;
+  }
+  r11.u64 = record->level;
+  return true;
+}
+
+// Lua Building.GetIncomeModifier, TU1 0x8282C108 / disc 0x8274E438 (`lwz r3,0x5C(r3) / blr`, 8 bytes). The body
+// is shared with another class's getter (also registered at 0x827C16E8 / disc 0x82873C48): a statement answers
+// only for a stated CECBuilding.
+REX_EXTERN(rex_CECBuilding_IncomeModifier) {
+  if (const Record* record = StatedFor(base, ctx.r3.u32)) {
+    ctx.r3.u64 = record->level;
+    return;
+  }
+  __imp__rex_CECBuilding_IncomeModifier(ctx, base);
 }

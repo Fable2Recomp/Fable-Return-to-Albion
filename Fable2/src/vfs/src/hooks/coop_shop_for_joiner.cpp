@@ -94,6 +94,7 @@ extern "C" void RefiiCoopLocalPlayerTwoCall(int on);
 PPC_EXTERN_FUNC(rex_lhWideString_Dtor);
 PPC_EXTERN_FUNC(rex_lhGuiManager_OpenModal);
 PPC_EXTERN_FUNC(rex_lhGuiShopScreen_Open);
+PPC_EXTERN_FUNC(__imp__rex_CECInventory_IndexOfItem);
 
 namespace {
 
@@ -425,19 +426,23 @@ bool InStock(PPCContext& ctx, uint8_t* base, const stub::Scratch& s, uint32_t co
   return found;
 }
 
-/// `item` is one of hero two's own (the comp13 list Held walks).
-bool HeroTwoHolds(uint8_t* base, uint32_t item) {
+/// `item` is one of hero two's own: the inventory's index accessor `CECInventory_IndexOfItem(comp13, &{item, 0})`
+/// (TU1 0x824F4360 / disc 0x8261E068) answers its index, -1 when no entry holds it (`li r3,-1` 0x824F43CC /
+/// 0x8261E0D4).
+bool HeroTwoHolds(PPCContext& ctx, uint8_t* base, const stub::Scratch& s, uint32_t item) {
   const uint32_t two = refii_mod_player_hero(base, 2);
   const uint32_t inventory = two != 0u ? refii_mod_component(base, two, kInventory) : 0u;
-  const uint32_t sentinel = Heap(inventory) ? LoadU32(base, inventory + 16u) : 0u;
-  uint32_t node = Heap(sentinel) ? LoadU32(base, sentinel) : 0u;
-  for (uint32_t hops = 0u; hops < 4096u && Heap(node) && node != sentinel; ++hops) {
-    if (LoadU32(base, node + 8u) == item) {
-      return true;
-    }
-    node = LoadU32(base, node);
+  if (!Heap(inventory) || !Heap(item)) {
+    return false;
   }
-  return false;
+  const uint32_t ref = s.data + 0x330u;
+  StoreU32(base, ref, item);
+  StoreU32(base, ref + 4u, 0u);
+  PPCContext work = refii::mods::Frame(ctx);
+  work.r3.u64 = inventory;
+  work.r4.u64 = ref;
+  __imp__rex_CECInventory_IndexOfItem(work, base);
+  return static_cast<int32_t>(work.r3.u32) >= 0;
 }
 
 /// The joiner's row, by this machine's ticket for it now. The ticket table is the menu's, which an item book's
@@ -474,7 +479,7 @@ uint32_t RowTicket(PPCContext& ctx, uint8_t* base, const stub::Scratch& s, uint3
   const auto holds = [&](uint32_t id) {
     const uint32_t item = TicketItem(ctx, base, s, id);
     return item != 0u && LoadU32(base, item + 4u) == record &&
-           (type == 30u ? InStock(ctx, base, s, comp27, item) : HeroTwoHolds(base, item));
+           (type == 30u ? InStock(ctx, base, s, comp27, item) : HeroTwoHolds(ctx, base, s, item));
   };
   if (holds(ticket)) {
     return ticket;
@@ -639,8 +644,11 @@ void Begin(PPCContext& ctx, uint8_t* base, uint32_t keeper) {
   g_host.open = true;
   g_host.session = ++g_sessions;
   g_host.keeper = Uid(base, keeper);
+  // The keeper's occupation, Villager.GetOccupation (TU1 0x828146D0 / disc 0x8278A6B0, `lwz r3,0x9C(r3)`): 31 the
+  // title vendor.
   const uint32_t comp26 = refii_mod_component(base, keeper, kVillager);
-  g_host.flags = comp26 != 0u && LoadU32(base, comp26 + 156u) == 31u ? refii::coop::kShopTitles : 0u;
+  g_host.flags =
+      comp26 != 0u && stub::Call(ctx, base, s.frame, 0x828146D0u, {comp26}) == 31u ? refii::coop::kShopTitles : 0u;
   {
     Run run;
     Lend(ctx, base, s, h, keeper);

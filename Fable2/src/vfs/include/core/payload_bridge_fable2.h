@@ -215,9 +215,21 @@ uint32_t refii_bridge_estate_intent_take(char* out, uint32_t capacity);
 int32_t refii_bridge_menu_populating(void);
 
 
-// The in-game loading screen the guest stood up, or 0. Shared because the payload's own
-// finisher and the host's step finisher must not disagree about which object that is.
-uint32_t refii_bridge_resolve_in_game_loading_screen(uint8_t* base);
+// THE ENTITY MANAGER AND ITS LEVEL BYTE (src/core/guest_tick_pump_state.cpp, hooks/entity_manager_stated.cpp):
+// the manager lhGameInit_CreateGameSystems built, `+0xA8` as the level activation and unload store it, and
+// its destructor. Guest thread writes; any thread reads.
+void refii_bridge_entity_manager_made(uint32_t manager);
+void refii_bridge_entity_manager_level(uint32_t manager, uint32_t active);
+void refii_bridge_entity_manager_gone(uint32_t manager);
+uint32_t refii_bridge_entity_manager(void);
+int32_t refii_bridge_level_active(void);
+
+// THE LOADING SCREEN'S TAKE-DOWN REQUEST (same file, hooks/loading_request_stated.cpp): the screen
+// `sub_82361458` asked to come down. One take per request across the pump, the host step finisher and
+// the guest's own take-down; take answers 1 only to the caller that took it.
+void refii_bridge_loading_screen_requested(uint32_t screen);
+void refii_bridge_loading_screen_taken_down(uint32_t screen);
+int32_t refii_bridge_take_loading_screen_request(uint32_t screen);
 
 // Loose-asset and VFS gates. Wrappers: refii::vfs::* in loose_asset_hooks.h.
 //
@@ -521,6 +533,10 @@ int32_t refii_bridge_pause_tokens(float* out, uint32_t capacity, uint32_t* dog_e
 // seconds at each of lhGameLoop_Tick's two stores, and loop+0xFC at lhEngine_FrameUpdate's increment.
 void refii_bridge_sim_clock_stated(double seconds);
 void refii_bridge_sim_tick_stated(uint32_t tick);
+// THE WORLD FRAME COUNTER (same file, hooks/world_frame_stated.cpp): `dword_83319650` (disc `dword_8331950C`)
+// at each of its stores and after the save's serializer; 1, the image value, before the first.
+void refii_bridge_world_frame_stated(uint32_t frame);
+uint32_t refii_bridge_world_frame(void);
 
 // THE INSTALLED LANGUAGES' CODES (src/core/culture_state.cpp, hooks/language_current_stated.cpp): the
 // code the XLip getter wrote for row `index`. The current index is stated-value key 57.

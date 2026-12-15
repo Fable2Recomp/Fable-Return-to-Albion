@@ -60,6 +60,7 @@
 #include "core/payload_bridge_fable2.h"
 #include "core/refii_mod.h"
 #include "core/refii_mod_requests.h"
+#include "hooks/gui_screen_stubs.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
@@ -91,6 +92,7 @@ using refii::mods::LoadU8;
 
 constexpr char kPromptKey[] = "refii.vprompt";
 constexpr uint32_t kVillager = 26u;
+constexpr uint32_t kDog = 97u;
 constexpr uint32_t kInteractIcon = 34u;
 constexpr double kStateSeconds = 0.25;
 
@@ -105,6 +107,13 @@ bool Usable(const PPCContext& ctx, uint8_t* base, uint32_t comp26) {
   PPCContext work = Frame(ctx, 0x200u);
   work.r3.u64 = comp26;
   return CallGuest(work, base, refii::guest::Address(0x827E0C08u)) && (work.r3.u32 & 0xFFu) != 0u;
+}
+
+/// The villager's occupation, Villager.GetOccupation (TU1 0x828146D0 / disc 0x8278A6B0, `lwz r3,0x9C(r3)`).
+uint32_t Occupation(const PPCContext& ctx, uint8_t* base, uint32_t comp26) {
+  PPCContext work = Frame(ctx);
+  work.r3.u64 = comp26;
+  return CallGuest(work, base, refii::guest::Address(0x828146D0u)) ? work.r3.u32 : 0u;
 }
 
 /// The prompt's text: `sub_827DA778(out, comp26)` (disc `sub_827A1720`), a wide string, as UTF-8; released.
@@ -237,11 +246,16 @@ void StatePrompt(uint8_t* base, const std::string& statement) {
 
 namespace refii::vfs {
 
+namespace {
+void JoinerCardAskTick(PPCContext& ctx, uint8_t* base, int32_t mode, float seconds);
+}  // namespace
+
 void DriveVillagerUse(PPCContext& ctx, uint8_t* base, float seconds) {
   const int32_t mode = refii_mod_coop_mode(base);
   if (mode != 3) {
     g_raised.clear();  // only an online joiner raises prompts from a statement
   }
+  JoinerCardAskTick(ctx, base, mode, seconds);
   if (mode != 2 || !HeroJoinerSession(base)) {
     if (mode == 2 && !g_host.stated.empty()) {
       StatePrompt(base, std::string());
@@ -283,7 +297,7 @@ void DriveVillagerUse(PPCContext& ctx, uint8_t* base, float seconds) {
     g_host.said_uid = uid;
     g_host.said_text = text;
     REXLOG_INFO("Refii co-op villager: the joiner's hero targets villager {:08X} (job {}): {}", entity,
-                LoadU32(base, villager + 156u), text.empty() ? std::string("no prompt (not usable now)")
+                Occupation(ctx, base, villager), text.empty() ? std::string("no prompt (not usable now)")
                                                              : "prompt '" + text + "' stated");
   }
 }
@@ -301,11 +315,11 @@ void VillagerUseForJoiner(PPCContext& ctx, uint8_t* base, uint64_t uid) {
   }
   if (!Usable(ctx, base, villager)) {
     REXLOG_INFO("Refii co-op villager: the joiner's use of villager {:08X} (job {}): not usable here now", entity,
-                LoadU32(base, villager + 156u));
+                Occupation(ctx, base, villager));
     return;
   }
   REXLOG_INFO("Refii co-op villager: the joiner's hero uses villager {:08X} (job {}) here for hero two", entity,
-              LoadU32(base, villager + 156u));
+              Occupation(ctx, base, villager));
   PPCContext work = Frame(ctx, 0x400u);
   work.r3.u64 = villager;
   work.r4.u64 = two;
@@ -328,17 +342,104 @@ void VillagerUseForJoiner(PPCContext& ctx, uint8_t* base, uint64_t uid) {
 // The joiner asks the host for its card's target (`cardask:<uid>:0`); the host runs that same fill for the
 // target, inside player two's opinion scope (refii_mod_opinion_enter: the meters are hero two's opinion),
 // with the GUI call feed captured (refii_bridge_gui_capture_begin) instead of reaching its own screens, and
-// states the captured statements as player one's blob kCardKey = { uid (8 bytes, little-endian), the calls }.
-// The joiner's card, while it stands (its Update), posts them to its own host once per opening.
+// states the captured statements as player one's blob kCardKey = { uid (8 bytes, little-endian), 1 when the host's
+// copy has a villager component (26) else 0 (1 byte), the calls }. The joiner's card, while it stands (its Update),
+// posts them to its own host once per opening.
+//
+// The same answer is the joiner's villager statement for player two's LT+Y (hud_levers.cpp): the joiner's arm
+// refuses a target with no comp 26 (`extrwi r9,r10,1,5` of +0x24, TU1 0x823FDCD4 / disc 0x8256D404) and a client
+// never builds one, so a press on a target the host has not answered asks (`cardask`) and refuses; when the
+// answer states a villager, player two's Y runs again (DispatchTargetQuery) — every gate the guest's, on the state
+// of that moment — for that target only.
 namespace {
 constexpr char kCardKey[] = "refii.card";
 constexpr uint32_t kOpinion = 47u;
+constexpr size_t kCardHead = 9u;      // uid (8) + villager (1)
+constexpr double kCardAskSeconds = 2.0;
 struct JoinerCard {
   uint32_t card = 0u;     // the open card's handler, 0 when none
   uint64_t asked = 0u;    // the target asked for this opening
   bool applied = false;   // its statements posted this opening
 };
 JoinerCard g_card;
+/// Player two's press the host has not answered yet: the target's UID and the time left to answer it.
+struct CardAsk {
+  uint64_t uid = 0u;
+  double left = 0.0;
+};
+CardAsk g_ask;
+/// While the answer re-runs player two's Y: the only target that may take a statement.
+uint64_t g_rerun_uid = 0u;
+
+/// The host's answer (player one's blob kCardKey), empty when none is held.
+std::vector<uint8_t> CardBlob() {
+  const int32_t size = refii_bridge_player_blob_get(1, kCardKey, nullptr, 0u);
+  if (size < static_cast<int32_t>(kCardHead)) {
+    return {};
+  }
+  std::vector<uint8_t> blob(static_cast<size_t>(size));
+  if (refii_bridge_player_blob_get(1, kCardKey, blob.data(), static_cast<uint32_t>(blob.size())) != size) {
+    return {};
+  }
+  return blob;
+}
+
+uint64_t CardBlobUid(const std::vector<uint8_t>& blob) {
+  uint64_t uid = 0u;
+  for (size_t i = 0; i < 8u && i < blob.size(); ++i) {
+    uid |= static_cast<uint64_t>(blob[i]) << (8u * i);
+  }
+  return uid;
+}
+
+/// The host's answer for `uid`: 1 its copy is a villager, 0 not, -1 not answered.
+int32_t CardAnswer(uint64_t uid) {
+  const std::vector<uint8_t> blob = CardBlob();
+  if (blob.size() < kCardHead || CardBlobUid(blob) != uid) {
+    return -1;
+  }
+  return blob[8] != 0u ? 1 : 0;
+}
+
+void PostCardAsk(uint64_t uid) {
+  char text[96];
+  std::snprintf(text, sizeof(text), "cardask:%016llX:0", static_cast<unsigned long long>(uid));
+  refii_bridge_estate_intent_post(text);
+}
+
+/// Joiner: once the host answers player two's pending press, a villager re-runs player two's Y; no answer in
+/// kCardAskSeconds drops it.
+void JoinerCardAskTick(PPCContext& ctx, uint8_t* base, int32_t mode, float seconds) {
+  if (g_ask.uid == 0u) {
+    return;
+  }
+  if (mode != 3) {
+    g_ask = CardAsk{};
+    return;
+  }
+  const int32_t answer = CardAnswer(g_ask.uid);
+  g_ask.left -= seconds;
+  if (answer < 0 && g_ask.left > 0.0) {
+    return;
+  }
+  const uint64_t uid = g_ask.uid;
+  g_ask = CardAsk{};
+  REXLOG_INFO("Refii co-op villager: the host answers player two's card of {:016X}: {}",
+              static_cast<unsigned long long>(uid),
+              answer > 0 ? "a villager, the Y runs again" : answer == 0 ? "no villager" : "no answer in time");
+  // The arm has no screen gate: the HUD's raw input reaches it only in play, so the re-run asks the same.
+  uint32_t screen = 0u;
+  if (answer > 0 && (!refii::vfs::StatedInGameScreen(&screen) || screen != 31u)) {
+    REXLOG_INFO("Refii co-op villager: player two's card of {:016X} dropped — not in play (stated screen {})",
+                static_cast<unsigned long long>(uid), screen);
+    return;
+  }
+  if (answer > 0) {
+    g_rerun_uid = uid;
+    refii::vfs::DispatchTargetQuery(ctx, base, 2u);
+    g_rerun_uid = 0u;
+  }
+}
 }  // namespace
 
 void CardForJoiner(PPCContext& ctx, uint8_t* base, uint64_t uid) {
@@ -347,11 +448,14 @@ void CardForJoiner(PPCContext& ctx, uint8_t* base, uint64_t uid) {
     return;
   }
   const uint32_t entity = refii_household_resolve_uid(&ctx, base, uid);
-  std::vector<uint8_t> blob(8u);
+  std::vector<uint8_t> blob(kCardHead);
   for (int i = 0; i < 8; ++i) {
     blob[i] = static_cast<uint8_t>(uid >> (8 * i));
   }
-  if (entity != 0u && refii_mod_component(base, entity, kOpinion) != 0u) {
+  blob[8] = entity != 0u && refii_mod_component(base, entity, kVillager) != 0u ? 1u : 0u;
+  // Only what the arm's gate 7 would take (comp 26 or 97) is filled: the fill builds player two's opinion block.
+  const bool card = entity != 0u && (blob[8] != 0u || refii_mod_component(base, entity, kDog) != 0u);
+  if (card && refii_mod_component(base, entity, kOpinion) != 0u) {
     PPCContext frame = Frame(ctx, 0x300u);
     const uint32_t fake = (frame.r1.u32 + 0x100u) & ~0xFu;  // a card's fields as the fill reads them
     std::memset(base + fake, 0, 0x40u);
@@ -370,8 +474,8 @@ void CardForJoiner(PPCContext& ctx, uint8_t* base, uint64_t uid) {
     blob.insert(blob.end(), calls.begin(), calls.end());
   }
   refii_bridge_player_blob_set(1, kCardKey, blob.data(), static_cast<uint32_t>(blob.size()));
-  REXLOG_INFO("Refii co-op villager: the joiner's card of {:016X} stated ({} byte(s) of the card's opinion block{})",
-              static_cast<unsigned long long>(uid), blob.size() - 8u,
+  REXLOG_INFO("Refii co-op villager: the joiner's card of {:016X} stated ({}; {} byte(s) of the card's opinion block{})",
+              static_cast<unsigned long long>(uid), blob[8] != 0u ? "a villager" : "no villager", blob.size() - kCardHead,
               entity == 0u ? "; nothing here by that UID" : "");
 }
 
@@ -387,28 +491,17 @@ void JoinerCardTick(PPCContext& ctx, uint8_t* base, uint32_t card) {
   const uint64_t uid = refii_household_shared_uid(base, target);
   if (g_card.card != card || g_card.asked != uid) {
     g_card = JoinerCard{card, uid, false};
-    char text[96];
-    std::snprintf(text, sizeof(text), "cardask:%016llX:0", static_cast<unsigned long long>(uid));
-    refii_bridge_estate_intent_post(text);
+    PostCardAsk(uid);
   }
   if (g_card.applied) {
     return;
   }
-  const int32_t size = refii_bridge_player_blob_get(1, kCardKey, nullptr, 0u);
-  if (size < 8) {
-    return;
-  }
-  std::vector<uint8_t> blob(static_cast<size_t>(size));
-  refii_bridge_player_blob_get(1, kCardKey, blob.data(), static_cast<uint32_t>(blob.size()));
-  uint64_t stated = 0u;
-  for (int i = 0; i < 8; ++i) {
-    stated |= static_cast<uint64_t>(blob[i]) << (8 * i);
-  }
-  if (stated != uid) {
+  const std::vector<uint8_t> blob = CardBlob();
+  if (blob.size() < kCardHead || CardBlobUid(blob) != uid) {
     return;  // the host has not answered this target yet
   }
   uint32_t posted = 0u;
-  for (size_t at = 8u; at + 2u <= blob.size();) {
+  for (size_t at = kCardHead; at + 2u <= blob.size();) {
     const size_t length = static_cast<size_t>(blob[at]) | (static_cast<size_t>(blob[at + 1u]) << 8);
     at += 2u;
     if (length == 0u || at + length > blob.size()) {
@@ -427,6 +520,32 @@ void JoinerCardClosed(uint32_t card) {
   if (g_card.card == card) {
     g_card = JoinerCard{};
   }
+}
+
+int32_t JoinerCardVillager(uint8_t* base, uint32_t entity) {
+  const uint64_t uid = refii_household_shared_uid(base, entity);
+  if (uid == 0u || (g_rerun_uid != 0u && uid != g_rerun_uid)) {
+    return 0;
+  }
+  const int32_t answer = CardAnswer(uid);
+  if (answer < 0 && g_ask.uid != uid) {
+    g_ask = CardAsk{uid, kCardAskSeconds};
+    PostCardAsk(uid);
+  }
+  return answer;
+}
+
+int32_t JoinerFocusVillager(uint8_t* base, uint32_t entity) {
+  const uint64_t uid = refii_household_shared_uid(base, entity);
+  if (uid == 0u) {
+    return 0;
+  }
+  const int32_t answer = CardAnswer(uid);
+  // One answer is held at a time: a pending Y ask for another target keeps it.
+  if (answer < 0 && (g_ask.uid == 0u || g_ask.uid == uid)) {
+    PostCardAsk(uid);
+  }
+  return answer;
 }
 
 }  // namespace refii::vfs
@@ -463,6 +582,7 @@ REX_EXTERN(rex_lhECTargeted_InteractPrompt) {
   static uint32_t s_seen = 0u;
   if (entity != s_seen && refii_mod_component(base, entity, 20u) != 0u) {  // a creature: what a villager is here
     s_seen = entity;
+    refii::vfs::JoinerFocusVillager(base, entity);  // asked before LT, so the focus decision has its answer
     REXLOG_INFO("Refii co-op villager: this joiner's prompt routine runs for creature {:08X} (UID {:016X} to the host, "
                 "targeted here {}); the host states {}", entity,
                 static_cast<unsigned long long>(refii_household_shared_uid(base, entity)), LoadU8(base, targeted + 0x27u),
@@ -519,4 +639,30 @@ void RefiiCoopJoinerUsesVillager(PPCRegister& r26, PPCRegister& r22, PPCRegister
   refii_bridge_estate_intent_post(text);
   r27.u64 = 0u;
   REXLOG_INFO("Refii co-op villager: this player's use of villager {:08X} ('{}') goes to the host", target, stated);
+}
+
+// Before `cmplwi cr6,r10,0` after the LT-press handler's comp-26 test (`sub_826E8318` TU1 0x826E8C0C / disc
+// `sub_82745098` 0x8274598C; r10 the bit, r28 the lock target, r23 the handler's hero holder): the focus
+// (`sub_82843C98`, comp77 +0xC4) is set only for a villager (26), a dog (97) or another player (217), and a client
+// builds no 26. On an online hero joiner, for its own hero, a target the host states is a villager passes; every
+// later gate and the focus setter are the guest's.
+void RefiiCoopFocusVillagerStated(PPCRegister& r10, PPCRegister& r23, PPCRegister& r28) {
+  uint8_t* base = r10.u32 == 0u ? RefiiGuestBase() : nullptr;
+  if (base == nullptr || !OnlineJoiner() || !HeroJoinerSession(base) || !Heap(r23.u32)) {
+    return;
+  }
+  const uint32_t holder = LoadU32(base, r23.u32 + 4u);
+  const uint32_t hero = Heap(holder) ? LoadU32(base, holder) : 0u;
+  const uint32_t target = r28.u32;
+  if (hero != refii_mod_player_hero(base, 2) || refii_mod_entity_alive(base, target) == 0 ||
+      refii_mod_component(base, target, kVillager) != 0u) {
+    return;
+  }
+  const int32_t answer = refii::vfs::JoinerFocusVillager(base, target);
+  if (answer > 0) {
+    r10.u64 = 1u;
+  }
+  REXLOG_INFO("Refii co-op villager: this joiner's LT on {:08X} — {}", target,
+              answer > 0 ? "a villager by the host's statement: the guest's focus gates go on"
+                         : answer == 0 ? "the host states no villager" : "asked the host; not focused this press");
 }

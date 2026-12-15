@@ -160,7 +160,7 @@ bool ChangeBreed(PPCContext& ctx, uint8_t* base, const char* name) {
       "Dog.RaiseCombatLevelTo = raise\n"
       "if not ok then error(failure, 0) end\n"
       "local now = Refii.player_dog(1)\n"
-      "if combat ~= nil and type(now) == \"number\" and now ~= 0 then Refii._dog_combat(now, combat) end\n";
+      "if combat ~= nil and type(now) == \"number\" and now ~= 0 then raise(Refii.entity(now), combat) end\n";
   RefiiCoopDogTrickRestoring(1);
   PPCContext frame = refii::mods::Frame(ctx);
   const bool ran = refii_mod_run_game_lua(&frame, base, chunk.c_str()) != 0;

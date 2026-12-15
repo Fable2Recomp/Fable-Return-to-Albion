@@ -218,16 +218,10 @@ REX_EXTERN(rex_lhGuiCrimeScreen_OnMenuEvent) {
       Call(ctx, base, s.frame, 0x8236ED98u, {LoadU32(base, Gui(base) + 28u), 1u});
       return;
     }
-    const uint32_t pos = s.data;  // the hero's position, 16 bytes
-    const uint32_t hero = Call(ctx, base, s.frame, 0x8229EE78u, {Call(ctx, base, s.frame, 0x821C7CE0u, {g})});
-    {
-      PPCContext work = ctx;
-      work.r1.u32 = s.frame;
-      work.r3.u32 = pos;
-      work.r4.u32 = LoadU32(base, hero + 124u);
-      refii::mods::CallGuest(work, base, LoadU32(base, LoadU32(base, work.r4.u32) + 64u));
-    }
-    const uint32_t bus = LoadU32(base, LoadU32(base, LoadU32(base, Game(base) + 88u) + 4u) + 16u);
+    // THE MESSAGE CARRIES ITS SENDER'S POSITION. The guest takes both from the local player's hero: the
+    // position through its +124 object's vf+64 (TU1 0x826A9498 / 0x826A94A8..0x826A94B8, disc 0x82591D10 /
+    // 0x82591D20..0x82591D30), the sender `mr r6,r3` (0x826A94E0 / 0x82591D58), then sub_82279B80. For player
+    // two's arrest the sender is hero two, so the position is hero two's.
     uint32_t sender = Call(ctx, base, s.frame, 0x8229EE78u, {Call(ctx, base, s.frame, 0x821C7CE0u, {g})});
     if (g_crime_arrested == 2u) {
       const uint32_t two = refii_mod_player_hero(base, 2);
@@ -238,6 +232,15 @@ REX_EXTERN(rex_lhGuiCrimeScreen_OnMenuEvent) {
         sender = two;
       }
     }
+    const uint32_t pos = s.data;  // the sender's position, 16 bytes
+    {
+      PPCContext work = ctx;
+      work.r1.u32 = s.frame;
+      work.r3.u32 = pos;
+      work.r4.u32 = LoadU32(base, sender + 124u);
+      refii::mods::CallGuest(work, base, LoadU32(base, LoadU32(base, work.r4.u32) + 64u));
+    }
+    const uint32_t bus = LoadU32(base, LoadU32(base, LoadU32(base, Game(base) + 88u) + 4u) + 16u);
     Call(ctx, base, s.frame, 0x82279B80u, {bus, type - 8u, pos, sender, 0u, 0x65u, 0u});
   }
   Call(ctx, base, s.frame, 0x8236ED98u, {LoadU32(base, Gui(base) + 28u), 1u});

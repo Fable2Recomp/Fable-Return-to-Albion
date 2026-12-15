@@ -1,6 +1,8 @@
 #include "vfs_hooks_private.h"
 
 #include <cstdint>
+#include <mutex>
+#include <unordered_map>
 
 #include "hooks/ppc_externs.h"
 #include "core/guest_build.h"
@@ -21,6 +23,25 @@
 // `sub_82222400`): from the poster when unqueued (0x8222ab64), from the stream drain when queued
 // (0x822e0690), where each serializer (`sub_82A44900`, `sub_82A44AC8`) has copied the command
 // with its vtable and fields. Taken there, for every twin; the host bridge asks by handle.
+//
+// The descriptor's twin handle is stated where the renderer stores it: `bl sub_8229BA10` (disc
+// `sub_8229B5D0`), then `stw r3,4(r30)` (TU1 0x821CED78 / disc 0x821CE9C0), r30 the descriptor.
+// RefiiFxMeshTwinCreated runs at that store; a destroyed handle drops the descriptors it named.
+
+namespace {
+
+std::mutex g_twin_lock;
+std::unordered_map<uint32_t, uint32_t> g_twin_of_descriptor;
+
+}  // namespace
+
+void RefiiFxMeshTwinCreated(PPCRegister& r3, PPCRegister& r30) {
+  if (refii_bridge_is_classic_renderer() == 0) {
+    return;
+  }
+  std::lock_guard lock(g_twin_lock);
+  g_twin_of_descriptor[r30.u32] = r3.u32;
+}
 
 REX_EXTERN(rex_lhFx_CreateMeshDescriptor) {
   refii::vfs::EnsureAlternateSignalStack();
@@ -61,13 +82,13 @@ REX_EXTERN(rex_lhRenderTwin_Destroy) {
   if (refii_bridge_is_classic_renderer() != 0) {
     const uint32_t handle = ctx.r3.u32;
     refii::vfs::ForgetTwin(handle);
-    if (refii::vfs::FxMeshCount() != 0u) {
-      uint32_t descriptors[1024];
-      const uint32_t count = refii::vfs::FxMeshes(descriptors, 1024u);
-      for (uint32_t i = 0u; i < count; ++i) {
-        if (refii::vfs::LoadGuestU32(base, descriptors[i] + 4u) == handle) {
-          refii::vfs::DropFxMesh(descriptors[i]);
-        }
+    std::lock_guard lock(g_twin_lock);
+    for (auto it = g_twin_of_descriptor.begin(); it != g_twin_of_descriptor.end();) {
+      if (it->second == handle) {
+        refii::vfs::DropFxMesh(it->first);
+        it = g_twin_of_descriptor.erase(it);
+      } else {
+        ++it;
       }
     }
   }

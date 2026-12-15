@@ -210,11 +210,11 @@ public static class Engine_MorphMirrorRuntime
                     local ok, err = pcall(function()
                         if RefiiCoop and RefiiCoop.WithDogOf and owner then RefiiCoop.WithDogOf(owner, change) else change() end
                     end)
-                    if Refii._dog_restoring then Refii._dog_restoring(false) end
                     if raiseCombat then Dog.RaiseCombatLevelTo = raiseCombat end
-                    if not ok then error(err, 0) end
                     local _, newHandle = dogOf(heroPlayer)
-                    if combat and newHandle and Refii._dog_combat then Refii._dog_combat(newHandle, combat) end
+                    if ok and combat and newHandle and raiseCombat then raiseCombat(Refii.entity(newHandle), combat) end
+                    if Refii._dog_restoring then Refii._dog_restoring(false) end
+                    if not ok then error(err, 0) end
                     if active then dogHold() end
                 end)
             end

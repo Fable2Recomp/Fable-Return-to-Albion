@@ -400,6 +400,11 @@ public partial class GameUi
 			}
 		});
 
+		// The seat scope the core co-op Lua has open around the calls that follow on the feed
+		// (display_box_hooks.cpp PostCallSeat): 1 or 2, 0 none.
+		_guiNatives.Register("@Gui.Seat", call =>
+			_callSeat = int.TryParse(call.Argument(0).Text, out int player) && player is 1 or 2 ? player : 0);
+
 		// The aim reticule's setter stating which object a player aims with — not a native
 		// (hooks/reticule_hooks.cpp). Arguments: player 0/1, the object's address, active. The
 		// petals the draw posts decide what is drawn (hud_sprites_stated.cpp); the object is kept
@@ -492,8 +497,13 @@ public partial class GameUi
 			string Tag(string field, string fallback) => Engine_UiGuiText.Resolve(
 				table.FieldText(field, fallback), _presentation?.Strings);
 
+			// A styled box is a TopBox record keyed by FNV-1 of its Name (TU1 0x823035FC / disc
+			// 0x8290528C): it stands in the half of the player the call was made for.
+			string name = table.FieldText("Name", Engine_UiGuiBoxes.ParamsDefaultName);
+			_boxes.SeatTopBox(Engine_GameHash.Fnv1(name), _callSeat);
+
 			_boxes.InfoBoxParams(
-				table.FieldText("Name", Engine_UiGuiBoxes.ParamsDefaultName),
+				name,
 				table.Fields is null ? string.Empty : Tag("Title", string.Empty),
 				table.FieldNumber("LifeTime", -1f),
 				Localise(call, 1),
@@ -1114,6 +1124,9 @@ public partial class GameUi
 	private const string JobMultiplierTextPath = "Layer.JobMultiplier.Group.Text";
 
 	private Engine_UiHudStand? _jobStand;
+	/// <summary>The open seat scope on the GUI call feed (`@Gui.Seat`): 1 or 2, 0 none.</summary>
+	private int _callSeat;
+
 	private int _jobRoot = -1;
 	private int _jobText = -1;
 	private uint _jobPresentation;

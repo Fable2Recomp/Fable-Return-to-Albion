@@ -157,30 +157,6 @@ double RefiiGuestF64FromWord(uint64_t word) {
   return value;
 }
 
-std::string FormatStartupVideoRenderPollDispatchState(uint8_t* base) {
-  const uint32_t kStartupVideoRenderPollObjectGlobal = refii::guest::Address(0x8349E9ECu);
-  if (base == nullptr) {
-    return {};
-  }
-
-  const uint32_t object_guest =
-      LoadGuestU32(base, kStartupVideoRenderPollObjectGlobal);
-  const uint32_t vtable_guest =
-      object_guest != 0 ? LoadGuestU32(base, object_guest) : 0;
-  const uint32_t slot16 =
-      vtable_guest != 0 ? LoadGuestU32(base, vtable_guest + 16) : 0;
-
-  return fmt::format(
-      "global=0x{:08X} object=0x{:08X} vtable=0x{:08X} "
-      "slot16=0x{:08X} object_words={} vtable_slots={} expected_lr=0x82377D54",
-      kStartupVideoRenderPollObjectGlobal,
-      object_guest,
-      vtable_guest,
-      slot16,
-      FormatGuestWordsIfPointer(base, object_guest, 12),
-      FormatGuestWordsIfPointer(base, vtable_guest, 10));
-}
-
 std::string FormatStartupVideoUpdateTimingState(uint8_t* base,
                                                 uint32_t update_guest) {
   if (update_guest < 0x10000) {
@@ -202,7 +178,7 @@ std::string FormatStartupVideoUpdateTimingState(uint8_t* base,
       "update=0x{:08X} frame_counter={} last_frame={} "
       "last_time={} last_time_word=0x{:016X} video_index={} "
       "video_vector=0x{:08X}-0x{:08X} count={} complete_flag={} "
-      "render_poll=[{}] update_words={} update_56={}",
+      "update_words={} update_56={}",
       update_guest,
       frame_counter,
       last_frame,
@@ -213,7 +189,6 @@ std::string FormatStartupVideoUpdateTimingState(uint8_t* base,
       vector_end,
       vector_count,
       complete_flag,
-      FormatStartupVideoRenderPollDispatchState(base),
       FormatGuestWordsIfPointer(base, update_guest, 28),
       FormatGuestWordsAtOffsetIfPointer(base, update_guest, 56, 12));
 }

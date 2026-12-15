@@ -378,6 +378,7 @@ int g_player_two_build = 0;
 extern "C" int RefiiCoopBuildingPlayerTwo(void) { return g_player_two_build; }
 
 extern "C" void RefiiCoopHenchmanIndexStated(uint32_t index);  // guest_tick_pump.cpp
+extern "C" void RefiiCoopHostPlayerTwoEnsure(void* ctx, uint8_t* base);  // coop_host_player_two.cpp
 
 REX_EXTERN(rex_lhNetManager_SetupHenchman) {
   RefiiCoopHenchmanIndexStated(ctx.r4.u32);  // stored as coopMgr+260 on every path (0x8233D110)
@@ -393,6 +394,7 @@ REX_EXTERN(rex_lhNetManager_SetupHenchman) {
     RefiiCoopForgetBody(after);
   }
   RefiiCoopRedress(&ctx, base);
+  RefiiCoopHostPlayerTwoEnsure(&ctx, base);
 }
 
 // `sub_82365258(manager, entity, name)`: the entity (r4) keeps its address and gets new
@@ -1217,12 +1219,9 @@ namespace {
 
 std::atomic<bool> g_said_host_reaction{false};
 
-/// The session's role bytes: in a session, and the host.
+/// The session's role bytes (core/refii_coop_role.h): in a session, and the host.
 bool SessionRole(uint8_t* base, bool* host) {
-  using refii::vfs::LoadGuestU32;
-  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t session = Plausible(game) ? LoadGuestU32(base, game + 0x8Cu) : 0u;
+  const uint32_t session = CoopManager(base);
   if (!Plausible(session) || refii::vfs::LoadGuestU8(base, session + 0x34u) == 0u) return false;
   *host = refii::vfs::LoadGuestU8(base, session + 0x35u) != 0u;
   return true;
