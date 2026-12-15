@@ -71,10 +71,12 @@ public static class Engine_NewGameRuntime
         _mount = mounted;
         _inventory = null;
         _modInit = mounted.TryGetFile(ModLua.InitKey, out var file) ? file.ReadAllBytes() : Array.Empty<byte>();
-        byte[]? Read(string path) => mounted.TryGetFile(path, out var file) ? file.ReadAllBytes() : null;
+        const string path = "globals/globals.gdb.tu";
+        BnkFile? previous = mounted.TryGetFile(path, out var found) ? found : null;
+        byte[]? Read(string name) => IsCarryPath(name) ? previous?.ReadAllBytes()
+            : mounted.TryGetFile(name, out var file) ? file.ReadAllBytes() : null;
         GdbMulti BuildDatabase() => GdbMulti.Build(Engine_GameGdb.LoadSupplementalBlobs(Read));
         _buildDatabase = BuildDatabase;
-        const string path = "globals/globals.gdb.tu";
 
         // THE PATCH IS KEPT ON DISK. Every start merged the same 42,000 carry names into the same
         // globals.gdb.tu, about 1.3 s of the mount on a phone; it changes only with the data under
@@ -89,15 +91,22 @@ public static class Engine_NewGameRuntime
             _inventory = new Engine_NewGameInventory(database, BuildDatabase);
             patch = GdbWriter.Serialize(_inventory.Aliases);
             _inventory.Aliases.Entries.Clear(); // written; about 4 MB not to keep
-            if (mounted.TryGetFile(path, out var previous)) patch = GdbPatchBuilder.ApplyOverlayToBaseGdb(previous.ReadAllBytes(), patch);
+            if (previous is not null) patch = GdbPatchBuilder.ApplyOverlayToBaseGdb(previous.ReadAllBytes(), patch);
             Engine_KeyedFileCache.Write(cache, key, patch);
         }
 
         mounted.AddVirtualFile(path, path, patch.Length, () => patch, "Refii");
     }
 
+    internal static bool IsCarryPath(string name)
+    {
+        string normalized = name.Replace('\\', '/').TrimStart('/');
+        if (normalized.StartsWith("data/", StringComparison.OrdinalIgnoreCase)) normalized = normalized[5..];
+        return string.Equals(normalized, "globals/globals.gdb.tu", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Raise when the patch changes in a way the build stamp would not show.</summary>
-    private const int CacheFormat = 2;
+    private const int CacheFormat = 3;
 
     public static bool Prepare(NewGameSelection selection, out bool? female, out string error)
     {

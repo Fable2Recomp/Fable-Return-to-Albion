@@ -104,6 +104,43 @@ public sealed class NewGameInventoryDatabaseTests
         AssertThat(field.Name).IsEqual("NameTag");
     }
 
+    [TestCase]
+    public void CarryNameSkipsAHashTheNameTableAlreadyHolds()
+    {
+        const uint first = 0x10000001, second = 0x2318C92F;
+        string taken = "RefiiCarry_" + second.ToString("X8");
+        uint clash = Engine_GameHash.Fnv1("SHIPPED_TEXT"), label = Engine_GameHash.Fnv1("Label");
+        AssertThat(Engine_GameHash.Fnv1(taken)).IsEqual(clash);
+        var record = new GdbPatchEntry(first, 0x01);
+        record.Properties.Add(new GdbPatchProperty(label, GdbFieldType.String, clash));
+        var db = new GdbPatchDatabase();
+        db.Entries.Add(record);
+        db.Entries.Add(new GdbPatchEntry(second, 0x01));
+        db.Aliases.Add((Engine_GameHash.Fnv1("First"), first));
+        db.Aliases.Add((Engine_GameHash.Fnv1("Second"), second));
+        db.Names[label] = "Label";
+        db.Names[clash] = "SHIPPED_TEXT";
+        byte[] source = GdbWriter.Serialize(db);
+
+        var inventory = new Engine_NewGameInventory(GdbMulti.Build(new byte[]?[] { source }), () => throw new InvalidOperationException(), keepDatabase: true);
+
+        AssertThat(inventory.RecordName(second)).IsNotEqual(taken);
+        AssertThat(inventory.Aliases.Names[clash]).IsEqual("SHIPPED_TEXT");
+        GdbMulti layered = GdbMulti.Build(new byte[]?[] { source, GdbWriter.Serialize(inventory.Aliases) });
+        AssertThat(layered.TryLookup(Engine_GameHash.Fnv1(inventory.RecordName(second)!), out var named)).IsTrue();
+        AssertThat(named.View.RecordHash(named.Record)).IsEqual(second);
+    }
+
+    [TestCase]
+    public void LiveRebuildReadsTheGlobalsUnderTheCarryPatch()
+    {
+        AssertThat(Engine_NewGameRuntime.IsCarryPath("globals/globals.gdb.tu")).IsTrue();
+        AssertThat(Engine_NewGameRuntime.IsCarryPath("data/Globals/globals.gdb.tu")).IsTrue();
+        AssertThat(Engine_NewGameRuntime.IsCarryPath("\\data\\globals\\globals.gdb.tu")).IsTrue();
+        AssertThat(Engine_NewGameRuntime.IsCarryPath("globals/globals.gdb")).IsFalse();
+        AssertThat(Engine_NewGameRuntime.IsCarryPath("entity/entity.gdb.tu")).IsFalse();
+    }
+
     private static void Engine_SaveHero_Check(Engine_NewGameInventory inventory)
     {
         var augments = inventory.InitialAugments(Item);

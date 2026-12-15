@@ -37,6 +37,7 @@ public sealed class Engine_NewGameInventory
         _keptDatabase = keepDatabase ? database : null;
         _rebuild = rebuild;
         var used = database.Views.SelectMany(v => v.AliasPairs()).Select(p => p.Alias).ToHashSet();
+        used.UnionWith(database.Views.SelectMany(v => v.Names.Keys));
         foreach (uint record in database.Views.SelectMany(v => v.AliasPairs()).Select(p => p.Target).Distinct().Order())
         {
             if (!database.TryLookup(record, out var cursor)) continue;
