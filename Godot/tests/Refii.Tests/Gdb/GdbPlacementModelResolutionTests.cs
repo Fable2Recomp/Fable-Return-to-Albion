@@ -236,13 +236,95 @@ public class GdbPlacementModelResolutionTests
         AssertThat(Engine_GdbPlacements.TryLookupPlacement(view, entityId, "ScaledWithPortal", lenient: true, out GdbPlacement p))
             .IsTrue();
         AssertThat(p.Scale).IsEqualApprox(0.005f, 1e-6f);
-        AssertThat(p.ModelPathHashes.Count).IsEqual(2);
+        AssertThat(p.ModelPathHashes.Count).IsEqual(1);
         AssertThat(p.ModelPathHashes.Contains(staticModelHash)).IsTrue();
-        AssertThat(p.ModelPathHashes.Contains(portalModelHash)).IsTrue();
+        AssertThat(p.ModelPathHashes.Contains(portalModelHash)).IsFalse();
 
         AssertThat(Engine_GdbPlacements.TryLookupPlacement(view, portalOnlyEntityId, "PortalOnly", lenient: true, out GdbPlacement pOnly))
             .IsTrue();
-        AssertThat(pOnly.ModelPathHashes.Count).IsEqual(1);
-        AssertThat(pOnly.ModelPathHashes[0]).IsEqual(portalModelHash);
+        AssertThat(pOnly.ModelPathHashes.Count).IsEqual(0);
+        AssertThat(pOnly.StatesAppearance).IsFalse();
+        AssertThat(view.TryLookup(portalOnlyEntityId, out int portalOnlyRec)).IsTrue();
+        AssertThat(Engine_GdbPlacements.StatesAppearanceComponent(view, portalOnlyRec)).IsFalse();
+
+        AssertThat(Engine_GdbPlacements.TryLookupModelPathHashes(
+            new[] { view }, portalOnlyEntityId, out List<uint> multiPortalOnly, out _)).IsFalse();
+        AssertThat(multiPortalOnly.Count).IsEqual(0);
+    }
+
+    [TestCase]
+    public void TestLocalPortalComponentDoesNotBlockParentStaticMeshInheritance()
+    {
+        const uint parentMeshCompId = 0x52000001u;
+        const uint childPortalCompId = 0x52000002u;
+        const uint transformCompId = 0x52000003u;
+        const uint posVecId = 0x52000004u;
+        const uint rotVecId = 0x52000005u;
+        const uint parentEntityId = 0x52000006u;
+        const uint childEntityId = 0x52000007u;
+        const uint staticModelHash = 0x62000001u;
+        const uint portalModelHash = 0x62000002u;
+
+        // Single-view inheritance: child defines local GraphicAppearancePortalComponent and inherits StaticMeshComponent.
+        var combinedDb = new GdbPatchDatabase();
+
+        var posVec = new GdbPatchEntry(posVecId, 0x01);
+        posVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecX, GdbFieldType.Float, BitConverter.SingleToUInt32Bits(10f)));
+        posVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecY, GdbFieldType.Float, BitConverter.SingleToUInt32Bits(20f)));
+        posVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecZ, GdbFieldType.Float, BitConverter.SingleToUInt32Bits(30f)));
+        combinedDb.Entries.Add(posVec);
+
+        var rotVec = new GdbPatchEntry(rotVecId, 0x01);
+        rotVec.Properties.Add(new GdbPatchProperty(GdbView.HashVecW, GdbFieldType.Float, BitConverter.SingleToUInt32Bits(1f)));
+        combinedDb.Entries.Add(rotVec);
+
+        var transformComp = new GdbPatchEntry(transformCompId, 0x01);
+        transformComp.Properties.Add(new GdbPatchProperty(GdbHash.Position, GdbFieldType.Reference, posVecId));
+        transformComp.Properties.Add(new GdbPatchProperty(GdbHash.Rotation, GdbFieldType.Reference, rotVecId));
+        combinedDb.Entries.Add(transformComp);
+
+        var parentMeshComp = new GdbPatchEntry(parentMeshCompId, 0x01);
+        parentMeshComp.Properties.Add(new GdbPatchProperty(HashModelFile, GdbFieldType.String, staticModelHash));
+        combinedDb.Entries.Add(parentMeshComp);
+
+        var childPortalComp = new GdbPatchEntry(childPortalCompId, 0x01);
+        childPortalComp.Properties.Add(new GdbPatchProperty(HashModelFile, GdbFieldType.String, portalModelHash));
+        combinedDb.Entries.Add(childPortalComp);
+
+        var parentEntity = new GdbPatchEntry(parentEntityId, 0x01);
+        parentEntity.Properties.Add(new GdbPatchProperty(HashStaticMeshComponent, GdbFieldType.Reference, parentMeshCompId));
+        combinedDb.Entries.Add(parentEntity);
+
+        var childEntity = new GdbPatchEntry(childEntityId, 0x01);
+        childEntity.Properties.Add(new GdbPatchProperty(HashParent, GdbFieldType.Reference, parentEntityId));
+        childEntity.Properties.Add(new GdbPatchProperty(GdbHash.TransformComponent, GdbFieldType.Reference, transformCompId));
+        childEntity.Properties.Add(new GdbPatchProperty(GdbHash.GraphicAppearancePortalComponent, GdbFieldType.Reference, childPortalCompId));
+        combinedDb.Entries.Add(childEntity);
+
+        byte[] combinedBytes = GdbWriter.Serialize(combinedDb);
+        AssertThat(GdbView.TryParse(combinedBytes, out GdbView combinedView, out _)).IsTrue();
+
+        AssertThat(Engine_GdbPlacements.TryLookupPlacement(
+            combinedView, childEntityId, "ChildWithLocalPortal", lenient: true, out GdbPlacement childPlacement)).IsTrue();
+        AssertThat(childPlacement.ModelPathHashes.Count).IsEqual(1);
+        AssertThat(childPlacement.ModelPathHashes[0]).IsEqual(staticModelHash);
+        AssertThat(childPlacement.ModelPathHashes.Contains(portalModelHash)).IsFalse();
+
+        // Multi-view inheritance: child in level view, parent in supplemental view.
+        var parentDb = new GdbPatchDatabase();
+        parentDb.Entries.Add(parentMeshComp);
+        parentDb.Entries.Add(parentEntity);
+        AssertThat(GdbView.TryParse(GdbWriter.Serialize(parentDb), out GdbView parentView, out _)).IsTrue();
+
+        var childDb = new GdbPatchDatabase();
+        childDb.Entries.Add(childPortalComp);
+        childDb.Entries.Add(childEntity);
+        AssertThat(GdbView.TryParse(GdbWriter.Serialize(childDb), out GdbView childView, out _)).IsTrue();
+
+        AssertThat(Engine_GdbPlacements.TryLookupModelPathHashes(
+            new[] { childView, parentView }, childEntityId, out List<uint> multiHashes, out _)).IsTrue();
+        AssertThat(multiHashes.Count).IsEqual(1);
+        AssertThat(multiHashes[0]).IsEqual(staticModelHash);
+        AssertThat(multiHashes.Contains(portalModelHash)).IsFalse();
     }
 }

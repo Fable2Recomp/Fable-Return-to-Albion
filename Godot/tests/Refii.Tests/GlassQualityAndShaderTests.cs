@@ -331,6 +331,14 @@ public sealed class GlassQualityAndShaderTests
         AssertThat(Engine_GlassQuality.IsWindowPortalPath("window_sill7.mdl")).IsFalse();
         AssertThat(Engine_GlassQuality.IsWindowPortalPath("shutter_wood.mdl")).IsFalse();
         AssertThat(Engine_GlassQuality.IsWindowPortalPath("lanternrustic.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_TISmWin_V1_Portal/ESA_TISmWin_V1_Portal.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_MdWin_V1_Portal/ESA_MdWin_V1_Portal.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Shared assets/Doors_Windows/dotXSI/ESA_Portal_DoubleRounded/ESA_Portal_DoubleRounded.mdl")).IsFalse();
+        AssertThat(Engine_GlassQuality.IsWindowPortalPath(
+            "Art/Environment/Regions/Bowerstone/Props/dotXSI/bowerstone_shop_window_large_portal.mdl")).IsFalse();
         AssertThat(Engine_GlassQuality.IsWindowPortalPath("")).IsFalse();
         AssertThat(Engine_GlassQuality.IsWindowPortalPath(null)).IsFalse();
 

@@ -137,6 +137,8 @@ public static class Engine_GlassQuality
         "clock",
         "cabinet",
         "display",
+        "_portal",
+        "portal_",
     ];
 
     private static readonly string[] OpaqueGlassTokens =
