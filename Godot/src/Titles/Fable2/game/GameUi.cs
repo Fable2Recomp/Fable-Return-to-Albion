@@ -734,6 +734,7 @@ public partial class GameUi : Node, IGameTitleUi
 		_presentation?.ClearScreen();
 		_presentation?.ReleasePatternBooks("frontendstartupscreen", "frontendmainmenu", "scrollingbackground", "logbookscreen");
 
+		_frontendUp = false;
 		_showing = null;
 		_frontEndLeft = true;
 		_frontEndPrebuild.Reset();
@@ -6961,12 +6962,18 @@ public partial class GameUi : Node, IGameTitleUi
 
 			if (_menuPillarbox is not null)
 			{
-				bool menuPillarboxActive = IsRevealed &&
-					!GameVideo.PlayedWithin(2) &&
-					!Engine_UiLoadingStill.Taking &&
-					_loading is not { IsShowing: true } &&
-					(_frontendUp || _pauseTreeUp || (_pauseView is { Visible: true }) ||
-					 _books.HasFullScreenMenuVisible() || OpenListBook is not null || _hostPageBook.IsOpen);
+				bool pauseVisible = (_pauseView is { Visible: true } && GodotObject.IsInstanceValid(_pauseView)) ||
+					(_pauseBook is { Visible: true } && GodotObject.IsInstanceValid(_pauseBook));
+				bool menuPillarboxActive = ShouldShowMenuPillarbox(
+					revealed: IsRevealed,
+					videoPlaying: GameVideo.PlayedWithin(2),
+					takingStill: Engine_UiLoadingStill.Taking,
+					loadingShowing: _loading is { IsShowing: true },
+					inGame: HostBridge.IsInGame,
+					frontEndUp: _frontendUp,
+					pauseVisible: pauseVisible,
+					fullScreenBookVisible: _books.HasFullScreenMenuVisible(),
+					hostBookOpen: OpenListBook is not null || _hostPageBook.IsOpen);
 				_menuPillarbox.UpdateBars(menuPillarboxActive, GetViewport().GetVisibleRect().Size);
 			}
 
@@ -6984,6 +6991,27 @@ public partial class GameUi : Node, IGameTitleUi
 			Engine_UiPointer.HandLeftoversToPad();
 		}
 	}
+
+	/// <summary>
+	/// True only while a full-screen menu/book or front-end screen is actually showing and not covered
+	/// by video or a loading screen. Never relies on <c>_pauseTreeUp</c> alone (which stays true throughout
+	/// gameplay) and ignores stale front-end flags once <paramref name="inGame"/> is true.
+	/// </summary>
+	internal static bool ShouldShowMenuPillarbox(
+		bool revealed,
+		bool videoPlaying,
+		bool takingStill,
+		bool loadingShowing,
+		bool inGame,
+		bool frontEndUp,
+		bool pauseVisible,
+		bool fullScreenBookVisible,
+		bool hostBookOpen) =>
+		revealed &&
+		!videoPlaying &&
+		!takingStill &&
+		!loadingShowing &&
+		((frontEndUp && !inGame) || pauseVisible || fullScreenBookVisible || hostBookOpen);
 
 	/// <summary>
 	/// True only while in-game under an active opaque load cover; post-release fade-out
@@ -9952,6 +9980,10 @@ public partial class GameUi : Node, IGameTitleUi
 			if (_pauseView is not null)
 			{
 				_pauseView.Visible = false;
+			}
+			if (_pauseBook is not null && IsInstanceValid(_pauseBook))
+			{
+				_pauseBook.Visible = false;
 			}
 		}
 

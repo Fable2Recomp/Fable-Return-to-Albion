@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using GdUnit4;
 using Godot;
 using Refii.Launcher.Core;
+using Refii.Titles.Fable2;
 using Refii.Ui;
 using static GdUnit4.Assertions;
 
@@ -114,5 +115,51 @@ public class UiAspectLockTests
 		List<RuntimeCVarOption> options32 = RuntimeSettingsModel.OptionsFor(hudDef!, ultra32);
 		AssertThat(options32.Count).IsEqual(3);
 		AssertThat(options32[2].Value).IsEqual("32:9");
+	}
+
+	[TestCase]
+	public void MenuPillarboxVisibilityGateStaysOffDuringGameplayAndOnForMenus()
+	{
+		// Normal gameplay -> OFF (even if a stale frontEndUp flag were somehow true while inGame).
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: true, videoPlaying: false, takingStill: false, loadingShowing: false,
+			inGame: true, frontEndUp: false, pauseVisible: false, fullScreenBookVisible: false, hostBookOpen: false)).IsFalse();
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: true, videoPlaying: false, takingStill: false, loadingShowing: false,
+			inGame: true, frontEndUp: true, pauseVisible: false, fullScreenBookVisible: false, hostBookOpen: false)).IsFalse();
+
+		// Front-end (title / main menu) -> ON.
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: true, videoPlaying: false, takingStill: false, loadingShowing: false,
+			inGame: false, frontEndUp: true, pauseVisible: false, fullScreenBookVisible: false, hostBookOpen: false)).IsTrue();
+
+		// Pause root -> ON.
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: true, videoPlaying: false, takingStill: false, loadingShowing: false,
+			inGame: true, frontEndUp: false, pauseVisible: true, fullScreenBookVisible: false, hostBookOpen: false)).IsTrue();
+
+		// In-game full-screen menu/book (Equipment, Options, World Map, Shop, etc.) -> ON.
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: true, videoPlaying: false, takingStill: false, loadingShowing: false,
+			inGame: true, frontEndUp: false, pauseVisible: false, fullScreenBookVisible: true, hostBookOpen: false)).IsTrue();
+
+		// Host list/page book (Multiplayer, Mods, HostBox) -> ON.
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: true, videoPlaying: false, takingStill: false, loadingShowing: false,
+			inGame: true, frontEndUp: false, pauseVisible: false, fullScreenBookVisible: false, hostBookOpen: true)).IsTrue();
+
+		// Video, loading screen, screenshot still, or unrevealed -> OFF even when a menu is open.
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: true, videoPlaying: true, takingStill: false, loadingShowing: false,
+			inGame: false, frontEndUp: true, pauseVisible: false, fullScreenBookVisible: false, hostBookOpen: false)).IsFalse();
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: true, videoPlaying: false, takingStill: true, loadingShowing: false,
+			inGame: true, frontEndUp: false, pauseVisible: true, fullScreenBookVisible: false, hostBookOpen: false)).IsFalse();
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: true, videoPlaying: false, takingStill: false, loadingShowing: true,
+			inGame: true, frontEndUp: false, pauseVisible: true, fullScreenBookVisible: false, hostBookOpen: false)).IsFalse();
+		AssertThat(GameUi.ShouldShowMenuPillarbox(
+			revealed: false, videoPlaying: false, takingStill: false, loadingShowing: false,
+			inGame: false, frontEndUp: true, pauseVisible: false, fullScreenBookVisible: false, hostBookOpen: false)).IsFalse();
 	}
 }
