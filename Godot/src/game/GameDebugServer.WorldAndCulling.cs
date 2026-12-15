@@ -502,7 +502,7 @@ public partial class GameDebugServer
 						$"fade={(light.DistanceFadeEnabled ? $"{light.DistanceFadeBegin:0}+{light.DistanceFadeLength:0}" : "off")} " +
 						$"visible={light.Visible} shadow={light.ShadowEnabled} cull=0x{light.LightCullMask:X8} " +
 						$"host={(light.HasMeta(Refii.Lighting.Engine_LightZones.HostRecordMeta) ? $"0x{(uint)light.GetMeta(Refii.Lighting.Engine_LightZones.HostRecordMeta).AsInt64():X8}" : "-")}" +
-						(softCore > 0f ? $" softCore={softCore:0.1}" : string.Empty));
+						(softCore > 0f ? $" softCore={softCore:0.0}" : string.Empty));
 				}
 
 				return Ok(new Dictionary<string, object?>
@@ -513,6 +513,98 @@ public partial class GameDebugServer
 					["eye"] = $"({eye.X:0.0},{eye.Y:0.0},{eye.Z:0.0})",
 					["lights"] = described,
 					["fxLights"] = Refii.Game.GameFx.Current?.DescribeLights(eye, take) ?? new List<string>(),
+				});
+			}
+
+			case "hdr_stats":
+			{
+				Viewport? vp = GetViewport();
+				Window? win = vp as Window ?? GetWindow();
+				Image? img = vp?.GetTexture()?.GetImage();
+				if (img is null || img.IsEmpty())
+				{
+					return new Dictionary<string, object?> { ["ok"] = false, ["error"] = "no viewport image available" };
+				}
+
+				const int Main = (int)DisplayServer.MainWindowId;
+				bool hdrEnabled = DisplayServer.WindowIsHdrOutputEnabled(Main);
+				float refNits = DisplayServer.WindowGetHdrOutputCurrentReferenceLuminance(Main);
+				float peakNits = DisplayServer.WindowGetHdrOutputCurrentMaxLuminance(Main);
+				float headroom = Refii.Lighting.Engine_PostFxParams.OutputHeadroom;
+				float emissionBoost = Refii.Lighting.Engine_PostFxParams.EmissionBoost;
+				int toneCurveMode = Refii.Lighting.Engine_PostFxParams.ToneCurveMode;
+				bool wideGamut = Refii.Lighting.Engine_PostFxParams.HdrWideGamut;
+
+				Image.Format fmt = img.GetFormat();
+				bool isLinear = fmt is Image.Format.Rgbah or Image.Format.Rgbaf || (win?.UseHdr2D ?? false);
+				int w = img.GetWidth();
+				int h = img.GetHeight();
+				int stride = root.TryGetProperty("stride", out JsonElement st) && st.ValueKind == JsonValueKind.Number
+					? System.Math.Clamp(st.GetInt32(), 1, 16) : 4;
+
+				int estCap = ((w / stride) + 1) * ((h / stride) + 1);
+				var lums = new List<float>(estCap);
+				var peaks = new List<float>(estCap);
+				float minChan = float.MaxValue;
+				float maxChan = 0.0f;
+				int above1 = 0;
+				int above2 = 0;
+
+				for (int y = 0; y < h; y += stride)
+				{
+					for (int x = 0; x < w; x += stride)
+					{
+						Color c = img.GetPixel(x, y);
+						float lo = System.MathF.Min(c.R, System.MathF.Min(c.G, c.B));
+						float hi = System.MathF.Max(c.R, System.MathF.Max(c.G, c.B));
+						float lum = Refii.Lighting.Engine_PostFxModel.Luminance(c.R, c.G, c.B);
+						if (lo < minChan) minChan = lo;
+						if (hi > maxChan) maxChan = hi;
+						if (hi > 1.001f) above1++;
+						if (hi > 2.0f) above2++;
+						lums.Add(lum);
+						peaks.Add(hi);
+					}
+				}
+
+				lums.Sort();
+				peaks.Sort();
+				int n = peaks.Count;
+				float P(List<float> list, float q) => n == 0 ? 0f : list[System.Math.Clamp((int)(q * (n - 1)), 0, n - 1)];
+
+				return Ok(new Dictionary<string, object?>
+				{
+					["hdrEnabled"] = hdrEnabled,
+					["useHdr2D"] = win?.UseHdr2D ?? false,
+					["imageFormat"] = fmt.ToString(),
+					["isLinear"] = isLinear,
+					["size"] = $"{w}x{h}",
+					["samples"] = n,
+					["referenceNits"] = refNits,
+					["peakNits"] = peakNits,
+					["headroom"] = headroom,
+					["emissionBoost"] = emissionBoost,
+					["toneCurveMode"] = toneCurveMode,
+					["wideGamut"] = wideGamut,
+					["minChannel"] = n == 0 ? 0f : minChan,
+					["max"] = maxChan,
+					["estimatedPeakNits"] = maxChan * (refNits > 0f ? refNits : 200f),
+					["pctAbove1_0"] = n > 0 ? (100.0 * above1 / n) : 0.0,
+					["pctAbove2_0"] = n > 0 ? (100.0 * above2 / n) : 0.0,
+					["maxChannelPercentiles"] = new Dictionary<string, object?>
+					{
+						["p50"] = P(peaks, 0.50f),
+						["p90"] = P(peaks, 0.90f),
+						["p99"] = P(peaks, 0.99f),
+						["p99_9"] = P(peaks, 0.999f),
+					},
+					["lumaPercentiles"] = new Dictionary<string, object?>
+					{
+						["p50"] = P(lums, 0.50f),
+						["p90"] = P(lums, 0.90f),
+						["p99"] = P(lums, 0.99f),
+						["p99_9"] = P(lums, 0.999f),
+					},
 				});
 			}
 

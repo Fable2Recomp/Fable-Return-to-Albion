@@ -1513,7 +1513,8 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(push.AsSpan(0), _quarterSize.X);
         BitConverter.TryWriteBytes(push.AsSpan(4), _quarterSize.Y);
         BitConverter.TryWriteBytes(push.AsSpan(8), count);
-        BitConverter.TryWriteBytes(push.AsSpan(12), 0.0f);
+        float haloBoost = Refii.Models.Engine_ClassicMaterial.Active ? 1.0f : Engine_PostFxParams.EmissionBoost;
+        BitConverter.TryWriteBytes(push.AsSpan(12), haloBoost);
         BitConverter.TryWriteBytes(push.AsSpan(16), inverse.Z.Z);
         BitConverter.TryWriteBytes(push.AsSpan(20), inverse.W.Z);
         BitConverter.TryWriteBytes(push.AsSpan(24), inverse.Z.W);

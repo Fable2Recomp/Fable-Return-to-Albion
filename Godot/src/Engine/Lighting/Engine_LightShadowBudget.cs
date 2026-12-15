@@ -426,6 +426,14 @@ public partial class Engine_LightShadowBudget : Node
 		Refii.Core.Engine_VisibilityOracle.Query(visibilitySlot) ==
 		Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded;
 
+	/// <summary>
+	/// Prevents self-occlusion when the camera stands inside or adjacent to a fixture's active
+	/// illumination sphere (<c>distance &lt;= range * 0.90</c>), while preserving full GPU Hi-Z occlusion
+	/// for lights beyond that radius. Pure helper for headless tests.
+	/// </summary>
+	public static bool ShouldCullLightByHiZ(float distance, float range, bool oracleOccluded) =>
+		oracleOccluded && distance > range * 0.90f;
+
 	private static int SaturatingAdd(int a, int b) => a > int.MaxValue - b ? int.MaxValue : a + b;
 
 	/// <summary>Whether a light <paramref name="distance"/> metres from the eye with reach <paramref name="range"/> is in view whatever the frustum says.</summary>

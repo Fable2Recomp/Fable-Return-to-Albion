@@ -21,16 +21,7 @@ public class HdrTonemapTests
 
     private static float FableFilmicHdr(float x, float headroom)
     {
-        const float FilmicKnee = 0.5f;
-        if (x <= FilmicKnee)
-        {
-            return FableFilmic(x);
-        }
-
-        float at = FableFilmic(FilmicKnee);
-        float slope = (FableFilmic(FilmicKnee + 1e-3f) - at) / 1e-3f;
-        float room = headroom - at;
-        return at + room * (1.0f - MathF.Exp(-(x - FilmicKnee) * slope / room));
+        return Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(x, headroom);
     }
 
     private static float FableReinhard(float x, float invWhiteSq)
@@ -202,28 +193,31 @@ public class HdrTonemapTests
     [TestCase]
     public void TestMiddleGrayConsistentBetweenSdrAndHdr()
     {
-        // Middle gray input (0.18 scene luminance * 0.6 curve scale = 0.108)
-        const float InputMids = 0.18f * 0.6f;
+        // Middle gray input (0.18 scene luminance, inside HDR pivot 0.25).
+        // FableFilmicHdr applies the ACES pre-scale u = x * 0.6f internally before FableFilmic(u).
+        const float InputMids = 0.18f;
 
-        float sdrVal = FableFilmic(InputMids);
+        float sdrCurveVal = FableFilmic(InputMids * 0.6f);
+        float sdrVal = FableFilmicHdr(InputMids, 1.0f);
         float hdrVal = FableFilmicHdr(InputMids, 5.0f);
 
-        // Midtones below the knee (0.5) evaluate to the EXACT same display response:
-        AssertThat(sdrVal).IsEqual(hdrVal);
+        // Shadows and midtones up to the pivot (0.25) evaluate to the EXACT same display response:
+        AssertThat(sdrVal).IsEqualApprox(sdrCurveVal, 1e-6f);
+        AssertThat(sdrVal).IsEqualApprox(hdrVal, 1e-6f);
         AssertThat(sdrVal).IsGreater(0.0f);
     }
 
     [TestCase]
     public void TestHdrEmissionBoostScaling()
     {
-        // Dynamic formula: Boost = 1.0 + 0.30 * (headroom - 1.0)
+        // Dynamic formula: Boost = clamp(1.0 + 0.65 * (headroom - 1.0), 1.0, 4.0)
         // SDR mode: boost is always 1.0
         float sdrBoost = CalculateDynamicBoost(1.0f);
         AssertThat(sdrBoost).IsEqual(1.0f);
 
-        // HDR mode (1000 peak / 200 white = 5.0 headroom): auto-scales to 2.20x
+        // HDR mode (1000 peak / 200 white = 5.0 headroom): auto-scales to 3.60x
         float hdrBoost = CalculateDynamicBoost(5.0f);
-        AssertThat(hdrBoost).IsEqualApprox(2.20f, 1e-4f);
+        AssertThat(hdrBoost).IsEqualApprox(3.60f, 1e-4f);
     }
 
     [TestCase]
@@ -442,22 +436,26 @@ public class HdrTonemapTests
     [TestCase]
     public void TestDynamicHeadroomBoostFormula()
     {
-        // Formula: Boost(H) = 1.0 + 0.30 * (H - 1.0)
+        // Formula: Boost(H) = clamp(1.0 + 0.65 * (H - 1.0), 1.0, 4.0)
         // SDR mode (headroom = 1.0):
         float sdrBoost = CalculateDynamicBoost(1.0f);
         AssertThat(sdrBoost).IsEqual(1.0f);
 
         // DisplayHDR 600 (600 peak / 200 white = 3.0 headroom):
         float hdr600Boost = CalculateDynamicBoost(3.0f);
-        AssertThat(hdr600Boost).IsEqualApprox(1.60f, 1e-4f);
+        AssertThat(hdr600Boost).IsEqualApprox(2.30f, 1e-4f);
+
+        // 300-nit white / 1000-nit peak (3.333x headroom):
+        float hdr300WhiteBoost = CalculateDynamicBoost(1000.0f / 300.0f);
+        AssertThat(hdr300WhiteBoost).IsEqualApprox(2.5167f, 1e-3f);
 
         // Standard HDR (1000 peak / 200 white = 5.0 headroom):
         float hdr1000Boost = CalculateDynamicBoost(5.0f);
-        AssertThat(hdr1000Boost).IsEqualApprox(2.20f, 1e-4f);
+        AssertThat(hdr1000Boost).IsEqualApprox(3.60f, 1e-4f);
 
-        // DisplayHDR 1400 (1400 peak / 200 white = 7.0 headroom):
+        // DisplayHDR 1400 (1400 peak / 200 white = 7.0 headroom): clamped at 4.0x cap
         float hdr1400Boost = CalculateDynamicBoost(7.0f);
-        AssertThat(hdr1400Boost).IsEqualApprox(2.80f, 1e-4f);
+        AssertThat(hdr1400Boost).IsEqualApprox(4.00f, 1e-4f);
 
         // Headroom clamped to 1.0 minimum (never darkens below SDR):
         float subSdrBoost = CalculateDynamicBoost(0.8f);
@@ -1100,9 +1098,9 @@ public class HdrTonemapTests
         const float InvW2 = 0.0837f;
         const float Headroom = 5.0f;
 
-        // C0 continuity across the midtone pivot x = 0.35 and across headroom transition 1.0 -> 1.35:
-        float leftPivot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.35f, InvW2, Headroom);
-        float rightPivot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.3501f, InvW2, Headroom);
+        // C0 continuity across the midtone pivot x = 0.25 and across headroom transition 1.0 -> 1.35:
+        float leftPivot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.25f, InvW2, Headroom);
+        float rightPivot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.2501f, InvW2, Headroom);
         AssertThat(MathF.Abs(rightPivot - leftPivot)).IsLess(5e-4f);
 
         float lowHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(2.0f, InvW2, 1.002f);
@@ -1139,8 +1137,8 @@ public class HdrTonemapTests
         float shadowHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.05f, InvW2, Headroom);
         AssertThat(MathF.Abs(shadowHdr - shadowSdr)).IsLess(1e-5f);
 
-        float midSdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.35f, InvW2, 1.0f);
-        float midHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.35f, InvW2, Headroom);
+        float midSdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.25f, InvW2, 1.0f);
+        float midHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.25f, InvW2, Headroom);
         AssertThat(MathF.Abs(midHdr - midSdr)).IsLess(1e-5f);
 
         // Lit hotspot beside torch / sunlit edge (x = 2.0) exceeds 280 nits (1.4x):
@@ -1199,5 +1197,69 @@ public class HdrTonemapTests
 
         AssertThat(vivid.Dot(LumaWeights)).IsEqualApprox(lum * eff, 1e-4f);
         AssertThat(vivid.X / vivid.Dot(LumaWeights)).IsGreater(lin.X / lum);
+    }
+
+    [TestCase]
+    public void TestFableFilmicHdrExpandsIntoHeadroomAndPreservesMidtones()
+    {
+        // Both 300-nit paper white / 1000-nit peak (3.33x) and 200-nit / 1000-nit (5.0x)
+        // must keep shadows & midtones <= 0.25 anchored to SDR while expanding highlights well above 1.0.
+        float shadowSdr = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(0.18f, 1.0f);
+        float shadowHdr300 = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(0.18f, 1000.0f / 300.0f);
+        float shadowHdr200 = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(0.18f, 5.0f);
+        AssertThat(MathF.Abs(shadowHdr300 - shadowSdr)).IsLess(1e-5f);
+        AssertThat(MathF.Abs(shadowHdr200 - shadowSdr)).IsLess(1e-5f);
+
+        float lit300 = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(1.5f, 1000.0f / 300.0f);
+        float lit200 = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(1.5f, 5.0f);
+        AssertThat(lit300).IsGreater(1.1f);
+        AssertThat(lit200).IsGreater(1.3f);
+
+        float prev = 0.0f;
+        for (int i = 0; i <= 120; i++)
+        {
+            float x = i * 0.1f;
+            float cur = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(x, 5.0f);
+            AssertThat(cur).IsGreaterEqual(prev - 1e-6f);
+            AssertThat(cur).IsLessEqual(5.0f);
+            prev = cur;
+        }
+    }
+
+    [TestCase]
+    public void TestAgxHdrTonemapProperties()
+    {
+        const float Headroom = 3.3333f;
+        Vector3 black = Refii.Lighting.Engine_PostFxModel.AgxHdr(Vector3.Zero, Headroom);
+        AssertThat(black.Length()).IsLess(1e-6f);
+
+        Vector3 mid = Refii.Lighting.Engine_PostFxModel.AgxHdr(new Vector3(0.18f, 0.18f, 0.18f), Headroom);
+        AssertThat(mid.X).IsGreater(0.08f);
+        AssertThat(mid.X).IsLess(0.35f);
+
+        Vector3 hot = Refii.Lighting.Engine_PostFxModel.AgxHdr(new Vector3(4.0f, 1.5f, 0.4f), Headroom);
+        AssertThat(hot.X).IsGreater(1.2f);
+        AssertThat(hot.X).IsLessEqual(Headroom);
+        AssertThat(hot.Z).IsGreater(0.0f);
+    }
+
+    [TestCase]
+    public void TestFableHdrColorVolumeNonNegativeAndHeadroomSafe()
+    {
+        const float Headroom = 5.0f;
+        // Neutral grays stay neutral:
+        var gray = new Vector3(1.8f, 1.8f, 1.8f);
+        Vector3 grayOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(gray, Headroom, 1.0f);
+        AssertThat(MathF.Abs(grayOut.X - grayOut.Y)).IsLess(1e-5f);
+        AssertThat(MathF.Abs(grayOut.Y - grayOut.Z)).IsLess(1e-5f);
+
+        // Saturated bright red light gets expanded color volume with ZERO negative channels (Godot blit.glsl safe):
+        var redLight = new Vector3(2.8f, 0.35f, 0.05f);
+        Vector3 redOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(redLight, Headroom, 1.0f);
+        float minChannel = MathF.Min(redOut.X, MathF.Min(redOut.Y, redOut.Z));
+        float maxChannel = MathF.Max(redOut.X, MathF.Max(redOut.Y, redOut.Z));
+        AssertThat(minChannel).IsGreaterEqual(0.0f);
+        AssertThat(maxChannel).IsLessEqual(Headroom);
+        AssertThat(redOut.X).IsGreater(redLight.X - 1e-4f);
     }
 }

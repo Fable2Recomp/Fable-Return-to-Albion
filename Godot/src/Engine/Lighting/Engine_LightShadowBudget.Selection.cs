@@ -450,7 +450,7 @@ public partial class Engine_LightShadowBudget
 				continue;
 			}
 
-			if (IsFixtureOccludedByOracle(f.VisibilitySlot))
+			if (ShouldCullLightByHiZ(distance, f.Range, IsFixtureOccludedByOracle(f.VisibilitySlot)))
 			{
 				continue;
 			}
@@ -553,7 +553,7 @@ public partial class Engine_LightShadowBudget
 				continue;
 			}
 
-			if (IsFixtureOccludedByOracle(f.VisibilitySlot))
+			if (ShouldCullLightByHiZ(eyeDist, f.Range, IsFixtureOccludedByOracle(f.VisibilitySlot)))
 			{
 				continue;
 			}

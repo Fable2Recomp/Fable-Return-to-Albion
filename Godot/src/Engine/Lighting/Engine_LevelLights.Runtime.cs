@@ -44,17 +44,56 @@ public static partial class Engine_LevelLights
 		float rawRange,
 		bool isIndoorLight,
 		out float baseEnergy,
+		out float authoredRange) =>
+		ComputeEffectiveLightValuesCore(
+			rawIntensity,
+			rawRange,
+			isIndoorLight,
+			Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable3,
+			Engine_LightingFrame.ModernModel,
+			Engine_LightingFrame.ModernModel ? Engine_LeanModern.LampReach(ModernBaseReachScale) : 1.0f,
+			out baseEnergy,
+			out authoredRange);
+
+	public static void ComputeEffectiveLightValues(
+		float rawIntensity,
+		float rawRange,
+		bool isIndoorLight,
+		bool isFable3,
+		bool modernModel,
+		out float baseEnergy,
+		out float authoredRange) =>
+		ComputeEffectiveLightValuesCore(
+			rawIntensity,
+			rawRange,
+			isIndoorLight,
+			isFable3,
+			modernModel,
+			modernModel ? Engine_LeanModern.LampReach(ModernBaseReachScale) : 1.0f,
+			out baseEnergy,
+			out authoredRange);
+
+	private static void ComputeEffectiveLightValuesCore(
+		float rawIntensity,
+		float rawRange,
+		bool isIndoorLight,
+		bool isFable3,
+		bool modernModel,
+		float modernBaseReach,
+		out float baseEnergy,
 		out float authoredRange)
 	{
 		bool isCaveLevel = Engine_LightingFrame.CurrentInterior;
 		bool isBuildingInterior = !isCaveLevel && isIndoorLight;
 
-		float modernBaseEnergy = Engine_LightingFrame.ModernModel ? ModernBaseEnergyScale : 1.0f;
-		float modernBaseReach = Engine_LightingFrame.ModernModel ? Engine_LeanModern.LampReach(ModernBaseReachScale) : 1.0f;
+		float effectiveRawIntensity = NormalizeRawIntensityForTitle(rawIntensity, isFable3, modernModel);
+		float modernBaseEnergy = modernModel
+			? ModernBaseEnergyScale * ComputeTitleModernEnergyMultiplier(isFable3)
+			: 1.0f;
 		float energyScale = modernBaseEnergy * PlacedScale * (isBuildingInterior ? BuildingInteriorLightScale : 1.0f);
 		float reachScale = modernBaseReach * PlacedRange * (isBuildingInterior ? BuildingInteriorReachScale : 1.0f);
 
-		baseEnergy = rawIntensity * energyScale;
+		baseEnergy = effectiveRawIntensity * energyScale;
 		authoredRange = rawRange * reachScale;
 	}
 

@@ -41,6 +41,12 @@ public static partial class Engine_LevelLights
 			return false;
 		}
 
+		// Fable 3 SpriteOnly lights draw a halo/sprite without emitting scene illumination.
+		if (ReadBool(views, component, SpriteOnly, false))
+		{
+			return false;
+		}
+
 		float range = ReadFloat(views, component, Range, 0.0f);
 		if (!float.IsFinite(range) || range <= 0.0f)
 		{
@@ -93,7 +99,9 @@ public static partial class Engine_LevelLights
 			ReadFloat(views, component, FlickeringRate, 0.0f),
 			ReadFloat(views, component, FlickeringBrightnessRange, 0.0f),
 			ReadFloat(views, component, FlickeringRadiusRange, 0.0f),
-			ReadBool(views, component, IgnoreZoning, false));
+			ReadBool(views, component, IgnoreZoning, false),
+			LightPoint1: ReadString(views, component, LightPoint1),
+			LightPoint2: ReadString(views, component, LightPoint2));
 
 		return true;
 	}
@@ -280,10 +288,11 @@ public static partial class Engine_LevelLights
 
 			// The entity's own origin, which is what AttachToEntityPosition asks for and also the
 			// only thing left when the placement resolved to no model at all.
+			bool isSpot = light.Type == LightTypeSpot;
 			if (light.Dummy.Length == 0 || !hasModel)
 			{
 				bool floating = IsFloatingAmbientPlacement(
-					hasModel, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, model, isZeroDrawDistance);
+					hasModel, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, model, isZeroDrawDistance, isSpot);
 				Emit(placement.Hash, floating ? light with { IsFloatingAmbient = true } : light, placed, placement.EntityName, 0);
 				continue;
 			}
@@ -320,27 +329,55 @@ public static partial class Engine_LevelLights
 			}
 
 			bool rigFloating = IsFloatingAmbientPlacement(
-				hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: true, placement.EntityName, model, isZeroDrawDistance);
+				hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: true, placement.EntityName, model, isZeroDrawDistance, isSpot);
 			LightPlacement rigLight = rigFloating ? light with { IsFloatingAmbient = true } : light;
 
-			string bone = Engine_LevelFx.DummyBoneName(LightDummy);
 			int index = 0;
-			for (; index < DummyScanLimit; index++)
+
+			// Fable 3 LightPoint1 / LightPoint2 explicit dummy names take priority before generic Prop.Layout.Light scan.
+			foreach (string? namedPoint in new[] { light.LightPoint1, light.LightPoint2 })
 			{
-				string dotted = index == 0 ? LightDummy : LightDummy + index;
-				string named = index == 0 ? bone : bone + index;
-				if (!TryResolveDummy(model!, dotted, out Transform3D at) &&
-				    !TryResolveDummy(model!, named, out at))
+				if (string.IsNullOrEmpty(namedPoint))
 				{
-					break;
+					continue;
+				}
+
+				string pointBone = Engine_LevelFx.DummyBoneName(namedPoint);
+				if (!TryResolveDummy(model!, namedPoint, out Transform3D ptAt) &&
+				    (pointBone.Length == 0 || !TryResolveDummy(model!, pointBone, out ptAt)))
+				{
+					continue;
 				}
 
 				if (flameOrigins.Count != 0)
 				{
-					at = AlignLightDummyToFlame(at, flameOrigins);
+					ptAt = AlignLightDummyToFlame(ptAt, flameOrigins);
 				}
 
-				Emit(placement.Hash, rigLight, placed * at, placement.EntityName, index);
+				Emit(placement.Hash, rigLight with { Dummy = namedPoint }, placed * ptAt, placement.EntityName, index);
+				index++;
+			}
+
+			if (index == 0)
+			{
+				string bone = Engine_LevelFx.DummyBoneName(LightDummy);
+				for (; index < DummyScanLimit; index++)
+				{
+					string dotted = index == 0 ? LightDummy : LightDummy + index;
+					string named = index == 0 ? bone : bone + index;
+					if (!TryResolveDummy(model!, dotted, out Transform3D at) &&
+					    !TryResolveDummy(model!, named, out at))
+					{
+						break;
+					}
+
+					if (flameOrigins.Count != 0)
+					{
+						at = AlignLightDummyToFlame(at, flameOrigins);
+					}
+
+					Emit(placement.Hash, rigLight, placed * at, placement.EntityName, index);
+				}
 			}
 
 			// Fallback 1: Authored FX attachments.
@@ -374,7 +411,7 @@ public static partial class Engine_LevelLights
 						xform *= new Transform3D(Basis.Identity, -fx.Offset);
 					}
 
-					bool fallbackFloating = !fx.InitialActive && isZeroDrawDistance;
+					bool fallbackFloating = !isSpot && !fx.InitialActive && isZeroDrawDistance;
 					Emit(placement.Hash, light with { Dummy = fx.Dummy, IsFloatingAmbient = fallbackFloating }, xform, placement.EntityName, index);
 					index++;
 				}
@@ -417,7 +454,7 @@ public static partial class Engine_LevelLights
 			if (index == 0)
 			{
 				bool originFloating = IsFloatingAmbientPlacement(
-					hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, model, isZeroDrawDistance);
+					hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, model, isZeroDrawDistance, isSpot);
 				Emit(placement.Hash, originFloating ? light with { IsFloatingAmbient = true } : light, placed, placement.EntityName, 0);
 			}
 		}

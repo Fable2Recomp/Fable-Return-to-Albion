@@ -17,11 +17,13 @@ public static class Engine_PostFxModel
     public const float MinWhiteX = 2.0f;
     public const float PeakToneBlend = 0.35f;
     public const float HdrPeakToneBlend = 0.08f;
-    public const float HdrPivotX = 0.35f;
-    public const float HdrTargetSlope = 0.90f;
-    public const float HdrSlopeKnee = 0.35f;
+    public const float HdrPivotX = 0.25f;
+    public const float HdrTargetSlope = 1.25f;
+    public const float HdrSlopeKnee = 0.20f;
+    public const float HdrShoulderFraction = 0.55f;
     public const float HdrBlendCeiling = 1.35f;
-    public const float HdrEmissionBoostFraction = 0.30f;
+    public const float HdrEmissionBoostFraction = 0.65f;
+    public const float HdrEmissionBoostMax = 4.0f;
 
     private const float Pi = 3.14159265358979f;
 
@@ -279,10 +281,23 @@ public static class Engine_PostFxModel
 
     /// <summary>
     /// Computes the display-adaptive legacy HDR emission boost multiplier from the display headroom
-    /// (<c>1.0</c> in SDR; <c>2.20x</c> at <c>5.0x</c> headroom on a 1000-nit / 200-nit display).
+    /// (<c>1.0</c> in SDR; <c>2.52x</c> at <c>3.33x</c> headroom [300w/1000p]; <c>3.60x</c> at <c>5.0x</c> [200w/1000p]).
     /// </summary>
     public static float ComputeEmissionBoost(float headroom) =>
-        1.0f + (HdrEmissionBoostFraction * MathF.Max(headroom - 1.0f, 0.0f));
+        Math.Clamp(1.0f + (HdrEmissionBoostFraction * MathF.Max(headroom - 1.0f, 0.0f)), 1.0f, HdrEmissionBoostMax);
+
+    /// <summary>The ACES fitted curve: a toe that reaches black and a shoulder that rolls off.</summary>
+    public static float FableFilmic(float u) =>
+        Math.Clamp((u * ((2.51f * u) + 0.03f)) / ((u * ((2.43f * u) + 0.59f)) + 0.14f), 0.0f, 1.0f);
+
+    /// <summary>
+    /// Exact derivative of <see cref="FableFilmic"/> with respect to pre-0.6x exposed input <c>x</c>.
+    /// </summary>
+    public static float FableFilmicDerivAtX(float x)
+    {
+        const float Eps = 1e-4f;
+        return (FableFilmic((x + Eps) * 0.6f) - FableFilmic(MathF.Max(x - Eps, 0.0f) * 0.6f)) / (2.0f * Eps);
+    }
 
     /// <summary>The legacy 2008 extended Reinhard curve with white point.</summary>
     public static float FableReinhard(float x, float invWhiteSq) =>
@@ -303,46 +318,172 @@ public static class Engine_PostFxModel
     }
 
     /// <summary>
+    /// Shared C1 HDR headroom expansion + exponential highlight shoulder used across both Fable and Filmic
+    /// tone curves. Anchors shadows and midtones (<paramref name="x"/> &lt;= <paramref name="pivotX"/>) identically to
+    /// <paramref name="sdrVal"/>, then smoothly releases the SDR shoulder slope into display headroom.
+    /// </summary>
+    public static float FableHdrExpandShoulder(
+        float x,
+        float sdrVal,
+        float pivotX,
+        float pivotY,
+        float pivotSlope,
+        float headroom)
+    {
+        if (headroom <= 1.001f || x <= pivotX)
+        {
+            return sdrVal;
+        }
+
+        float dx = x - pivotX;
+        float sHi = MathF.Max(pivotSlope, HdrTargetSlope);
+        float u = (sHi * dx) - ((sHi - pivotSlope) * HdrSlopeKnee * MathF.Log(1.0f + (dx / HdrSlopeKnee)));
+        float yLin = pivotY + u;
+        float yK = Math.Clamp(HdrShoulderFraction * headroom, 0.85f, MathF.Max(headroom - 0.15f, 0.85f));
+        float hdr;
+        if (yLin <= yK)
+        {
+            hdr = yLin;
+        }
+        else
+        {
+            float rK = MathF.Max(headroom - yK, 1e-4f);
+            hdr = headroom - (rK * MathF.Exp(-(yLin - yK) / rK));
+        }
+
+        float blend = FableHdrBlend(headroom);
+        return blend >= 1.0f ? hdr : sdrVal + ((hdr - sdrVal) * blend);
+    }
+
+    /// <summary>
     /// Scene-referred Fable tone curve spanning SDR (<paramref name="headroom"/> == 1.0) and HDR displays.
-    /// Anchors shadows and midtones (<c>x &lt;= 0.35</c>) identically to SDR paper white while releasing
-    /// Extended Reinhard's <c>1/W_x^2</c> highlight crush above <c>x = 0.35</c> via a C1 analytic integral
-    /// and exponential shoulder into <paramref name="headroom"/>.
+    /// Anchors shadows and midtones (<c>x &lt;= 0.25</c>) identically to SDR paper white while releasing
+    /// Extended Reinhard's <c>1/W_x^2</c> highlight crush via <see cref="FableHdrExpandShoulder"/>.
     /// </summary>
     public static float FableToneCurve(float x, float invWhiteSq, float headroom)
     {
         float safeX = MathF.Max(x, 0.0f);
         float sdr = FableShoulder(FableReinhard(safeX, invWhiteSq), 1.0f);
-        if (headroom <= 1.001f)
+        return FableHdrExpandShoulder(
+            safeX,
+            sdr,
+            HdrPivotX,
+            FableReinhard(HdrPivotX, invWhiteSq),
+            FableReinhardDeriv(HdrPivotX, invWhiteSq),
+            headroom);
+    }
+
+    /// <summary>
+    /// Scene-referred ACES Filmic tone curve spanning SDR (<paramref name="headroom"/> == 1.0) and HDR displays,
+    /// sharing <see cref="FableHdrExpandShoulder"/> so Filmic delivers the same highlight headroom as Fable.
+    /// </summary>
+    public static float FableFilmicHdr(float x, float headroom)
+    {
+        float safeX = MathF.Max(x, 0.0f);
+        float sdr = FableFilmic(safeX * 0.6f);
+        return FableHdrExpandShoulder(
+            safeX,
+            sdr,
+            HdrPivotX,
+            FableFilmic(HdrPivotX * 0.6f),
+            FableFilmicDerivAtX(HdrPivotX),
+            headroom);
+    }
+
+    private static float AllenWpCurveScalar(float x, float headroom)
+    {
+        const float Cross = 0.18f;
+        const float Contrast = 1.22f;
+        // a = Cross^(Contrast - 1) * (1 - Cross) gives exact C0 match at x == Cross;
+        // slope = Contrast * (1 - Cross) gives exact C1 derivative continuity across x == Cross.
+        float safeX = MathF.Max(x, 0.0f);
+        if (safeX <= Cross)
         {
-            return sdr;
+            float a = MathF.Pow(Cross, Contrast - 1.0f) * (1.0f - Cross);
+            float xc = MathF.Pow(safeX, Contrast);
+            return xc / (xc + a);
         }
 
-        float hdr;
-        if (safeX <= HdrPivotX)
+        float slope = Contrast * (1.0f - Cross);
+        float shoulderMax = MathF.Max(headroom - Cross, 1e-4f);
+        return Cross + (shoulderMax * (1.0f - MathF.Exp(-((safeX - Cross) * slope) / shoulderMax)));
+    }
+
+    /// <summary>
+    /// Scene-referred AgX + AllenWP HDR tone mapper bounded strictly to <c>[0, headroom]</c> so intense
+    /// colored highlights desaturate smoothly toward incandescent gold-white without negative-channel clipping.
+    /// </summary>
+    public static Godot.Vector3 AgxHdr(Godot.Vector3 col, float headroom)
+    {
+        float safeH = MathF.Max(headroom, 1.0f);
+        float r = MathF.Max(col.X, 0.0f);
+        float g = MathF.Max(col.Y, 0.0f);
+        float b = MathF.Max(col.Z, 0.0f);
+
+        // Godot 4.7.1 rec709_to_rec2020_agx_inset_matrix (rows normalized to 1 for white preservation):
+        float ir = (0.54481475f * r) + (0.37378740f * g) + (0.08139786f * b);
+        float ig = (0.14041695f * r) + (0.75413755f * g) + (0.10544550f * b);
+        float ib = (0.08881042f * r) + (0.17887176f * g) + (0.73231782f * b);
+
+        float cr = MathF.Min(AllenWpCurveScalar(ir, safeH), safeH);
+        float cg = MathF.Min(AllenWpCurveScalar(ig, safeH), safeH);
+        float cb = MathF.Min(AllenWpCurveScalar(ib, safeH), safeH);
+
+        // Godot 4.7.1 agx_outset_rec2020_to_rec709_matrix:
+        float or = (1.96488741f * cr) - (0.85598850f * cg) - (0.10889892f * cb);
+        float og = (-0.29931336f * cr) + (1.32639796f * cg) - (0.02708460f * cb);
+        float ob = (-0.16435274f * cr) - (0.23818397f * cg) + (1.40253671f * cb);
+
+        return new Godot.Vector3(
+            Math.Clamp(or, 0.0f, safeH),
+            Math.Clamp(og, 0.0f, safeH),
+            Math.Clamp(ob, 0.0f, safeH));
+    }
+
+    private static float SmoothStep(float edge0, float edge1, float v)
+    {
+        float t = Math.Clamp((v - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+        return t * t * (3.0f - (2.0f * t));
+    }
+
+    /// <summary>
+    /// Gamut-safe HDR 3D Color Volume expansion strictly inside <c>[0, headroom]</c>. Boosts high-energy
+    /// colored light and emissive saturation along exact hue-preserving lines while analytically capping
+    /// expansion so no channel drops below <c>0.0</c> (preventing Godot <c>blit.glsl</c> negative clamping).
+    /// </summary>
+    public static Godot.Vector3 FableHdrColorVolume(Godot.Vector3 col, float headroom, float strength)
+    {
+        float safeH = MathF.Max(headroom, 1.0f);
+        float r = MathF.Max(col.X, 0.0f);
+        float g = MathF.Max(col.Y, 0.0f);
+        float b = MathF.Max(col.Z, 0.0f);
+        float peak = MathF.Max(r, MathF.Max(g, b));
+        if (peak <= 1e-4f || strength <= 1e-4f || safeH <= 1.001f)
         {
-            hdr = FableReinhard(safeX, invWhiteSq);
-        }
-        else
-        {
-            float y0 = FableReinhard(HdrPivotX, invWhiteSq);
-            float s0 = FableReinhardDeriv(HdrPivotX, invWhiteSq);
-            float sHi = MathF.Min(1.0f, MathF.Max(s0, HdrTargetSlope));
-            float dx = safeX - HdrPivotX;
-            float u = (sHi * dx) - ((sHi - s0) * HdrSlopeKnee * MathF.Log(1.0f + (dx / HdrSlopeKnee)));
-            float yLin = y0 + u;
-            float yK = Math.Clamp(0.50f * headroom, HdrKneeY, MathF.Max(headroom - 0.10f, HdrKneeY));
-            if (yLin <= yK)
-            {
-                hdr = yLin;
-            }
-            else
-            {
-                float rK = MathF.Max(headroom - yK, 1e-4f);
-                hdr = headroom - (rK * MathF.Exp(-(yLin - yK) / rK));
-            }
+            return new Godot.Vector3(MathF.Min(r, safeH), MathF.Min(g, safeH), MathF.Min(b, safeH));
         }
 
-        float blend = FableHdrBlend(headroom);
-        return blend >= 1.0f ? hdr : sdr + ((hdr - sdr) * blend);
+        float minC = MathF.Min(r, MathF.Min(g, b));
+        float chroma = (peak - minC) / peak;
+        float lum = Luminance(r, g, b);
+        float energyW = SmoothStep(0.25f, 1.40f, MathF.Max(lum, peak * 0.80f));
+        float chromaW = SmoothStep(0.15f, 0.70f, chroma);
+        float expand = 0.45f * strength * energyW * chromaW;
+        if (lum > minC + 1e-5f)
+        {
+            float maxSafeExpand = MathF.Max((lum / (lum - minC)) - 1.0f, 0.0f);
+            expand = MathF.Min(expand, maxSafeExpand * 0.95f);
+        }
+
+        if (expand <= 1e-4f)
+        {
+            return new Godot.Vector3(MathF.Min(r, safeH), MathF.Min(g, safeH), MathF.Min(b, safeH));
+        }
+
+        float scale = 1.0f + expand;
+        float er = Math.Clamp(lum + ((r - lum) * scale), 0.0f, safeH);
+        float eg = Math.Clamp(lum + ((g - lum) * scale), 0.0f, safeH);
+        float eb = Math.Clamp(lum + ((b - lum) * scale), 0.0f, safeH);
+        return new Godot.Vector3(er, eg, eb);
     }
 }

@@ -77,23 +77,8 @@ float linear_depth(float z) {
 }
 
 /// The ACES fitted curve: a toe that reaches black and a shoulder that rolls off.
-float fable_filmic(float x) {
-	return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-}
-
-const float FILMIC_KNEE = 0.5;
-
-/// The filmic curve for HDR output. Its own shoulder stops at white, leaving nothing to show
-/// above it, so past the knee it becomes an exponential approach to the display's headroom
-/// that meets the curve's value and slope at the knee. Below the knee it is the curve itself.
-float fable_filmic_hdr(float x, float headroom) {
-	if (x <= FILMIC_KNEE) {
-		return fable_filmic(x);
-	}
-	float at = fable_filmic(FILMIC_KNEE);
-	float slope = (fable_filmic(FILMIC_KNEE + 1e-3) - at) / 1e-3;
-	float room = headroom - at;
-	return at + room * (1.0 - exp(-(x - FILMIC_KNEE) * slope / room));
+float fable_filmic(float u) {
+	return clamp((u * (2.51 * u + 0.03)) / (u * (2.43 * u + 0.59) + 0.14), 0.0, 1.0);
 }
 
 /// The legacy 2008 extended Reinhard curve with white point.
@@ -101,9 +86,10 @@ float fable_reinhard(float x, float inv_white_sq) {
 	return ((x * inv_white_sq) + 1.0) * x / (x + 1.0);
 }
 
-const float HDR_PIVOT_X = 0.35;
-const float HDR_TARGET_SLOPE = 0.90;
-const float HDR_SLOPE_KNEE = 0.35;
+const float HDR_PIVOT_X = 0.25;
+const float HDR_TARGET_SLOPE = 1.25;
+const float HDR_SLOPE_KNEE = 0.20;
+const float HDR_SHOULDER_FRACTION = 0.55;
 const float HDR_BLEND_CEILING = 1.35;
 
 float fable_reinhard_deriv(float x, float inv_white_sq) {
@@ -132,38 +118,89 @@ float fable_shoulder(float curved, float headroom) {
 	return knee + room * (1.0 - exp(-(curved - knee) / room));
 }
 
+/// Shared C1 HDR headroom expansion + exponential highlight shoulder used across both Fable and Filmic
+/// tone curves. Anchors shadows and midtones (`x <= pivot_x`) bit-identically to SDR, then releases
+/// the SDR shoulder slope smoothly into display headroom.
+float fable_hdr_expand_shoulder(
+	float x,
+	float sdr_val,
+	float pivot_x,
+	float pivot_y,
+	float pivot_slope,
+	float headroom
+) {
+	if (headroom <= 1.001 || x <= pivot_x) {
+		return sdr_val;
+	}
+	float dx = x - pivot_x;
+	float s_hi = max(pivot_slope, HDR_TARGET_SLOPE);
+	float u = (s_hi * dx) - ((s_hi - pivot_slope) * HDR_SLOPE_KNEE * log(1.0 + (dx / HDR_SLOPE_KNEE)));
+	float y_lin = pivot_y + u;
+	float y_k = clamp(HDR_SHOULDER_FRACTION * headroom, 0.85, max(headroom - 0.15, 0.85));
+	float hdr_val;
+	if (y_lin <= y_k) {
+		hdr_val = y_lin;
+	} else {
+		float r_k = max(headroom - y_k, 1e-4);
+		hdr_val = headroom - (r_k * exp(-(y_lin - y_k) / r_k));
+	}
+	float blend = fable_hdr_blend(headroom);
+	return blend >= 1.0 ? hdr_val : mix(sdr_val, hdr_val, blend);
+}
+
 /// Scene-referred Fable tone curve spanning SDR (`headroom == 1.0`) and HDR displays.
-/// Anchors shadows and midtones (`x <= 0.35`) identically to SDR paper white while releasing
-/// Extended Reinhard's `1/W_x^2` highlight crush above `x = 0.35` via a C1 analytic integral
-/// and smooth exponential shoulder asymptoting to `headroom`.
 float fable_tone_curve(float x, float inv_white_sq, float headroom) {
 	float safe_x = max(x, 0.0);
 	float sdr = fable_shoulder(fable_reinhard(safe_x, inv_white_sq), 1.0);
-	if (headroom <= 1.001) {
-		return sdr;
-	}
+	return fable_hdr_expand_shoulder(
+		safe_x,
+		sdr,
+		HDR_PIVOT_X,
+		fable_reinhard(HDR_PIVOT_X, inv_white_sq),
+		fable_reinhard_deriv(HDR_PIVOT_X, inv_white_sq),
+		headroom);
+}
 
-	float hdr_val;
-	if (safe_x <= HDR_PIVOT_X) {
-		hdr_val = fable_reinhard(safe_x, inv_white_sq);
-	} else {
-		float y0 = fable_reinhard(HDR_PIVOT_X, inv_white_sq);
-		float s0 = fable_reinhard_deriv(HDR_PIVOT_X, inv_white_sq);
-		float s_hi = min(1.0, max(s0, HDR_TARGET_SLOPE));
-		float dx = safe_x - HDR_PIVOT_X;
-		float u = (s_hi * dx) - ((s_hi - s0) * HDR_SLOPE_KNEE * log(1.0 + (dx / HDR_SLOPE_KNEE)));
-		float y_lin = y0 + u;
-		float y_k = clamp(0.50 * headroom, HDR_KNEE_Y, max(headroom - 0.10, HDR_KNEE_Y));
-		if (y_lin <= y_k) {
-			hdr_val = y_lin;
-		} else {
-			float r_k = max(headroom - y_k, 1e-4);
-			hdr_val = headroom - (r_k * exp(-(y_lin - y_k) / r_k));
-		}
-	}
+/// Scene-referred ACES Filmic tone curve spanning SDR and HDR displays via the shared HDR expander.
+float fable_filmic_hdr(float x, float headroom) {
+	float safe_x = max(x, 0.0);
+	float sdr = fable_filmic(safe_x * 0.6);
+	float up = HDR_PIVOT_X * 0.6;
+	float y0 = fable_filmic(up);
+	float s0 = ((fable_filmic(up + 1e-4) - fable_filmic(up - 1e-4)) / 2e-4) * 0.6;
+	return fable_hdr_expand_shoulder(safe_x, sdr, HDR_PIVOT_X, y0, s0, headroom);
+}
 
-	float blend = fable_hdr_blend(headroom);
-	return blend >= 1.0 ? hdr_val : mix(sdr, hdr_val, blend);
+vec3 fable_allenwp_curve(vec3 x, float headroom) {
+	const float awp_cross = 0.18;
+	const float awp_contrast = 1.22;
+	const float awp_toe_a = pow(awp_cross, awp_contrast - 1.0) * (1.0 - awp_cross);
+	const float awp_slope = awp_contrast * (1.0 - awp_cross);
+	float shoulder_max = max(headroom - awp_cross, 1e-4);
+
+	vec3 safe_x = max(x, vec3(0.0));
+	vec3 xc = pow(safe_x, vec3(awp_contrast));
+	vec3 toe = xc / (xc + vec3(awp_toe_a));
+
+	vec3 dx = max(safe_x - vec3(awp_cross), vec3(0.0));
+	vec3 shoulder = vec3(awp_cross) + shoulder_max * (vec3(1.0) - exp(-(dx * awp_slope) / shoulder_max));
+	return mix(shoulder, toe, lessThanEqual(safe_x, vec3(awp_cross)));
+}
+
+/// Scene-referred AgX + AllenWP HDR tone mapper (Godot 4.7.1 inset/outset) clamped strictly to [0, headroom].
+vec3 fable_agx_hdr(vec3 col, float headroom) {
+	const mat3 AGX_INSET = mat3(
+		vec3(0.544814746488245, 0.140416948464053, 0.0888104196149096),
+		vec3(0.373787398372697, 0.754137554567394, 0.1788717564208580),
+		vec3(0.0813978551390581, 0.105445496968552, 0.7323178239642320));
+	const mat3 AGX_OUTSET = mat3(
+		vec3(1.96488741169489, -0.299313364904742, -0.164352742528393),
+		vec3(-0.855988495690215, 1.32639796461980, -0.238183969428088),
+		vec3(-0.108898916004672, -0.0270845997150571, 1.40253671195648));
+
+	vec3 inset = AGX_INSET * max(col, vec3(0.0));
+	vec3 curved = min(fable_allenwp_curve(inset, headroom), vec3(headroom));
+	return clamp(AGX_OUTSET * curved, vec3(0.0), vec3(headroom));
 }
 
 /// Soft per-channel HDR ceiling rolloff in the top 15% of headroom (`[0.85 * headroom, headroom]`),
@@ -181,35 +218,30 @@ vec3 fable_soft_ceiling(vec3 c, float headroom) {
 	return mix(pos, rolled, step(vec3(knee), pos));
 }
 
-const mat3 REC709_TO_REC2020 = mat3(
-	vec3(0.6274040, 0.0690970, 0.0163916),
-	vec3(0.3292820, 0.9195400, 0.0880132),
-	vec3(0.0433136, 0.0113612, 0.8955950));
-
-const mat3 REC2020_TO_REC709 = mat3(
-	vec3( 1.6604910, -0.1245505, -0.0181508),
-	vec3(-0.5876411,  1.1328999, -0.1005789),
-	vec3(-0.0728499, -0.0083494,  1.1187297));
-
-/// Expands high-energy, chromatic HDR lighting and legacy emissives beyond Rec.709 into Rec.2020
-/// scRGB color volume while keeping neutral stones, skin midtones, and low-luminance albedos inside Rec.709.
-vec3 fable_hdr_wide_gamut(vec3 col, float headroom, float strength) {
-	float peak = max(col.r, max(col.g, col.b));
-	if (peak <= 1e-4 || strength <= 1e-4) {
-		return col;
+/// Gamut-safe HDR 3D Color Volume expansion strictly within `[0, headroom]`. Boosts high-energy
+/// colored lighting and emissives along exact hue-preserving lines while analytically capping
+/// expansion so no channel becomes negative (preventing Godot `blit.glsl` negative clipping).
+vec3 fable_hdr_color_volume(vec3 col, float headroom, float strength) {
+	vec3 pos = max(col, vec3(0.0));
+	float peak = max(pos.r, max(pos.g, pos.b));
+	if (peak <= 1e-4 || strength <= 1e-4 || headroom <= 1.001) {
+		return min(pos, vec3(headroom));
 	}
-	float min_c = min(col.r, min(col.g, col.b));
+	float min_c = min(pos.r, min(pos.g, pos.b));
 	float chroma = (peak - min_c) / peak;
-	float lum = dot(col, LUMINANCE_WEIGHTS);
-	float energy_w = smoothstep(0.30, 1.50, max(lum, peak * 0.80));
-	float chroma_w = smoothstep(0.18, 0.72, chroma);
-	float expand = 0.42 * strength * energy_w * chroma_w;
-	if (expand <= 1e-4) {
-		return col;
+	float lum = dot(pos, LUMINANCE_WEIGHTS);
+	float energy_w = smoothstep(0.25, 1.40, max(lum, peak * 0.80));
+	float chroma_w = smoothstep(0.15, 0.70, chroma);
+	float expand = 0.45 * strength * energy_w * chroma_w;
+	if (lum > min_c + 1e-5) {
+		float max_safe = max((lum / (lum - min_c)) - 1.0, 0.0);
+		expand = min(expand, max_safe * 0.95);
 	}
-	vec3 expanded = vec3(lum) + ((col - vec3(lum)) * (1.0 + expand));
-	vec3 c2020 = clamp(REC709_TO_REC2020 * expanded, vec3(0.0), vec3(headroom));
-	return REC2020_TO_REC709 * c2020;
+	if (expand <= 1e-4) {
+		return min(pos, vec3(headroom));
+	}
+	vec3 expanded = vec3(lum) + ((pos - vec3(lum)) * (1.0 + expand));
+	return clamp(expanded, vec3(0.0), vec3(headroom));
 }
 
 /// Evaluates `sub_8217E428`'s parabolic-band-clamped CDF power curve `pw = eq^2` directly from
@@ -330,47 +362,53 @@ void main() {
 	float hdr_blend = fable_hdr_blend(headroom);
 	if (params.bits.x > 0.5) {
 		float l = dot(c, LUMINANCE_WEIGHTS);
-		float peak_c = max(max(c.r, c.g), c.b);
-		// Blend luminance with peak channel when evaluating the Fable tone curve: 0.35 in SDR
-		// to prevent red-channel clipping, relaxing to 0.08 in HDR so saturated colored lights
-		// carry full chromatic volume into display headroom.
-		float peak_w = mix(0.35, 0.08, hdr_blend);
-		float l_tone = fable_style ? mix(l, peak_c, peak_w) : l;
-		// `S_CURVE_SCALE` in `fable_postfx_reduce.glsl` is `raw_gain * knee_n / prev_exp` because
-		// the 512-entry histogram/CDF table is indexed by EXPOSED luminance `l_exp = l * applied`.
-		// Evaluating `x = l_tone_exp * S_CURVE_SCALE` matches `sub_8217E428`'s bin coordinate `i * s_scalar[0]`,
-		// and blending `base_r` with `fable_cdf_pw(l_tone_exp)` BEFORE the highlight shoulder preserves
-		// Fable 2's CDF local contrast and midtone lift without ever subtracting an uncompressed curve.
 		float l_exp = l * applied;
-		float l_tone_exp = l_tone * applied;
-		float x = l_tone_exp * state.v[S_CURVE_SCALE];
-		float mapped;
-		if (params.reserved0.y > 0.5) {
-			mapped = hdr ? fable_filmic_hdr(x * 0.6, headroom) : fable_filmic(x * 0.6);
+		float tone_scale = applied * state.v[S_CURVE_SCALE];
+		if (params.reserved0.y > 1.5) {
+			vec3 agx_in = max(c, vec3(0.0)) * tone_scale * brightness * 0.75;
+			col = fable_agx_hdr(agx_in, headroom);
 		} else {
-			float base_r = fable_reinhard(x, state.v[S_INV_WHITE_SQ]);
-			// Matches `0x8217e734`: CDF contrast weight tapers to 0 as `base_r` approaches 1.0.
-			float cdf_w = (fable_style && params.contrast.x > 0.0)
-				? params.contrast.x * clamp(1.0 - base_r, 0.0, 1.0)
-				: 0.0;
-			if (hdr) {
-				float base_hdr = fable_tone_curve(x, state.v[S_INV_WHITE_SQ], headroom);
-				float cdf_taper = 1.0 - (smoothstep(0.35, 1.10, x) * hdr_blend);
-				float cdf_delta = cdf_w > 0.0
-					? (fable_cdf_pw(l_tone_exp) - base_r) * cdf_w * cdf_taper
-					: 0.0;
-				mapped = max(base_hdr + cdf_delta, 0.0);
+			float peak_c = max(max(c.r, c.g), c.b);
+			// Blend luminance with peak channel when evaluating the Fable tone curve: 0.35 in SDR
+			// to prevent red-channel clipping, relaxing to 0.08 in HDR so saturated colored lights
+			// carry full chromatic volume into display headroom.
+			float peak_w = mix(0.35, 0.08, hdr_blend);
+			float l_tone = fable_style ? mix(l, peak_c, peak_w) : l;
+			// `S_CURVE_SCALE` in `fable_postfx_reduce.glsl` is `raw_gain * knee_n / prev_exp` because
+			// the 512-entry histogram/CDF table is indexed by EXPOSED luminance `l_exp = l * applied`.
+			// Evaluating `x = l_tone_exp * S_CURVE_SCALE` matches `sub_8217E428`'s bin coordinate `i * s_scalar[0]`,
+			// and blending `base_r` with `fable_cdf_pw(l_tone_exp)` BEFORE the highlight shoulder preserves
+			// Fable 2's CDF local contrast and midtone lift without ever subtracting an uncompressed curve.
+			float l_tone_exp = l_tone * applied;
+			float x = l_tone_exp * state.v[S_CURVE_SCALE];
+			float mapped;
+			if (params.reserved0.y > 0.5) {
+				mapped = hdr ? fable_filmic_hdr(x, headroom) : fable_filmic(x * 0.6);
 			} else {
-				float curved = cdf_w > 0.0 ? mix(base_r, fable_cdf_pw(l_tone_exp), cdf_w) : base_r;
-				mapped = fable_shoulder(curved, 1.0);
+				float base_r = fable_reinhard(x, state.v[S_INV_WHITE_SQ]);
+				// Matches `0x8217e734`: CDF contrast weight tapers to 0 as `base_r` approaches 1.0.
+				float cdf_w = (fable_style && params.contrast.x > 0.0)
+					? params.contrast.x * clamp(1.0 - base_r, 0.0, 1.0)
+					: 0.0;
+				if (hdr) {
+					float base_hdr = fable_tone_curve(x, state.v[S_INV_WHITE_SQ], headroom);
+					float cdf_taper = 1.0 - (smoothstep(HDR_PIVOT_X, 1.00, x) * hdr_blend);
+					float cdf_delta = cdf_w > 0.0
+						? (fable_cdf_pw(l_tone_exp) - base_r) * cdf_w * cdf_taper
+						: 0.0;
+					mapped = max(base_hdr + cdf_delta, 0.0);
+				} else {
+					float curved = cdf_w > 0.0 ? mix(base_r, fable_cdf_pw(l_tone_exp), cdf_w) : base_r;
+					mapped = fable_shoulder(curved, 1.0);
+				}
 			}
+			float gain = l_tone > 1e-6 ? mapped / l_tone : tone_scale;
+			// Preserve colored torchlight, candlelight, and spell chroma on dimly lit surfaces
+			// in the modern compositor instead of stripping shadow saturation to grey.
+			float s = mix(0.65, 1.0, smoothstep(0.0, 0.06, l_exp));
+			col = vec3(l) + s * (c - vec3(l));
+			col = fable_soft_ceiling(gain * brightness * col, headroom);
 		}
-		float gain = l_tone > 1e-6 ? mapped / l_tone : applied * state.v[S_CURVE_SCALE];
-		// Preserve colored torchlight, candlelight, and spell chroma on dimly lit surfaces
-		// in the modern compositor instead of stripping shadow saturation to grey.
-		float s = mix(0.65, 1.0, smoothstep(0.0, 0.06, l_exp));
-		col = vec3(l) + s * (c - vec3(l));
-		col = fable_soft_ceiling(gain * brightness * col, headroom);
 		vec3 bloom = clamp(texture(bloom_tex, uv).rgb * params.composite.x, 0.0, headroom);
 		col = col + bloom * max(headroom - col, 0.0) / headroom;
 	} else {
@@ -399,8 +437,8 @@ void main() {
 	}
 
 	if (hdr && params.reserved2.x > 0.001) {
-		col = fable_hdr_wide_gamut(col, headroom, params.reserved2.x * hdr_blend);
+		col = fable_hdr_color_volume(col, headroom, params.reserved2.x * hdr_blend);
 	}
 
-	imageStore(color_image, coord, vec4(col, texel.a));
+	imageStore(color_image, coord, vec4(max(col, vec3(0.0)), texel.a));
 }

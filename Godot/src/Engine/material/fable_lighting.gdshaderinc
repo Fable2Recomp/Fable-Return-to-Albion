@@ -936,12 +936,12 @@ float fable_attenuation_weighted_spec(
 	}
 
 	// Preserve exact 1.0 clamp in legacy Fable mode, and allow Modern Mode physical fixture lights
-	// closer than 1m (torches, sconces, candles) to rise C1-smoothly up to 3.5x so walls beside
+	// closer than 1m (torches, sconces, candles) to rise C1-smoothly up to 5.0x so walls beside
 	// flames produce true colored HDR hotspots. Floating ambient fills (`row2.y > 0.0`) use the
 	// soft-core profile below.
 	float raw_atten = max(godot_attenuation, 0.0);
 	FABLE_LITE_MP float atten = FABLE_UNIFIED > 0.5
-		? (raw_atten <= 1.0 ? raw_atten : 1.0 + (2.5 * (1.0 - exp(-(raw_atten - 1.0) * 0.4))))
+		? (raw_atten <= 1.0 ? raw_atten : 1.0 + (4.0 * (1.0 - exp(-(raw_atten - 1.0) * 0.35))))
 		: clamp(raw_atten, 0.0, 1.0);
 	if (atten <= 1e-4 || atten * surface_weight <= 1e-4) {
 		return 0.0;
@@ -1145,7 +1145,7 @@ vec3 fable_specular(
 	FABLE_LITE_MP float gate = clamp(FABLE_SPEC_ANGLE_GATE * dot(n, l), 0.0, 1.0);
 	FABLE_LITE_MP float spec_boost = 1.0;
 	if (FABLE_UNIFIED > 0.5) {
-		FABLE_LITE_MP float focus = clamp((max(specular_power, 1.0) + 2.0) * 0.055, 1.0, 3.5);
+		FABLE_LITE_MP float focus = clamp((max(specular_power, 1.0) + 2.0) * 0.065, 1.0, 5.0);
 		FABLE_LITE_MP float ndotv = clamp(dot(n, view), 0.0, 1.0);
 		FABLE_LITE_MP float omv = 1.0 - ndotv;
 		FABLE_LITE_MP float omv2 = omv * omv;

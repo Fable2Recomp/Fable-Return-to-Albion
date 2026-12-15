@@ -660,8 +660,8 @@ public class LightingSettingsTests
         AssertThat(reachDef).IsNotNull();
         AssertThat(reachDef!.DefaultValue).IsEqual("1.0");
 
-        // 2. ModernBaseEnergyScale doubles base energy (2.0x) and ModernBaseReachScale increases reach by 50% (1.5x)
-        AssertThat(Engine_LevelLights.ModernBaseEnergyScale).IsEqualApprox(2.0f, 1e-4f);
+        // 2. ModernBaseEnergyScale raises base energy (3.5x) and ModernBaseReachScale increases reach by 50% (1.5x)
+        AssertThat(Engine_LevelLights.ModernBaseEnergyScale).IsEqualApprox(3.5f, 1e-4f);
         AssertThat(Engine_LevelLights.ModernBaseReachScale).IsEqualApprox(1.5f, 1e-4f);
         AssertThat(Engine_LevelLights.DefaultModernIntensity).IsEqualApprox(1.05f, 1e-4f);
         AssertThat(Engine_LevelLights.DefaultVolumetricFogScale).IsEqualApprox(5.0f, 1e-4f);
@@ -709,7 +709,13 @@ public class LightingSettingsTests
 
             Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("modern_tone_curve", "all");
             AssertThat(Engine_PostFxParams.FilmicCurve).IsTrue();
+            AssertThat(Engine_PostFxParams.ToneCurveMode).IsEqual(1);
             AssertThat(Engine_LevelBakedLighting.EffectiveAmbientScale(null)).IsEqualApprox(2.0f, 1e-4f);
+
+            Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("modern_tone_curve", "agx");
+            AssertThat(Engine_PostFxParams.ToneCurveMode).IsEqual(2);
+            AssertThat(Engine_PostFxParams.AgxCurve).IsTrue();
+            AssertThat(Engine_LevelBakedLighting.EffectiveAmbientScale(null)).IsEqualApprox(1.0f, 1e-4f);
         }
         finally
         {

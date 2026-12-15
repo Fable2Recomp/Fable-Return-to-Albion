@@ -125,36 +125,47 @@ public static class Engine_PostFxParams
     }
 
     /// <summary>
-    /// Whether the modern model's filmic curve replaces the original's Reinhard for THIS frame.
-    /// `modern_tone_curve`: "fable" (the default) uses the Extended Reinhard + smoothed CDF local
-    /// contrast + HDR/SDR shoulder + shadow toe curve everywhere; "filmic" applies the ACES curve
-    /// where there is no sky (caves and rooms); "all" applies the ACES curve outdoors too.
+    /// Active modern tone curve selector:
+    /// <c>0</c> = Fable (Extended Reinhard + CDF local contrast + HDR/SDR shoulder),
+    /// <c>1</c> = Filmic (ACES + shared HDR/SDR shoulder),
+    /// <c>2</c> = AgX (AgX inset/outset + AllenWP HDR curve).
     /// </summary>
-    public static bool FilmicCurve
+    public static int ToneCurveMode
     {
         get
         {
             if (!Engine_LightingFrame.ModernModel || Refii.Core.Engine_RendererMode.ClassicFallbackToModernFable)
             {
-                return false;
+                return 0;
             }
 
             CheckGeneration();
             _toneCurve ??= ReadString("modern_tone_curve", "fable").ToLowerInvariant();
             return _toneCurve switch
             {
-                "all" => true,
-                "filmic" => Engine_LightZones.IsViewerIndoors,
-                _ => false,
+                "agx" => 2,
+                "all" => 1,
+                "filmic" => Engine_LightZones.IsViewerIndoors ? 1 : 0,
+                _ => 0,
             };
         }
     }
 
     /// <summary>
+    /// Whether the modern model's filmic curve replaces the original's Reinhard for THIS frame.
+    /// `modern_tone_curve`: "fable" (the default), "filmic" (caves and rooms), "all" (filmic everywhere),
+    /// or "agx" (modern AgX + AllenWP).
+    /// </summary>
+    public static bool FilmicCurve => ToneCurveMode == 1;
+
+    /// <summary>True when the modern scene-referred pipeline uses the AgX HDR tonemapper.</summary>
+    public static bool AgxCurve => ToneCurveMode == 2;
+
+    /// <summary>
     /// True when the modern scene-referred pipeline uses the Fable tonemapper
     /// (Extended Reinhard + smoothed CDF local contrast + HDR/SDR shoulder + shadow black toe).
     /// </summary>
-    public static bool FableStyleTonemap => Engine_LightingFrame.ModernModel && !FilmicCurve;
+    public static bool FableStyleTonemap => Engine_LightingFrame.ModernModel && ToneCurveMode == 0;
 
     private static bool ReadBool(string name, bool fallback)
     {

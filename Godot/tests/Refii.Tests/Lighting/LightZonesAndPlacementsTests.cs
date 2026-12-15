@@ -464,24 +464,24 @@ public class LightZonesAndPlacementsTests
         AssertThat(Engine_RefiiConfig.TrySetGodotCvar("building_interior_reach_scale", "1.0")).IsTrue();
         AssertThat(Engine_RefiiConfig.TrySetGodotCvar("building_interior_ambient_scale", "0.25")).IsTrue();
 
-        // 2a. Outdoor fixture uses ModernBaseEnergyScale (2.0) * placed_light_scale (1.5) = 3.0x and ModernBaseReachScale (1.5) * placed_light_reach_scale (1.5) = 2.25x.
+        // 2a. Outdoor fixture uses ModernBaseEnergyScale (3.5) * placed_light_scale (1.5) = 5.25x and ModernBaseReachScale (1.5) * placed_light_reach_scale (1.5) = 2.25x.
         Engine_LevelLights.ComputeEffectiveLightValues(
             rawIntensity: 10.0f,
             rawRange: 8.0f,
             isIndoorLight: false,
             out float outdoorEnergy,
             out float outdoorRange);
-        AssertThat(Mathf.IsEqualApprox(outdoorEnergy, 30.0f, 0.001f)).IsTrue();
+        AssertThat(Mathf.IsEqualApprox(outdoorEnergy, 52.5f, 0.001f)).IsTrue();
         AssertThat(Mathf.IsEqualApprox(outdoorRange, 18.0f, 0.001f)).IsTrue();
 
-        // 2b. Town building indoor fixture uses ModernBaseEnergyScale (2.0) * placed_light_scale (1.5) * building_interior_light_scale (0.5) = 1.5x, and ModernBaseReachScale (1.5) * placed_light_reach_scale (1.5) * reach (1.0) = 2.25x.
+        // 2b. Town building indoor fixture uses ModernBaseEnergyScale (3.5) * placed_light_scale (1.5) * building_interior_light_scale (0.5) = 2.625x, and ModernBaseReachScale (1.5) * placed_light_reach_scale (1.5) * reach (1.0) = 2.25x.
         Engine_LevelLights.ComputeEffectiveLightValues(
             rawIntensity: 10.0f,
             rawRange: 8.0f,
             isIndoorLight: true,
             out float indoorEnergy,
             out float indoorRange);
-        AssertThat(Mathf.IsEqualApprox(indoorEnergy, 15.0f, 0.001f)).IsTrue();
+        AssertThat(Mathf.IsEqualApprox(indoorEnergy, 26.25f, 0.001f)).IsTrue();
         AssertThat(Mathf.IsEqualApprox(indoorRange, 18.0f, 0.001f)).IsTrue();
 
         // 2c. A level with no sky (CurrentInterior = true) applies ModernBaseEnergyScale * placed_light_scale and
@@ -493,7 +493,7 @@ public class LightZonesAndPlacementsTests
             isIndoorLight: true,
             out float caveEnergy,
             out float caveRange);
-        AssertThat(Mathf.IsEqualApprox(caveEnergy, 30.0f, 0.001f)).IsTrue();
+        AssertThat(Mathf.IsEqualApprox(caveEnergy, 52.5f, 0.001f)).IsTrue();
         AssertThat(Mathf.IsEqualApprox(caveRange, 18.0f, 0.001f)).IsTrue();
 
         Engine_LightingFrame.CurrentInterior = false;
@@ -1383,5 +1383,51 @@ public class LightZonesAndPlacementsTests
             Engine_RefiiConfig.TrySetGodotCvar("floating_light_softness", "1.0");
             System.Environment.SetEnvironmentVariable("REFII_LIGHTING_MODEL", prevEnv);
         }
+    }
+
+    [TestCase]
+    public void TestFable3LightingParityAndSpotPlacementFixes()
+    {
+        // 1. Fable 3 Modern title multiplier & minimum fixture intensity floor
+        AssertThat(Engine_LevelLights.ComputeTitleModernEnergyMultiplier(isFable3: false)).IsEqualApprox(1.0f, 1e-4f);
+        AssertThat(Engine_LevelLights.ComputeTitleModernEnergyMultiplier(isFable3: true))
+            .IsEqualApprox(Engine_LevelLights.Fable3ModernEnergyScale, 1e-4f);
+
+        AssertThat(Engine_LevelLights.NormalizeRawIntensityForTitle(0.10f, isFable3: true, modernModel: true))
+            .IsEqualApprox(Engine_LevelLights.Fable3MinFixtureIntensity, 1e-4f);
+        AssertThat(Engine_LevelLights.NormalizeRawIntensityForTitle(0.10f, isFable3: false, modernModel: true))
+            .IsEqualApprox(0.10f, 1e-4f);
+
+        // 2. Spot lights must never be classified as floating ambient bounce volumes
+        bool omniClassifiedFloating = Engine_LevelLights.IsFloatingAmbientPlacement(
+            hasModel: false,
+            isBuildingRoomModel: false,
+            hasVisualFx: false,
+            matchedRigAttachment: false,
+            entityName: "AmbientFill",
+            modelPath: null,
+            isZeroDrawDistance: true,
+            isSpot: false);
+        bool spotClassifiedFloating = Engine_LevelLights.IsFloatingAmbientPlacement(
+            hasModel: false,
+            isBuildingRoomModel: false,
+            hasVisualFx: false,
+            matchedRigAttachment: false,
+            entityName: "AmbientFill",
+            modelPath: null,
+            isZeroDrawDistance: true,
+            isSpot: true);
+        AssertThat(omniClassifiedFloating).IsTrue();
+        AssertThat(spotClassifiedFloating).IsFalse();
+
+        // 3. Hi-Z light self-culling near-sphere guard prevents culling lights whose sphere reaches the camera
+        AssertThat(Engine_LightShadowBudget.ShouldCullLightByHiZ(distance: 2.0f, range: 10.0f, oracleOccluded: true)).IsFalse();
+        AssertThat(Engine_LightShadowBudget.ShouldCullLightByHiZ(distance: 9.5f, range: 10.0f, oracleOccluded: true)).IsTrue();
+        AssertThat(Engine_LightShadowBudget.ShouldCullLightByHiZ(distance: 9.5f, range: 10.0f, oracleOccluded: false)).IsFalse();
+
+        // 4. Verify Fable 3 GDB field hashes match exact FNV-1 values
+        AssertThat(Engine_LevelLights.SpriteOnly).IsEqual(0x3B248FE0u);
+        AssertThat(Engine_LevelLights.LightPoint1).IsEqual(0x38535D04u);
+        AssertThat(Engine_LevelLights.LightPoint2).IsEqual(0x38535D07u);
     }
 }

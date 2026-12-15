@@ -161,7 +161,7 @@ public static partial class RuntimeCVarsGodot
             "full|Full Cascade Depth (recommended),stated|Stated Range (authentic 360)",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("sun_light_scale", LightingCategory, RuntimeCVarType.Double, "1.35",
+        new("sun_light_scale", LightingCategory, RuntimeCVarType.Double, "1.65",
             "Multiplier on the sun and moon's light energy. The shipped balance keeps the "
             + "direct sun mild against the baked lighting, so people and ground barely "
             + "react to it — raising this makes characters and terrain visibly sun-lit "
@@ -334,9 +334,9 @@ public static partial class RuntimeCVarsGodot
             + "Sun and moon glare remain unaffected. Default is on."),
 
         new("hdr_wide_gamut", LightingCategory, RuntimeCVarType.Bool, "true",
-            "Expand high-luminance chromatic lights and legacy SDR emissives toward Rec.2020 wide "
-            + "color gamut when HDR output is active, while keeping neutral midtones and low-luminance "
-            + "albedos anchored inside Rec.709. Default is on."),
+            "Expand high-luminance chromatic lights and legacy SDR emissives within gamut-safe HDR 3D "
+            + "color volume when HDR output is active, while keeping neutral midtones and low-luminance "
+            + "albedos anchored. Default is on."),
 
         new("ambient_light_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
             "The one fill dial. In the modern model it scales both halves of the fill: the flat "
@@ -359,9 +359,10 @@ public static partial class RuntimeCVarsGodot
             "The tone curve in the modern model. 'fable' (the default) uses the original's "
             + "Extended Reinhard + smoothed CDF local contrast + HDR/SDR highlight shoulder "
             + "+ shadow toe everywhere; 'filmic' applies an ACES curve where there is no sky "
-            + "(caves, rooms); 'all' applies the ACES curve outdoors too. The original's "
-            + "exposure, key and floors are kept either way.",
-            "fable|Fable (Stylised HDR + CDF contrast),filmic|Filmic (Interiors only),all|All (Filmic everywhere)"),
+            + "(caves, rooms); 'all' applies the ACES curve outdoors too; 'agx' uses a modern "
+            + "chromaticity-preserving AgX + AllenWP HDR curve. The original's exposure, key and "
+            + "floors are kept in every mode.",
+            "fable|Fable (Stylised HDR + CDF contrast),filmic|Filmic (Interiors only),all|All (Filmic everywhere),agx|AgX (Modern HDR Filmic)"),
 
         new("modern_depth_of_field", LightingCategory, RuntimeCVarType.Bool, "false",
             "Whether the modern model applies the original's depth of field. The "

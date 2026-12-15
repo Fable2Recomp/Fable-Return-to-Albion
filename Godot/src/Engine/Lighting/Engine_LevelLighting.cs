@@ -231,12 +231,12 @@ public static class Engine_LevelLighting
 				{
 					_sunScale = Math.Clamp(
 						Refii.Core.Engine_RefiiConfig.Float(
-							Refii.Core.Engine_RefiiConfig.Read(out _), "sun_light_scale", 1.35f),
+							Refii.Core.Engine_RefiiConfig.Read(out _), "sun_light_scale", 1.65f),
 						0.0f, 4.0f);
 				}
 				catch (Exception)
 				{
-					_sunScale = 1.35f;
+					_sunScale = 1.65f;
 				}
 			}
 

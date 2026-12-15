@@ -80,6 +80,13 @@ public static partial class Engine_LevelLights
 
 	public const uint FlickeringRate = 0x5CD3FCE3;
 
+	// Fable 3 GraphicAppearanceLightComponent additions (IDA 0x827CE880):
+	public const uint SpriteOnly = 0x3B248FE0;
+
+	public const uint LightPoint1 = 0x38535D04;
+
+	public const uint LightPoint2 = 0x38535D07;
+
 	/// <summary>
 	/// The dummy a light hangs on, and the reason a lamp lights its own head rather than its foot.
 	///
@@ -138,7 +145,30 @@ public static partial class Engine_LevelLights
 	/// Base intensity multiplier applied to all placed lights in Modern mode while keeping the
 	/// user-facing <c>placed_light_scale</c> CVar default at <c>1.0</c>. Leaves light range untouched.
 	/// </summary>
-	public const float ModernBaseEnergyScale = 2.0f;
+	public const float ModernBaseEnergyScale = 3.5f;
+
+	/// <summary>
+	/// Title-specific Modern energy multiplier for Fable 3, compensating for its systematically
+	/// lower authored GDB <c>Intensity</c> values (<c>0.40..0.90</c> vs Fable 2's <c>1.0..1.5</c>)
+	/// under Godot's built-in <c>1/d</c> light falloff.
+	/// </summary>
+	public const float Fable3ModernEnergyScale = 1.65f;
+
+	/// <summary>
+	/// Minimum authored raw intensity floor for active Fable 3 fixtures in Modern mode
+	/// (lifts ultra-dim <c>0.10</c> chandeliers into natural room illumination).
+	/// </summary>
+	public const float Fable3MinFixtureIntensity = 0.45f;
+
+	/// <summary>Returns the title-specific Modern energy multiplier (<c>1.0</c> for Fable 2, <c>1.65</c> for Fable 3).</summary>
+	public static float ComputeTitleModernEnergyMultiplier(bool isFable3) =>
+		isFable3 ? Fable3ModernEnergyScale : 1.0f;
+
+	/// <summary>Normalizes positive authored intensity on Fable 3 in Modern mode so dim fixtures match Fable 2 radiance.</summary>
+	public static float NormalizeRawIntensityForTitle(float rawIntensity, bool isFable3, bool modernModel) =>
+		(isFable3 && modernModel && rawIntensity > 0.0f)
+			? MathF.Max(rawIntensity, Fable3MinFixtureIntensity)
+			: rawIntensity;
 
 	/// <summary>
 	/// Base reach multiplier (+50%) applied to all placed lights in Modern mode while keeping the
@@ -245,7 +275,9 @@ public static partial class Engine_LevelLights
 		float FlickerRadiusRange,
 		bool IgnoreZoning = false,
 		bool IsSyntheticFlame = false,
-		bool IsFloatingAmbient = false);
+		bool IsFloatingAmbient = false,
+		string? LightPoint1 = null,
+		string? LightPoint2 = null);
 
 	/// <summary>
 	/// Builds the region's placed lights under <paramref name="container"/>, and returns how many.
@@ -504,8 +536,14 @@ public static partial class Engine_LevelLights
 		bool matchedRigAttachment,
 		string? entityName,
 		string? modelPath,
-		bool isZeroDrawDistance = false)
+		bool isZeroDrawDistance = false,
+		bool isSpot = false)
 	{
+		if (isSpot)
+		{
+			return false;
+		}
+
 		if (hasVisualFx)
 		{
 			return false;
@@ -1163,5 +1201,10 @@ public static partial class Engine_LevelLights
 		Engine_LevelFx.Inherited(views, record, field, GdbFieldType.Bool) is { } found
 			? found.Raw != 0
 			: fallback;
+
+	private static string? ReadString(List<GdbView> views, uint record, uint field) =>
+		Engine_LevelFx.Inherited(views, record, field, GdbFieldType.String) is { Text.Length: > 0 } found
+			? found.Text
+			: null;
 
 }
