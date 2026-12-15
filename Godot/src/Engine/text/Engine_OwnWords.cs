@@ -1170,6 +1170,10 @@ public static class Engine_OwnWords
 			"Omezení snímkové frekvence", "Képkockasebesség-korlát", "フレームレート上限", "프레임 속도 제한", "影格率上限")
 		.Add("REFII_DISPLAY_UNCAPPED", "Uncapped", "Illimité", "Unbegrenzt", "Illimitato", "Sin límite", "Без ограничения",
 			"Bez limitu", "Neomezeno", "Korlátlan", "上限なし", "제한 없음", "無上限")
+		.Add("REFII_DISPLAY_FOV", "Field of View", "Champ de vision", "Sichtfeld", "Campo visivo", "Campo de visión",
+			"Поле зрения", "Pole widzenia", "Zorné pole", "Látómező", "視野角", "시야각", "視野")
+		.Add("REFII_DISPLAY_FOV_DEFAULT", "Default", "Par défaut", "Standard", "Predefinito", "Predeterminado",
+			"По умолчанию", "Domyślne", "Výchozí", "Alapértelmezett", "デフォルト", "기본값", "預設")
 		// The Controls page, both titles (Engine_UiControlsPage): its title, rows, captions and headings.
 		.Add("REFII_CONTROLS_TITLE", "Controller and Keyboard", "Manette et clavier", "Controller und Tastatur",
 			"Controller e tastiera", "Mando y teclado", "Контроллер и клавиатура", "Kontroler i klawiatura",

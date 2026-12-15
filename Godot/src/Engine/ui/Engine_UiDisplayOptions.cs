@@ -31,8 +31,8 @@ public sealed class Engine_UiDisplayOptions : Engine_UiHostOptionsPage
 	/// <summary>The window modes, as the launcher's composite names them.</summary>
 	public static readonly string[] WindowModes = { "windowed", "borderless", "fullscreen" };
 
-	/// <summary>The rows: window mode, resolution, vertical sync, frame rate limit.</summary>
-	public const int RowCount = 4;
+	/// <summary>The rows: window mode, resolution, vertical sync, frame rate limit, field of view.</summary>
+	public const int RowCount = 5;
 
 	/// <summary>The launcher's frame-limit range: 0 (uncapped) to 240 by 5.</summary>
 	public const int FrameLimitTop = 240;
@@ -86,12 +86,23 @@ public sealed class Engine_UiDisplayOptions : Engine_UiHostOptionsPage
 				fps == 0 ? Engine_OwnWords.Say("REFII_DISPLAY_UNCAPPED") : fps.ToString(CultureInfo.InvariantCulture) + " FPS"));
 		}
 
+		var fovs = new List<(string, string)>();
+		for (int fov = Refii.Camera.Engine_CameraFov.MinOffset; fov <= Refii.Camera.Engine_CameraFov.MaxOffset; fov += Refii.Camera.Engine_CameraFov.Step)
+		{
+			string val = fov.ToString(CultureInfo.InvariantCulture);
+			string caption = fov == 0
+				? Engine_OwnWords.Say("REFII_DISPLAY_FOV_DEFAULT")
+				: fov > 0 ? $"+{val}°" : $"{val}°";
+			fovs.Add((val, caption));
+		}
+
 		return new List<Row>
 		{
 			Choice("REFII_DISPLAY_WINDOW_MODE", "window_mode", modes, mode),
 			Choice("REFII_DISPLAY_RESOLUTION", "display_resolution", resolutions, Value("display_resolution", "1280x720")),
 			Choice("REFII_DISPLAY_VSYNC", "vsync_mode", vsyncs, Value("vsync_mode", "mailbox").ToLowerInvariant()),
 			Choice("REFII_DISPLAY_FRAME_LIMIT", "max_fps", limits, Value("max_fps", "0")),
+			Choice("REFII_DISPLAY_FOV", Refii.Camera.Engine_CameraFov.Key, fovs, Value(Refii.Camera.Engine_CameraFov.Key, "0")),
 		};
 	}
 
@@ -206,6 +217,27 @@ public sealed class Engine_UiDisplayOptions : Engine_UiHostOptionsPage
 		return false;
 	}
 
+	/// <summary>Live-previews FOV adjustments immediately behind the Display options page.</summary>
+	public override void Changed(int row, int index)
+	{
+		if (row < 0 || row >= _rows.Count || _rows[row].Key != Refii.Camera.Engine_CameraFov.Key)
+		{
+			return;
+		}
+
+		IReadOnlyList<(string Value, string Caption)> choices = _rows[row].Choices;
+		if (choices.Count == 0)
+		{
+			return;
+		}
+
+		string chosen = choices[Math.Clamp(index, 0, choices.Count - 1)].Value;
+		Refii.Camera.Engine_CameraFov.SetPreviewOffset(Refii.Camera.Engine_CameraFov.ParseOffset(chosen));
+	}
+
+	/// <summary>Clears any uncommitted live FOV preview when closing without saving.</summary>
+	public override void Closed() => Refii.Camera.Engine_CameraFov.ClearPreview();
+
 	/// <summary>A: the rows into the launcher's model and saved by it, then the window takes them.</summary>
 	public override bool Commit(Func<int, int> index)
 	{
@@ -216,7 +248,18 @@ public sealed class Engine_UiDisplayOptions : Engine_UiHostOptionsPage
 
 		if (_model is null || !Differs(index))
 		{
+			Refii.Camera.Engine_CameraFov.ClearPreview();
 			return true;
+		}
+
+		bool displayShapeOrSyncChanged = false;
+		for (int row = 0; row < _rows.Count; row++)
+		{
+			if (_rows[row].Key != Refii.Camera.Engine_CameraFov.Key && index(row) != _rows[row].Index)
+			{
+				displayShapeOrSyncChanged = true;
+				break;
+			}
 		}
 
 		var values = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -227,9 +270,17 @@ public sealed class Engine_UiDisplayOptions : Engine_UiHostOptionsPage
 		}
 
 		_model.Save();
+		if (values.TryGetValue(Refii.Camera.Engine_CameraFov.Key, out string? fovValue))
+		{
+			Refii.Core.Engine_RefiiConfig.TrySetGodotCvar(Refii.Camera.Engine_CameraFov.Key, fovValue);
+		}
+		Refii.Camera.Engine_CameraFov.ClearPreview();
 		Godot.GD.Print($"[display-options] {_model.StatusMessage}: {string.Join(", ", values)}");
 		Read();
-		Refii.Game.GameWindow.ApplyDisplaySettings();
+		if (displayShapeOrSyncChanged)
+		{
+			Refii.Game.GameWindow.ApplyDisplaySettings();
+		}
 		return true;
 	}
 }

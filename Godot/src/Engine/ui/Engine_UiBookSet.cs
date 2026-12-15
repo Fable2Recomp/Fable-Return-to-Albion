@@ -508,6 +508,47 @@ public sealed class Engine_UiBookSet
 	private readonly System.Collections.Generic.Dictionary<uint, Engine_UiOwnedBook> _books =
 		new();
 
+	/// <summary>
+	/// True when any visible owned book is a full-screen menu/book (carrying a backdrop, wide
+	/// layout rules, or the title screen) rather than a floating in-world overlay/card. Zero-alloc.
+	/// </summary>
+	public bool HasFullScreenMenuVisible()
+	{
+		foreach ((uint id, Engine_UiOwnedBook book) in _books)
+		{
+			if (!GodotObject.IsInstanceValid(book) || !book.Visible)
+			{
+				continue;
+			}
+
+			if (id == TitleScreenId)
+			{
+				return true;
+			}
+
+			if (book.Template is { } t &&
+				(t.BackdropUnit.Length > 0 || t.WideLeft.Count > 0 || t.WideRight.Count > 0 ||
+				 t.WideGround.Count > 0 || t.WideStretch.Count > 0))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>Re-applies wide spread layout on every currently visible book when <c>menu_aspect_lock</c> changes live.</summary>
+	public void RefreshVisibleWideSpread()
+	{
+		foreach (Engine_UiOwnedBook book in _books.Values)
+		{
+			if (GodotObject.IsInstanceValid(book) && book.Visible)
+			{
+				book.ApplyWideSpread();
+			}
+		}
+	}
+
 	/// <summary>Hands a book the guest's registries — every book, the set's own and the pause root's.</summary>
 	public void Wire(Engine_UiOwnedBook book)
 	{

@@ -23,7 +23,7 @@ public class EngineUiDisplayOptionsTests
 		var values = new Dictionary<string, string>
 		{
 			["fullscreen"] = "false", ["borderless"] = "true", ["display_resolution"] = "1280x720",
-			["vsync_mode"] = "\"off\"", ["max_fps"] = "120",
+			["vsync_mode"] = "\"off\"", ["max_fps"] = "120", ["camera_fov_offset"] = "10",
 		};
 		List<Engine_UiDisplayOptions.Row> rows = Engine_UiDisplayOptions.Build(values, Resolutions, Vsyncs);
 		AssertThat(rows.Count).IsEqual(Engine_UiDisplayOptions.RowCount);
@@ -32,6 +32,8 @@ public class EngineUiDisplayOptionsTests
 		AssertThat(rows[2].Choices[rows[2].Index].Value).IsEqual("off");
 		AssertThat(rows[3].Choices[rows[3].Index].Value).IsEqual("120");
 		AssertThat(rows[3].Choices.Count).IsEqual(Engine_UiDisplayOptions.FrameLimitTop / Engine_UiDisplayOptions.FrameLimitStep + 1);
+		AssertThat(rows[4].Key).IsEqual(Refii.Camera.Engine_CameraFov.Key);
+		AssertThat(rows[4].Choices[rows[4].Index].Value).IsEqual("10");
 
 		// Fullscreen wins over borderless, as the launcher's GetWindowMode has it.
 		values["fullscreen"] = "true";
@@ -54,13 +56,30 @@ public class EngineUiDisplayOptionsTests
 	{
 		List<Engine_UiDisplayOptions.Row> rows = Engine_UiDisplayOptions.Build(new Dictionary<string, string>(), Resolutions, Vsyncs);
 		var written = new Dictionary<string, string>();
-		int[] chosen = { 2, 0, 1, 12 };
+		int[] chosen = { 2, 0, 1, 12, 20 }; // 20th index in -15..+35 is +5
 		Engine_UiDisplayOptions.Store(rows, row => chosen[row], written);
 		AssertThat(written["fullscreen"]).IsEqual("true");
 		AssertThat(written["borderless"]).IsEqual("false");
 		AssertThat(written["display_resolution"]).IsEqual("1920x1080");
 		AssertThat(written["vsync_mode"]).IsEqual("on");
 		AssertThat(written["max_fps"]).IsEqual("60");
+		AssertThat(written[Refii.Camera.Engine_CameraFov.Key]).IsEqual("5");
 		AssertThat(written.ContainsKey("window_mode")).IsFalse();
+	}
+
+	[TestCase]
+	public void FovPreviewUpdatesLiveAndRevertsOnClose()
+	{
+		Refii.Camera.Engine_CameraFov.ClearPreview();
+		float baseline = Refii.Camera.Engine_CameraFov.EffectiveOffsetDegrees;
+		var page = Engine_UiDisplayOptions.Page;
+		int[] current = page.Read();
+		AssertThat(current.Length).IsEqual(Engine_UiDisplayOptions.RowCount);
+
+		page.Changed(4, 25); // index 25 -> -15 + 25 = +10
+		AssertThat(Refii.Camera.Engine_CameraFov.EffectiveOffsetDegrees).IsEqualApprox(10f, 0.001f);
+
+		page.Closed();
+		AssertThat(Refii.Camera.Engine_CameraFov.EffectiveOffsetDegrees).IsEqualApprox(baseline, 0.001f);
 	}
 }

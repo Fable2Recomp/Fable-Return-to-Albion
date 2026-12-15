@@ -42,6 +42,9 @@ public partial class GameUi : Node, IGameTitleUi
 
 	/// <summary>The layer the UI view stands on, over the world.</summary>
 	private CanvasLayer? _uiLayer;
+	private CanvasLayer? _menuPillarboxLayer;
+	private Engine_UiMenuPillarbox? _menuPillarbox;
+	private int _lastAspectGeneration = -1;
 
 	/// <summary>
 	/// The main menu's model and its view — Godot's, not the guest's. The guest's menu has no C++
@@ -357,6 +360,11 @@ public partial class GameUi : Node, IGameTitleUi
 		var layer = new CanvasLayer { Name = "UiLayer", Layer = 5 };
 		_uiLayer = layer;
 		AddChild(layer);
+
+		_menuPillarboxLayer = new CanvasLayer { Name = "MenuPillarboxLayer", Layer = 6 };
+		_menuPillarbox = new Engine_UiMenuPillarbox { Name = "MenuPillarbox" };
+		_menuPillarboxLayer.AddChild(_menuPillarbox);
+		AddChild(_menuPillarboxLayer);
 
 		// The console's keyboard, over every screen that asks for it (and over the credits, 11).
 		var keyboard = new CanvasLayer { Name = "KeyboardLayer", Layer = 12 };
@@ -5294,6 +5302,14 @@ public partial class GameUi : Node, IGameTitleUi
 
 		_pauseBookWasUp = bookUp;
 		_pauseView.Visible = onRoot;
+		if (onRoot)
+		{
+			float wantPauseX = _pauseAnchor.X - Engine_UiTemplates.WideListShift(0);
+			if (!Mathf.IsEqualApprox(_pauseView.Position.X, wantPauseX))
+			{
+				_pauseView.Position = _pauseView.Position with { X = wantPauseX };
+			}
+		}
 
 		// A mod's menu stands over the pause ROOT only: a tab push, a resume or a quit drops it.
 		if (!onRoot)
@@ -6931,6 +6947,29 @@ public partial class GameUi : Node, IGameTitleUi
 			Fable2Input.CoopScreenOwnsInput = OwnedScreenId() == CoopScreenId;
 			PointerCoop();
 			ui_processBody(delta);
+			int aspectGen = Engine_UiAspectLock.Generation;
+			if (aspectGen != _lastAspectGeneration)
+			{
+				_lastAspectGeneration = aspectGen;
+				_uiCameraFitted = Vector2.Zero;
+				_books.RefreshVisibleWideSpread();
+				if (_pauseBook is { Visible: true } && GodotObject.IsInstanceValid(_pauseBook))
+				{
+					_pauseBook.ApplyWideSpread();
+				}
+			}
+
+			if (_menuPillarbox is not null)
+			{
+				bool menuPillarboxActive = IsRevealed &&
+					!GameVideo.PlayedWithin(2) &&
+					!Engine_UiLoadingStill.Taking &&
+					_loading is not { IsShowing: true } &&
+					(_frontendUp || _pauseTreeUp || (_pauseView is { Visible: true }) ||
+					 _books.HasFullScreenMenuVisible() || OpenListBook is not null || _hostPageBook.IsOpen);
+				_menuPillarbox.UpdateBars(menuPillarboxActive, GetViewport().GetVisibleRect().Size);
+			}
+
 			if (_hud is not null && GodotObject.IsInstanceValid(_hud))
 			{
 				_hud.StepNow(delta);

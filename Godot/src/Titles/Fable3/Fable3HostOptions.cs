@@ -106,6 +106,7 @@ public partial class Fable3HostOptions : Fable3ListScreen
 
 	private static void Leave()
 	{
+		Engine_UiHostOptionsPage.Current?.Closed();
 		Engine_UiInputCapture.Cancel();
 		if (_under.Count > 0)
 		{

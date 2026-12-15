@@ -108,13 +108,33 @@ public static partial class Engine_LevelLights
 
 	/// <summary>
 	/// Resolves all placed light instances and lamp-host placement hashes for a level scenario using the
-	/// exact 5-step dummy fallback chain and synthetic flame-FX light synthesis.
+	/// exact multi-occurrence dummy resolution chain and synthetic flame-FX light synthesis.
 	/// </summary>
 	public static List<ResolvedLightInstance> ResolvePlacements(
 		GdbView levelView,
 		List<GdbView> supplementalViews,
 		List<GdbPlacement> placements,
 		Dictionary<uint, string>? modelPaths,
+		HashSet<uint> hosts,
+		out int duplicate,
+		out int duplicateElsewhere,
+		IReadOnlySet<uint>? zeroDrawDistanceRecords = null) =>
+		ResolvePlacements(
+			levelView,
+			supplementalViews,
+			placements,
+			Engine_PlacementModels.FromDictionary(modelPaths),
+			hosts,
+			out duplicate,
+			out duplicateElsewhere,
+			zeroDrawDistanceRecords);
+
+	/// <inheritdoc cref="ResolvePlacements(GdbView, List{GdbView}, List{GdbPlacement}, Dictionary{uint, string}?, HashSet{uint}, out int, out int, IReadOnlySet{uint}?)"/>
+	public static List<ResolvedLightInstance> ResolvePlacements(
+		GdbView levelView,
+		List<GdbView> supplementalViews,
+		List<GdbPlacement> placements,
+		Engine_PlacementModels.PlacementModelMap? placementModels,
 		HashSet<uint> hosts,
 		out int duplicate,
 		out int duplicateElsewhere,
@@ -126,6 +146,9 @@ public static partial class Engine_LevelLights
 		var resolved = new List<ResolvedLightInstance>();
 		var emitted = new Dictionary<(uint Entity, int Index), Vector3>();
 		var synthIndices = new Dictionary<uint, int>();
+		var visitedEntities = new Dictionary<uint, Vector3>();
+		var dummyScratch = new List<Transform3D>(4);
+		var flameOrigins = new List<Vector3>(4);
 		List<SyntheticFlameCandidate>? flameCandidates = null;
 		int dup = 0;
 		int dupElsewhere = 0;
@@ -154,107 +177,45 @@ public static partial class Engine_LevelLights
 			return true;
 		}
 
-		static bool TryResolveDummy(string model, string dummy, out Transform3D bone)
-		{
-			if (Engine_LevelFx.TryDummyTransform(model, dummy, out bone))
-			{
-				return true;
-			}
-
-			if (Engine_LevelProps.CompanionPath(model) is { Length: > 0 } companion &&
-			    Engine_LevelFx.TryDummyTransform(companion, dummy, out bone))
-			{
-				return true;
-			}
-
-			bone = Transform3D.Identity;
-			return false;
-		}
-
 		bool classic = Refii.Core.Engine_RendererMode.ClassicActive;
 		foreach (GdbPlacement placement in placements)
 		{
+			if (placement.Hash != 0u)
+			{
+				var rawPos = new Vector3(placement.X, placement.Y, placement.Z);
+				if (visitedEntities.TryGetValue(placement.Hash, out Vector3 firstPos))
+				{
+					// Skip co-located multi-model clones of the same entity (their models are already
+					// aggregated in placementModels); let different-position duplicates reach Emit so
+					// duplicateElsewhere telemetry still detects record collisions.
+					if (firstPos.DistanceSquaredTo(rawPos) <= 0.01f)
+					{
+						continue;
+					}
+				}
+				else
+				{
+					visitedEntities[placement.Hash] = rawPos;
+				}
+			}
+
+			IReadOnlyList<string>? models = null;
+			placementModels?.TryGetModels(placement.Hash, out models);
+			bool hasModel = models is { Count: > 0 };
+
 			bool foundPlacementLight = TryRead(placement.Hash, views, out LightPlacement light);
 			bool hasAuthored = foundPlacementLight && (light.Active || !classic);
 			if (!hasAuthored)
 			{
-				// Placements that lack GraphicAppearanceLightComponent in GDB (or are inactive under
-				// Classic) may still carry visual flame particle attachments.
 				if (foundPlacementLight && classic)
 				{
 					continue;
 				}
-				List<Engine_LevelFx.FxAttachment> fxList = Engine_LevelFx.HuntFxAttachments(placement.Hash, views);
-				if (fxList.Count == 0)
+
+				if (hasModel)
 				{
-					continue;
-				}
-
-				string? propModel = null;
-				modelPaths?.TryGetValue(placement.Hash, out propModel);
-				if (propModel is null || propModel.Length == 0)
-				{
-					continue;
-				}
-
-				Transform3D placedXform = Engine_LevelProps.BuildTransform(placement);
-				var usedBones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-				for (int f = 0; f < fxList.Count; f++)
-				{
-					Engine_LevelFx.FxAttachment fx = fxList[f];
-					if (!fx.InitialActive || !IsFlameDummy(fx.Dummy))
-					{
-						continue;
-					}
-
-					string fxBone = Engine_LevelFx.DummyBoneName(fx.Dummy);
-					string trackKey = fxBone.Length != 0 ? fxBone : fx.Dummy;
-					if (!usedBones.Add(trackKey))
-					{
-						continue;
-					}
-
-					if (!TryResolveDummy(propModel, fx.Dummy, out Transform3D at) &&
-					    (fxBone.Length == 0 || !TryResolveDummy(propModel, fxBone, out at)))
-					{
-						continue;
-					}
-
-					Transform3D xform = placedXform * at;
-					if (fx.Offset != Vector3.Zero)
-					{
-						xform *= new Transform3D(Basis.Identity, -fx.Offset);
-					}
-
-					bool isLantern = fx.Dummy.Contains("Lamp", StringComparison.OrdinalIgnoreCase) ||
-					                 fx.Dummy.Contains("Lantern", StringComparison.OrdinalIgnoreCase);
-					Vector3 col = isLantern
-						? new Vector3(1.0f, 0.36f, 0.11f)
-						: new Vector3(1.0f, 0.34f, 0.06f);
-					float intensity = isLantern ? 1.00f : 0.85f;
-					float range = isLantern ? 8.0f : 7.0f;
-
-					var synthetic = new LightPlacement(
-						ColourLinear: col,
-						Intensity: intensity,
-						Range: range,
-						Type: LightTypePoint,
-						HalfAngleRadians: 0f,
-						FadeDistance: 0.0f,
-						FadeRange: 0.0f,
-						CastShadows: false,
-						Active: true,
-						Dummy: fx.Dummy,
-						FlickerRate: 0.1f,
-						FlickerBrightnessRange: 0.23f,
-						FlickerRadiusRange: 0.21f,
-						IgnoreZoning: false,
-						IsSyntheticFlame: true
-					);
-
 					flameCandidates ??= new List<SyntheticFlameCandidate>();
-					flameCandidates.Add(new SyntheticFlameCandidate(placement.Hash, placement.EntityName, synthetic, xform));
+					CollectSyntheticFlameLights(placement, views, models!, dummyScratch, flameCandidates);
 				}
 
 				continue;
@@ -262,10 +223,8 @@ public static partial class Engine_LevelLights
 
 			Transform3D placed = Engine_LevelProps.BuildTransform(placement);
 
-			string? model = null;
-			modelPaths?.TryGetValue(placement.Hash, out model);
-			bool hasModel = model is { Length: > 0 };
-			bool isBuildingRoomModel = IsBuildingRoomModelPath(model);
+			bool isBuildingRoomModel = hasModel && AnyModelMatches(models!, IsBuildingRoomModelPath);
+			string? primaryModel = hasModel ? models![0] : null;
 			bool isZeroDrawDistance = zeroDrawDistanceRecords is not null
 				? zeroDrawDistanceRecords.Contains(placement.Hash)
 				: Refii.Gdb.Engine_GdbDrawSettings.IsZeroDrawDistance(views, placement.Hash);
@@ -292,169 +251,32 @@ public static partial class Engine_LevelLights
 			if (light.Dummy.Length == 0 || !hasModel)
 			{
 				bool floating = IsFloatingAmbientPlacement(
-					hasModel, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, model, isZeroDrawDistance, isSpot);
+					hasModel, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, primaryModel, isZeroDrawDistance, isSpot);
 				Emit(placement.Hash, floating ? light with { IsFloatingAmbient = true } : light, placed, placement.EntityName, 0);
 				continue;
 			}
 
-			// EVERY dummy of that name.
-			var flameOrigins = new List<Vector3>();
-			for (int f = 0; f < modelFxList.Count; f++)
-			{
-				Engine_LevelFx.FxAttachment fx = modelFxList[f];
-				if (!fx.InitialActive || !IsFlameDummy(fx.Dummy))
-				{
-					continue;
-				}
-
-				if (TryResolveDummy(model!, fx.Dummy, out Transform3D fxAt))
-				{
-					flameOrigins.Add(fxAt.Origin - fx.Offset);
-				}
-
-				string fxBone = Engine_LevelFx.DummyBoneName(fx.Dummy);
-				if (fxBone.Length != 0 && TryResolveDummy(model!, fxBone, out Transform3D boneAt))
-				{
-					flameOrigins.Add(boneAt.Origin - fx.Offset);
-				}
-			}
-
-			for (int pIdx = 0; pIdx < DummyScanLimit; pIdx++)
-			{
-				string pNamed = pIdx == 0 ? "FX_Particle_DummyObject" : "FX_Particle_DummyObject" + pIdx;
-				if (TryResolveDummy(model!, pNamed, out Transform3D pAt))
-				{
-					flameOrigins.Add(pAt.Origin);
-				}
-			}
+			flameOrigins.Clear();
+			CollectFlameOrigins(models!, modelFxList, dummyScratch, flameOrigins);
 
 			bool rigFloating = IsFloatingAmbientPlacement(
-				hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: true, placement.EntityName, model, isZeroDrawDistance, isSpot);
+				hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: true, placement.EntityName, primaryModel, isZeroDrawDistance, isSpot);
 			LightPlacement rigLight = rigFloating ? light with { IsFloatingAmbient = true } : light;
 
-			int index = 0;
-
-			// Fable 3 LightPoint1 / LightPoint2 explicit dummy names take priority before generic Prop.Layout.Light scan.
-			foreach (string? namedPoint in new[] { light.LightPoint1, light.LightPoint2 })
-			{
-				if (string.IsNullOrEmpty(namedPoint))
-				{
-					continue;
-				}
-
-				string pointBone = Engine_LevelFx.DummyBoneName(namedPoint);
-				if (!TryResolveDummy(model!, namedPoint, out Transform3D ptAt) &&
-				    (pointBone.Length == 0 || !TryResolveDummy(model!, pointBone, out ptAt)))
-				{
-					continue;
-				}
-
-				if (flameOrigins.Count != 0)
-				{
-					ptAt = AlignLightDummyToFlame(ptAt, flameOrigins);
-				}
-
-				Emit(placement.Hash, rigLight with { Dummy = namedPoint }, placed * ptAt, placement.EntityName, index);
-				index++;
-			}
+			int index = EmitPrimaryDummyLights(
+				placement, placed, rigLight, models!, flameOrigins, dummyScratch, Emit);
 
 			if (index == 0)
 			{
-				string bone = Engine_LevelFx.DummyBoneName(LightDummy);
-				for (; index < DummyScanLimit; index++)
-				{
-					string dotted = index == 0 ? LightDummy : LightDummy + index;
-					string named = index == 0 ? bone : bone + index;
-					if (!TryResolveDummy(model!, dotted, out Transform3D at) &&
-					    !TryResolveDummy(model!, named, out at))
-					{
-						break;
-					}
-
-					if (flameOrigins.Count != 0)
-					{
-						at = AlignLightDummyToFlame(at, flameOrigins);
-					}
-
-					Emit(placement.Hash, rigLight, placed * at, placement.EntityName, index);
-				}
-			}
-
-			// Fallback 1: Authored FX attachments.
-			if (index == 0 && modelFxList.Count != 0)
-			{
-				var usedBones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-				for (int f = 0; f < modelFxList.Count; f++)
-				{
-					Engine_LevelFx.FxAttachment fx = modelFxList[f];
-					if (fx.Dummy.Length == 0)
-					{
-						continue;
-					}
-
-					string fxBone = Engine_LevelFx.DummyBoneName(fx.Dummy);
-					string trackKey = fxBone.Length != 0 ? fxBone : fx.Dummy;
-					if (!usedBones.Add(trackKey))
-					{
-						continue;
-					}
-
-					if (!TryResolveDummy(model!, fx.Dummy, out Transform3D at) &&
-					    (fxBone.Length == 0 || !TryResolveDummy(model!, fxBone, out at)))
-					{
-						continue;
-					}
-
-					Transform3D xform = placed * at;
-					if (fx.Offset != Vector3.Zero)
-					{
-						xform *= new Transform3D(Basis.Identity, -fx.Offset);
-					}
-
-					bool fallbackFloating = !isSpot && !fx.InitialActive && isZeroDrawDistance;
-					Emit(placement.Hash, light with { Dummy = fx.Dummy, IsFloatingAmbient = fallbackFloating }, xform, placement.EntityName, index);
-					index++;
-				}
-			}
-
-			// Fallback 2: Generic particle dummy objects on the model rig or sidecar
-			if (index == 0)
-			{
-				const string particleDotted = "Prop.FX.Particle";
-				const string particleDummy = "FX_Particle_DummyObject";
-				for (int pIdx = 0; pIdx < DummyScanLimit; pIdx++)
-				{
-					string dotted = pIdx == 0 ? particleDotted : particleDotted + pIdx;
-					string named = pIdx == 0 ? particleDummy : particleDummy + pIdx;
-					if (!TryResolveDummy(model!, dotted, out Transform3D at) &&
-					    !TryResolveDummy(model!, named, out at))
-					{
-						break;
-					}
-
-					Emit(placement.Hash, rigLight with { Dummy = dotted }, placed * at, placement.EntityName, index);
-					index++;
-				}
-			}
-
-			// Fallback 3: Prop.Layout.Position
-			if (index == 0)
-			{
-				const string posDotted = "Prop.Layout.Position";
-				string posBone = Engine_LevelFx.DummyBoneName(posDotted);
-				if (TryResolveDummy(model!, posDotted, out Transform3D at) ||
-				    (posBone.Length != 0 && TryResolveDummy(model!, posBone, out at)))
-				{
-					Emit(placement.Hash, rigLight, placed * at, placement.EntityName, index);
-					index++;
-				}
+				index = EmitFallbackDummyLights(
+					placement, placed, light, rigLight, models!, modelFxList, isSpot, isZeroDrawDistance, dummyScratch, Emit);
 			}
 
 			// Fallback 4: Entity origin
 			if (index == 0)
 			{
 				bool originFloating = IsFloatingAmbientPlacement(
-					hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, model, isZeroDrawDistance, isSpot);
+					hasModel: true, isBuildingRoomModel, hasActiveVisualFx, matchedRigAttachment: false, placement.EntityName, primaryModel, isZeroDrawDistance, isSpot);
 				Emit(placement.Hash, originFloating ? light with { IsFloatingAmbient = true } : light, placed, placement.EntityName, 0);
 			}
 		}
@@ -471,12 +293,360 @@ public static partial class Engine_LevelLights
 			}
 		}
 
-		ClusterCompatiblePointLights(resolved, modelPaths);
+		ClusterCompatiblePointLights(resolved, placementModels);
 
 		duplicate = dup;
 		duplicateElsewhere = dupElsewhere;
 		return resolved;
 	}
+
+	private delegate bool EmitResolvedLight(uint entity, in LightPlacement placement, Transform3D at, string? name, int index);
+
+	private static bool AnyModelMatches(IReadOnlyList<string> models, Func<string, bool> predicate)
+	{
+		for (int i = 0; i < models.Count; i++)
+		{
+			if (predicate(models[i]))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static void CollectSyntheticFlameLights(
+		GdbPlacement placement,
+		List<GdbView> views,
+		IReadOnlyList<string> models,
+		List<Transform3D> scratch,
+		List<SyntheticFlameCandidate> flameCandidates)
+	{
+		List<Engine_LevelFx.FxAttachment> fxList = Engine_LevelFx.HuntFxAttachments(placement.Hash, views);
+		if (fxList.Count == 0)
+		{
+			return;
+		}
+
+		Transform3D placedXform = Engine_LevelProps.BuildTransform(placement);
+		var usedBones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+		for (int f = 0; f < fxList.Count; f++)
+		{
+			Engine_LevelFx.FxAttachment fx = fxList[f];
+			if (!fx.InitialActive || !IsFlameDummy(fx.Dummy))
+			{
+				continue;
+			}
+
+			string fxBone = Engine_LevelFx.DummyBoneName(fx.Dummy);
+			string trackKey = fxBone.Length != 0 ? fxBone : fx.Dummy;
+			if (!usedBones.Add(trackKey))
+			{
+				continue;
+			}
+
+			scratch.Clear();
+			if (Engine_PlacementModels.ResolveAllDummies(models, fx.Dummy, scratch) == 0)
+			{
+				continue;
+			}
+
+			bool isLantern = fx.Dummy.Contains("Lamp", StringComparison.OrdinalIgnoreCase) ||
+			                 fx.Dummy.Contains("Lantern", StringComparison.OrdinalIgnoreCase);
+			Vector3 col = isLantern
+				? new Vector3(1.0f, 0.36f, 0.11f)
+				: new Vector3(1.0f, 0.34f, 0.06f);
+			float intensity = isLantern ? 1.00f : 0.85f;
+			float range = isLantern ? 8.0f : 7.0f;
+
+			var synthetic = new LightPlacement(
+				ColourLinear: col,
+				Intensity: intensity,
+				Range: range,
+				Type: LightTypePoint,
+				HalfAngleRadians: 0f,
+				FadeDistance: 0.0f,
+				FadeRange: 0.0f,
+				CastShadows: false,
+				Active: true,
+				Dummy: fx.Dummy,
+				FlickerRate: 0.1f,
+				FlickerBrightnessRange: 0.23f,
+				FlickerRadiusRange: 0.21f,
+				IgnoreZoning: false,
+				IsSyntheticFlame: true
+			);
+
+			Vector3 meshOffset = fx.Offset != Vector3.Zero
+				? Engine_LevelFx.SimOffsetToMeshSpace(fx.Offset)
+				: Vector3.Zero;
+
+			for (int a = 0; a < scratch.Count; a++)
+			{
+				Transform3D xform = placedXform * scratch[a];
+				if (meshOffset != Vector3.Zero)
+				{
+					xform *= new Transform3D(Basis.Identity, -meshOffset);
+				}
+
+				flameCandidates.Add(new SyntheticFlameCandidate(placement.Hash, placement.EntityName, synthetic, xform));
+			}
+		}
+	}
+
+	private static void CollectFlameOrigins(
+		IReadOnlyList<string> models,
+		List<Engine_LevelFx.FxAttachment> modelFxList,
+		List<Transform3D> scratch,
+		List<Vector3> flameOrigins)
+	{
+		for (int f = 0; f < modelFxList.Count; f++)
+		{
+			Engine_LevelFx.FxAttachment fx = modelFxList[f];
+			if (!fx.InitialActive || !IsFlameDummy(fx.Dummy))
+			{
+				continue;
+			}
+
+			scratch.Clear();
+			if (Engine_PlacementModels.ResolveAllDummies(models, fx.Dummy, scratch) == 0)
+			{
+				continue;
+			}
+
+			Vector3 meshOffset = fx.Offset != Vector3.Zero
+				? Engine_LevelFx.SimOffsetToMeshSpace(fx.Offset)
+				: Vector3.Zero;
+			for (int a = 0; a < scratch.Count; a++)
+			{
+				Transform3D flameAt = scratch[a];
+				if (meshOffset != Vector3.Zero)
+				{
+					flameAt *= new Transform3D(Basis.Identity, -meshOffset);
+				}
+
+				flameOrigins.Add(flameAt.Origin);
+			}
+		}
+
+		for (int pIdx = 0; pIdx < DummyScanLimit; pIdx++)
+		{
+			string pNamed = pIdx == 0 ? "FX_Particle_DummyObject" : "FX_Particle_DummyObject" + pIdx;
+			scratch.Clear();
+			if (Engine_PlacementModels.ResolveAllDummies(models, pNamed, scratch) == 0)
+			{
+				if (pIdx == 0)
+				{
+					continue;
+				}
+				break;
+			}
+
+			for (int a = 0; a < scratch.Count; a++)
+			{
+				flameOrigins.Add(scratch[a].Origin);
+			}
+		}
+	}
+
+	private static int EmitPrimaryDummyLights(
+		GdbPlacement placement,
+		Transform3D placed,
+		in LightPlacement rigLight,
+		IReadOnlyList<string> models,
+		List<Vector3> flameOrigins,
+		List<Transform3D> scratch,
+		EmitResolvedLight emit)
+	{
+		var candidates = new List<string>(2);
+		if (!string.IsNullOrEmpty(rigLight.LightPoint1))
+		{
+			candidates.Add(rigLight.LightPoint1);
+		}
+		if (!string.IsNullOrEmpty(rigLight.LightPoint2) &&
+		    !rigLight.LightPoint2.Equals(rigLight.LightPoint1, StringComparison.OrdinalIgnoreCase))
+		{
+			candidates.Add(rigLight.LightPoint2);
+		}
+		if (candidates.Count == 0)
+		{
+			candidates.Add(LightDummy);
+		}
+
+		var resolvedNames = new HashSet<string>(candidates, StringComparer.OrdinalIgnoreCase);
+		int index = 0;
+
+		for (int c = 0; c < candidates.Count; c++)
+		{
+			string dummyName = candidates[c];
+			scratch.Clear();
+			Engine_PlacementModels.ResolveAllDummies(models, dummyName, scratch);
+
+			int baseMatches = scratch.Count;
+			for (int a = 0; a < baseMatches; a++)
+			{
+				Transform3D at = flameOrigins.Count != 0
+					? AlignLightDummyToFlame(scratch[a], flameOrigins)
+					: scratch[a];
+				emit(placement.Hash, rigLight with { Dummy = dummyName }, placed * at, placement.EntityName, index);
+				index++;
+			}
+
+			if (baseMatches == 0)
+			{
+				continue;
+			}
+
+			string baseBone = Engine_LevelFx.DummyBoneName(dummyName);
+			for (int suffix = 1; suffix < DummyScanLimit; suffix++)
+			{
+				string suffixed = dummyName + suffix;
+				if (!resolvedNames.Add(suffixed))
+				{
+					continue;
+				}
+
+				scratch.Clear();
+				int found = Engine_PlacementModels.ResolveAllDummies(models, suffixed, scratch);
+				if (found == 0 && baseBone.Length != 0)
+				{
+					string boneSuffixed = baseBone + suffix;
+					if (resolvedNames.Add(boneSuffixed))
+					{
+						found = Engine_PlacementModels.ResolveAllDummies(models, boneSuffixed, scratch);
+					}
+				}
+
+				if (found == 0)
+				{
+					break;
+				}
+
+				for (int a = 0; a < scratch.Count; a++)
+				{
+					Transform3D at = flameOrigins.Count != 0
+						? AlignLightDummyToFlame(scratch[a], flameOrigins)
+						: scratch[a];
+					emit(placement.Hash, rigLight with { Dummy = dummyName }, placed * at, placement.EntityName, index);
+					index++;
+				}
+			}
+		}
+
+		return index;
+	}
+
+	private static int EmitFallbackDummyLights(
+		GdbPlacement placement,
+		Transform3D placed,
+		in LightPlacement light,
+		in LightPlacement rigLight,
+		IReadOnlyList<string> models,
+		List<Engine_LevelFx.FxAttachment> modelFxList,
+		bool isSpot,
+		bool isZeroDrawDistance,
+		List<Transform3D> scratch,
+		EmitResolvedLight emit)
+	{
+		int index = 0;
+
+		// Fallback 1: Authored FX attachments (emitting every matching occurrence, e.g. 5 flames on esa_candles_5).
+		if (modelFxList.Count != 0)
+		{
+			var usedBones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			for (int f = 0; f < modelFxList.Count; f++)
+			{
+				Engine_LevelFx.FxAttachment fx = modelFxList[f];
+				if (fx.Dummy.Length == 0)
+				{
+					continue;
+				}
+
+				string fxBone = Engine_LevelFx.DummyBoneName(fx.Dummy);
+				string trackKey = fxBone.Length != 0 ? fxBone : fx.Dummy;
+				if (!usedBones.Add(trackKey))
+				{
+					continue;
+				}
+
+				scratch.Clear();
+				if (Engine_PlacementModels.ResolveAllDummies(models, fx.Dummy, scratch) == 0)
+				{
+					continue;
+				}
+
+				bool fallbackFloating = !isSpot && !fx.InitialActive && isZeroDrawDistance;
+				Vector3 meshOffset = fx.Offset != Vector3.Zero
+					? Engine_LevelFx.SimOffsetToMeshSpace(fx.Offset)
+					: Vector3.Zero;
+
+				for (int a = 0; a < scratch.Count; a++)
+				{
+					Transform3D xform = placed * scratch[a];
+					if (meshOffset != Vector3.Zero)
+					{
+						xform *= new Transform3D(Basis.Identity, -meshOffset);
+					}
+
+					emit(placement.Hash, light with { Dummy = fx.Dummy, IsFloatingAmbient = fallbackFloating }, xform, placement.EntityName, index);
+					index++;
+				}
+			}
+		}
+
+		// Fallback 2: Generic particle dummy objects on the model rig or sidecar.
+		if (index == 0)
+		{
+			const string particleDotted = "Prop.FX.Particle";
+			const string particleDummy = "FX_Particle_DummyObject";
+			for (int pIdx = 0; pIdx < DummyScanLimit; pIdx++)
+			{
+				string dotted = pIdx == 0 ? particleDotted : particleDotted + pIdx;
+				string named = pIdx == 0 ? particleDummy : particleDummy + pIdx;
+				scratch.Clear();
+				if (Engine_PlacementModels.ResolveAllDummies(models, dotted, scratch) == 0)
+				{
+					Engine_PlacementModels.ResolveAllDummies(models, named, scratch);
+				}
+
+				if (scratch.Count == 0)
+				{
+					break;
+				}
+
+				for (int a = 0; a < scratch.Count; a++)
+				{
+					emit(placement.Hash, rigLight with { Dummy = dotted }, placed * scratch[a], placement.EntityName, index);
+					index++;
+				}
+			}
+		}
+
+		// Fallback 3: Prop.Layout.Position
+		if (index == 0)
+		{
+			const string posDotted = "Prop.Layout.Position";
+			scratch.Clear();
+			if (Engine_PlacementModels.ResolveAllDummies(models, posDotted, scratch) > 0)
+			{
+				for (int a = 0; a < scratch.Count; a++)
+				{
+					emit(placement.Hash, rigLight, placed * scratch[a], placement.EntityName, index);
+					index++;
+				}
+			}
+		}
+
+		return index;
+	}
+
+	private static bool IsAuthoredPrimaryLightDummy(in LightPlacement light) =>
+		!light.IsSyntheticFlame &&
+		light.Dummy.Length != 0 &&
+		(light.Dummy.Equals(LightDummy, StringComparison.OrdinalIgnoreCase) ||
+		 (!string.IsNullOrEmpty(light.LightPoint1) && light.Dummy.Equals(light.LightPoint1, StringComparison.OrdinalIgnoreCase)) ||
+		 (!string.IsNullOrEmpty(light.LightPoint2) && light.Dummy.Equals(light.LightPoint2, StringComparison.OrdinalIgnoreCase)));
 
 	/// <summary>
 	/// Determines whether two point lights have compatible type, normalized linear color (chromaticity),
@@ -505,8 +675,9 @@ public static partial class Engine_LevelLights
 			return false;
 		}
 
-		// Keep lanterns/streetlamps distinct from open candle/flame clusters.
-		if (IsLanternFixture(a, entityNameA, modelPathA) != IsLanternFixture(b, entityNameB, modelPathB))
+		// Physical streetlamps, sconces, and lanterns must keep their authored per-fixture point
+		// lights rather than merging into a single midpoint between separate lamps or twin heads.
+		if (IsLanternFixture(a, entityNameA, modelPathA) || IsLanternFixture(b, entityNameB, modelPathB))
 		{
 			return false;
 		}
@@ -553,14 +724,23 @@ public static partial class Engine_LevelLights
 		if (entityName is { Length: > 0 } &&
 		    (entityName.Contains("Lantern", StringComparison.OrdinalIgnoreCase) ||
 		     entityName.Contains("Streetlight", StringComparison.OrdinalIgnoreCase) ||
-		     entityName.Contains("LampPost", StringComparison.OrdinalIgnoreCase)))
+		     entityName.Contains("LampPost", StringComparison.OrdinalIgnoreCase) ||
+		     entityName.Contains("Lamp", StringComparison.OrdinalIgnoreCase) ||
+		     entityName.Contains("LightFixing", StringComparison.OrdinalIgnoreCase) ||
+		     entityName.Contains("Sconce", StringComparison.OrdinalIgnoreCase) ||
+		     entityName.Contains("Gas_Lamp", StringComparison.OrdinalIgnoreCase) ||
+		     entityName.Contains("StreetLamp", StringComparison.OrdinalIgnoreCase)))
 		{
 			return true;
 		}
 
 		if (modelPath is { Length: > 0 } &&
 		    (modelPath.Contains("Lantern", StringComparison.OrdinalIgnoreCase) ||
-		     modelPath.Contains("Lights_Town", StringComparison.OrdinalIgnoreCase)))
+		     modelPath.Contains("Lights_Town", StringComparison.OrdinalIgnoreCase) ||
+		     modelPath.Contains("Lamp", StringComparison.OrdinalIgnoreCase) ||
+		     modelPath.Contains("LightFixing", StringComparison.OrdinalIgnoreCase) ||
+		     modelPath.Contains("Sconce", StringComparison.OrdinalIgnoreCase) ||
+		     modelPath.Contains("Gas_Lamp", StringComparison.OrdinalIgnoreCase)))
 		{
 			return true;
 		}
@@ -568,9 +748,35 @@ public static partial class Engine_LevelLights
 		return false;
 	}
 
+	private static bool IsEntityLanternFixture(
+		in LightPlacement light,
+		string? entityName,
+		uint entity,
+		Engine_PlacementModels.PlacementModelMap? placementModels)
+	{
+		if (IsLanternFixture(light, entityName, null))
+		{
+			return true;
+		}
+
+		if (placementModels is not null &&
+		    placementModels.TryGetModels(entity, out IReadOnlyList<string> models))
+		{
+			for (int i = 0; i < models.Count; i++)
+			{
+				if (IsLanternFixture(light, entityName, models[i]))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
 	private static void ClusterCompatiblePointLights(
 		List<ResolvedLightInstance> resolved,
-		Dictionary<uint, string>? modelPaths)
+		Engine_PlacementModels.PlacementModelMap? placementModels)
 	{
 		if (resolved.Count <= 1)
 		{
@@ -601,39 +807,60 @@ public static partial class Engine_LevelLights
 
 			Vector3 seedPos = seedInst.Transform.Origin;
 			string? seedModel = null;
-			modelPaths?.TryGetValue(seedInst.Entity, out seedModel);
+			placementModels?.TryGetPrimary(seedInst.Entity, out seedModel);
+			bool seedIsLantern = IsEntityLanternFixture(
+				seedInst.Light, seedInst.EntityName, seedInst.Entity, placementModels);
 
-			for (int j = i + 1; j < resolved.Count; j++)
+			if (!seedIsLantern)
 			{
-				if (used[j])
+				for (int j = i + 1; j < resolved.Count; j++)
 				{
-					continue;
-				}
+					if (used[j])
+					{
+						continue;
+					}
 
-				ResolvedLightInstance otherInst = resolved[j];
-				string? otherModel = null;
-				modelPaths?.TryGetValue(otherInst.Entity, out otherModel);
+					ResolvedLightInstance otherInst = resolved[j];
+					if (IsEntityLanternFixture(
+						    otherInst.Light, otherInst.EntityName, otherInst.Entity, placementModels))
+					{
+						continue;
+					}
 
-				if (!AreLightsClusterCompatible(
-					seedInst.Light, seedInst.EntityName, seedModel,
-					otherInst.Light, otherInst.EntityName, otherModel))
-				{
-					continue;
-				}
+					string? otherModel = null;
+					placementModels?.TryGetPrimary(otherInst.Entity, out otherModel);
 
-				bool sameEntityFlame = otherInst.Entity == seedInst.Entity &&
-				                       (seedInst.Light.IsSyntheticFlame || otherInst.Light.IsSyntheticFlame ||
-				                        !seedInst.Light.Dummy.Equals(LightDummy, StringComparison.OrdinalIgnoreCase));
+					if (!AreLightsClusterCompatible(
+						seedInst.Light, seedInst.EntityName, seedModel,
+						otherInst.Light, otherInst.EntityName, otherModel))
+					{
+						continue;
+					}
 
-				Vector3 otherPos = otherInst.Transform.Origin;
-				float dx = otherPos.X - seedPos.X;
-				float dz = otherPos.Z - seedPos.Z;
-				float dy = MathF.Abs(otherPos.Y - seedPos.Y);
+					bool bothAuthoredPrimary = IsAuthoredPrimaryLightDummy(seedInst.Light) &&
+					                           IsAuthoredPrimaryLightDummy(otherInst.Light);
+					if (otherInst.Entity == seedInst.Entity && bothAuthoredPrimary)
+					{
+						continue;
+					}
 
-				if (sameEntityFlame || ((dx * dx + dz * dz) <= FlameClusterRadiusSq && dy <= FlameClusterMaxVertical))
-				{
-					used[j] = true;
-					clusterIndices.Add(j);
+					bool sameEntityFlame = otherInst.Entity == seedInst.Entity &&
+					                       !bothAuthoredPrimary &&
+					                       (seedInst.Light.IsSyntheticFlame ||
+					                        otherInst.Light.IsSyntheticFlame ||
+					                        IsFlameDummy(seedInst.Light.Dummy) ||
+					                        IsFlameDummy(otherInst.Light.Dummy));
+
+					Vector3 otherPos = otherInst.Transform.Origin;
+					float dx = otherPos.X - seedPos.X;
+					float dz = otherPos.Z - seedPos.Z;
+					float dy = MathF.Abs(otherPos.Y - seedPos.Y);
+
+					if (sameEntityFlame || ((dx * dx + dz * dz) <= FlameClusterRadiusSq && dy <= FlameClusterMaxVertical))
+					{
+						used[j] = true;
+						clusterIndices.Add(j);
+					}
 				}
 			}
 
@@ -685,6 +912,26 @@ public static partial class Engine_LevelLights
 		Dictionary<uint, string>? modelPaths,
 		out List<ResolvedLightInstance> resolvedLights,
 		out HashSet<uint> resolvedLightHosts,
+		IReadOnlySet<uint>? zeroDrawDistanceRecords = null) =>
+		Spawn(
+			container,
+			levelView,
+			supplementalViews,
+			placements,
+			Engine_PlacementModels.FromDictionary(modelPaths),
+			out resolvedLights,
+			out resolvedLightHosts,
+			zeroDrawDistanceRecords);
+
+	/// <inheritdoc cref="Spawn(Node3D, GdbView, List{GdbView}, List{GdbPlacement}, Dictionary{uint, string}?, out List{ResolvedLightInstance}, out HashSet{uint}, IReadOnlySet{uint}?)"/>
+	public static int Spawn(
+		Node3D container,
+		GdbView levelView,
+		List<GdbView> supplementalViews,
+		List<GdbPlacement> placements,
+		Engine_PlacementModels.PlacementModelMap? placementModels,
+		out List<ResolvedLightInstance> resolvedLights,
+		out HashSet<uint> resolvedLightHosts,
 		IReadOnlySet<uint>? zeroDrawDistanceRecords = null)
 	{
 		var hosts = new HashSet<uint>();
@@ -692,7 +939,7 @@ public static partial class Engine_LevelLights
 			levelView,
 			supplementalViews,
 			placements,
-			modelPaths,
+			placementModels,
 			hosts,
 			out int duplicate,
 			out int duplicateElsewhere,

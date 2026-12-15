@@ -171,6 +171,7 @@ public partial class GameLoadingScreen : Node
 
 	/// <summary>Opaque black behind the art, so fitting it whole shows nothing through.</summary>
 	private ColorRect? _backdrop;
+	private Refii.Ui.Engine_UiMenuPillarbox? _menuPillarbox;
 
 	/// <summary>
 	/// Resolves a guest texture path to a texture. Supplied by the owner, because the loader
@@ -250,6 +251,9 @@ public partial class GameLoadingScreen : Node
 		};
 		_furniture.SetAnchorsPreset(Control.LayoutPreset.FullRect);
 		_layer.AddChild(_furniture);
+
+		_menuPillarbox = new Refii.Ui.Engine_UiMenuPillarbox { Name = "LoadingMenuPillarbox" };
+		_layer.AddChild(_menuPillarbox);
 	}
 
 	/// <summary>
@@ -417,6 +421,7 @@ public partial class GameLoadingScreen : Node
 		}
 		_lastAppliedFade = fade;
 		_furniture.QueueRedraw();
+		_menuPillarbox?.UpdateBars(_furniture.Visible, GetViewport().GetVisibleRect().Size, fade);
 
 		IsShowing = true;
 	}
@@ -569,7 +574,7 @@ public partial class GameLoadingScreen : Node
 			// the original — every rect in `sub_8235E5A0` is submitted through the one canvas
 			// window — so any second rule here would slide the tip off its panel the moment the
 			// window stopped being 16:9.
-			(float scale, Vector2 offset) = CanvasToWindow(GetViewportRect().Size);
+			(float scale, Vector2 offset) = Refii.Ui.Engine_UiLoadingArt.CoverForMenuAspect(GetViewportRect().Size);
 
 			// BACK TO FRONT, in the original's own z order: the pieces carry 10 for the painting,
 			// 9 for the vignette, the tip panel and the banner plate, 8 for the badge and 7 for
@@ -941,6 +946,8 @@ public partial class GameLoadingScreen : Node
 			_furniture.QueueRedraw();
 		}
 
+		_menuPillarbox?.UpdateBars(_furniture is { Visible: true }, GetViewport().GetVisibleRect().Size, 1f);
+
 		IsShowing = true;
 		Report(why);
 	}
@@ -969,6 +976,8 @@ public partial class GameLoadingScreen : Node
 		{
 			_backdrop.Visible = false;
 		}
+
+		_menuPillarbox?.UpdateBars(false, Vector2.Zero, 0f);
 
 		IsShowing = false;
 		_loaded = string.Empty;

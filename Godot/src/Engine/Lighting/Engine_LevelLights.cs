@@ -657,21 +657,49 @@ public static partial class Engine_LevelLights
 	/// Aligns a fixture's <c>Prop.Layout.Light</c> dummy height to its flame emitter height when the
 	/// light dummy was authored above the suspended lamp/flame (e.g. up on the chandelier chain in
 	/// <c>BS_Light_Ceiling.mdl</c> at Y=0.698 vs. the lamp ring at Y=0.394, or inside the top cap of
-	/// <c>BS_Lights_Town.mdl</c> at Y=3.397 vs. the globe flame at Y=3.214). Leaves floor grates and
+	/// <c>BS_Lights_Town.mdl</c> at Y=3.397 vs. the globe flame at Y=3.214). Prefers coaxial flames
+	/// on the same arm/head so multi-head lampposts do not cross-pull between heads, while falling
+	/// back to a centered chandelier ring only when no coaxial flame exists. Leaves floor grates and
 	/// campfires (<c>flameY &lt;= 0.35f</c>) untouched.
 	/// </summary>
 	public static Transform3D AlignLightDummyToFlame(Transform3D lightDummy, IReadOnlyList<Vector3> flameOrigins)
 	{
-		float bestFlameY = float.NegativeInfinity;
+		const float coaxialRadiusSq = 0.30f * 0.30f;
+		const float ringRadiusSq = 0.90f * 0.90f;
+
+		bool hasCoaxial = false;
+		float bestCoaxialY = float.NegativeInfinity;
+		float bestRingY = float.NegativeInfinity;
+
 		for (int i = 0; i < flameOrigins.Count; i++)
 		{
-			float fy = flameOrigins[i].Y;
-			if (fy > 0.35f && fy < lightDummy.Origin.Y - 0.02f && fy > bestFlameY)
+			Vector3 flame = flameOrigins[i];
+			float fy = flame.Y;
+			if (fy <= 0.35f)
 			{
-				bestFlameY = fy;
+				continue;
+			}
+
+			float dx = flame.X - lightDummy.Origin.X;
+			float dz = flame.Z - lightDummy.Origin.Z;
+			float horizSq = (dx * dx) + (dz * dz);
+
+			if (horizSq <= coaxialRadiusSq)
+			{
+				hasCoaxial = true;
+				if (fy < lightDummy.Origin.Y - 0.02f && fy > bestCoaxialY)
+				{
+					bestCoaxialY = fy;
+				}
+			}
+			else if (!hasCoaxial && horizSq <= ringRadiusSq &&
+			         fy < lightDummy.Origin.Y - 0.02f && fy > bestRingY)
+			{
+				bestRingY = fy;
 			}
 		}
 
+		float bestFlameY = hasCoaxial ? bestCoaxialY : bestRingY;
 		if (float.IsFinite(bestFlameY))
 		{
 			lightDummy.Origin = new Vector3(lightDummy.Origin.X, bestFlameY, lightDummy.Origin.Z);

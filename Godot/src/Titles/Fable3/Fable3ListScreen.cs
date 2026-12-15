@@ -161,6 +161,20 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		return open;
 	}
 
+	/// <summary>Zero-allocation check for whether any full-screen Fable 3 list/menu screen is open.</summary>
+	public static bool AnyOpen()
+	{
+		for (int i = 0; i < Built.Count; ++i)
+		{
+			if (Built[i].TryGetTarget(out Fable3ListScreen? screen) && screen._open && screen.IsInsideTree())
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	/// <summary>The page this screen last composed (<see cref="Fable3ScreenPage.Closed"/> while shut).</summary>
 	public Fable3ScreenPage ShownPage => _page;
 

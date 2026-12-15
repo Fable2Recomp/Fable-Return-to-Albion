@@ -458,6 +458,14 @@ public static class SettingMetadata
             return true;
         }
 
+        if (meta.ContextualParentKey == "display_aspect")
+        {
+            string aspect = values.TryGetValue("display_aspect", out string? a)
+                ? a.Trim().Trim('"')
+                : "16:9";
+            return aspect is "21:9" or "32:9";
+        }
+
         if (meta.ContextualParentKey == "render_scaler")
         {
             string scaler = values.TryGetValue("render_scaler", out string? s) ? s.Trim().Trim('"') : "bilinear";
@@ -944,6 +952,14 @@ public static class SettingMetadata
                 SettingsTab.Display, "Window & Monitor", SettingTier.Essential, "Aspect Ratio",
                 "Filters the resolution list to match your display shape.",
                 Order: 20),
+            ["hud_aspect_lock"] = new(
+                SettingsTab.Display, "Window & Monitor", SettingTier.Essential, "HUD Aspect Lock",
+                "Constrains HUD elements to a centered aspect box on ultrawide displays while the 3D world fills the screen.",
+                Order: 21, ContextualParentKey: "display_aspect"),
+            ["menu_aspect_lock"] = new(
+                SettingsTab.Display, "Window & Monitor", SettingTier.Essential, "Menu Aspect Lock",
+                "Constrains menus, books, backgrounds, and loading screens to the chosen aspect ratio on ultrawide displays.",
+                Order: 22, ContextualParentKey: "display_aspect"),
             ["display_resolution"] = new(
                 SettingsTab.Display, "Window & Monitor", SettingTier.Essential, "Resolution",
                 "Windowed size, or Match Window to render natively at whatever size you resize the window to.",
@@ -999,6 +1015,10 @@ public static class SettingMetadata
                 "Smooths shimmering edges across frames (not needed when FSR 2.2 is active).",
                 Order: 110),
 
+            ["camera_fov_offset"] = new(
+                SettingsTab.Display, "Interface", SettingTier.Essential, "Field of View Offset",
+                "Adjusts gameplay camera vertical FOV in degrees (0 keeps the original FOV; updates live in game).",
+                new NumericRange(-15, 35, 1, "°", "Default"), Order: 115),
             ["ui_text_style"] = new(
                 SettingsTab.Display, "Interface", SettingTier.Essential, "HUD & Menu Font Style",
                 "Crisp original Xbox 360 pixel alignment or smooth modern font antialiasing.",

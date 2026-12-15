@@ -722,6 +722,10 @@ public partial class Fable3Options : Fable3ListScreen
 		OffersControls = false;
 		if (!HostBridge.IsGuestUp || Fable3OptionsState.Current is not { } state || Fable3HostOptions.IsOpen)
 		{
+			if (!HostBridge.IsGuestUp || Fable3OptionsState.Current is null)
+			{
+				Engine_UiDisplayOptions.Page.Closed();
+			}
 			// The screen does not have the pad: what is held when it gets it (the press that opened
 			// it, the press that left the host page over it) is not a press on it.
 			_edges.Hold();
@@ -736,6 +740,10 @@ public partial class Fable3Options : Fable3ListScreen
 		_work.Follow(state, Fable3OptionsState.CurrentValues);
 		int page = _work.Page;
 		bool settings = Fable3OptionsModel.IsSettingsPage(page);
+		if (Fable3OptionsModel.IsSettingsPage(was) && !settings)
+		{
+			Engine_UiDisplayOptions.Page.Closed();
+		}
 		if (settings && (page != was || _display.Length != Engine_UiDisplayOptions.RowCount))
 		{
 			_display = Engine_UiDisplayOptions.Page.Read();
@@ -958,7 +966,12 @@ public partial class Fable3Options : Fable3ListScreen
 		}
 
 		int choices = System.Math.Max(1, Engine_UiDisplayOptions.Page.Choices(row));
-		_display[row] = wrap ? (_display[row] + 1) % choices : System.Math.Clamp(_display[row] + steps, 0, choices - 1);
+		int next = wrap ? (_display[row] + 1) % choices : System.Math.Clamp(_display[row] + steps, 0, choices - 1);
+		if (next != _display[row])
+		{
+			_display[row] = next;
+			Engine_UiDisplayOptions.Page.Changed(row, next);
+		}
 	}
 
 	private bool CursorOnBar() =>
@@ -1022,6 +1035,10 @@ public partial class Fable3Options : Fable3ListScreen
 
 	private void Act(int action)
 	{
+		if (action == Fable3BoxAnswers.ActionB)
+		{
+			Engine_UiDisplayOptions.Page.Closed();
+		}
 		HostBridge.PostFrontEndAction(Fable3BoxAnswers.Options(action, Player));
 		Refii.Core.Engine_TitleGame.Active.Input.HoldUntilReleased();
 	}
