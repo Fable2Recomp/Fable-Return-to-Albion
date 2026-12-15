@@ -11714,6 +11714,7 @@
 0x826AA230 = { name = "rex_lhGuiExpressionWheel_Accept" }
 0x826AA510 = { name = "rex_lhGuiExpressionWheel_Back" }
 0x826AA5D8 = { name = "rex_lhGuiExpressionWheel_EndHeldExpression" }
+0x826AD258 = { name = "rex_lhGuiExpressionWheel_SetHoverPrompts" }
 0x826AE270 = { name = "rex_lhGuiShopScreen_Update" }
 0x826AE5C0 = { name = "rex_lhGuiShopScreen_OnMenuEvent" }
 0x826AE760 = { name = "rex_lhGuiShopScreen_OnScreenAction" }
@@ -11845,8 +11846,8 @@
 0x8256A5B0 = { name = "rex_CECParticleEmitter_SetEnabled" }
 0x8256A0F0 = { name = "rex_CECParticleEmitter_AttachToEntity" }
 0x8322D720 = { name = "rex_CParticleEmitter_SimulateAndWriteVB" }
-# The emitter's busy test, vf6: a stopped emitter whose simulation the modern look skips is not busy
-# (fx_event_hooks.cpp).
+# The emitter's busy test, vf6 (0x8322EB88..0x8322EBE0): named and bounded only, no function hook. The
+# RefiiEmitterLiveCount midasm on its `cntlzw r10,r11` 0x8322EBCC answers it (fx_event_hooks.cpp).
 0x8322EB88 = { name = "rex_CParticleEmitterInstance_IsBusy", size = 0x5C }
 # The three render-data builders, r4 = the material (particle_dress.cpp: a dressed instance's tint).
 0x83223A58 = { name = "rex_CParticleQuadRenderData_SetMaterial", size = 0xA8 }
@@ -14515,7 +14516,7 @@ address = 0x823614F0
 registers = ["r8"]
 after_instruction = true
 
-# lhLoadingScreen_UpdateAndRender's own take-down, `bl PulseEvent` after its `+0xB0`/`+0xB1` stores, r31 the screen (loading_request_stated.cpp).
+# lhLoadingScreen_UpdateAndRender's own take-down, `bl SetEvent` (IDA: PulseEvent) after its `+0xB0`/`+0xB1` stores, r31 the screen (loading_request_stated.cpp).
 [[midasm_hook]]
 name = "RefiiLoadingScreenTakenDown"
 address = 0x8235E7D4

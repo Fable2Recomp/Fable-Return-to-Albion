@@ -166,6 +166,7 @@ PPC_EXTERN_FUNC(__imp__rex_CECInventory_AddOneOfRecord);
 PPC_EXTERN_FUNC(__imp__rex_CECInventory_RefreshRecordRefs);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiManager_OpenExpressionWheel);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiManager_CloseExpressionWheel);
+PPC_EXTERN_FUNC(__imp__rex_lhGuiExpressionWheel_SetHoverPrompts);
 PPC_EXTERN_FUNC(__imp__rex_CECLocomotion_LoadData);
 PPC_EXTERN_FUNC(__imp__rex_lhEntity_UseInventoryItem);
 PPC_EXTERN_FUNC(rex_CECOnActionUse_Use);
@@ -432,6 +433,9 @@ void StatedScreenExiting(int32_t delta);
 // returns (display_box_hooks.cpp).
 bool StatedScreenKeptByBox();
 void NoteLuaCancelled() { g_lua_cancelled = true; }
+/// A chunk run from outside the bus (the pump's `debug-gamelua:`) may have registered handlers: the
+/// mask is read now, not at the next dirty poll, so an event raised on the following ticks reaches them.
+void NoteLuaHandlersChanged(PPCContext& ctx, uint8_t* base) { ReadLuaMask(ctx, base); }
 }  // namespace refii::vfs
 
 namespace {
@@ -2539,8 +2543,6 @@ void RaiseExpressionWheel(const PPCContext& ctx, uint8_t* base, int32_t player, 
   Dispatch(e);
 }
 
-/// THE WHEEL'S HIGHLIGHT (ExpressionWheelEvent): while an open stated a wheel, the expression it
-/// highlights (refii_mod_selected_expression) compared with the last one raised; one event per change.
 // THE CAMERA EVENTS from the statements and the shell's views (refii_mod_events.h, 164..168), raised here
 // at the guest tick: outside every camera update and Lua call, so a handler meets the camera at rest.
 int32_t g_camera_screen_raised = -1;
@@ -2610,11 +2612,13 @@ void DispatchCameraEvents(PPCContext& ctx, uint8_t* base) {
   }
 }
 
-void DispatchWheelHighlight(PPCContext& ctx, uint8_t* base) {
+/// THE WHEEL'S HIGHLIGHT (ExpressionWheelEvent): while an open stated a wheel, the expression its hover
+/// writer was handed (rex_lhGuiExpressionWheel_SetHoverPrompts) compared with the last one raised; one
+/// event per change.
+void DispatchWheelHighlight(const PPCContext& ctx, uint8_t* base, uint32_t now) {
   if (g_wheel_player == 0) {
     return;
   }
-  const uint32_t now = refii_mod_selected_expression(base, g_wheel_player);
   if (now == g_wheel_highlighted) {
     return;
   }
@@ -2692,7 +2696,6 @@ void RunModEventsTick(PPCContext& ctx, uint8_t* base, float seconds) {
   DispatchCutsceneEdges(ctx, base);
   refii::vfs::PumpChargeLend(ctx, base, seconds);
   PumpChargeWords(ctx, base);
-  DispatchWheelHighlight(ctx, base);
   DispatchCameraEvents(ctx, base);
 
   TickEvent tick{};
@@ -4953,7 +4956,9 @@ REX_EXTERN(rex_lhGuiManager_OpenExpressionWheel) {
   }
   refii::vfs::g_wheel_player = static_cast<int32_t>(Load32(base, record + 36u));
   refii_bridge_set_expression_wheel_player(refii::vfs::g_wheel_player);
-  refii::vfs::g_wheel_highlighted = refii_mod_selected_expression(base, refii::vfs::g_wheel_player);
+  // The open hovers nothing: `stw r11,0x14(r30)` with r11 -1 and then the hover writer with `li r4,-1`
+  // (sub_826A9A60 0x826A9DB4, 0x826A9DD4; disc sub_8258D1A0 0x8258D4F4, 0x8258D514).
+  refii::vfs::g_wheel_highlighted = 0u;
   if (AnySubscriber(REFII_EVENT_EXPRESSION_WHEEL)) {
     refii::vfs::RaiseExpressionWheel(entry, base, refii::vfs::g_wheel_player, true, refii::vfs::g_wheel_highlighted);
   }
@@ -4974,6 +4979,24 @@ REX_EXTERN(rex_lhGuiManager_CloseExpressionWheel) {
     }
   }
   __imp__rex_lhGuiManager_CloseExpressionWheel(ctx, base);
+}
+
+namespace refii::vfs {
+uint32_t WheelExpressionAt(uint8_t* base, uint32_t wheel, int32_t slot);
+}  // namespace refii::vfs
+
+// The wheel's hover writer: r3 = the wheel, r4 = the slot its page now hovers (-1 none); it writes the
+// A/B prompts for that slot. Its four callers are every change of the hover: the open, a group's entry
+// (Accept) and Back with `li r4,-1` (TU1 0x826A9DD4, 0x826AA334, 0x826AA58C; disc 0x8258D514, 0x8258DA74,
+// 0x8258DCCC), and SetCursorFromStick with its sector `mr r4,r29` (TU1 0x826AA210, disc 0x8258D950), after
+// `stw r29,0(r31)` (0x826AA1E8 / 0x8258D928) when the sector moved. TU1 0x826AD258 / disc 0x82590998.
+REX_EXTERN(rex_lhGuiExpressionWheel_SetHoverPrompts) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t wheel = ctx.r3.u32;
+  const int32_t slot = ctx.r4.s32;
+  const PPCContext entry = ctx;
+  __imp__rex_lhGuiExpressionWheel_SetHoverPrompts(ctx, base);
+  refii::vfs::DispatchWheelHighlight(entry, base, refii::vfs::WheelExpressionAt(base, wheel, slot));
 }
 
 namespace refii::vfs {

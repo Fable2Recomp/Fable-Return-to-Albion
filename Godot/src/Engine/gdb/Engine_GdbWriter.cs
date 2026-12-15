@@ -51,7 +51,9 @@ public sealed class GdbPatchDatabase
     /// them: "AbilityHeavyWeaponsBase" is alias 0x064A4B7E for entry 0x19F1B0CD) is named by an
     /// ALIAS PAIR, FNV-1(name) to id, plus the name under its own hash. <c>Names[id] = name</c> is
     /// the AUTHORING form the patch builder and the Studio write and read back; the writer applies
-    /// this to every name as it serialises, so the container never carries a misfiled one.
+    /// this to every name as it serialises, so the container never carries a misfiled one. A
+    /// record named by its own id (<c>FNV-1(name) == id</c>) gets the identity pair: the alias
+    /// pairs are the guest's only name-to-record path.
     /// </summary>
     /// <param name="entryIds">The ids this database holds, so an alias is only added for one of them.</param>
     public void FileName(uint hash, string text, ISet<uint>? entryIds = null)
@@ -65,11 +67,13 @@ public sealed class GdbPatchDatabase
 
         uint own = Refii.Core.Engine_GameHash.Fnv1(text);
         Names[own] = text;
-        if (own == hash)
-        {
-            return;
-        }
 
+        // The guest resolves a record NAME only through the alias pairs: NGDB_CRecord_Get_int
+        // (TU1 0x8217F390, disc 0x8217EC80) hashes the name and binary-searches each database's
+        // pair block (db+16, count db+20; sub_822CD598 / sub_822CDD18) and returns 0 on a miss.
+        // An entry whose id IS its name's FNV-1 (every entry a mod declares by name) therefore
+        // needs the identity pair too, or GDB.GetRecord, Stats.AddUnlockedTitle and the other
+        // by-name natives never find it.
         bool isEntry = entryIds?.Contains(hash) ?? Entries.Exists(e => e.Id == hash);
         if (isEntry && !Aliases.Contains((own, hash)))
         {

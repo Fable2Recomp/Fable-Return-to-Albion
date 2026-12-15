@@ -225,8 +225,10 @@ and the next save keeps it that way.
   set up every character of the loaded level: the game's own "equip weapon" call puts it in its
   sheath slot, and if it was drawn it is moved into the hand, as the game does for its own weapons.
   That equip raises `weapon_equipped` once for it and plays the game's draw shimmer. Player two's
-  weapon comes back through the co-op kit's weapon pick instead, in its sheath slot. An older
-  Refii build reading the save gives the item back to the inventory, not to the slot.
+  hero gets its carried weapon back the same way, once the game has made that hero when player two
+  joins. Online, the joiner's weapon goes to the co-op kit as the joiner's pick, and the host puts
+  it in its sheath slot. A weapon that cannot be put back is kept for that hero's next save. An
+  older Refii build reading the save gives the item back to the inventory, not to the slot.
 - **Your mod is missing:** its items are not given, and stay kept beside the save, with the slot a
   carried weapon was in. The next save carries them again, and they come back on the first load
   with the mod enabled.
@@ -284,7 +286,7 @@ These are current limits. Plan your mod around them:
   item in the inventory, not worn.
 - **An entity made from your record is not saved.** The game never writes it, whatever its type: a
   spawned creature, chest or door is gone after a load (spawn it again from your script after
-  `save_loaded`). A weapon of yours that player one's hero carried is the exception: Refii keeps
+  `save_loaded`). A weapon of yours that a hero carried is the exception: Refii keeps
   the slot it was in and puts it back there after the load (see
   [When a save is loaded](#when-a-save-is-loaded)). A stock game or Xenia, which gives nothing back,
   loads the hero with that slot empty.

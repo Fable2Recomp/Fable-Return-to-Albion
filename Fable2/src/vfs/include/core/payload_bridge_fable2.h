@@ -225,11 +225,15 @@ uint32_t refii_bridge_entity_manager(void);
 int32_t refii_bridge_level_active(void);
 
 // THE LOADING SCREEN'S TAKE-DOWN REQUEST (same file, hooks/loading_request_stated.cpp): the screen
-// `sub_82361458` asked to come down. One take per request across the pump, the host step finisher and
-// the guest's own take-down; take answers 1 only to the caller that took it.
+// `sub_82361458` asked to come down. One take per request across the host step finisher and the guest's
+// own take-down; take answers 1 only to the caller that took it. Pending: asked and not yet taken.
+// Latched: the screen the pump latched done itself (the joiner's finish), whose later request no guest
+// take-down can answer.
 void refii_bridge_loading_screen_requested(uint32_t screen);
 void refii_bridge_loading_screen_taken_down(uint32_t screen);
 int32_t refii_bridge_take_loading_screen_request(uint32_t screen);
+int32_t refii_bridge_loading_screen_request_pending(uint32_t screen);
+void refii_bridge_loading_screen_latched(uint32_t screen);
 
 // Loose-asset and VFS gates. Wrappers: refii::vfs::* in loose_asset_hooks.h.
 //

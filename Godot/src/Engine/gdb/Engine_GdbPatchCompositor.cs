@@ -1023,7 +1023,7 @@ public static class GdbPatchCompositor
     private static string ComputeCompositeStamp(IReadOnlyList<GdbPatchSource> modFiles, GdbMulti? baseMulti, uint targetMagic)
     {
         var sb = new StringBuilder();
-        sb.Append("decl-v3;magic:").Append(targetMagic.ToString("X8"))
+        sb.Append("decl-v4;magic:").Append(targetMagic.ToString("X8"))
             .Append(";base:").Append(baseMulti?.Views.Count ?? 0).Append('/').Append(baseMulti?.RecordCount ?? 0).Append(';');
         foreach (var (modName, diskPath, entryPath) in modFiles)
         {

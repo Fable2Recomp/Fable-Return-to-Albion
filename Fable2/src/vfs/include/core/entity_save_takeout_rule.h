@@ -369,9 +369,9 @@ inline Taken WithKept(Taken live, const Taken& kept) {
 // TU1 0x824F92F8 / disc 0x824FEAC0, "SlotEntity"/"SlotName": 824F93F8 lwz r4,0(r29) / 824F93FC bl sub_824F9250;
 // disc 824FEBC0 / 824FEBC4 bl sub_824FEA18). A sheath slot (`.SheathWeaponBack`, …) is the weapon sheathed,
 // `.Hand.Right` drawn (TU1 0x8349B780 / disc 0x8349B180 ".Hand.Right", TU1 0x8349B788 / disc 0x8349B188
-// ".SheathWeaponBack"). At load an entry whose record the take-out gave back is put on player one's hero again
-// (hooks/entity_save_takeout.cpp ReequipCarried); one it did not give (its mod is off, no item made) is kept
-// for the next write.
+// ".SheathWeaponBack"). At load an entry whose record the take-out gave back is put on its hero again, player
+// one's or player two's (hooks/entity_save_takeout.cpp ReequipCarried); one it did not give (its mod is off, no
+// item made) or could not put back is kept for the next write.
 inline constexpr uint32_t kCarriedTag = Tag("MODC");
 // "MC01", u32 entries, per entry {u32 record, u32 size, size bytes of the slot name}. Little-endian. Written
 // when anything is carried.
@@ -435,6 +435,21 @@ inline void SplitCarried(const std::vector<Carried>& carried, Given&& was_given,
   for (const Carried& entry : carried) {
     (was_given(entry.record) ? given : kept).push_back(entry);
   }
+}
+
+/// What a take writes: the live entries, then each kept one whose record no live entry already carries.
+inline std::vector<Carried> WithKeptCarried(std::vector<Carried> live, const std::vector<Carried>& kept) {
+  const size_t carried = live.size();
+  for (const Carried& entry : kept) {
+    bool held = false;
+    for (size_t i = 0; i < carried && !held; ++i) {
+      held = live[i].record == entry.record;
+    }
+    if (!held) {
+      live.push_back(entry);
+    }
+  }
+  return live;
 }
 
 }  // namespace refii::saves::takeout

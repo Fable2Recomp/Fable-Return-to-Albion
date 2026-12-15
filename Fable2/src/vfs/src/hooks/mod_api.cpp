@@ -3318,7 +3318,14 @@ constexpr uint32_t kGdbTypeBool = 0;                    // word != 0: lwz, cntlz
 constexpr uint32_t kGdbTypeFloat = 3;                   // lfs 0(r3) after every type-3 call (79 of 80 sites)
 // The expression wheel (the HUD's own reader): the
 // controller at *(*(GUI + 32) + 60); 15 words read as one.
+// Its page: the byte +0xD set is a group page, whose cursor is +0x14 and whose slots are the +0x34 entries
+// (slot 7 is Back); clear is the top ring, whose cursor +0x10 names a group, not an expression. The
+// guest picks the cursor by it — SetCursorFromStick `lbz r11,0xD(r27)` / `addi r31,r27,0x14` / `bne` /
+// `addi r31,r27,0x10` TU1 0x826AA18C..0x826AA19C, disc 0x8258D8CC..0x8258D8DC — and the hover writer
+// indexes the entries only under it (`lbz r7,0xD(r31)`, `lwz r11,0x34(r31)` TU1 0x826AD2F8 / 0x826AD30C,
+// disc 0x82590A38 / 0x82590A4C).
 constexpr uint32_t kWheelOpen = 0;
+constexpr uint32_t kWheelGroupPage = 0xD;
 constexpr uint32_t kWheelCursor = 5;
 constexpr uint32_t kWheelPlayer = 6;
 constexpr uint32_t kWheelBegin = 13;
@@ -3880,6 +3887,29 @@ void PumpChargeLend(PPCContext& ctx, uint8_t* base, float seconds) {
   }
 }
 
+/// The expression on slot `slot` of `wheel`'s page: 0 on the top ring, for -1 (none hovered), past the
+/// entries (Back), or for an entry the HUD would not name.
+uint32_t WheelExpressionAt(uint8_t* base, uint32_t wheel, int32_t slot) {
+  if (!Plausible(wheel) || refii::mods::LoadU8(base, wheel + kWheelGroupPage) == 0u || slot < 0) {
+    return 0;
+  }
+  const uint32_t begin = refii::mods::LoadU32(base, wheel + 4u * kWheelBegin);
+  const uint32_t end = refii::mods::LoadU32(base, wheel + 4u * kWheelEnd);
+  const uint32_t cursor = static_cast<uint32_t>(slot);
+  if (!Plausible(begin) || end < begin || end - begin > kWheelEntryBytes * kWheelEntriesMax ||
+      (end - begin) % kWheelEntryBytes != 0 || cursor >= (end - begin) / kWheelEntryBytes) {
+    return 0;
+  }
+  const uint32_t entry = begin + cursor * kWheelEntryBytes;
+  const uint32_t record = refii::mods::LoadU32(base, entry);
+  const uint32_t flags = refii::mods::LoadU32(base, entry + 4u);
+  const uint32_t tail = refii::mods::LoadU32(base, entry + 8u);
+  if (((flags >> 16) & 0xFFu) == 0u || (flags & 0xFFu) != 0u || (tail & 0xFFFF0000u) != 0u) {
+    return 0;
+  }
+  return record;
+}
+
 }  // namespace refii::vfs
 
 extern "C" uint32_t refii_mod_selected_expression(uint8_t* base, int32_t player) {
@@ -3893,21 +3923,8 @@ extern "C" uint32_t refii_mod_selected_expression(uint8_t* base, int32_t player)
       refii::mods::LoadU32(base, wheel + 4u * kWheelPlayer) != static_cast<uint32_t>(player)) {
     return 0;
   }
-  const uint32_t begin = refii::mods::LoadU32(base, wheel + 4u * kWheelBegin);
-  const uint32_t end = refii::mods::LoadU32(base, wheel + 4u * kWheelEnd);
-  const uint32_t cursor = refii::mods::LoadU32(base, wheel + 4u * kWheelCursor);
-  if (!Plausible(begin) || end < begin || end - begin > kWheelEntryBytes * kWheelEntriesMax ||
-      (end - begin) % kWheelEntryBytes != 0 || cursor >= (end - begin) / kWheelEntryBytes) {
-    return 0;
-  }
-  const uint32_t entry = begin + cursor * kWheelEntryBytes;
-  const uint32_t record = refii::mods::LoadU32(base, entry);
-  const uint32_t flags = refii::mods::LoadU32(base, entry + 4u);
-  const uint32_t tail = refii::mods::LoadU32(base, entry + 8u);
-  if (((flags >> 16) & 0xFFu) == 0u || (flags & 0xFFu) != 0u || (tail & 0xFFFF0000u) != 0u) {
-    return 0;
-  }
-  return record;
+  return refii::vfs::WheelExpressionAt(base, wheel,
+                                       static_cast<int32_t>(refii::mods::LoadU32(base, wheel + 4u * kWheelCursor)));
 }
 
 extern "C" int32_t refii_mod_record_string(PPCContext* ctx, uint8_t* base, uint32_t definition, const char* field,

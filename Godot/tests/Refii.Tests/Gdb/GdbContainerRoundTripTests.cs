@@ -123,6 +123,16 @@ public class GdbContainerRoundTripTests
 
         AssertThat(GdbContainerCheck.TryVerify(bytes, out GdbPatchDatabase back, out string error)).IsTrue();
         AssertThat(error).IsEqual(string.Empty);
+
+        // The three entries are named by their own ids, so each gets the identity pair the guest's
+        // by-name lookup (NGDB_CRecord_Get_int -> the alias binary search) needs.
+        foreach (string name in new[] { "BaseFirearm", "ToyGunFirearm", "FlintlockFirearm" })
+        {
+            uint id = Engine_GameHash.Fnv1(name);
+            AssertThat(back.Aliases.Contains((id, id))).IsTrue();
+            db.Aliases.Add((id, id));
+        }
+
         AssertThat(GdbContainerCheck.SameContent(db, back, out string difference)).IsTrue();
         AssertThat(difference).IsEqual(string.Empty);
 

@@ -18,7 +18,7 @@
 // (0x821C3B38, 0x821C3B4C) branch past its result. Everything the rest of the game reads
 // back happens OUTSIDE it and still runs: the ring replay and fence that the GameThread waits
 // on (`sub_822DFE08`, opcode 17), view create/destroy, the preload gate → `IsEnginePreLoading`,
-// fades, camera keyframes, the loading-screen state machine and its PulseEvent, the Bink and
+// fades, camera keyframes, the loading-screen state machine and its SetEvent, the Bink and
 // pub-game state machines, the engine's rendered-time stamp, the present. REFII_GUEST_RENDER=1
 // restores the guest's draw (a reference instrument, like the renderer build).
 // ============================================================================================

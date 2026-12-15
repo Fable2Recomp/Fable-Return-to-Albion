@@ -159,6 +159,13 @@ int main() {
     std::vector<Carried> on, off;
     SplitCarried(carried, [](uint32_t r) { return r == 0x12345678u; }, on, off);
     assert(on.size() == 1 && on[0] == carried[0] && off.size() == 1 && off[0] == carried[1]);
+    // A take writes the live entries, then the kept ones whose record no live entry carries.
+    const std::vector<Carried> live = {{0x12345678u, ".SheathWeaponBack"}};
+    const std::vector<Carried> merged = WithKeptCarried(live, carried);
+    assert(merged.size() == 2 && merged[0] == live[0] && merged[1] == carried[1]);
+    assert(WithKeptCarried({}, carried) == carried && WithKeptCarried(carried, {}) == carried);
+    const std::vector<Carried> twice = {carried[1], carried[1]};
+    assert(WithKeptCarried({}, twice).size() == 2 && WithKeptCarried(live, twice).size() == 3);
   }
 
   assert(Applies(kAugmented) && Applies(kDyed) && !Applies(0) && !Applies(3));

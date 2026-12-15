@@ -26,6 +26,11 @@ using refii::mods::StoreU32;
 
 // ---- THE VILLAGER CARD (10, both builds) — vtable 0x820CF944 / 0x820C075C --------------------
 //
+// Also the dog's naming: `Lua_Dog_TriggerRenameScreen` (TU1 0x82811A10 / disc 0x827879D8) finds this
+// handler (`li r4,0xA` + `bl lhGuiManager_FindScreenHandler` 0x82811A40 / 0x82787A08), opens it on the dog
+// (`lwz r4,4(r31)` + `bl sub_826CCC88` 0x82811A4C / `sub_825839B0` 0x82787A14) and asks at once
+// (`bl sub_826CDCD8` 0x82811A54 / `sub_82584A00` 0x82787A1C): the target is a villager or the dog.
+//
 // h+24 "open", h+28 the target entity, h+32 "keyboard pending", h+34 the keyboard's 17-unit buffer,
 // h+68 / h+72 the keyboard's title and description, h+76 its XOVERLAPPED. The card has no OnEnter of
 // its own (+8 is a body shared by ten vtables, 0x82C8D1A0 / 0x82583480, never replaced) and no
@@ -71,13 +76,13 @@ REX_EXTERN(rex_lhGuiQueryScreen_Update) {
   const Scratch s = Claim(ctx);
   const uint32_t name = s.data;  // the new name, then the entity's display name
   const uint32_t result = Call(ctx, base, s.frame, 0x82CC2D80u, {h + 0x4Cu, 0u, 1u});
+  const uint32_t target = LoadU32(base, h + 28u);
   bool renamed = false;
   if (result == 0u) {
     const uint32_t registries = LoadU32(base, LoadU32(base, Gui(base) + 32u) + 32u);
     const uint32_t begin = LoadU32(base, registries + 28u);
     const uint32_t end = LoadU32(base, registries + 32u);
     const uint32_t registry = Plausible(begin) && ((end - begin) >> 2) > 6u ? LoadU32(base, begin + 24u) : 0u;
-    const uint32_t target = LoadU32(base, h + 28u);
     const uint32_t comp20 = Plausible(target) ? refii_mod_component(base, target, 20u) : 0u;
     if (registry != 0u && comp20 != 0u && (Call(ctx, base, s.frame, 0x823A3C40u, {comp20}) & 0xFFu) != 0u) {
       StoreU32(base, name, 0u);
@@ -92,7 +97,10 @@ REX_EXTERN(rex_lhGuiQueryScreen_Update) {
     }
   }
   base[h + 0x20u] = 0u;
-  Said("villager card (10)", "Update (the keyboard answered)", h, result, renamed ? 1u : 0u);
+  REXLOG_INFO("Refii screen stub: villager card (10) on 0x{:08X} — the rename keyboard answered {}: its target "
+              "0x{:08X} (a villager, or the dog) {}",
+              h, result, target,
+              renamed ? "renamed" : result != 0u ? "kept its name (cancelled)" : "kept its name (takes none)");
 }
 
 // OnScreenAction TU1 0x826CCBA8 / disc 0x825838D0, any player's: nothing while the keyboard is

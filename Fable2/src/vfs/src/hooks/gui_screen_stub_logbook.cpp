@@ -64,6 +64,18 @@ bool g_logbook_update_said = false;
 // one `@PageFill 17 pages 0`. The region rows of the renown page (`sub_829B9960`) and the dog page's fill
 // find theirs through `GuiElement_Resolve_p` and are not stated by it. The whole open runs for the
 // screen's owner (OwnerScope): the completed-quest rows' list picks "the local player" inline.
+//
+// THE BOOK'S PLAYER IS h+4. The open picks its hero on it (`lwz r11,4(r30)` / `cmpwi cr6,r11,0` 0x826D8E8C,
+// then `lhEntity_GetModel` hero one 0x826D8EB0 or `lhEntity_GetRenderObject` hero two 0x826D8EB8; disc
+// 0x82581B1C / 0x82581B40 / 0x82581B48), and that hero is the page+28 every Show above reads (morality
+// 0x829B90A8, renown 0x829B9668, attractiveness 0x829BA1A8; disc 0x828D2488 / 0x828D2A48 / 0x828D3588), the
+// stats fill's and the dog ghost's. The only call naming screen 17 that states h+4 is the orb's, 2 through
+// vf+32 (`sub_823C48D8` 0x823C4900..0x823C4910 / disc `sub_824F9B08` 0x824F9B30..0x824F9B40); the pause tab
+// states none (`sub_826B89E0` case 5: SetScreen / SetActiveScreen / EnterGuiMode). So, as the abilities
+// book's own open takes it (`FindScreenHandler(QM, 0)` / `lwz r11,4(r3)` / `stw r11,4(r31)` 0x826C2150..
+// 0x826C216C; disc 0x8259E100..0x8259E11C), the book is the pause root's owner's (root+4: 0 player one,
+// 1 player two), stated through the handler's own setter vf+32 (0x82EC34C8 / disc 0x82348CA8,
+// `stw r4,4(r3)`). The orb book keeps its 2.
 REX_EXTERN(rex_lhGuiLogbookScreen_OnEnter) {
   REX_FUNC_PROLOGUE();
   OwnerScope owner(base, 17u, false);
@@ -75,6 +87,11 @@ REX_EXTERN(rex_lhGuiLogbookScreen_OnEnter) {
   const uint32_t g = Gui(base);
   const uint32_t pres = BookPresentation(base);
   g_logbook_update_said = false;
+
+  if (LoadU32(base, h + 4u) != 2u) {
+    const uint32_t root = ScreenHandler(ctx, base, s.frame, 0u, 0x820CDE18u);
+    CallSlot(ctx, base, s.frame, h, 8u, {root != 0u ? LoadU32(base, root + 4u) : 0u});
+  }
 
   StoreU32(base, h + 96u, 0xFFFFFFFFu);
   StoreU32(base, h + 100u, 0xFFFFFFFFu);
