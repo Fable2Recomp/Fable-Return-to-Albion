@@ -580,7 +580,8 @@ public static partial class Engine_LevelScene
                 $"[baked] {level}: {Engine_LevelBakedLighting.Describe(bakedLightmaps, probeField)}");
             bool shadowsReady = Engine_LevelShadowMaps.LoadOrClear(level, bakedGdbPath);
             bool aoReady = Engine_LevelAmbientOcclusion.LoadOrClear(level, bakedGdbPath);
-            needLightingBake = !shadowsReady || !aoReady;
+            bool giReady = Engine_LevelStaticLighting.LoadOrClear(level, bakedGdbPath);
+            needLightingBake = !shadowsReady || !aoReady || !giReady;
             if (!needLightingBake)
             {
                 // Up-to-date cache hit: record the active scenario immediately.
@@ -588,7 +589,7 @@ public static partial class Engine_LevelScene
             }
             else
             {
-                GD.Print($"[level] {level}: static lighting cache miss (shadowsReady={shadowsReady}, aoReady={aoReady}) -> baking asynchronously during load");
+                GD.Print($"[level] {level}: static lighting cache miss (shadowsReady={shadowsReady}, aoReady={aoReady}, giReady={giReady}) -> baking asynchronously during load");
             }
         }
         else
@@ -596,6 +597,7 @@ public static partial class Engine_LevelScene
             Engine_LevelShadowPrebuild.ClearActiveScenario();
             Engine_LevelShadowMaps.LoadOrClear(level, string.Empty);
             Engine_LevelAmbientOcclusion.LoadOrClear(level, string.Empty);
+            Engine_LevelStaticLighting.LoadOrClear(level, string.Empty);
         }
 
         Mark("baked-lighting");

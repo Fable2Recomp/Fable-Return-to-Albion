@@ -1137,9 +1137,13 @@ public class HdrTonemapTests
         float shadowHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.05f, InvW2, Headroom);
         AssertThat(MathF.Abs(shadowHdr - shadowSdr)).IsLess(1e-5f);
 
+        float lowMidSdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.18f, InvW2, 1.0f);
+        float lowMidHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.18f, InvW2, Headroom);
+        AssertThat(MathF.Abs(lowMidHdr - lowMidSdr)).IsLess(1e-5f);
+
         float midSdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.25f, InvW2, 1.0f);
         float midHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.25f, InvW2, Headroom);
-        AssertThat(MathF.Abs(midHdr - midSdr)).IsLess(1e-5f);
+        AssertThat(MathF.Abs(midHdr - midSdr)).IsLess(0.005f);
 
         // Lit hotspot beside torch / sunlit edge (x = 2.0) exceeds 280 nits (1.4x):
         float hotspot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(2.0f, InvW2, Headroom);

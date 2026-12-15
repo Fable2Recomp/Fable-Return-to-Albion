@@ -827,6 +827,15 @@ public static partial class Engine_LevelLights
 		node.SetMeta(RawFadeDistanceMeta, light.FadeDistance);
 		node.SetMeta(RawFadeRangeMeta, light.FadeRange);
 		node.SetMeta(FloatingAmbientMeta, light.IsFloatingAmbient);
+		bool hasFlicker = light.FlickerBrightnessRange > 1e-4f || light.FlickerRadiusRange > 1e-4f || light.FlickerRate > 1e-4f;
+		LightBakeRole bakeRole = ClassifyLightBakeRole(
+			light.Active,
+			hasFlicker,
+			light.CastShadows,
+			light.Type == LightTypeSpot,
+			light.IsFloatingAmbient,
+			isDynamicTarget: false);
+		node.SetMeta(StaticBakedMeta, bakeRole == LightBakeRole.StaticBaked);
 		node.SetMeta(VolumetricFogScaleMeta, DefaultVolumetricFogScale);
 		ComputeEffectiveLightValues(node, out float initialEnergy, out float initialRange);
 		node.SetMeta(AuthoredRangeMeta, initialRange);
@@ -852,6 +861,10 @@ public static partial class Engine_LevelLights
 		// The remaster's `placed_light_scale` (and `building_interior_light_scale`).
 		node.LightEnergy = initialEnergy;
 		node.SetMeta(BaseEnergyMeta, initialEnergy);
+		if (bakeRole == LightBakeRole.StaticBaked && Engine_LevelStaticLighting.HasActiveVolume)
+		{
+			node.Visible = false;
+		}
 
 		// SHADOWS ARE A BUDGET, NOT A FLAG. Enabling every fixture's shadow blew past Godot's
 		// positional shadow atlas — with ~190 shadow-enabled omnis in a town the atlas serves a

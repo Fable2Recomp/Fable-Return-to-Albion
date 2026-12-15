@@ -723,6 +723,7 @@ public static class SettingMetadata
         ["placed_light_shadows"] = ("Lamp shadows", "Lets lamps and torches near you cast moving shadows. Costs a lot."),
         ["placed_shadow_limit"] = ("Shadowing lamps", "How many of the nearest lamps and torches can cast moving shadows at once when Lamp shadows is on."),
         ["placed_shadow_range"] = ("Lamp shadow distance", "How far away, in metres, a lamp's shadows are drawn."),
+        ["baked_lighting_quality"] = ("Baked indirect light", "How finely bounced lamp and sky light is pre-baked for offline speed and quality."),
         ["tree_far_reach"] = ("Tree distance", "How far away, in metres, trees are still drawn. 0 draws them as far as the area does."),
         ["tree_lod_bias"] = ("Distant tree detail", "When distant trees switch to their simpler versions: lower switches nearer."),
         ["terrain_lod_bias"] = ("Distant ground detail", "When the distant ground switches to its simpler versions: lower switches nearer."),
@@ -1163,6 +1164,18 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "GTAO (Screen-Space AO / SSAO)",
                 "Real-time screen-space horizon GTAO crevice darkening in Modern mode.",
                 Order: 849, HandledByLightingModal: true),
+            ["baked_lighting_quality"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows", SettingTier.Essential, "Baked GI Lighting Quality",
+                "Probe spacing and ray bounces for multi-bounce baked lamp and sky GI (.lgi).",
+                Order: 53),
+            ["prefer_prebaked_packs"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "Prefer Prebaked Packs",
+                "Accept native prebaked .rfbake packs unconditionally at their full resolution regardless of preset.",
+                Order: 850),
+            ["hdr_wcg_scrgb"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "HDR Negative scRGB Wide Gamut",
+                "Emit negative linear scRGB primaries for true Rec.2020 HDR when running a patched Godot build.",
+                Order: 851),
 
             // Graphics — Advanced
             ["texture_orm_height_enabled"] = new(

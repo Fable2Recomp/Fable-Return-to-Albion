@@ -1,0 +1,1387 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Godot;
+using Refii.Core;
+using Refii.Level;
+
+namespace Refii.Lighting;
+
+/// <summary>Light descriptor fed into GPU/CPU multi-bounce static GI baking.</summary>
+public readonly record struct BakeGiLightSpec(
+	ulong Key,
+	Vector3 WorldOrigin,
+	float MaxRange,
+	Vector3 LinearColor,
+	float EffectiveEnergy,
+	bool IsSpot,
+	Vector3 SpotForward,
+	float SpotCosLimit,
+	bool IsIndoor,
+	Engine_LevelLights.LightBakeRole Role);
+
+/// <summary>
+/// Deserialized sparse 3D Directional L1-SH brickmap static lighting container (<c>.lgi</c>) for one scenario.
+/// Separates Indoor/Always-On lamp radiance, Night lamp radiance, Sky bounce, and dominant incoming direction
+/// so runtime time-of-day and dusk/night switches modulate baked GI in O(1) without re-baking.
+/// </summary>
+public sealed class StaticLightingContainer
+{
+	public required BakeQualityTier Quality { get; init; }
+	public BakeHeaderFlags Flags { get; set; }
+	public required int CellsX { get; init; }
+	public required int CellsY { get; init; }
+	public required int CellsZ { get; init; }
+	public required int BrickCount { get; init; }
+	public required int PoolSideBricks { get; init; }
+	public required Vector3 BoundsMin { get; init; }
+	public required Vector3 BoundsSize { get; init; }
+	public bool HasSky { get; init; } = true;
+
+	/// <summary>CellsX * CellsY * CellsZ RGBA8 indirection entries.</summary>
+	public required byte[] IndirectionRgba8 { get; set; }
+
+	/// <summary>BrickCount * 64 packed RGB9E5 words for indoor static + bounce lamp lighting.</summary>
+	public required uint[] IndoorRgb9E5 { get; set; }
+
+	/// <summary>BrickCount * 64 packed RGB9E5 words for outdoor/night static + bounce lamp lighting.</summary>
+	public required uint[] NightRgb9E5 { get; set; }
+
+	/// <summary>BrickCount * 64 packed RGB9E5 words for normalized indirect sky bounce.</summary>
+	public required uint[] SkyRgb9E5 { get; set; }
+
+	/// <summary>BrickCount * 64 packed RGBA8 dominant incoming light direction + strength.</summary>
+	public required byte[] DirRgba8 { get; set; }
+
+	public ImageTexture3D? RuntimeIndirectionTex { get; set; }
+	public ImageTexture3D? RuntimeIndoorTex { get; set; }
+	public ImageTexture3D? RuntimeNightTex { get; set; }
+	public ImageTexture3D? RuntimeSkyTex { get; set; }
+	public ImageTexture3D? RuntimeDirTex { get; set; }
+}
+
+/// <summary>
+/// Full GPU-BVH hybrid baked lighting engine (<c>.lgi</c> sparse 3D Directional L1-SH brickmap):
+/// replaces coarse voxel SDFGI with leak-free multi-bounce lamp &amp; sky GI while keeping dynamic sun/moon
+/// and <see cref="Engine_LevelLights.LightBakeRole.StationaryHero"/> lights live for shadows and HDR speculars.
+/// </summary>
+public static class Engine_LevelStaticLighting
+{
+	public const uint Magic = 0x49474652u; // "RFGI" little-endian
+	public const uint Version = 1u;
+	public const int BrickDim = 4;
+	public const int BrickVoxels = BrickDim * BrickDim * BrickDim;
+	private const int HeaderBytes = 64;
+
+	public readonly record struct SparseBrickLayout(
+		int CellsX,
+		int CellsY,
+		int CellsZ,
+		Vector3 BoundsMin,
+		Vector3 BoundsSize,
+		float CellSize,
+		int PoolSideBricks,
+		byte[] IndirectionRgba8,
+		Vector3[] ProbePositions,
+		int BrickCount);
+
+	private static readonly object ActiveScenarioGate = new();
+	private static string _activeScenarioKey = string.Empty;
+
+	private static StringName? _paramIndirection;
+	private static StringName? _paramIndoor;
+	private static StringName? _paramNight;
+	private static StringName? _paramSky;
+	private static StringName? _paramDir;
+	private static StringName? _paramBoundsMin;
+	private static StringName? _paramBoundsInv;
+	private static StringName? _paramGrid;
+	private static StringName? _paramWeights;
+	private static StringName? _paramSkyTint;
+
+	private static StringName ParamIndirection => _paramIndirection ??= new StringName("fable_baked_gi_indirection");
+	private static StringName ParamIndoor => _paramIndoor ??= new StringName("fable_baked_gi_indoor");
+	private static StringName ParamNight => _paramNight ??= new StringName("fable_baked_gi_night");
+	private static StringName ParamSky => _paramSky ??= new StringName("fable_baked_gi_sky");
+	private static StringName ParamDir => _paramDir ??= new StringName("fable_baked_gi_dir");
+	private static StringName ParamBoundsMin => _paramBoundsMin ??= new StringName("fable_baked_gi_bounds_min");
+	private static StringName ParamBoundsInv => _paramBoundsInv ??= new StringName("fable_baked_gi_bounds_inv");
+	private static StringName ParamGrid => _paramGrid ??= new StringName("fable_baked_gi_grid");
+	private static StringName ParamWeights => _paramWeights ??= new StringName("fable_baked_gi_weights");
+	private static StringName ParamSkyTint => _paramSkyTint ??= new StringName("fable_baked_gi_sky_tint");
+
+	private static ImageTexture3D? _fallback3dRgba8;
+	private static ImageTexture3D? _fallback3dRgbe;
+	private static StaticLightingContainer? _current;
+
+	public static StaticLightingContainer? Current => _current;
+
+	public static bool Enabled =>
+		Engine_LightingFrame.ModernModel &&
+		!Refii.Models.Engine_ClassicMaterial.Active &&
+		Engine_BakePackResolver.BakedLightingQuality != BakeQualityTier.Off;
+
+	public static bool HasActiveVolume =>
+		_current is not null && Enabled;
+
+	public static string CacheLightingDirectory =>
+		Path.Combine(Engine_Title.Active.CacheDirectory, "lighting");
+
+	public static string GetScenarioRelativePath(LevelEntry level, string gdbPath)
+	{
+		string shadowRel = Engine_LevelShadowMaps.GetShadowMapRelativePath(level, gdbPath);
+		return Path.ChangeExtension(shadowRel, ".lgi");
+	}
+
+	public static string GetScenarioDiskPath(LevelEntry level, string gdbPath) =>
+		Path.Combine(CacheLightingDirectory, GetScenarioRelativePath(level, gdbPath).Replace('/', Path.DirectorySeparatorChar));
+
+	public static (float CellSize, int RayCount, int Bounces, int MaxCellsPerAxis, int MaxBricks) GetPresetSettings(BakeQualityTier tier) =>
+		tier switch
+		{
+			BakeQualityTier.Low => (2.2f, 32, 1, 96, 6144),
+			BakeQualityTier.High => (1.0f, 128, 2, 160, 20480),
+			BakeQualityTier.Ultra => (0.75f, 256, 2, 192, 32768),
+			_ => (1.45f, 64, 1, 128, 12288),
+		};
+
+	public static void ReloadConfig()
+	{
+		Engine_BakePackResolver.ReloadConfig();
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		Engine_LevelLights.ApplyBakedGiLightVisibility(HasActiveVolume);
+	}
+
+	public static List<BakeGiLightSpec> CollectGiLights(
+		IReadOnlyList<Engine_LevelLights.ResolvedLightInstance> resolvedLights,
+		bool isFable3,
+		bool modernModel)
+	{
+		var result = new List<BakeGiLightSpec>(resolvedLights.Count);
+		for (int i = 0; i < resolvedLights.Count; i++)
+		{
+			Engine_LevelLights.ResolvedLightInstance item = resolvedLights[i];
+			if (!item.Light.Active || item.Light.Range <= 0.05f || item.Light.Intensity <= 0.0f)
+			{
+				continue;
+			}
+
+			bool isIndoorLight = !item.Light.IgnoreZoning &&
+				Refii.Level.Engine_BuildingVolumes.TryFindContaining(item.Transform.Origin, out _, out _);
+
+			Engine_LevelLights.ComputeEffectiveLightValues(
+				item.Light.Intensity,
+				item.Light.Range,
+				isIndoorLight,
+				isFable3,
+				modernModel,
+				out float effectiveEnergy,
+				out float authoredRange);
+			if (effectiveEnergy <= 1e-4f || authoredRange <= 0.05f)
+			{
+				continue;
+			}
+
+			bool hasFlicker = item.Light.FlickerBrightnessRange > 1e-4f ||
+			                  item.Light.FlickerRadiusRange > 1e-4f ||
+			                  item.Light.FlickerRate > 1e-4f;
+			bool isSpot = item.Light.Type == Engine_LevelLights.LightTypeSpot;
+			Engine_LevelLights.LightBakeRole role = Engine_LevelLights.ClassifyLightBakeRole(
+				item.Light.Active,
+				hasFlicker,
+				item.Light.CastShadows,
+				isSpot,
+				item.Light.IsFloatingAmbient,
+				isDynamicTarget: false);
+			if (role == Engine_LevelLights.LightBakeRole.FullyDynamic)
+			{
+				continue;
+			}
+
+			Vector3 localOrigin = item.Transform.Origin;
+			Vector3 worldOrigin = new(-localOrigin.X, localOrigin.Y, localOrigin.Z);
+			Vector3 localForward = -item.Transform.Basis.Z;
+			Vector3 worldForward = new Vector3(-localForward.X, localForward.Y, localForward.Z).Normalized();
+			float halfAngle = Mathf.Clamp(item.Light.HalfAngleRadians, 0.05f, MathF.PI * 0.49f);
+			float spotCosLimit = MathF.Cos(MathF.Min(MathF.PI * 0.5f, halfAngle));
+
+			result.Add(new BakeGiLightSpec(
+				item.LightKey,
+				worldOrigin,
+				authoredRange,
+				item.Light.ColourLinear,
+				effectiveEnergy,
+				isSpot,
+				worldForward,
+				spotCosLimit,
+				isIndoorLight,
+				role));
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Allocates a sparse 3D brickmap over grid cells within reach of world BVH geometry so
+	/// empty sky voids consume zero brick pool memory.
+	/// </summary>
+	public static SparseBrickLayout AllocateSparseBricks(
+		Engine_LevelShadowMaps.BvhTree worldBvh,
+		BakeQualityTier tier)
+	{
+		(float baseCell, _, _, int maxCellsPerAxis, int maxBricks) = GetPresetSettings(tier);
+		Vector3 rawMin = worldBvh.HasPropBounds ? worldBvh.PropMin : worldBvh.RootMin;
+		Vector3 rawMax = worldBvh.HasPropBounds ? worldBvh.PropMax : worldBvh.RootMax;
+		if (worldBvh.TriangleCount == 0)
+		{
+			rawMin = Vector3.Zero;
+			rawMax = Vector3.One * 4.0f;
+		}
+
+		Vector3 bMin = rawMin - new Vector3(2.0f, 2.0f, 2.0f);
+		Vector3 bMax = rawMax + new Vector3(2.0f, 4.0f, 2.0f);
+		Vector3 extent = new(
+			MathF.Max(bMax.X - bMin.X, baseCell),
+			MathF.Max(bMax.Y - bMin.Y, baseCell),
+			MathF.Max(bMax.Z - bMin.Z, baseCell));
+
+		float maxAxis = MathF.Max(extent.X, MathF.Max(extent.Y, extent.Z));
+		float cellSize = MathF.Max(baseCell, maxAxis / Math.Max(maxCellsPerAxis, 8));
+
+		int cellsX = Math.Clamp((int)MathF.Ceiling(extent.X / cellSize), 1, maxCellsPerAxis);
+		int cellsY = Math.Clamp((int)MathF.Ceiling(extent.Y / cellSize), 1, maxCellsPerAxis);
+		int cellsZ = Math.Clamp((int)MathF.Ceiling(extent.Z / cellSize), 1, maxCellsPerAxis);
+		Vector3 gridSize = new(cellsX * cellSize, cellsY * cellSize, cellsZ * cellSize);
+
+		bool[] occupied = new bool[cellsX * cellsY * cellsZ];
+		ReadOnlySpan<Engine_LevelShadowMaps.BvhTriangle> tris = worldBvh.Triangles;
+		float pad = cellSize * 0.75f;
+		for (int i = 0; i < tris.Length; i++)
+		{
+			ref readonly Engine_LevelShadowMaps.BvhTriangle tri = ref tris[i];
+			Vector3 tMin = tri.Min;
+			Vector3 tMax = tri.Max;
+			if (tMax.X + pad < bMin.X || tMin.X - pad > bMin.X + gridSize.X ||
+			    tMax.Y + pad < bMin.Y || tMin.Y - pad > bMin.Y + gridSize.Y ||
+			    tMax.Z + pad < bMin.Z || tMin.Z - pad > bMin.Z + gridSize.Z)
+			{
+				continue;
+			}
+
+			int x0 = Math.Clamp((int)MathF.Floor(((tMin.X - pad) - bMin.X) / cellSize), 0, cellsX - 1);
+			int x1 = Math.Clamp((int)MathF.Floor(((tMax.X + pad) - bMin.X) / cellSize), 0, cellsX - 1);
+			int y0 = Math.Clamp((int)MathF.Floor(((tMin.Y - pad) - bMin.Y) / cellSize), 0, cellsY - 1);
+			int y1 = Math.Clamp((int)MathF.Floor(((tMax.Y + pad) - bMin.Y) / cellSize), 0, cellsY - 1);
+			int z0 = Math.Clamp((int)MathF.Floor(((tMin.Z - pad) - bMin.Z) / cellSize), 0, cellsZ - 1);
+			int z1 = Math.Clamp((int)MathF.Floor(((tMax.Z + pad) - bMin.Z) / cellSize), 0, cellsZ - 1);
+
+			for (int cz = z0; cz <= z1; cz++)
+			{
+				int zOff = cz * cellsX * cellsY;
+				for (int cy = y0; cy <= y1; cy++)
+				{
+					int yOff = zOff + (cy * cellsX);
+					for (int cx = x0; cx <= x1; cx++)
+					{
+						occupied[yOff + cx] = true;
+					}
+				}
+			}
+		}
+
+		// Guarantee at least brick 0 exists if BVH had no overlapping triangles.
+		int activeBricks = 0;
+		for (int i = 0; i < occupied.Length; i++)
+		{
+			if (occupied[i])
+			{
+				activeBricks++;
+			}
+		}
+
+		if (activeBricks == 0)
+		{
+			occupied[0] = true;
+			activeBricks = 1;
+		}
+		else if (activeBricks > maxBricks)
+		{
+			// Coarsen if dense open field exceeded maxBricks cleanly.
+			float grow = MathF.Cbrt((float)activeBricks / maxBricks) * 1.1f;
+			cellSize *= grow;
+			cellsX = Math.Clamp((int)MathF.Ceiling(extent.X / cellSize), 1, maxCellsPerAxis);
+			cellsY = Math.Clamp((int)MathF.Ceiling(extent.Y / cellSize), 1, maxCellsPerAxis);
+			cellsZ = Math.Clamp((int)MathF.Ceiling(extent.Z / cellSize), 1, maxCellsPerAxis);
+			gridSize = new Vector3(cellsX * cellSize, cellsY * cellSize, cellsZ * cellSize);
+			occupied = new bool[cellsX * cellsY * cellsZ];
+			pad = cellSize * 0.75f;
+			for (int i = 0; i < tris.Length; i++)
+			{
+				ref readonly Engine_LevelShadowMaps.BvhTriangle tri = ref tris[i];
+				Vector3 tMin = tri.Min;
+				Vector3 tMax = tri.Max;
+				int x0 = Math.Clamp((int)MathF.Floor(((tMin.X - pad) - bMin.X) / cellSize), 0, cellsX - 1);
+				int x1 = Math.Clamp((int)MathF.Floor(((tMax.X + pad) - bMin.X) / cellSize), 0, cellsX - 1);
+				int y0 = Math.Clamp((int)MathF.Floor(((tMin.Y - pad) - bMin.Y) / cellSize), 0, cellsY - 1);
+				int y1 = Math.Clamp((int)MathF.Floor(((tMax.Y + pad) - bMin.Y) / cellSize), 0, cellsY - 1);
+				int z0 = Math.Clamp((int)MathF.Floor(((tMin.Z - pad) - bMin.Z) / cellSize), 0, cellsZ - 1);
+				int z1 = Math.Clamp((int)MathF.Floor(((tMax.Z + pad) - bMin.Z) / cellSize), 0, cellsZ - 1);
+				for (int cz = z0; cz <= z1; cz++)
+				{
+					int zOff = cz * cellsX * cellsY;
+					for (int cy = y0; cy <= y1; cy++)
+					{
+						int yOff = zOff + (cy * cellsX);
+						for (int cx = x0; cx <= x1; cx++)
+						{
+							occupied[yOff + cx] = true;
+						}
+					}
+				}
+			}
+			activeBricks = 0;
+			for (int i = 0; i < occupied.Length; i++)
+			{
+				if (occupied[i]) activeBricks++;
+			}
+			if (activeBricks == 0)
+			{
+				occupied[0] = true;
+				activeBricks = 1;
+			}
+		}
+
+		byte[] indirection = new byte[occupied.Length * 4];
+		var probePositions = new Vector3[activeBricks * BrickVoxels];
+		uint nextBrick = 0u;
+		float step = cellSize / (BrickDim - 1);
+
+		for (int cz = 0; cz < cellsZ; cz++)
+		{
+			for (int cy = 0; cy < cellsY; cy++)
+			{
+				for (int cx = 0; cx < cellsX; cx++)
+				{
+					int cellIdx = ((cz * cellsY) + cy) * cellsX + cx;
+					if (!occupied[cellIdx])
+					{
+						continue;
+					}
+
+					uint brickIdx = nextBrick++;
+					int indOff = cellIdx * 4;
+					indirection[indOff] = (byte)(brickIdx & 0xFFu);
+					indirection[indOff + 1] = (byte)((brickIdx >> 8) & 0xFFu);
+					indirection[indOff + 2] = (byte)((brickIdx >> 16) & 0xFFu);
+					indirection[indOff + 3] = 255;
+
+					Vector3 cellOrigin = bMin + new Vector3(cx * cellSize, cy * cellSize, cz * cellSize);
+					int baseProbe = (int)brickIdx * BrickVoxels;
+					for (int pz = 0; pz < BrickDim; pz++)
+					{
+						for (int py = 0; py < BrickDim; py++)
+						{
+							for (int px = 0; px < BrickDim; px++)
+							{
+								int local = ((pz * BrickDim) + py) * BrickDim + px;
+								probePositions[baseProbe + local] = cellOrigin + new Vector3(px * step, py * step, pz * step);
+							}
+						}
+					}
+				}
+			}
+		}
+
+		int poolSideBricks = Math.Max(1, (int)MathF.Ceiling(MathF.Cbrt(activeBricks)));
+		return new SparseBrickLayout(
+			cellsX, cellsY, cellsZ, bMin, gridSize, cellSize,
+			poolSideBricks, indirection, probePositions, (int)nextBrick);
+	}
+
+	/// <summary>
+	/// Bakes a <see cref="StaticLightingContainer"/> using the GPU BVH session when available,
+	/// falling back to the CPU BVH raytracer in headless test hosts or software renderers.
+	/// </summary>
+	public static StaticLightingContainer BakeFromBvh(
+		Engine_LevelShadowMaps.BvhTree worldBvh,
+		IReadOnlyList<BakeGiLightSpec> lights,
+		BakeQualityTier tier,
+		bool hasSky,
+		Func<bool>? isCancelled = null) =>
+		BakeFromBvh(worldBvh, lights, tier, hasSky, isCancelled, liveGameplayPaced: false, gpuSession: null);
+
+	internal static StaticLightingContainer BakeFromBvh(
+		Engine_LevelShadowMaps.BvhTree worldBvh,
+		IReadOnlyList<BakeGiLightSpec> lights,
+		BakeQualityTier tier,
+		bool hasSky,
+		Func<bool>? isCancelled,
+		bool liveGameplayPaced,
+		Engine_GpuBvhBaker.GpuBakeSession? gpuSession)
+	{
+		SparseBrickLayout layout = AllocateSparseBricks(worldBvh, tier);
+		(_, int rayCount, int bounces, _, _) = GetPresetSettings(tier);
+		int probeCount = layout.ProbePositions.Length;
+		float[] gpuProbeResults = new float[probeCount * 16]; // 4 vec4s per probe
+
+		bool gpuOk = !Refii.Core.Engine_AppRoot.IsTestHost &&
+			Engine_GpuBvhBaker.BakeStaticLighting(
+				worldBvh,
+				lights,
+				layout.ProbePositions,
+				rayCount,
+				bounces,
+				hasSky,
+				liveGameplayPaced,
+				isCancelled,
+				gpuProbeResults,
+				gpuSession);
+
+		if (!gpuOk)
+		{
+			BakeProbesCpu(worldBvh, lights, layout.ProbePositions, rayCount, bounces, hasSky, isCancelled, gpuProbeResults);
+		}
+
+		InfillBuriedBrickProbes(layout.BrickCount, gpuProbeResults);
+		return BuildContainerFromFloatProbes(layout, tier, hasSky, gpuProbeResults);
+	}
+
+	/// <summary>Deterministic CPU reference fallback matching <c>bvh_static_gi.glsl</c> for tests &amp; non-GPU hosts.</summary>
+	internal static void BakeProbesCpu(
+		Engine_LevelShadowMaps.BvhTree worldBvh,
+		IReadOnlyList<BakeGiLightSpec> lights,
+		Vector3[] probePositions,
+		int rayCount,
+		int bounces,
+		bool hasSky,
+		Func<bool>? isCancelled,
+		float[] outFloats)
+	{
+		const float bounceGain = 0.72f;
+		const float skyGiGain = 0.55f;
+		int rays = Math.Max(8, rayCount);
+		var triArray = worldBvh.Triangles;
+		for (int p = 0; p < probePositions.Length; p++)
+		{
+			if ((p & 63) == 0 && isCancelled?.Invoke() == true)
+			{
+				return;
+			}
+
+			Vector3 origin = probePositions[p];
+			Vector3 directIndoor = Vector3.Zero;
+			Vector3 directNight = Vector3.Zero;
+			Vector3 dirAcc = Vector3.Zero;
+			float dirW = 0.0f;
+
+			EvalDirectLightsCpu(triArray, lights, origin, Vector3.Up, directStaticOnly: true, useNormal: false,
+				out directIndoor, out directNight, ref dirAcc, ref dirW);
+
+			Vector3 bounceIndoor = Vector3.Zero;
+			Vector3 bounceNight = Vector3.Zero;
+			Vector3 skyAcc = Vector3.Zero;
+			int valid = 0;
+			int backface = 0;
+
+			float seed = ((origin.X * 12.9898f + origin.Y * 78.233f + origin.Z * 37.719f) % 1.0f) * 6.2831853f;
+			for (int r = 0; r < rays; r++)
+			{
+				float fi = r + 0.5f;
+				float z = 1.0f - (2.0f * fi / rays);
+				float rad = MathF.Sqrt(MathF.Max(1.0f - z * z, 0.0f));
+				float phi = (2.39996323f * fi) + seed;
+				Vector3 rayDir = new(rad * MathF.Cos(phi), z, rad * MathF.Sin(phi));
+
+				if (!TraceClosestCpu(triArray, origin, rayDir, 64.0f, out float hDist, out Vector3 hNorm, out Vector3 hAlb))
+				{
+					valid++;
+					if (hasSky)
+					{
+						float skyW = 0.30f + (0.70f * Math.Clamp(rayDir.Y, 0.0f, 1.0f));
+						skyAcc += new Vector3(skyW, skyW, skyW);
+						dirAcc += rayDir * (skyW * 0.25f);
+						dirW += skyW * 0.25f;
+					}
+					continue;
+				}
+
+				if (rayDir.Dot(hNorm) > 0.0f)
+				{
+					backface++;
+					continue;
+				}
+
+				valid++;
+				Vector3 hitPos = origin + (rayDir * hDist) + (hNorm * 0.04f);
+				Vector3 unusedDir = Vector3.Zero;
+				float unusedW = 0.0f;
+				EvalDirectLightsCpu(triArray, lights, hitPos, hNorm, directStaticOnly: false, useNormal: true,
+					out Vector3 sIn, out Vector3 sNi, ref unusedDir, ref unusedW);
+
+				float albLum = (0.2125f * hAlb.X) + (0.7154f * hAlb.Y) + (0.0721f * hAlb.Z);
+				float multiMul = bounces >= 2 ? (1.0f + (0.45f * albLum)) : 1.0f;
+				Vector3 bIn = sIn * hAlb * bounceGain * multiMul;
+				Vector3 bNi = sNi * hAlb * bounceGain * multiMul;
+				bounceIndoor += bIn;
+				bounceNight += bNi;
+
+				if (hasSky && !TraceAnyCpu(triArray, hitPos, Vector3.Up, 18.0f))
+				{
+					float upW = 0.35f + (0.65f * Math.Clamp(hNorm.Y, 0.0f, 1.0f));
+					skyAcc += hAlb * (upW * skyGiGain * multiMul);
+				}
+
+				float bLum = (0.2125f * (bIn.X + bNi.X)) + (0.7154f * (bIn.Y + bNi.Y)) + (0.0721f * (bIn.Z + bNi.Z));
+				dirAcc += rayDir * bLum;
+				dirW += bLum;
+			}
+
+			float isValid = (valid > 0 && valid >= backface) ? 1.0f : 0.0f;
+			float inv = 1.0f / Math.Max(valid, 1);
+			Vector3 finalIn = directIndoor + (bounceIndoor * inv * 2.5f);
+			Vector3 finalNi = directNight + (bounceNight * inv * 2.5f);
+			Vector3 finalSky = skyAcc * inv;
+			Vector3 domDir = dirW > 1e-5f ? dirAcc.Normalized() : Vector3.Up;
+			float dirStrength = dirW > 1e-5f ? Math.Clamp(dirAcc.Length() / dirW, 0.0f, 1.0f) : 0.0f;
+
+			int o = p * 16;
+			outFloats[o + 0] = MathF.Max(finalIn.X, 0.0f);
+			outFloats[o + 1] = MathF.Max(finalIn.Y, 0.0f);
+			outFloats[o + 2] = MathF.Max(finalIn.Z, 0.0f);
+			outFloats[o + 3] = isValid;
+			outFloats[o + 4] = MathF.Max(finalNi.X, 0.0f);
+			outFloats[o + 5] = MathF.Max(finalNi.Y, 0.0f);
+			outFloats[o + 6] = MathF.Max(finalNi.Z, 0.0f);
+			outFloats[o + 7] = 1.0f;
+			outFloats[o + 8] = MathF.Max(finalSky.X, 0.0f);
+			outFloats[o + 9] = MathF.Max(finalSky.Y, 0.0f);
+			outFloats[o + 10] = MathF.Max(finalSky.Z, 0.0f);
+			outFloats[o + 11] = 1.0f;
+			outFloats[o + 12] = domDir.X * 0.5f + 0.5f;
+			outFloats[o + 13] = domDir.Y * 0.5f + 0.5f;
+			outFloats[o + 14] = domDir.Z * 0.5f + 0.5f;
+			outFloats[o + 15] = dirStrength;
+		}
+	}
+
+	private static void EvalDirectLightsCpu(
+		ReadOnlySpan<Engine_LevelShadowMaps.BvhTriangle> tris,
+		IReadOnlyList<BakeGiLightSpec> lights,
+		Vector3 pos,
+		Vector3 normal,
+		bool directStaticOnly,
+		bool useNormal,
+		out Vector3 indoor,
+		out Vector3 night,
+		ref Vector3 dirAcc,
+		ref float dirW)
+	{
+		indoor = Vector3.Zero;
+		night = Vector3.Zero;
+		for (int i = 0; i < lights.Count; i++)
+		{
+			BakeGiLightSpec l = lights[i];
+			if (directStaticOnly && l.Role != Engine_LevelLights.LightBakeRole.StaticBaked)
+			{
+				continue;
+			}
+
+			Vector3 toLight = l.WorldOrigin - pos;
+			float dist2 = toLight.LengthSquared();
+			if (dist2 >= l.MaxRange * l.MaxRange)
+			{
+				continue;
+			}
+
+			float dist = MathF.Sqrt(MathF.Max(dist2, 1e-6f));
+			Vector3 ldir = toLight / dist;
+			float ndotl = useNormal ? Math.Clamp(normal.Dot(ldir), 0.0f, 1.0f) : 0.72f;
+			if (ndotl <= 1e-4f)
+			{
+				continue;
+			}
+
+			float u = dist / MathF.Max(l.MaxRange, 1e-3f);
+			float u2 = u * u;
+			float win = MathF.Max(1.0f - (u2 * u2), 0.0f);
+			win *= win;
+			float rawAtten = win / MathF.Max(dist, 0.25f);
+			float atten = rawAtten <= 1.0f ? rawAtten : 1.0f + (0.65f * (1.0f - MathF.Exp(-(rawAtten - 1.0f) * 0.65f)));
+			if (l.IsSpot)
+			{
+				float cosA = (-ldir).Dot(l.SpotForward);
+				atten *= Math.Clamp((cosA - l.SpotCosLimit) / MathF.Max(1.0f - l.SpotCosLimit, 1e-4f), 0.0f, 1.0f);
+			}
+
+			if (atten <= 1e-4f || TraceAnyCpu(tris, pos, ldir, dist - 0.06f))
+			{
+				continue;
+			}
+
+			Vector3 col = l.LinearColor * (l.EffectiveEnergy * atten * ndotl);
+			if (l.IsIndoor)
+			{
+				indoor += col;
+			}
+			else
+			{
+				night += col;
+			}
+
+			float lum = (0.2125f * col.X) + (0.7154f * col.Y) + (0.0721f * col.Z);
+			dirAcc += ldir * lum;
+			dirW += lum;
+		}
+	}
+
+	private static bool TraceAnyCpu(
+		ReadOnlySpan<Engine_LevelShadowMaps.BvhTriangle> tris,
+		Vector3 origin,
+		Vector3 dir,
+		float maxDist)
+	{
+		if (maxDist <= 0.04f)
+		{
+			return false;
+		}
+
+		for (int i = 0; i < tris.Length; i++)
+		{
+			ref readonly Engine_LevelShadowMaps.BvhTriangle tri = ref tris[i];
+			if ((tri.Flags & Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster) == 0u)
+			{
+				continue;
+			}
+
+			if (IntersectTriangle(in tri, origin, dir, 0.04f, maxDist, out _))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool TraceClosestCpu(
+		ReadOnlySpan<Engine_LevelShadowMaps.BvhTriangle> tris,
+		Vector3 origin,
+		Vector3 dir,
+		float maxDist,
+		out float hitDist,
+		out Vector3 hitNormal,
+		out Vector3 hitAlbedo)
+	{
+		hitDist = maxDist;
+		hitNormal = Vector3.Up;
+		hitAlbedo = new Vector3(0.25f, 0.25f, 0.25f);
+		bool hit = false;
+		const float inv255 = 1.0f / 255.0f;
+
+		for (int i = 0; i < tris.Length; i++)
+		{
+			ref readonly Engine_LevelShadowMaps.BvhTriangle tri = ref tris[i];
+			if ((tri.Flags & 5u) == 0u)
+			{
+				continue;
+			}
+
+			if (IntersectTriangle(in tri, origin, dir, 0.02f, hitDist, out float t))
+			{
+				hitDist = t;
+				hitNormal = tri.Normal;
+				uint rgb = tri.AlbedoRgb8;
+				float ar = ((rgb >> 16) & 0xFFu) * inv255;
+				float ag = ((rgb >> 8) & 0xFFu) * inv255;
+				float ab = (rgb & 0xFFu) * inv255;
+				hitAlbedo = new Vector3(ar * ar, ag * ag, ab * ab);
+				hit = true;
+			}
+		}
+
+		return hit;
+	}
+
+	private static bool IntersectTriangle(
+		in Engine_LevelShadowMaps.BvhTriangle tri,
+		Vector3 origin,
+		Vector3 dir,
+		float tMin,
+		float tMax,
+		out float tHit)
+	{
+		tHit = 0.0f;
+		Vector3 e1 = tri.Edge1;
+		Vector3 e2 = tri.Edge2;
+		Vector3 pvec = dir.Cross(e2);
+		float det = e1.Dot(pvec);
+		if (MathF.Abs(det) < 1e-8f)
+		{
+			return false;
+		}
+
+		float invDet = 1.0f / det;
+		Vector3 tvec = origin - tri.V0;
+		float u = tvec.Dot(pvec) * invDet;
+		if (u < 0.0f || u > 1.0f)
+		{
+			return false;
+		}
+
+		Vector3 qvec = tvec.Cross(e1);
+		float v = dir.Dot(qvec) * invDet;
+		if (v < 0.0f || (u + v) > 1.0f)
+		{
+			return false;
+		}
+
+		float t = e2.Dot(qvec) * invDet;
+		if (t > tMin && t < tMax)
+		{
+			tHit = t;
+			return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Infills probes trapped inside solid geometry from valid neighboring air probes within the same
+	/// brick so hardware trilinear interpolation never bleeds black seam artifacts near walls or floors.
+	/// </summary>
+	internal static void InfillBuriedBrickProbes(int brickCount, float[] probes)
+	{
+		float[] copy = new float[probes.Length];
+		Array.Copy(probes, copy, probes.Length);
+
+		for (int b = 0; b < brickCount; b++)
+		{
+			int baseP = b * BrickVoxels;
+			for (int pz = 0; pz < BrickDim; pz++)
+			{
+				for (int py = 0; py < BrickDim; py++)
+				{
+					for (int px = 0; px < BrickDim; px++)
+					{
+						int pIdx = baseP + ((pz * BrickDim) + py) * BrickDim + px;
+						int o = pIdx * 16;
+						if (copy[o + 3] >= 0.5f)
+						{
+							continue;
+						}
+
+						Vector3 sumIn = Vector3.Zero;
+						Vector3 sumNi = Vector3.Zero;
+						Vector3 sumSky = Vector3.Zero;
+						Vector3 sumDir = Vector3.Zero;
+						float sumStr = 0.0f;
+						int count = 0;
+
+						for (int dz = -1; dz <= 1; dz++)
+						{
+							int nz = pz + dz;
+							if ((uint)nz >= BrickDim) continue;
+							for (int dy = -1; dy <= 1; dy++)
+							{
+								int ny = py + dy;
+								if ((uint)ny >= BrickDim) continue;
+								for (int dx = -1; dx <= 1; dx++)
+								{
+									int nx = px + dx;
+									if ((uint)nx >= BrickDim) continue;
+									int nIdx = baseP + ((nz * BrickDim) + ny) * BrickDim + nx;
+									int no = nIdx * 16;
+									if (copy[no + 3] < 0.5f) continue;
+
+									sumIn += new Vector3(copy[no + 0], copy[no + 1], copy[no + 2]);
+									sumNi += new Vector3(copy[no + 4], copy[no + 5], copy[no + 6]);
+									sumSky += new Vector3(copy[no + 8], copy[no + 9], copy[no + 10]);
+									sumDir += new Vector3(copy[no + 12], copy[no + 13], copy[no + 14]);
+									sumStr += copy[no + 15];
+									count++;
+								}
+							}
+						}
+
+						if (count > 0)
+						{
+							float inv = 1.0f / count;
+							probes[o + 0] = sumIn.X * inv;
+							probes[o + 1] = sumIn.Y * inv;
+							probes[o + 2] = sumIn.Z * inv;
+							probes[o + 3] = 1.0f;
+							probes[o + 4] = sumNi.X * inv;
+							probes[o + 5] = sumNi.Y * inv;
+							probes[o + 6] = sumNi.Z * inv;
+							probes[o + 8] = sumSky.X * inv;
+							probes[o + 9] = sumSky.Y * inv;
+							probes[o + 10] = sumSky.Z * inv;
+							probes[o + 12] = sumDir.X * inv;
+							probes[o + 13] = sumDir.Y * inv;
+							probes[o + 14] = sumDir.Z * inv;
+							probes[o + 15] = sumStr * inv;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	private static StaticLightingContainer BuildContainerFromFloatProbes(
+		SparseBrickLayout layout,
+		BakeQualityTier tier,
+		bool hasSky,
+		float[] probes)
+	{
+		int total = layout.BrickCount * BrickVoxels;
+		var indoor = new uint[total];
+		var night = new uint[total];
+		var sky = new uint[total];
+		var dir = new byte[total * 4];
+
+		for (int i = 0; i < total; i++)
+		{
+			int o = i * 16;
+			indoor[i] = Engine_LevelBakedLighting.PackRgb9E5(probes[o + 0], probes[o + 1], probes[o + 2]);
+			night[i] = Engine_LevelBakedLighting.PackRgb9E5(probes[o + 4], probes[o + 5], probes[o + 6]);
+			sky[i] = Engine_LevelBakedLighting.PackRgb9E5(probes[o + 8], probes[o + 9], probes[o + 10]);
+
+			int dOff = i * 4;
+			dir[dOff + 0] = (byte)Math.Clamp((int)MathF.Round(probes[o + 12] * 255.0f), 0, 255);
+			dir[dOff + 1] = (byte)Math.Clamp((int)MathF.Round(probes[o + 13] * 255.0f), 0, 255);
+			dir[dOff + 2] = (byte)Math.Clamp((int)MathF.Round(probes[o + 14] * 255.0f), 0, 255);
+			dir[dOff + 3] = (byte)Math.Clamp((int)MathF.Round(probes[o + 15] * 255.0f), 0, 255);
+		}
+
+		return new StaticLightingContainer
+		{
+			Quality = tier,
+			Flags = BakeHeaderFlags.None,
+			CellsX = layout.CellsX,
+			CellsY = layout.CellsY,
+			CellsZ = layout.CellsZ,
+			BrickCount = layout.BrickCount,
+			PoolSideBricks = layout.PoolSideBricks,
+			BoundsMin = layout.BoundsMin,
+			BoundsSize = layout.BoundsSize,
+			HasSky = hasSky,
+			IndirectionRgba8 = layout.IndirectionRgba8,
+			IndoorRgb9E5 = indoor,
+			NightRgb9E5 = night,
+			SkyRgb9E5 = sky,
+			DirRgba8 = dir,
+		};
+	}
+
+	public static byte[] Serialize(StaticLightingContainer container)
+	{
+		int indBytes = container.CellsX * container.CellsY * container.CellsZ * 4;
+		int poolVoxels = container.BrickCount * BrickVoxels;
+		int total = HeaderBytes + indBytes + (poolVoxels * 16);
+		byte[] bytes = new byte[total];
+		Span<byte> span = bytes.AsSpan();
+
+		BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(0, 4), Magic);
+		BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(4, 4), Version);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(8, 4), (int)container.Quality);
+		BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(12, 4), (uint)container.Flags);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(16, 4), container.CellsX);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(20, 4), container.CellsY);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(24, 4), container.CellsZ);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(28, 4), container.BrickCount);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(32, 4), container.PoolSideBricks);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(36, 4), container.BoundsMin.X);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(40, 4), container.BoundsMin.Y);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(44, 4), container.BoundsMin.Z);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(48, 4), container.BoundsSize.X);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(52, 4), container.BoundsSize.Y);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(56, 4), container.BoundsSize.Z);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(60, 4), container.HasSky ? 1 : 0);
+
+		int off = HeaderBytes;
+		container.IndirectionRgba8.AsSpan(0, indBytes).CopyTo(span.Slice(off, indBytes));
+		off += indBytes;
+
+		int wordBytes = poolVoxels * sizeof(uint);
+		MemoryMarshal.AsBytes(container.IndoorRgb9E5.AsSpan(0, poolVoxels)).CopyTo(span.Slice(off, wordBytes));
+		off += wordBytes;
+		MemoryMarshal.AsBytes(container.NightRgb9E5.AsSpan(0, poolVoxels)).CopyTo(span.Slice(off, wordBytes));
+		off += wordBytes;
+		MemoryMarshal.AsBytes(container.SkyRgb9E5.AsSpan(0, poolVoxels)).CopyTo(span.Slice(off, wordBytes));
+		off += wordBytes;
+		container.DirRgba8.AsSpan(0, wordBytes).CopyTo(span.Slice(off, wordBytes));
+		return bytes;
+	}
+
+	public static void WriteToFileAtomic(string diskPath, StaticLightingContainer container)
+	{
+		string? dir = Path.GetDirectoryName(diskPath);
+		if (!string.IsNullOrEmpty(dir))
+		{
+			Directory.CreateDirectory(dir);
+		}
+
+		string tempPath = $"{diskPath}.{Guid.NewGuid():N}.tmp";
+		try
+		{
+			File.WriteAllBytes(tempPath, Serialize(container));
+			File.Move(tempPath, diskPath, overwrite: true);
+		}
+		catch
+		{
+			try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+			throw;
+		}
+	}
+
+	public static bool TryDeserialize(ReadOnlySpan<byte> bytes, out StaticLightingContainer? container)
+	{
+		container = null;
+		if (bytes.Length < HeaderBytes)
+		{
+			return false;
+		}
+
+		uint magic = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(0, 4));
+		uint version = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(4, 4));
+		int rawTier = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(8, 4));
+		var flags = (BakeHeaderFlags)BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(12, 4));
+		int cx = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(16, 4));
+		int cy = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(20, 4));
+		int cz = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(24, 4));
+		int bricks = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(28, 4));
+		int poolSide = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(32, 4));
+		if (magic != Magic || version != Version || cx <= 0 || cy <= 0 || cz <= 0 || bricks <= 0 || poolSide <= 0)
+		{
+			return false;
+		}
+
+		long indBytesL = (long)cx * cy * cz * 4L;
+		long poolVoxelsL = (long)bricks * BrickVoxels;
+		long expected = HeaderBytes + indBytesL + (poolVoxelsL * 16L);
+		if (bytes.Length < expected)
+		{
+			return false;
+		}
+
+		var bMin = new Vector3(
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(36, 4)),
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(40, 4)),
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(44, 4)));
+		var bSize = new Vector3(
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(48, 4)),
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(52, 4)),
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(56, 4)));
+		bool hasSky = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(60, 4)) != 0;
+
+		int indBytes = (int)indBytesL;
+		int poolVoxels = (int)poolVoxelsL;
+		int wordBytes = poolVoxels * sizeof(uint);
+		int off = HeaderBytes;
+
+		byte[] indirection = bytes.Slice(off, indBytes).ToArray();
+		off += indBytes;
+
+		uint[] indoor = new uint[poolVoxels];
+		bytes.Slice(off, wordBytes).CopyTo(MemoryMarshal.AsBytes(indoor.AsSpan()));
+		off += wordBytes;
+
+		uint[] night = new uint[poolVoxels];
+		bytes.Slice(off, wordBytes).CopyTo(MemoryMarshal.AsBytes(night.AsSpan()));
+		off += wordBytes;
+
+		uint[] sky = new uint[poolVoxels];
+		bytes.Slice(off, wordBytes).CopyTo(MemoryMarshal.AsBytes(sky.AsSpan()));
+		off += wordBytes;
+
+		byte[] dir = bytes.Slice(off, wordBytes).ToArray();
+
+		container = new StaticLightingContainer
+		{
+			Quality = (BakeQualityTier)Math.Clamp(rawTier, (int)BakeQualityTier.Low, (int)BakeQualityTier.Ultra),
+			Flags = flags,
+			CellsX = cx,
+			CellsY = cy,
+			CellsZ = cz,
+			BrickCount = bricks,
+			PoolSideBricks = poolSide,
+			BoundsMin = bMin,
+			BoundsSize = bSize,
+			HasSky = hasSky,
+			IndirectionRgba8 = indirection,
+			IndoorRgb9E5 = indoor,
+			NightRgb9E5 = night,
+			SkyRgb9E5 = sky,
+			DirRgba8 = dir,
+		};
+		return true;
+	}
+
+	public static bool IsFileValid(string filePath, BakeQualityTier expectedTier)
+	{
+		if (expectedTier == BakeQualityTier.Off)
+		{
+			return true;
+		}
+
+		if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+		{
+			return false;
+		}
+
+		try
+		{
+			using var fs = new FileStream(filePath, FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.Read);
+			if (fs.Length < HeaderBytes)
+			{
+				return false;
+			}
+
+			Span<byte> h = stackalloc byte[HeaderBytes];
+			fs.ReadExactly(h);
+			uint magic = BinaryPrimitives.ReadUInt32LittleEndian(h.Slice(0, 4));
+			uint version = BinaryPrimitives.ReadUInt32LittleEndian(h.Slice(4, 4));
+			int rawTier = BinaryPrimitives.ReadInt32LittleEndian(h.Slice(8, 4));
+			var flags = (BakeHeaderFlags)BinaryPrimitives.ReadUInt32LittleEndian(h.Slice(12, 4));
+			int cx = BinaryPrimitives.ReadInt32LittleEndian(h.Slice(16, 4));
+			int cy = BinaryPrimitives.ReadInt32LittleEndian(h.Slice(20, 4));
+			int cz = BinaryPrimitives.ReadInt32LittleEndian(h.Slice(24, 4));
+			int bricks = BinaryPrimitives.ReadInt32LittleEndian(h.Slice(28, 4));
+			int poolSide = BinaryPrimitives.ReadInt32LittleEndian(h.Slice(32, 4));
+			if (magic != Magic || version != Version || cx <= 0 || cy <= 0 || cz <= 0 || bricks <= 0 || poolSide <= 0)
+			{
+				return false;
+			}
+
+			long expectedLen = HeaderBytes + ((long)cx * cy * cz * 4L) + ((long)bricks * BrickVoxels * 16L);
+			if (fs.Length < expectedLen)
+			{
+				return false;
+			}
+
+			if (Engine_BakePackResolver.PreferPrebakedPacks && flags.HasFlag(BakeHeaderFlags.PrebakedPack))
+			{
+				return true;
+			}
+
+			return Engine_BakePackResolver.IsLocalCacheQualitySatisfied(rawTier, (int)expectedTier);
+		}
+		catch (Exception)
+		{
+			return false;
+		}
+	}
+
+	public static bool LoadOrClear(LevelEntry level, string gdbPath)
+	{
+		if (Engine_AppRoot.IsTestHost)
+		{
+			return true;
+		}
+
+		if (!Enabled || Engine_BakePolicy.LevelsIgnoreBakes)
+		{
+			Clear();
+			return true;
+		}
+
+		string relPath = GetScenarioRelativePath(level, gdbPath);
+		string diskPath = GetScenarioDiskPath(level, gdbPath);
+		lock (ActiveScenarioGate)
+		{
+			_activeScenarioKey = diskPath;
+		}
+
+		if (Engine_BakePackResolver.TryReadPrebakedBytes(
+			    BakeAssetKind.StaticLighting, relPath, out byte[]? packRaw, out string packLoc, out _) &&
+		    packRaw is not null &&
+		    TryDeserialize(packRaw, out StaticLightingContainer? packContainer) &&
+		    packContainer is not null)
+		{
+			BindContainer(packContainer);
+			GD.Print($"[lgi] {level}: loaded prebaked static GI ({packContainer.Quality}, {packContainer.BrickCount} bricks) from {packLoc}");
+			return true;
+		}
+
+		BakeQualityTier requested = Engine_BakePackResolver.BakedLightingQuality;
+		bool upToDate = IsFileValid(diskPath, requested);
+		if (!File.Exists(diskPath))
+		{
+			Clear(preserveActiveScenario: true);
+			GD.Print($"[lgi] {level}: no baked static GI at {diskPath} (queuing background GPU bake)");
+			return false;
+		}
+
+		try
+		{
+			byte[] raw = File.ReadAllBytes(diskPath);
+			if (!TryDeserialize(raw, out StaticLightingContainer? container) || container is null)
+			{
+				Clear(preserveActiveScenario: true);
+				return false;
+			}
+
+			BindContainer(container);
+			GD.Print($"[lgi] {level}: loaded static GI ({container.Quality}, {container.BrickCount} bricks) from {diskPath}");
+			return upToDate;
+		}
+		catch (Exception ex)
+		{
+			GD.PushWarning($"[lgi] Failed to load '{diskPath}': {ex.Message}");
+			Clear(preserveActiveScenario: true);
+			return false;
+		}
+	}
+
+	public static void HotBindIfActive(LevelEntry level, string gdbPath, StaticLightingContainer container)
+	{
+		string expectedKey = GetScenarioDiskPath(level, gdbPath);
+		bool stillActive;
+		lock (ActiveScenarioGate)
+		{
+			stillActive = Enabled && !Engine_BakePolicy.LevelsIgnoreBakes &&
+				string.Equals(_activeScenarioKey, expectedKey, StringComparison.OrdinalIgnoreCase);
+		}
+
+		if (!stillActive)
+		{
+			ReleasePayloadArrays(container);
+			return;
+		}
+
+		BindContainer(container);
+		if (!Engine_AppRoot.IsTestHost)
+		{
+			GD.Print($"[lgi] {level}: hot-bound GPU baked GI ({container.Quality}, {container.BrickCount} bricks)");
+		}
+	}
+
+	public static void Clear(bool preserveActiveScenario = false)
+	{
+		if (!preserveActiveScenario)
+		{
+			lock (ActiveScenarioGate)
+			{
+				_activeScenarioKey = string.Empty;
+			}
+		}
+
+		StaticLightingContainer? prev = _current;
+		_current = null;
+		if (prev is not null)
+		{
+			ReleasePayloadArrays(prev);
+		}
+
+		if (!Engine_AppRoot.IsTestHost)
+		{
+			ApplyShaderClear();
+			Engine_LevelLights.ApplyBakedGiLightVisibility(false);
+		}
+	}
+
+	private static void ReleasePayloadArrays(StaticLightingContainer c)
+	{
+		c.IndirectionRgba8 = Array.Empty<byte>();
+		c.IndoorRgb9E5 = Array.Empty<uint>();
+		c.NightRgb9E5 = Array.Empty<uint>();
+		c.SkyRgb9E5 = Array.Empty<uint>();
+		c.DirRgba8 = Array.Empty<byte>();
+	}
+
+	public static void EnsureFallbackTexturesBound()
+	{
+		if (Engine_AppRoot.IsTestHost || OS.GetThreadCallerId() != OS.GetMainThreadId())
+		{
+			return;
+		}
+
+		EnsureFallback3dTextures();
+		if (_current is null)
+		{
+			ApplyShaderClearOnMainThread();
+		}
+	}
+
+	public static void UpdateDynamicWeights(LightingFrame frame)
+	{
+		if (Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		bool active = HasActiveVolume;
+		float sunFactor = frame.HasSky ? Math.Clamp(frame.SunEnergy / 1.5f, 0.0f, 1.0f) : 0.0f;
+		float nightWeight = frame.HasSky ? (1.0f - (sunFactor * 0.55f)) : 1.0f;
+		Vector4 weights = new(1.0f, nightWeight, frame.HasSky ? 1.0f : 0.0f, active ? 1.0f : 0.0f);
+		Vector4 skyTint = frame.HasSky
+			? new Vector4(
+				frame.AmbientColour[0] * MathF.Max(frame.AmbientEnergy, 0.15f),
+				frame.AmbientColour[1] * MathF.Max(frame.AmbientEnergy, 0.15f),
+				frame.AmbientColour[2] * MathF.Max(frame.AmbientEnergy, 0.15f),
+				1.0f)
+			: new Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+
+		if (OS.GetThreadCallerId() == OS.GetMainThreadId())
+		{
+			RenderingServer.GlobalShaderParameterSet(ParamWeights, weights);
+			RenderingServer.GlobalShaderParameterSet(ParamSkyTint, skyTint);
+		}
+		else
+		{
+			Callable.From(() =>
+			{
+				RenderingServer.GlobalShaderParameterSet(ParamWeights, weights);
+				RenderingServer.GlobalShaderParameterSet(ParamSkyTint, skyTint);
+			}).CallDeferred();
+		}
+	}
+
+	private static void BindContainer(StaticLightingContainer container)
+	{
+		if (OS.GetThreadCallerId() == OS.GetMainThreadId())
+		{
+			BindContainerOnMainThread(container);
+		}
+		else
+		{
+			Callable.From(() => BindContainerOnMainThread(container)).CallDeferred();
+		}
+	}
+
+	private static void BindContainerOnMainThread(StaticLightingContainer container)
+	{
+		EnsureFallback3dTextures();
+		container.RuntimeIndirectionTex = CreateTexture3D(container.CellsX, container.CellsY, container.CellsZ, Image.Format.Rgba8, container.IndirectionRgba8);
+
+		int poolVoxelsEdge = container.PoolSideBricks * BrickDim;
+		int totalPoolVoxels = poolVoxelsEdge * poolVoxelsEdge * poolVoxelsEdge;
+		byte[] indoorBytes = ExpandPoolToFullGridBytes(container.IndoorRgb9E5, container.BrickCount, container.PoolSideBricks, totalPoolVoxels);
+		byte[] nightBytes = ExpandPoolToFullGridBytes(container.NightRgb9E5, container.BrickCount, container.PoolSideBricks, totalPoolVoxels);
+		byte[] skyBytes = ExpandPoolToFullGridBytes(container.SkyRgb9E5, container.BrickCount, container.PoolSideBricks, totalPoolVoxels);
+		byte[] dirBytes = ExpandPoolBytesToFullGrid(container.DirRgba8, container.BrickCount, container.PoolSideBricks, totalPoolVoxels);
+
+		container.RuntimeIndoorTex = CreateTexture3D(poolVoxelsEdge, poolVoxelsEdge, poolVoxelsEdge, Image.Format.Rgbe9995, indoorBytes);
+		container.RuntimeNightTex = CreateTexture3D(poolVoxelsEdge, poolVoxelsEdge, poolVoxelsEdge, Image.Format.Rgbe9995, nightBytes);
+		container.RuntimeSkyTex = CreateTexture3D(poolVoxelsEdge, poolVoxelsEdge, poolVoxelsEdge, Image.Format.Rgbe9995, skyBytes);
+		container.RuntimeDirTex = CreateTexture3D(poolVoxelsEdge, poolVoxelsEdge, poolVoxelsEdge, Image.Format.Rgba8, dirBytes);
+
+		_current = container;
+		ReleasePayloadArrays(container);
+
+		RenderingServer.GlobalShaderParameterSet(ParamIndirection, container.RuntimeIndirectionTex);
+		RenderingServer.GlobalShaderParameterSet(ParamIndoor, container.RuntimeIndoorTex);
+		RenderingServer.GlobalShaderParameterSet(ParamNight, container.RuntimeNightTex);
+		RenderingServer.GlobalShaderParameterSet(ParamSky, container.RuntimeSkyTex);
+		RenderingServer.GlobalShaderParameterSet(ParamDir, container.RuntimeDirTex);
+		RenderingServer.GlobalShaderParameterSet(ParamBoundsMin, new Vector4(container.BoundsMin.X, container.BoundsMin.Y, container.BoundsMin.Z, BrickDim));
+		RenderingServer.GlobalShaderParameterSet(ParamBoundsInv, new Vector4(
+			1.0f / MathF.Max(container.BoundsSize.X, 1e-4f),
+			1.0f / MathF.Max(container.BoundsSize.Y, 1e-4f),
+			1.0f / MathF.Max(container.BoundsSize.Z, 1e-4f),
+			1.0f));
+		RenderingServer.GlobalShaderParameterSet(ParamGrid, new Vector4(
+			container.CellsX, container.CellsY, container.CellsZ, container.PoolSideBricks));
+		RenderingServer.GlobalShaderParameterSet(ParamWeights, new Vector4(1.0f, 1.0f, container.HasSky ? 1.0f : 0.0f, 1.0f));
+
+		Engine_LevelLights.ApplyBakedGiLightVisibility(true);
+	}
+
+	private static byte[] ExpandPoolToFullGridBytes(uint[] srcWords, int brickCount, int poolSide, int totalVoxels)
+	{
+		byte[] dst = new byte[totalVoxels * 4];
+		ReadOnlySpan<byte> srcBytes = MemoryMarshal.AsBytes(srcWords.AsSpan());
+		CopyBricksToPool(srcBytes, dst, brickCount, poolSide);
+		return dst;
+	}
+
+	private static byte[] ExpandPoolBytesToFullGrid(byte[] srcBytes, int brickCount, int poolSide, int totalVoxels)
+	{
+		byte[] dst = new byte[totalVoxels * 4];
+		CopyBricksToPool(srcBytes, dst, brickCount, poolSide);
+		return dst;
+	}
+
+	private static void CopyBricksToPool(ReadOnlySpan<byte> src, byte[] dst, int brickCount, int poolSide)
+	{
+		int texWidth = poolSide * BrickDim;
+		int sliceSize = texWidth * texWidth;
+		for (int b = 0; b < brickCount; b++)
+		{
+			int bx = b % poolSide;
+			int rem = b / poolSide;
+			int by = rem % poolSide;
+			int bz = rem / poolSide;
+
+			int srcBrickBase = b * BrickVoxels * 4;
+			for (int pz = 0; pz < BrickDim; pz++)
+			{
+				int z = (bz * BrickDim) + pz;
+				for (int py = 0; py < BrickDim; py++)
+				{
+					int y = (by * BrickDim) + py;
+					int dstRowByte = ((z * sliceSize) + (y * texWidth) + (bx * BrickDim)) * 4;
+					int srcRowByte = srcBrickBase + (((pz * BrickDim) + py) * BrickDim * 4);
+					src.Slice(srcRowByte, BrickDim * 4).CopyTo(dst.AsSpan(dstRowByte, BrickDim * 4));
+				}
+			}
+		}
+	}
+
+	private static ImageTexture3D CreateTexture3D(int w, int h, int d, Image.Format fmt, byte[] bytes)
+	{
+		var slices = new Godot.Collections.Array<Image>();
+		int sliceBytes = w * h * 4;
+		for (int z = 0; z < d; z++)
+		{
+			byte[] sliceData = new byte[sliceBytes];
+			Buffer.BlockCopy(bytes, z * sliceBytes, sliceData, 0, sliceBytes);
+			slices.Add(Image.CreateFromData(w, h, false, fmt, sliceData));
+		}
+
+		var tex = new ImageTexture3D();
+		tex.Create(fmt, w, h, d, false, slices);
+		return tex;
+	}
+
+	private static void EnsureFallback3dTextures()
+	{
+		if (_fallback3dRgba8 is null)
+		{
+			_fallback3dRgba8 = CreateTexture3D(1, 1, 1, Image.Format.Rgba8, new byte[] { 0, 0, 0, 0 });
+		}
+		if (_fallback3dRgbe is null)
+		{
+			_fallback3dRgbe = CreateTexture3D(1, 1, 1, Image.Format.Rgbe9995, new byte[] { 0, 0, 0, 0 });
+		}
+	}
+
+	private static void ApplyShaderClear()
+	{
+		if (OS.GetThreadCallerId() == OS.GetMainThreadId())
+		{
+			ApplyShaderClearOnMainThread();
+		}
+		else
+		{
+			Callable.From(ApplyShaderClearOnMainThread).CallDeferred();
+		}
+	}
+
+	private static void ApplyShaderClearOnMainThread()
+	{
+		EnsureFallback3dTextures();
+		RenderingServer.GlobalShaderParameterSet(ParamIndirection, _fallback3dRgba8!);
+		RenderingServer.GlobalShaderParameterSet(ParamIndoor, _fallback3dRgbe!);
+		RenderingServer.GlobalShaderParameterSet(ParamNight, _fallback3dRgbe!);
+		RenderingServer.GlobalShaderParameterSet(ParamSky, _fallback3dRgbe!);
+		RenderingServer.GlobalShaderParameterSet(ParamDir, _fallback3dRgba8!);
+		RenderingServer.GlobalShaderParameterSet(ParamWeights, Vector4.Zero);
+	}
+}

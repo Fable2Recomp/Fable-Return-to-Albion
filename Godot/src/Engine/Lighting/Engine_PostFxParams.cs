@@ -85,6 +85,7 @@ public static class Engine_PostFxParams
     public const float SunShaftsMax = 4.0f;
     private static bool? _haloDistanceFade;
     private static bool? _hdrWideGamut;
+    private static bool? _hdrWcgScRgb;
     private static float? _interiorVolumetricShaftScale;
     private static float? _outdoorVolumetricShaftScale;
 
@@ -102,6 +103,7 @@ public static class Engine_PostFxParams
             _sunShafts = null;
             _haloDistanceFade = null;
             _hdrWideGamut = null;
+            _hdrWcgScRgb = null;
             _interiorVolumetricShaftScale = null;
             _outdoorVolumetricShaftScale = null;
         }
@@ -426,6 +428,25 @@ public static class Engine_PostFxParams
         {
             CheckGeneration();
             _hdrWideGamut = value;
+        }
+    }
+
+    /// <summary>
+    /// Whether linear scRGB output may emit negative channel values for Display-P3 / Rec.2020 wide gamut
+    /// (<c>hdr_wcg_scrgb</c>, default false for stock Godot 4.7.1/4.8; set true with patch 0018).
+    /// </summary>
+    public static bool HdrWcgScRgb
+    {
+        get
+        {
+            CheckGeneration();
+            _hdrWcgScRgb ??= ReadBool("hdr_wcg_scrgb", false);
+            return _hdrWcgScRgb.Value;
+        }
+        set
+        {
+            CheckGeneration();
+            _hdrWcgScRgb = value;
         }
     }
 

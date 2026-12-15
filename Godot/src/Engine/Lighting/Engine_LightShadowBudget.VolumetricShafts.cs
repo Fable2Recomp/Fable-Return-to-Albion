@@ -148,6 +148,18 @@ public partial class Engine_LightShadowBudget
 		}
 	}
 
+	/// <summary>
+	/// Normalizes volumetric shaft light energy against surface-albedo Modern intensity calibration
+	/// (<c>ModernBaseEnergyScale</c> and <c>ComputeTitleModernEnergyMultiplier</c>) so volumetric light
+	/// shafts stay crisp at <c>1.0x</c> across both Fable 2 and Fable 3 without requiring manual 0.5x scaling.
+	/// </summary>
+	public static float ComputeVolumetricEnergyNormalization(bool modernModel, bool isFable3) =>
+		modernModel
+			? 2.0f / MathF.Max(
+				Engine_LevelLights.ModernBaseEnergyScale * Engine_LevelLights.ComputeTitleModernEnergyMultiplier(isFable3),
+				1e-4f)
+			: 1.0f;
+
 	private void UpdateVolumetricLightShafts(Camera3D camera, bool reuseRanking)
 	{
 		if (Refii.Core.Engine_CullingAudit.FreezeFreeCamActive)
@@ -178,6 +190,9 @@ public partial class Engine_LightShadowBudget
 		bool interior = Engine_LightingFrame.CurrentInterior;
 		bool viewerIndoors = interior || Engine_LightZones.IsIndoors(heroZone);
 		bool secondViewerIndoors = interior || Engine_LightZones.IsIndoors(secondZone);
+		float volNorm = ComputeVolumetricEnergyNormalization(
+			Engine_LightingFrame.ModernModel,
+			Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable3);
 
 		int maxShafts = Engine_VolumetricLightShafts.EffectiveMaxActiveShaftLights(Engine_LevelLighting.SunShadowMap);
 		if (maxShafts <= 0)
@@ -276,7 +291,7 @@ public partial class Engine_LightShadowBudget
 				}
 				float maxDist = fogRangeCap + f.Range;
 				float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
-				float liveEnergy = f.Node.LightEnergy * distFade;
+				float liveEnergy = f.Node.LightEnergy * distFade * volNorm;
 				if (liveEnergy <= 0.0001f)
 				{
 					continue;
@@ -456,7 +471,7 @@ public partial class Engine_LightShadowBudget
 			}
 			float maxDist = fogRangeCap + f.Range;
 			float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
-			float liveEnergy = f.Node.LightEnergy * distFade;
+			float liveEnergy = f.Node.LightEnergy * distFade * volNorm;
 			if (liveEnergy <= 0.0001f)
 			{
 				continue;

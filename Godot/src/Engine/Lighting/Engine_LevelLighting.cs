@@ -204,9 +204,10 @@ public static class Engine_LevelLighting
 
 	public static void ApplyWeatherSun(DirectionalLight3D light, LightingFrame frame)
 	{
+		float activeToneCurveSunMultiplier = ActiveToneCurveSunMultiplier;
 		float energy = (Refii.Level.Engine_DynamicSkyLighting.OverridesSun
 			? Refii.Level.Engine_DynamicSkyLighting.SunEnergy
-			: frame.SunEnergy * Refii.Level.Engine_DynamicSkyLighting.SunTransmission) * SunScale;
+			: frame.SunEnergy * Refii.Level.Engine_DynamicSkyLighting.SunTransmission) * SunScale * activeToneCurveSunMultiplier;
 		if (light.LightEnergy != energy) light.LightEnergy = energy;
 		if (Refii.Level.Engine_DynamicSkyLighting.OverridesSun)
 		{
@@ -221,6 +222,16 @@ public static class Engine_LevelLighting
 	/// the bakes — people and ground barely react to it — and the user asked for the opposite.
 	/// 1.0 is the shipped energy exactly.
 	/// </summary>
+	/// <summary>
+	/// Sun multiplier compensating for active tone-curve ambient scaling (<c>FilmicBaseAmbientScale = 2.0</c>
+	/// doubles sky ambient under Filmic, so scaling direct sun by <c>1.45x</c> preserves strong outdoor
+	/// Sun-to-Shadow HDR contrast across all tone curves).
+	/// </summary>
+	public static float ActiveToneCurveSunMultiplier =>
+		!Engine_LightingFrame.ModernModel
+			? 1.0f
+			: (Engine_PostFxParams.FilmicCurve ? 1.45f : (Engine_PostFxParams.AgxCurve ? 1.15f : 1.0f));
+
 	private static float SunScale
 	{
 		get
@@ -231,12 +242,12 @@ public static class Engine_LevelLighting
 				{
 					_sunScale = Math.Clamp(
 						Refii.Core.Engine_RefiiConfig.Float(
-							Refii.Core.Engine_RefiiConfig.Read(out _), "sun_light_scale", 1.65f),
+							Refii.Core.Engine_RefiiConfig.Read(out _), "sun_light_scale", 1.85f),
 						0.0f, 4.0f);
 				}
 				catch (Exception)
 				{
-					_sunScale = 1.65f;
+					_sunScale = 1.85f;
 				}
 			}
 
@@ -673,11 +684,11 @@ public static class Engine_LevelLighting
 				try
 				{
 					_sdfgiEnabled = Refii.Core.Engine_RefiiConfig.Bool(
-						Refii.Core.Engine_RefiiConfig.Read(out _), "sdfgi_enabled", true);
+						Refii.Core.Engine_RefiiConfig.Read(out _), "sdfgi_enabled", false);
 				}
 				catch (System.Exception)
 				{
-					_sdfgiEnabled = true;
+					_sdfgiEnabled = false;
 				}
 			}
 
@@ -699,8 +710,8 @@ public static class Engine_LevelLighting
 			_giHalfEverApplied = true;
 		}
 
-		// A rebuild in progress holds it off for a frame or two; see Engine_GiRefresh.
-		bool enableGi = unified && SdfgiEnabled;
+		// Retire voxel SDFGI whenever a leak-free GPU-BVH baked GI volume (.lgi) is active.
+		bool enableGi = unified && SdfgiEnabled && !Engine_LevelStaticLighting.HasActiveVolume;
 		bool sdfgiOn = enableGi &&
 			!Engine_GiRefresh.HoldingOff &&
 			!Engine_GiRefresh.ForcedOff &&
@@ -903,6 +914,7 @@ public static class Engine_LevelLighting
 		LastInterior.Set(FableInteriorName, interior ? 1.0f : 0.0f);
 		// The bent-normal reference: the rig's sun direction, dome convention like `atmos_sun`.
 		LastAmbientRef.Set(FableAmbientRefName, Refii.Level.Engine_SkyFrame.ToDome(frame.AmbientReference));
+		Engine_LevelStaticLighting.UpdateDynamicWeights(frame);
 		float interiorContrastFactor = interior
 			? ComputeInteriorFogContrastFactor(
 				Refii.Level.Engine_SkyEnvironment.LastAtmosphereState,

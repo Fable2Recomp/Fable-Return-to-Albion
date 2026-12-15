@@ -475,3 +475,43 @@ fable_vista_ocean={
 "type": "vec2",
 "value": Vector2(0, 0)
 }
+fable_baked_gi_indirection={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_indoor={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_night={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_sky={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_dir={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_bounds_min={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 4)
+}
+fable_baked_gi_bounds_inv={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+fable_baked_gi_grid={
+"type": "vec4",
+"value": Vector4(1, 1, 1, 1)
+}
+fable_baked_gi_weights={
+"type": "vec4",
+"value": Vector4(1, 1, 1, 0)
+}
+fable_baked_gi_sky_tint={
+"type": "vec4",
+"value": Vector4(1, 1, 1, 1)
+}

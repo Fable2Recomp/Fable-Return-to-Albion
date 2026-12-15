@@ -278,7 +278,6 @@ public static partial class GraphicsPresets
         WithOverrides(ForwardBalanced, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["screen_space_aa"] = "smaa",
-            ["sdfgi_enabled"] = "true",
             ["water_quality"] = "high",
             ["fur_quality"] = "high",
             ["glass_quality"] = "high",

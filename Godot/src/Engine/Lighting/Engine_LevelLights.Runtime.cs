@@ -90,8 +90,9 @@ public static partial class Engine_LevelLights
 		float modernBaseEnergy = modernModel
 			? ModernBaseEnergyScale * ComputeTitleModernEnergyMultiplier(isFable3)
 			: 1.0f;
+		float titleReachMul = modernModel ? ComputeTitleModernReachMultiplier(isFable3) : 1.0f;
 		float energyScale = modernBaseEnergy * PlacedScale * (isBuildingInterior ? BuildingInteriorLightScale : 1.0f);
-		float reachScale = modernBaseReach * PlacedRange * (isBuildingInterior ? BuildingInteriorReachScale : 1.0f);
+		float reachScale = modernBaseReach * titleReachMul * PlacedRange * (isBuildingInterior ? BuildingInteriorReachScale : 1.0f);
 
 		baseEnergy = effectiveRawIntensity * energyScale;
 		authoredRange = rawRange * reachScale;
@@ -208,8 +209,51 @@ public static partial class Engine_LevelLights
 		node.DistanceFadeEnabled = false;
 	}
 
+	public static bool IsHiddenByBakedGi(Light3D node) =>
+		Engine_LevelStaticLighting.HasActiveVolume &&
+		node.HasMeta(StaticBakedMeta) &&
+		node.GetMeta(StaticBakedMeta).AsBool();
+
+	/// <summary>
+	/// Shows or hides runtime <see cref="Light3D"/> nodes covered 100% by baked static GI (<c>.lgi</c>)
+	/// when baked GI activates or is cleared/disabled.
+	/// </summary>
+	public static void ApplyBakedGiLightVisibility(bool bakedGiActive)
+	{
+		var snapshot = new List<Light3D>();
+		SnapshotLights(snapshot);
+		bool changed = false;
+		foreach (Light3D node in snapshot)
+		{
+			if (!node.HasMeta(StaticBakedMeta) || !node.GetMeta(StaticBakedMeta).AsBool())
+			{
+				continue;
+			}
+
+			bool runtimeActive = !node.HasMeta(RuntimeActiveMeta) || node.GetMeta(RuntimeActiveMeta).AsBool();
+			bool desiredVisible = runtimeActive && !bakedGiActive;
+			if (!Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId()) &&
+			    node.Visible != desiredVisible)
+			{
+				node.Visible = desiredVisible;
+				changed = true;
+			}
+			if (bakedGiActive && node.ShadowEnabled)
+			{
+				node.ShadowEnabled = false;
+				node.ShadowOpacity = 0.0f;
+			}
+		}
+
+		if (changed)
+		{
+			BumpLightMetaGeneration();
+		}
+	}
+
 	public static void RefreshAllLightScales()
 	{
+		ApplyBakedGiLightVisibility(Engine_LevelStaticLighting.HasActiveVolume);
 		var snapshot = new List<Light3D>();
 		SnapshotLights(snapshot);
 		foreach (Light3D node in snapshot)

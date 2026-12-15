@@ -25,13 +25,16 @@ public static partial class Engine_LevelShadowMaps
 		public const uint FlagTerrain = 2u;
 		public const uint FlagAoOccluder = 4u;
 		public const uint DefaultFlags = FlagShadowCaster | FlagAoOccluder;
+		public const uint DefaultAlbedoRgb8 = 0x86827Au;
 
-		// Only the corners and flags are stored (40 bytes, not 88): a large town's bake holds millions of these, and
-		// the derived values below are worked out with the same arithmetic the constructor used to store them.
+		// Only the corners and packed flags+albedo are stored (40 bytes, zero extra RAM/VRAM).
 		public readonly Vector3 V0;
 		private readonly Vector3 _b;
 		private readonly Vector3 _c;
-		public readonly uint Flags;
+		private readonly uint _flagsAndAlbedo;
+
+		public uint Flags => _flagsAndAlbedo & 0xFFu;
+		public uint AlbedoRgb8 => _flagsAndAlbedo >> 8;
 
 		public Vector3 Edge1 => _b - V0;
 		public Vector3 Edge2 => _c - V0;
@@ -58,12 +61,12 @@ public static partial class Engine_LevelShadowMaps
 
 		public Vector3 Centroid => (V0 + _b + _c) * (1.0f / 3.0f);
 
-		public BvhTriangle(Vector3 a, Vector3 b, Vector3 c, uint flags = DefaultFlags)
+		public BvhTriangle(Vector3 a, Vector3 b, Vector3 c, uint flags = DefaultFlags, uint albedoRgb8 = DefaultAlbedoRgb8)
 		{
 			V0 = a;
 			_b = b;
 			_c = c;
-			Flags = flags;
+			_flagsAndAlbedo = (flags & 0xFFu) | ((albedoRgb8 & 0xFFFFFFu) << 8);
 		}
 	}
 
@@ -97,6 +100,7 @@ public static partial class Engine_LevelShadowMaps
 
 		public int TriangleCount => _triangles.Length;
 		public int NodeCount => _nodeCount;
+		public ReadOnlySpan<BvhTriangle> Triangles => _triangles;
 		public Vector3 RootMin => _nodeCount > 0 ? _nodes[0].Min : Vector3.Zero;
 		public Vector3 RootMax => _nodeCount > 0 ? _nodes[0].Max : Vector3.Zero;
 
@@ -164,7 +168,8 @@ public static partial class Engine_LevelShadowMaps
 			}
 		}
 
-		/// <summary>Writes triangles from <paramref name="first"/> into <paramref name="dest"/> (64 bytes a triangle).</summary>
+		/// <summary>Writes triangles from <paramref name="first"/> into <paramref name="dest"/> (64 bytes a triangle),
+		/// packing unpacked linear diffuse bounce albedo into the 3 existing <c>.w</c> padding floats.</summary>
 		public void WriteGpuTriangles(int first, Span<byte> dest)
 		{
 			if (_nodeCount <= 0 || _triangles.Length == 0)
@@ -173,6 +178,7 @@ public static partial class Engine_LevelShadowMaps
 				return;
 			}
 
+			const float inv255 = 1.0f / 255.0f;
 			Span<float> tFloats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(dest);
 			Span<uint> tUints = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(dest);
 			int count = dest.Length / 64;
@@ -183,18 +189,22 @@ public static partial class Engine_LevelShadowMaps
 				Vector3 edge1 = t.Edge1;
 				Vector3 edge2 = t.Edge2;
 				Vector3 normal = t.Normal;
+				uint rgb = t.AlbedoRgb8;
+				float ar = ((rgb >> 16) & 0xFFu) * inv255;
+				float ag = ((rgb >> 8) & 0xFFu) * inv255;
+				float ab = (rgb & 0xFFu) * inv255;
 				tFloats[o] = t.V0.X;
 				tFloats[o + 1] = t.V0.Y;
 				tFloats[o + 2] = t.V0.Z;
-				tFloats[o + 3] = 0.0f;
+				tFloats[o + 3] = ar * ar;
 				tFloats[o + 4] = edge1.X;
 				tFloats[o + 5] = edge1.Y;
 				tFloats[o + 6] = edge1.Z;
-				tFloats[o + 7] = 0.0f;
+				tFloats[o + 7] = ag * ag;
 				tFloats[o + 8] = edge2.X;
 				tFloats[o + 9] = edge2.Y;
 				tFloats[o + 10] = edge2.Z;
-				tFloats[o + 11] = 0.0f;
+				tFloats[o + 11] = ab * ab;
 				tFloats[o + 12] = normal.X;
 				tFloats[o + 13] = normal.Y;
 				tFloats[o + 14] = normal.Z;
@@ -1318,7 +1328,38 @@ public static partial class Engine_LevelShadowMaps
 		out List<GhfHeights> terrainHeights,
 		out string gdbPath,
 		out int triangleCount,
-		out string error)
+		out string error) =>
+		TryBuildWorldGeometryFromSnapshot(
+			level,
+			snapshot,
+			read,
+			isCancelled,
+			out worldBvh,
+			out propBlocks,
+			out lightHosts,
+			out fixtureModelPaths,
+			out bakeLights,
+			out terrainHeights,
+			out gdbPath,
+			out triangleCount,
+			out error,
+			out _);
+
+	public static bool TryBuildWorldGeometryFromSnapshot(
+		LevelEntry level,
+		Engine_LevelProps.StaticLightingBakeSnapshot snapshot,
+		Func<string, byte[]?> read,
+		Func<bool>? isCancelled,
+		out BvhTree? worldBvh,
+		out List<Engine_LevelProps.StaticShadowPropBlock> propBlocks,
+		out HashSet<uint> lightHosts,
+		out HashSet<string> fixtureModelPaths,
+		out List<BakeLightSpec> bakeLights,
+		out List<GhfHeights> terrainHeights,
+		out string gdbPath,
+		out int triangleCount,
+		out string error,
+		out List<Engine_LevelLights.ResolvedLightInstance> resolvedLights)
 	{
 		worldBvh = null;
 		propBlocks = snapshot.PropBlocks;
@@ -1329,6 +1370,7 @@ public static partial class Engine_LevelShadowMaps
 		gdbPath = snapshot.GdbPath;
 		triangleCount = 0;
 		error = string.Empty;
+		resolvedLights = snapshot.ResolvedLights;
 
 		if (isCancelled?.Invoke() == true)
 		{
@@ -1383,7 +1425,34 @@ public static partial class Engine_LevelShadowMaps
 		out List<GhfHeights> terrainHeights,
 		out string gdbPath,
 		out int triangleCount,
-		out string error)
+		out string error) =>
+		TryBuildWorldGeometry(
+			level,
+			read,
+			out worldBvh,
+			out propBlocks,
+			out lightHosts,
+			out fixtureModelPaths,
+			out bakeLights,
+			out terrainHeights,
+			out gdbPath,
+			out triangleCount,
+			out error,
+			out _);
+
+	public static bool TryBuildWorldGeometry(
+		LevelEntry level,
+		Func<string, byte[]?> read,
+		out BvhTree? worldBvh,
+		out List<Engine_LevelProps.StaticShadowPropBlock> propBlocks,
+		out HashSet<uint> lightHosts,
+		out HashSet<string> fixtureModelPaths,
+		out List<BakeLightSpec> bakeLights,
+		out List<GhfHeights> terrainHeights,
+		out string gdbPath,
+		out int triangleCount,
+		out string error,
+		out List<Engine_LevelLights.ResolvedLightInstance> resolvedLights)
 	{
 		worldBvh = null;
 		propBlocks = new List<Engine_LevelProps.StaticShadowPropBlock>();
@@ -1394,6 +1463,7 @@ public static partial class Engine_LevelShadowMaps
 		gdbPath = string.Empty;
 		triangleCount = 0;
 		error = string.Empty;
+		resolvedLights = new List<Engine_LevelLights.ResolvedLightInstance>();
 
 		Engine_LevelVfsConfig.Apply(level, read);
 		if (Engine_LevelManifest.TryResolve(
@@ -1408,7 +1478,7 @@ public static partial class Engine_LevelShadowMaps
 			out propBlocks,
 			out lightHosts,
 			out HashSet<string> lightHostModels,
-			out List<Engine_LevelLights.ResolvedLightInstance> resolvedLights,
+			out resolvedLights,
 			out gdbPath))
 		{
 			error = "no GDB or static props resolved";
@@ -1613,12 +1683,13 @@ public static partial class Engine_LevelShadowMaps
 				uint triFlags = BvhTriangle.FlagAoOccluder | (castsLampShadow ? BvhTriangle.FlagShadowCaster : 0u);
 
 				Transform3D inst = block.Instances[i];
+				uint blockAlbedoRgb8 = ClassifyBounceAlbedoRgb8(block.ModelPath, isTree);
 				for (int v = 0; v < modelTriVerts; v += 3)
 				{
 					Vector3 a = MirrorX(inst * modelVerts[v]);
 					Vector3 b2 = MirrorX(inst * modelVerts[v + 1]);
 					Vector3 c = MirrorX(inst * modelVerts[v + 2]);
-					worldTriangles[writeIdx++] = new BvhTriangle(a, b2, c, triFlags);
+					worldTriangles[writeIdx++] = new BvhTriangle(a, b2, c, triFlags, blockAlbedoRgb8);
 				}
 			}
 		};
@@ -1773,8 +1844,45 @@ public static partial class Engine_LevelShadowMaps
 			Vector3 a = new(-pos[i0], pos[i0 + 1], pos[i0 + 2]);
 			Vector3 b = new(-pos[i1], pos[i1 + 1], pos[i1 + 2]);
 			Vector3 c = new(-pos[i2], pos[i2 + 1], pos[i2 + 2]);
-			into.Add(new BvhTriangle(a, b, c, BvhTriangle.FlagShadowCaster | BvhTriangle.FlagTerrain | BvhTriangle.FlagAoOccluder));
+			into.Add(new BvhTriangle(a, b, c, BvhTriangle.FlagShadowCaster | BvhTriangle.FlagTerrain | BvhTriangle.FlagAoOccluder, 0x787662u));
 		}
+	}
+
+	private static uint ClassifyBounceAlbedoRgb8(string modelPath, bool isTree)
+	{
+		if (isTree || modelPath.Contains("foliage", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("hedge", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("bush", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("grass", StringComparison.OrdinalIgnoreCase))
+		{
+			return 0x4C743Cu; // natural foliage olive-green
+		}
+
+		if (modelPath.Contains("rug", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("carpet", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("tapest", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("curtain", StringComparison.OrdinalIgnoreCase))
+		{
+			return 0x964E38u; // rich warm textile crimson-amber
+		}
+
+		if (modelPath.Contains("wood", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("timber", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("table", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("chair", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("bookcase", StringComparison.OrdinalIgnoreCase))
+		{
+			return 0x8A6242u; // warm oak/timber
+		}
+
+		if (modelPath.Contains("marble", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("plaster", StringComparison.OrdinalIgnoreCase) ||
+		    modelPath.Contains("stone", StringComparison.OrdinalIgnoreCase))
+		{
+			return 0x9E988Eu; // warm architectural stone
+		}
+
+		return BvhTriangle.DefaultAlbedoRgb8;
 	}
 
 	private static void AppendTerrainTriangles(

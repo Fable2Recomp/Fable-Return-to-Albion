@@ -170,7 +170,7 @@ public static partial class RuntimeCVarsGodot
             "full|Full Cascade Depth (recommended),stated|Stated Range (authentic 360)",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("sun_light_scale", LightingCategory, RuntimeCVarType.Double, "1.65",
+        new("sun_light_scale", LightingCategory, RuntimeCVarType.Double, "1.85",
             "Multiplier on the sun and moon's light energy. The shipped balance keeps the "
             + "direct sun mild against the baked lighting, so people and ground barely "
             + "react to it — raising this makes characters and terrain visibly sun-lit "
@@ -209,10 +209,9 @@ public static partial class RuntimeCVarsGodot
             + "characters at once within placed_shadow_range (Low: 1, Balanced: 2, High: 4, Ultra: 8). "
             + "Static world shadows are pre-baked separately at zero per-light pass cost."),
 
-        new("sdfgi_enabled", LightingCategory, RuntimeCVarType.Bool, "true",
-            "Enable real-time bounced sky and surface global illumination (SDFGI) in Modern mode. "
-            + "Off keeps Modern direct lighting, sky-tethered ambient fill, and ambient occlusion while "
-            + "saving significant GPU frame time on integrated GPUs.",
+        new("sdfgi_enabled", LightingCategory, RuntimeCVarType.Bool, "false",
+            "Legacy fallback only: enable Godot voxel SDFGI when no pre-baked .lgi GI volume is active. "
+            + "Retired by default in favor of leak-free multi-bounce GPU-BVH baked lighting (.lgi).",
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("water_quality", LightingCategory, RuntimeCVarType.String, "balanced",
@@ -316,8 +315,17 @@ public static partial class RuntimeCVarsGodot
             + "1.0 is the calibrated baseline; 0.0 disables AO darkening."),
 
         new("ao_light_affect", LightingCategory, RuntimeCVarType.Double, "0.25",
-            "How strongly ambient occlusion (GTAO and baked AO) attenuates direct lights in deep crevices in Modern mode (0.0 to 1.0). "
-            + "0.25 is the subtle default; 0.0 affects indirect and ambient fill only."),
+            "How strongly ambient occlusion (GTAO / SSAO and baked AO) attenuates direct lights in crevices (0.0 to 1.0)."),
+
+        new("baked_lighting_quality", LightingCategory, RuntimeCVarType.String, "medium",
+            "Quality preset for GPU-BVH multi-bounce baked lighting (.lgi sparse 3D L1-SH GI brickmap): "
+            + "Low/Balanced/High/Ultra control probe spacing and ray bounces when baking locally. "
+            + "If a native .rfbake prebaked pack is present, it is used automatically regardless of preset.",
+            "off|Off,low|Low,medium|Balanced,high|High,ultra|Ultra"),
+
+        new("prefer_prebaked_packs", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Accept native prebaked .rfbake packs (and <app>/prebaked files) unconditionally at their full "
+            + "authored resolution across shadows, AO, and multi-bounce GI regardless of preset settings."),
 
         new("lighting_model", LightingCategory, RuntimeCVarType.String, "modern",
             "How the world is lit. 'modern' is the remaster: Godot's lighting and modern materials, with the "
@@ -344,9 +352,14 @@ public static partial class RuntimeCVarsGodot
             + "Sun and moon glare remain unaffected. Default is on."),
 
         new("hdr_wide_gamut", LightingCategory, RuntimeCVarType.Bool, "true",
-            "Expand high-luminance chromatic lights and legacy SDR emissives within gamut-safe HDR 3D "
-            + "color volume when HDR output is active, while keeping neutral midtones and low-luminance "
+            "Expand high-luminance chromatic lights and legacy SDR emissives into HDR 3D color volume "
+            + "when HDR output is active, while keeping neutral midtones and low-luminance "
             + "albedos anchored. Default is on."),
+
+        new("hdr_wcg_scrgb", LightingCategory, RuntimeCVarType.Bool, "false",
+            "Emit negative linear scRGB channels for true Display-P3 / Rec.2020 wide gamut when running "
+            + "a Godot build patched with 0018-hdr-scrgb-wide-gamut.diff (Godot 4.7.1 / 4.8). Leave off "
+            + "on unpatched stock Godot builds whose blit.glsl clamps negative channels to 0.0."),
 
         new("ambient_light_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
             "The one fill dial. In the modern model it scales both halves of the fill: the flat "

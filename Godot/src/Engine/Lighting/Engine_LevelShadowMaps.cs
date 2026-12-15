@@ -701,9 +701,12 @@ public static partial class Engine_LevelShadowMaps
 				return false;
 			}
 
+			bool lpmOk = atlasSize == expectedResolution
+				? lightsPerMap == expectedLightsPerMap
+				: lightsPerMap == GetConfiguredLightsPerMapForResolution(atlasSize);
 			if (magic != Magic || version != expectedVersion ||
-			    atlasSize != expectedResolution ||
-			    lightsPerMap != expectedLightsPerMap ||
+			    atlasSize < expectedResolution ||
+			    !lpmOk ||
 			    sliceCount <= 0 ||
 			    MathF.Abs(placedReach - expectedPlacedReach) >= 1e-3f ||
 			    MathF.Abs(interiorReach - expectedInteriorReach) >= 1e-3f)
@@ -754,30 +757,58 @@ public static partial class Engine_LevelShadowMaps
 			return true;
 		}
 
-		// 1. Try cache directory first (<app>/cache/shadows/...)
+		// 1. Check native prebaked pack (<app>/prebaked/<Title>.rfbake or <Title>/shadows/...) first:
+		// valid prebaked assets are accepted unconditionally regardless of preset resolution.
+		string relPath = GetShadowMapRelativePath(level, gdbPath);
 		string diskPath = GetShadowMapDiskPath(level, gdbPath);
-		bool upToDate = IsFileValid(
-			diskPath,
-			ConfiguredAtlasResolution,
-			ConfiguredLightsPerMap,
-			Engine_LevelLights.PlacedRange,
-			Engine_LevelLights.BuildingInteriorReachScale);
-
 		lock (ActiveScenarioGate)
 		{
 			_activeScenarioKey = diskPath;
 		}
 
-		byte[]? raw = File.Exists(diskPath) ? File.ReadAllBytes(diskPath) : null;
+		byte[]? raw = null;
 		string resolvedLocation = diskPath;
+		bool upToDate = false;
 
-		if (raw is null && gdbPath.Length != 0)
+		if (Engine_BakePackResolver.TryReadPrebakedBytes(BakeAssetKind.Shadows, relPath, out byte[]? packRaw, out string packLoc, out _) &&
+		    packRaw is not null)
 		{
-			string fallbackDiskPath = GetShadowMapDiskPath(level, string.Empty);
-			if (!fallbackDiskPath.Equals(diskPath, StringComparison.OrdinalIgnoreCase) && File.Exists(fallbackDiskPath))
+			raw = packRaw;
+			resolvedLocation = packLoc;
+			upToDate = true;
+		}
+		else if (gdbPath.Length != 0)
+		{
+			string fallbackRel = GetShadowMapRelativePath(level, string.Empty);
+			if (!fallbackRel.Equals(relPath, StringComparison.OrdinalIgnoreCase) &&
+			    Engine_BakePackResolver.TryReadPrebakedBytes(BakeAssetKind.Shadows, fallbackRel, out packRaw, out packLoc, out _) &&
+			    packRaw is not null)
 			{
-				raw = File.ReadAllBytes(fallbackDiskPath);
-				resolvedLocation = fallbackDiskPath;
+				raw = packRaw;
+				resolvedLocation = packLoc;
+				upToDate = true;
+			}
+		}
+
+		// 2. Otherwise check local user cache directory (<app>/cache/shadows/...)
+		if (raw is null)
+		{
+			upToDate = IsFileValid(
+				diskPath,
+				ConfiguredAtlasResolution,
+				ConfiguredLightsPerMap,
+				Engine_LevelLights.PlacedRange,
+				Engine_LevelLights.BuildingInteriorReachScale);
+			raw = File.Exists(diskPath) ? File.ReadAllBytes(diskPath) : null;
+
+			if (raw is null && gdbPath.Length != 0)
+			{
+				string fallbackDiskPath = GetShadowMapDiskPath(level, string.Empty);
+				if (!fallbackDiskPath.Equals(diskPath, StringComparison.OrdinalIgnoreCase) && File.Exists(fallbackDiskPath))
+				{
+					raw = File.ReadAllBytes(fallbackDiskPath);
+					resolvedLocation = fallbackDiskPath;
+				}
 			}
 		}
 

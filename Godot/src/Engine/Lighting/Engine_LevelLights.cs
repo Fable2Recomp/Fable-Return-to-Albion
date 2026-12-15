@@ -150,9 +150,16 @@ public static partial class Engine_LevelLights
 	/// <summary>
 	/// Title-specific Modern energy multiplier for Fable 3, compensating for its systematically
 	/// lower authored GDB <c>Intensity</c> values (<c>0.40..0.90</c> vs Fable 2's <c>1.0..1.5</c>)
-	/// under Godot's built-in <c>1/d</c> light falloff.
+	/// under Godot's built-in <c>1/d</c> light falloff (safe without wall blowout thanks to the 1.65x
+	/// source-radius diffuse near-field cap in <c>fable_lighting.gdshaderinc</c>).
 	/// </summary>
-	public const float Fable3ModernEnergyScale = 1.65f;
+	public const float Fable3ModernEnergyScale = 2.50f;
+
+	/// <summary>
+	/// Title-specific Modern reach multiplier for Fable 3 placed lights so default <c>1.0x</c>
+	/// room fill matches Fable 2 parity.
+	/// </summary>
+	public const float Fable3ModernReachScale = 1.35f;
 
 	/// <summary>
 	/// Minimum authored raw intensity floor for active Fable 3 fixtures in Modern mode
@@ -160,9 +167,51 @@ public static partial class Engine_LevelLights
 	/// </summary>
 	public const float Fable3MinFixtureIntensity = 0.45f;
 
-	/// <summary>Returns the title-specific Modern energy multiplier (<c>1.0</c> for Fable 2, <c>1.65</c> for Fable 3).</summary>
+	/// <summary>Returns the title-specific Modern energy multiplier (<c>1.0</c> for Fable 2, <c>2.50</c> for Fable 3).</summary>
 	public static float ComputeTitleModernEnergyMultiplier(bool isFable3) =>
 		isFable3 ? Fable3ModernEnergyScale : 1.0f;
+
+	/// <summary>Returns the title-specific Modern reach multiplier (<c>1.0</c> for Fable 2, <c>1.35</c> for Fable 3).</summary>
+	public static float ComputeTitleModernReachMultiplier(bool isFable3) =>
+		isFable3 ? Fable3ModernReachScale : 1.0f;
+
+	/// <summary>How a placed light participates in hybrid GPU-BVH static GI (<c>.lgi</c>).</summary>
+	public enum LightBakeRole
+	{
+		StaticBaked = 0,
+		StationaryHero = 1,
+		FullyDynamic = 2,
+	}
+
+	/// <summary>Metadata key marking whether a spawned placed light is 100% covered by baked static GI (<c>.lgi</c>).</summary>
+	public const string StaticBakedMeta = "refii_static_baked";
+
+	/// <summary>
+	/// Classifies a placed light into <see cref="LightBakeRole.StaticBaked"/> (100% baked into <c>.lgi</c>
+	/// and hidden at runtime when baked GI is active), <see cref="LightBakeRole.StationaryHero"/>
+	/// (indirect bounce baked, direct diffuse/specular + shadow/flicker live), or
+	/// <see cref="LightBakeRole.FullyDynamic"/> (excluded from static direct bake).
+	/// </summary>
+	public static LightBakeRole ClassifyLightBakeRole(
+		bool initialActive,
+		bool hasFlicker,
+		bool castShadows,
+		bool isSpot,
+		bool isFloatingAmbient,
+		bool isDynamicTarget)
+	{
+		if (!initialActive || isDynamicTarget)
+		{
+			return LightBakeRole.FullyDynamic;
+		}
+
+		if (!isFloatingAmbient && (castShadows || hasFlicker || isSpot))
+		{
+			return LightBakeRole.StationaryHero;
+		}
+
+		return LightBakeRole.StaticBaked;
+	}
 
 	/// <summary>Normalizes positive authored intensity on Fable 3 in Modern mode so dim fixtures match Fable 2 radiance.</summary>
 	public static float NormalizeRawIntensityForTitle(float rawIntensity, bool isFable3, bool modernModel) =>
@@ -428,9 +477,11 @@ public static partial class Engine_LevelLights
 		_placedFade = null;
 
 		Engine_LightShadowBudget.ReloadConfig();
+		Engine_BakePackResolver.ReloadConfig();
 		Engine_LevelBakedLighting.ReloadConfig();
 		Engine_LevelLighting.ReloadConfig();
 		Engine_LevelShadowMaps.ReloadConfig();
+		Engine_LevelStaticLighting.ReloadConfig();
 		if (reloadBakes)
 		{
 			Engine_LevelShadowPrebuild.OnLightingConfigReloaded();

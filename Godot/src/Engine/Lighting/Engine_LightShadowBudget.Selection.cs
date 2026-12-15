@@ -71,7 +71,8 @@ public partial class Engine_LightShadowBudget
 					: float.MaxValue;
 				fixture.BaseEnergy = ReadBaseEnergy(light);
 				fixture.Authored = light.HasMeta(AuthoredShadowName) && light.GetMeta(AuthoredShadowName).AsBool();
-				fixture.RuntimeActive = !light.HasMeta(RuntimeActiveName) || light.GetMeta(RuntimeActiveName).AsBool();
+				fixture.RuntimeActive = !Engine_LevelLights.IsHiddenByBakedGi(light) &&
+					(!light.HasMeta(RuntimeActiveName) || light.GetMeta(RuntimeActiveName).AsBool());
 				fixture.Zone = Engine_LightZones.ZoneOf(light);
 				uint cullMask = light.LightCullMask;
 				fixture.IndoorBit = (cullMask & 1u) == 0u;

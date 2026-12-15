@@ -17,10 +17,10 @@ public static class Engine_PostFxModel
     public const float MinWhiteX = 2.0f;
     public const float PeakToneBlend = 0.35f;
     public const float HdrPeakToneBlend = 0.08f;
-    public const float HdrPivotX = 0.25f;
-    public const float HdrTargetSlope = 1.25f;
+    public const float HdrPivotX = 0.22f;
+    public const float HdrTargetSlope = 1.40f;
     public const float HdrSlopeKnee = 0.20f;
-    public const float HdrShoulderFraction = 0.55f;
+    public const float HdrShoulderFraction = 0.62f;
     public const float HdrBlendCeiling = 1.35f;
     public const float HdrEmissionBoostFraction = 0.65f;
     public const float HdrEmissionBoostMax = 4.0f;
@@ -447,11 +447,20 @@ public static class Engine_PostFxModel
     }
 
     /// <summary>
-    /// Gamut-safe HDR 3D Color Volume expansion strictly inside <c>[0, headroom]</c>. Boosts high-energy
-    /// colored light and emissive saturation along exact hue-preserving lines while analytically capping
-    /// expansion so no channel drops below <c>0.0</c> (preventing Godot <c>blit.glsl</c> negative clamping).
+    /// HDR 3D Color Volume &amp; Wide Color Gamut expansion. When <paramref name="allowNegativeScRgb"/> is false
+    /// (stock Godot 4.7.1/4.8 whose <c>blit.glsl</c> clamps at 0.0), analytically caps saturation expansion
+    /// so every channel stays non-negative inside <c>[0, headroom]</c>. When true (patched Godot scRGB output),
+    /// expands luminous saturated lighting along hue-preserving lines into Display-P3 / Rec.2020 coordinates
+    /// (<c>[-headroom * 0.55, headroom]</c>) while keeping neutral grays and low-chroma midtones exact.
     /// </summary>
-    public static Godot.Vector3 FableHdrColorVolume(Godot.Vector3 col, float headroom, float strength)
+    public static Godot.Vector3 FableHdrColorVolume(Godot.Vector3 col, float headroom, float strength) =>
+        FableHdrColorVolume(col, headroom, strength, allowNegativeScRgb: false);
+
+    public static Godot.Vector3 FableHdrColorVolume(
+        Godot.Vector3 col,
+        float headroom,
+        float strength,
+        bool allowNegativeScRgb)
     {
         float safeH = MathF.Max(headroom, 1.0f);
         float r = MathF.Max(col.X, 0.0f);
@@ -466,10 +475,12 @@ public static class Engine_PostFxModel
         float minC = MathF.Min(r, MathF.Min(g, b));
         float chroma = (peak - minC) / peak;
         float lum = Luminance(r, g, b);
-        float energyW = SmoothStep(0.25f, 1.40f, MathF.Max(lum, peak * 0.80f));
-        float chromaW = SmoothStep(0.15f, 0.70f, chroma);
-        float expand = 0.45f * strength * energyW * chromaW;
-        if (lum > minC + 1e-5f)
+        float energyW = allowNegativeScRgb
+            ? SmoothStep(0.08f, 0.85f, MathF.Max(lum, peak * 0.85f))
+            : SmoothStep(0.12f, 1.15f, MathF.Max(lum, peak * 0.80f));
+        float chromaW = SmoothStep(allowNegativeScRgb ? 0.10f : 0.15f, 0.65f, chroma);
+        float expand = (allowNegativeScRgb ? 0.55f : 0.45f) * strength * energyW * chromaW;
+        if (!allowNegativeScRgb && lum > minC + 1e-5f)
         {
             float maxSafeExpand = MathF.Max((lum / (lum - minC)) - 1.0f, 0.0f);
             expand = MathF.Min(expand, maxSafeExpand * 0.95f);
@@ -480,10 +491,11 @@ public static class Engine_PostFxModel
             return new Godot.Vector3(MathF.Min(r, safeH), MathF.Min(g, safeH), MathF.Min(b, safeH));
         }
 
+        float minFloor = allowNegativeScRgb ? (-safeH * 0.55f) : 0.0f;
         float scale = 1.0f + expand;
-        float er = Math.Clamp(lum + ((r - lum) * scale), 0.0f, safeH);
-        float eg = Math.Clamp(lum + ((g - lum) * scale), 0.0f, safeH);
-        float eb = Math.Clamp(lum + ((b - lum) * scale), 0.0f, safeH);
+        float er = Math.Clamp(lum + ((r - lum) * scale), minFloor, safeH);
+        float eg = Math.Clamp(lum + ((g - lum) * scale), minFloor, safeH);
+        float eb = Math.Clamp(lum + ((b - lum) * scale), minFloor, safeH);
         return new Godot.Vector3(er, eg, eb);
     }
 }

@@ -903,12 +903,28 @@ public static class Engine_LevelAmbientOcclusion
 			return true;
 		}
 
+		string relPath = GetScenarioAoRelativePath(level, gdbPath);
 		string diskPath = GetScenarioAoDiskPath(level, gdbPath);
-		bool upToDate = IsFileValid(diskPath);
 		lock (ActiveScenarioGate)
 		{
 			_activeScenarioKey = diskPath;
 		}
+
+		if (Engine_BakePackResolver.TryReadPrebakedBytes(
+			    BakeAssetKind.AmbientOcclusion, relPath, out byte[]? packBytes, out string packLoc, out _) &&
+		    packBytes is not null &&
+		    TryDeserialize(packBytes, out StaticAoContainer? packContainer) &&
+		    packContainer is not null &&
+		    !(packContainer.PlacementOffsets.Count > 16 && packContainer.PropAoBytes.Length > 0))
+		{
+			UploadAndBind(packContainer);
+			GD.Print(
+				$"[ao] {level}: loaded prebaked static AO ({packContainer.PlacementOffsets.Count} placements, " +
+				$"{packContainer.PropAoBytes.Length:N0} prop verts, terrain {packContainer.TerrainWidth}x{packContainer.TerrainHeight}) from {packLoc}");
+			return true;
+		}
+
+		bool upToDate = IsFileValid(diskPath);
 
 		if (!File.Exists(diskPath))
 		{

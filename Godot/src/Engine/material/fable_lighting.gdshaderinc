@@ -815,6 +815,69 @@ vec3 fable_ambient_occluded(vec3 bake, float modern_ao, vec3 modern_darken) {
 /// flickering radius (`row1.x`) without moving the node's spatial AABB when shrinking.
 /// Unregistered lights (FX lights, spell lights, mod lights) use `clamp(godot_attenuation, 0.0, 1.0)`
 /// directly.
+#ifndef FABLE_LITE
+global uniform sampler3D fable_baked_gi_indirection : filter_nearest, repeat_disable;
+global uniform sampler3D fable_baked_gi_indoor : filter_linear, repeat_disable;
+global uniform sampler3D fable_baked_gi_night : filter_linear, repeat_disable;
+global uniform sampler3D fable_baked_gi_sky : filter_linear, repeat_disable;
+global uniform sampler3D fable_baked_gi_dir : filter_linear, repeat_disable;
+global uniform vec4 fable_baked_gi_bounds_min = vec4(0.0, 0.0, 0.0, 4.0);
+global uniform vec4 fable_baked_gi_bounds_inv = vec4(0.0, 0.0, 0.0, 0.0);
+global uniform vec4 fable_baked_gi_grid = vec4(1.0, 1.0, 1.0, 1.0);
+global uniform vec4 fable_baked_gi_weights = vec4(1.0, 1.0, 1.0, 0.0);
+global uniform vec4 fable_baked_gi_sky_tint = vec4(1.0, 1.0, 1.0, 1.0);
+
+vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
+	if (FABLE_UNIFIED <= 0.5 || fable_baked_gi_weights.w <= 0.001) {
+		return vec3(0.0);
+	}
+
+	vec3 uvw = clamp((world_pos - fable_baked_gi_bounds_min.xyz) * fable_baked_gi_bounds_inv.xyz, vec3(0.0), vec3(0.9999));
+	vec3 grid_dims = max(fable_baked_gi_grid.xyz, vec3(1.0));
+	vec3 cell_f = uvw * grid_dims;
+	ivec3 cell = clamp(ivec3(floor(cell_f)), ivec3(0), ivec3(grid_dims) - ivec3(1));
+	vec4 ind = texelFetch(fable_baked_gi_indirection, cell, 0);
+	if (ind.a < 0.5) {
+		return vec3(0.0);
+	}
+
+	uint brick_idx = uint(round(ind.r * 255.0))
+		+ (uint(round(ind.g * 255.0)) << 8u)
+		+ (uint(round(ind.b * 255.0)) << 16u);
+	int pool_side = max(int(round(fable_baked_gi_grid.w)), 1);
+	int bx = int(brick_idx % uint(pool_side));
+	uint rem = brick_idx / uint(pool_side);
+	int by = int(rem % uint(pool_side));
+	int bz = int(rem / uint(pool_side));
+
+	vec3 pool_size = max(vec3(textureSize(fable_baked_gi_indoor, 0)), vec3(4.0));
+	vec3 local_frac = fract(cell_f);
+	vec3 brick_texel = (vec3(float(bx), float(by), float(bz)) * 4.0) + vec3(0.5) + (local_frac * 3.0);
+	vec3 pool_uv = brick_texel / pool_size;
+
+	vec3 indoor = textureLod(fable_baked_gi_indoor, pool_uv, 0.0).rgb * fable_baked_gi_weights.x;
+	vec3 night = textureLod(fable_baked_gi_night, pool_uv, 0.0).rgb * fable_baked_gi_weights.y;
+	vec3 sky = textureLod(fable_baked_gi_sky, pool_uv, 0.0).rgb * fable_baked_gi_sky_tint.rgb * fable_baked_gi_weights.z;
+	vec3 total = (indoor + night + sky) * fable_baked_gi_weights.w;
+
+	vec4 dir_info = textureLod(fable_baked_gi_dir, pool_uv, 0.0);
+	vec3 dom_dir = (dir_info.xyz * 2.0) - vec3(1.0);
+	float dir_len2 = dot(dom_dir, dom_dir);
+	if (dir_len2 > 1e-4) {
+		vec3 d = dom_dir * inversesqrt(dir_len2);
+		float ndotl = dot(world_normal, d);
+		float half_lambert = clamp(0.5 + (0.5 * ndotl), 0.15, 1.35);
+		total *= mix(1.0, half_lambert, clamp(dir_info.w, 0.0, 0.85));
+	}
+
+	return max(total, vec3(0.0));
+}
+#else
+vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
+	return vec3(0.0);
+}
+#endif
+
 vec2 fable_octahedral_uv(vec3 dir) {
 	vec3 n = dir / max(abs(dir.x) + abs(dir.y) + abs(dir.z), 1e-6);
 	vec2 oct = n.z >= 0.0
@@ -935,17 +998,20 @@ float fable_attenuation_weighted_spec(
 #endif
 	}
 
-	// Preserve exact 1.0 clamp in legacy Fable mode, and allow Modern Mode physical fixture lights
-	// closer than 1m (torches, sconces, candles) to rise C1-smoothly up to 5.0x so walls beside
-	// flames produce true colored HDR hotspots. Floating ambient fills (`row2.y > 0.0`) use the
-	// soft-core profile below.
+	// Preserve exact 1.0 clamp in legacy Fable mode. In Modern Mode, decouple the near-field diffuse
+	// source-radius ceiling (1.65x for d < 1m so walls behind sconces keep rich amber tone instead of
+	// blowing out to flat white) from the full 5.0x HDR specular highlight peak passed via `spec_amb`.
 	float raw_atten = max(godot_attenuation, 0.0);
 	FABLE_LITE_MP float atten = FABLE_UNIFIED > 0.5
-		? (raw_atten <= 1.0 ? raw_atten : 1.0 + (4.0 * (1.0 - exp(-(raw_atten - 1.0) * 0.35))))
+		? (raw_atten <= 1.0 ? raw_atten : 1.0 + (0.65 * (1.0 - exp(-(raw_atten - 1.0) * 0.65))))
 		: clamp(raw_atten, 0.0, 1.0);
+	float spec_atten = FABLE_UNIFIED > 0.5
+		? (raw_atten <= 1.0 ? raw_atten : 1.0 + (4.0 * (1.0 - exp(-(raw_atten - 1.0) * 0.35))))
+		: atten;
 	if (atten <= 1e-4 || atten * surface_weight <= 1e-4) {
 		return 0.0;
 	}
+	spec_amb = atten > 1e-4 ? (spec_atten / atten) : 1.0;
 
 	int slot = int(specular_amount * 0.5 + 0.5) - 2;
 	if (slot >= 0 && slot < 1000) {

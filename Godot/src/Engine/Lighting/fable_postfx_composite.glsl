@@ -86,10 +86,10 @@ float fable_reinhard(float x, float inv_white_sq) {
 	return ((x * inv_white_sq) + 1.0) * x / (x + 1.0);
 }
 
-const float HDR_PIVOT_X = 0.25;
-const float HDR_TARGET_SLOPE = 1.25;
+const float HDR_PIVOT_X = 0.22;
+const float HDR_TARGET_SLOPE = 1.40;
 const float HDR_SLOPE_KNEE = 0.20;
-const float HDR_SHOULDER_FRACTION = 0.55;
+const float HDR_SHOULDER_FRACTION = 0.62;
 const float HDR_BLEND_CEILING = 1.35;
 
 float fable_reinhard_deriv(float x, float inv_white_sq) {
@@ -218,10 +218,11 @@ vec3 fable_soft_ceiling(vec3 c, float headroom) {
 	return mix(pos, rolled, step(vec3(knee), pos));
 }
 
-/// Gamut-safe HDR 3D Color Volume expansion strictly within `[0, headroom]`. Boosts high-energy
-/// colored lighting and emissives along exact hue-preserving lines while analytically capping
-/// expansion so no channel becomes negative (preventing Godot `blit.glsl` negative clipping).
-vec3 fable_hdr_color_volume(vec3 col, float headroom, float strength) {
+/// HDR 3D Color Volume & Wide Color Gamut expansion. When `allow_neg` is false (stock Godot
+/// whose `blit.glsl` clamps negative channels at 0.0), analytically caps expansion inside `[0, headroom]`.
+/// When `allow_neg` is true (patch 0018), expands luminous saturated colors into Display-P3 / Rec.2020
+/// scRGB coordinates `[-headroom * 0.55, headroom]` while keeping neutral grays and skin tones anchored.
+vec3 fable_hdr_color_volume(vec3 col, float headroom, float strength, bool allow_neg) {
 	vec3 pos = max(col, vec3(0.0));
 	float peak = max(pos.r, max(pos.g, pos.b));
 	if (peak <= 1e-4 || strength <= 1e-4 || headroom <= 1.001) {
@@ -230,18 +231,21 @@ vec3 fable_hdr_color_volume(vec3 col, float headroom, float strength) {
 	float min_c = min(pos.r, min(pos.g, pos.b));
 	float chroma = (peak - min_c) / peak;
 	float lum = dot(pos, LUMINANCE_WEIGHTS);
-	float energy_w = smoothstep(0.25, 1.40, max(lum, peak * 0.80));
-	float chroma_w = smoothstep(0.15, 0.70, chroma);
-	float expand = 0.45 * strength * energy_w * chroma_w;
-	if (lum > min_c + 1e-5) {
+	float energy_w = allow_neg
+		? smoothstep(0.08, 0.85, max(lum, peak * 0.85))
+		: smoothstep(0.12, 1.15, max(lum, peak * 0.80));
+	float chroma_w = smoothstep(allow_neg ? 0.10 : 0.15, 0.65, chroma);
+	float expand = (allow_neg ? 0.55 : 0.45) * strength * energy_w * chroma_w;
+	if (!allow_neg && lum > min_c + 1e-5) {
 		float max_safe = max((lum / (lum - min_c)) - 1.0, 0.0);
 		expand = min(expand, max_safe * 0.95);
 	}
 	if (expand <= 1e-4) {
 		return min(pos, vec3(headroom));
 	}
+	float min_floor = allow_neg ? (-headroom * 0.55) : 0.0;
 	vec3 expanded = vec3(lum) + ((pos - vec3(lum)) * (1.0 + expand));
-	return clamp(expanded, vec3(0.0), vec3(headroom));
+	return clamp(expanded, vec3(min_floor), vec3(headroom));
 }
 
 /// Evaluates `sub_8217E428`'s parabolic-band-clamped CDF power curve `pw = eq^2` directly from
@@ -365,7 +369,7 @@ void main() {
 		float l_exp = l * applied;
 		float tone_scale = applied * state.v[S_CURVE_SCALE];
 		if (params.reserved0.y > 1.5) {
-			vec3 agx_in = max(c, vec3(0.0)) * tone_scale * brightness * 0.75;
+			vec3 agx_in = max(c, vec3(0.0)) * tone_scale * brightness;
 			col = fable_agx_hdr(agx_in, headroom);
 		} else {
 			float peak_c = max(max(c.r, c.g), c.b);
@@ -436,9 +440,11 @@ void main() {
 		}
 	}
 
-	if (hdr && params.reserved2.x > 0.001) {
-		col = fable_hdr_color_volume(col, headroom, params.reserved2.x * hdr_blend);
+	bool allow_neg_scrgb = hdr && params.reserved2.x > 1.5;
+	if (hdr && params.reserved2.x > 0.5) {
+		col = fable_hdr_color_volume(col, headroom, hdr_blend, allow_neg_scrgb);
 	}
 
-	imageStore(color_image, coord, vec4(max(col, vec3(0.0)), texel.a));
+	vec3 store_min = allow_neg_scrgb ? vec3(-headroom * 0.55) : vec3(0.0);
+	imageStore(color_image, coord, vec4(clamp(col, store_min, vec3(headroom)), texel.a));
 }

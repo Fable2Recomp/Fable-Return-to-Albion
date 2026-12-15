@@ -861,7 +861,8 @@ void fragment() {
     if (FABLE_MODE > 3.5) {
         ambient_half = fable_bake_amb3(FABLE_LIGHTMAP_UV) * fable_lightmap_rgb() * darken;
     }
-    FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken);
+    FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken)
+        + (fable_sample_baked_gi(fable_world, world_normal) * max(combined_ao, 0.15));
 #ifdef FABLE_GLASS_ENABLED
     glass_ambient_ref = amb_fill;
 #endif
@@ -873,7 +874,8 @@ void fragment() {
         if (FABLE_MODE > 3.5) {
             ambient_half = fable_bake_amb3(FABLE_LIGHTMAP_UV) * fable_lightmap_rgb() * darken;
         }
-        FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken);
+        FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken)
+        + (fable_sample_baked_gi(fable_world, world_normal) * max(combined_ao, 0.15));
 #ifdef FABLE_GLASS_ENABLED
         glass_ambient_ref = amb_fill;
 #endif
@@ -922,7 +924,8 @@ void fragment() {
         ambient_half = fable_sky_tether(ambient_half);
     }
 
-    FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken);
+    FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken)
+        + (fable_sample_baked_gi(fable_world, world_normal) * max(combined_ao, 0.15));
 #ifdef FABLE_GLASS_ENABLED
     glass_ambient_ref = amb_fill;
 #endif

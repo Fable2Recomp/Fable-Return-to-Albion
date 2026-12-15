@@ -1031,6 +1031,7 @@ public partial class Engine_ShaderWarmup : Node
 		Refii.Renderer.Mobile.MobileStableLightCounts.Mount(_viewport);
 		Refii.Lighting.Engine_LevelAmbientOcclusion.EnsureFallbackTextureBound();
 		Refii.Lighting.Engine_LevelShadowMaps.EnsureFallbackAtlasBound();
+		Refii.Lighting.Engine_LevelStaticLighting.EnsureFallbackTexturesBound();
 		Refii.Lighting.Engine_LightTable.EnsureFallbackBound();
 		Refii.Ui.Engine_UiParticles.WarmQuadShader();
 
