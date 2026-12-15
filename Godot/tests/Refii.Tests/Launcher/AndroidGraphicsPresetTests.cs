@@ -64,7 +64,7 @@ public sealed class AndroidGraphicsPresetTests
         AssertThat(values["tree_shadow_reach"]).IsEqual("stated");
         AssertThat(values["sun_shadow_map"]).IsEqual("2048");
         AssertThat(values["hdr_2d"]).IsEqual("false");
-        AssertThat(values["placed_light_limit"]).IsEqual("32");
+        AssertThat(values["placed_light_limit"]).IsEqual("7");
         AssertThat(values["sun_shadow_distance"]).IsEqual("100");
         AssertThat(values["sun_shadow_reach_scale"]).IsEqual("0.75");
         AssertThat(values["tree_trunk_lod"]).IsEqual("true");

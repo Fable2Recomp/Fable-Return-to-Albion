@@ -24,10 +24,13 @@ const float PI = 3.14159265359;
 
 vec3 reconstruct_view_pos(ivec2 depth_px, float raw_depth) {
 	vec2 uv = (vec2(depth_px) + 0.5) * params.inv_sizes.zw;
-	vec4 clip = vec4(uv * 2.0 - 1.0, raw_depth, 1.0);
-	vec4 view = params.inv_projection * clip;
-	float safe_w = abs(view.w) > 1e-6 ? view.w : (view.w >= 0.0 ? 1e-6 : -1e-6);
-	return view.xyz / safe_w;
+	vec2 c = uv * 2.0 - 1.0;
+	float vx = c.x * params.inv_projection[0].x + raw_depth * params.inv_projection[2].x + params.inv_projection[3].x;
+	float vy = c.y * params.inv_projection[1].y + raw_depth * params.inv_projection[2].y + params.inv_projection[3].y;
+	float vz = raw_depth * params.inv_projection[2].z + params.inv_projection[3].z;
+	float vw = raw_depth * params.inv_projection[2].w + params.inv_projection[3].w;
+	float safe_w = abs(vw) > 1e-6 ? vw : (vw >= 0.0 ? 1e-6 : -1e-6);
+	return vec3(vx, vy, vz) / safe_w;
 }
 
 vec2 project_view_to_uv(vec3 view_pos) {
@@ -127,30 +130,38 @@ void main() {
 		return;
 	}
 
-	// Reconstruct crisp face normal using 2nd-order affine raw-depth planarity so grazing eaves,
-	// narrow chamfers, and silhouettes never pick across-corner depth jumps or smear normals.
+	int num_dirs = clamp(int(params.tuning.x + 0.5), 2, 4);
+	int num_steps = clamp(int(params.tuning.y + 0.5), 3, 6);
+
 	ivec2 fp_l = max(fp - ivec2(1, 0), ivec2(0));
 	ivec2 fp_r = min(fp + ivec2(1, 0), depth_max);
 	ivec2 fp_u = max(fp - ivec2(0, 1), ivec2(0));
 	ivec2 fp_d = min(fp + ivec2(0, 1), depth_max);
-	ivec2 fp_l2 = max(fp - ivec2(2, 0), ivec2(0));
-	ivec2 fp_r2 = min(fp + ivec2(2, 0), depth_max);
-	ivec2 fp_u2 = max(fp - ivec2(0, 2), ivec2(0));
-	ivec2 fp_d2 = min(fp + ivec2(0, 2), depth_max);
 
 	float d_l = texelFetch(depth_tex, fp_l, 0).r;
 	float d_r = texelFetch(depth_tex, fp_r, 0).r;
 	float d_u = texelFetch(depth_tex, fp_u, 0).r;
 	float d_d = texelFetch(depth_tex, fp_d, 0).r;
-	float d_l2 = texelFetch(depth_tex, fp_l2, 0).r;
-	float d_r2 = texelFetch(depth_tex, fp_r2, 0).r;
-	float d_u2 = texelFetch(depth_tex, fp_u2, 0).r;
-	float d_d2 = texelFetch(depth_tex, fp_d2, 0).r;
 
-	float err_l = d_l > 1e-6 ? min(abs(d_c - d_l), d_l2 > 1e-6 ? abs((2.0 * d_l - d_l2) - d_c) : 1e9) : 1e9;
-	float err_r = d_r > 1e-6 ? min(abs(d_r - d_c), d_r2 > 1e-6 ? abs((2.0 * d_r - d_r2) - d_c) : 1e9) : 1e9;
-	float err_u = d_u > 1e-6 ? min(abs(d_c - d_u), d_u2 > 1e-6 ? abs((2.0 * d_u - d_u2) - d_c) : 1e9) : 1e9;
-	float err_d = d_d > 1e-6 ? min(abs(d_d - d_c), d_d2 > 1e-6 ? abs((2.0 * d_d - d_d2) - d_c) : 1e9) : 1e9;
+	float err_l = d_l > 1e-6 ? abs(d_c - d_l) : 1e9;
+	float err_r = d_r > 1e-6 ? abs(d_r - d_c) : 1e9;
+	float err_u = d_u > 1e-6 ? abs(d_c - d_u) : 1e9;
+	float err_d = d_d > 1e-6 ? abs(d_d - d_c) : 1e9;
+	if (num_dirs >= 3) {
+		// Reconstruct crisp face normal using 2nd-order affine raw-depth planarity on High/Ultra tiers.
+		ivec2 fp_l2 = max(fp - ivec2(2, 0), ivec2(0));
+		ivec2 fp_r2 = min(fp + ivec2(2, 0), depth_max);
+		ivec2 fp_u2 = max(fp - ivec2(0, 2), ivec2(0));
+		ivec2 fp_d2 = min(fp + ivec2(0, 2), depth_max);
+		float d_l2 = texelFetch(depth_tex, fp_l2, 0).r;
+		float d_r2 = texelFetch(depth_tex, fp_r2, 0).r;
+		float d_u2 = texelFetch(depth_tex, fp_u2, 0).r;
+		float d_d2 = texelFetch(depth_tex, fp_d2, 0).r;
+		if (d_l > 1e-6 && d_l2 > 1e-6) err_l = min(err_l, abs((2.0 * d_l - d_l2) - d_c));
+		if (d_r > 1e-6 && d_r2 > 1e-6) err_r = min(err_r, abs((2.0 * d_r - d_r2) - d_c));
+		if (d_u > 1e-6 && d_u2 > 1e-6) err_u = min(err_u, abs((2.0 * d_u - d_u2) - d_c));
+		if (d_d > 1e-6 && d_d2 > 1e-6) err_d = min(err_d, abs((2.0 * d_d - d_d2) - d_c));
+	}
 
 	bool use_r = (d_r > 1e-6) && ((d_l <= 1e-6) || err_r < err_l);
 	bool use_d = (d_d > 1e-6) && ((d_u <= 1e-6) || err_d < err_u);
@@ -185,8 +196,6 @@ void main() {
 		return;
 	}
 
-	int num_dirs = clamp(int(params.tuning.x + 0.5), 2, 4);
-	int num_steps = clamp(int(params.tuning.y + 0.5), 3, 6);
 	float slope_bias = params.tuning.z + min(0.04, lin_z * 0.0008);
 	vec2 noise = spatial_noise(tp);
 

@@ -103,6 +103,50 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 	/// <item><description><c>&gt;= 8192</c> (High / Quality): 1:1 full-res trace, 4 directions x 5 steps (20 horizon pairs).</description></item>
 	/// </list>
 	/// </summary>
+	private static string? _ssaoQuality;
+
+	/// <summary>Clears cached config values so <c>ssao_quality</c> re-reads cleanly on preset switches.</summary>
+	public static void ReloadConfig() => _ssaoQuality = null;
+
+	private static string ConfiguredSsaoQuality
+	{
+		get
+		{
+			if (_ssaoQuality is null)
+			{
+				try
+				{
+					_ssaoQuality = Engine_RefiiConfig.String(Engine_RefiiConfig.Read(out _), "ssao_quality", "balanced");
+				}
+				catch (Exception)
+				{
+					_ssaoQuality = "balanced";
+				}
+			}
+
+			return _ssaoQuality;
+		}
+	}
+
+	/// <summary>
+	/// Resolves trace/output resolution and ray counts from <paramref name="ssaoQuality"/>
+	/// (<c>"low"</c>/<c>"balanced"</c> = half-res 2x3, <c>"high"</c> = half-res 3x3,
+	/// <c>"ultra"</c> = full-res 3x4). Pure.
+	/// </summary>
+	public static (Vector2I TraceSize, Vector2I OutSize, int Directions, int Steps) ResolveQualityTier(
+		Vector2I fullSize,
+		string? ssaoQuality)
+	{
+		Vector2I full = new(Math.Max(1, fullSize.X), Math.Max(1, fullSize.Y));
+		Vector2I half = new(Math.Max(1, (full.X + 1) / 2), Math.Max(1, (full.Y + 1) / 2));
+		return ssaoQuality?.Trim().ToLowerInvariant() switch
+		{
+			"high" => (half, full, 3, 3),
+			"ultra" => (full, full, 3, 4),
+			_ => (half, full, 2, 3),
+		};
+	}
+
 	public static (Vector2I TraceSize, Vector2I OutSize, int Directions, int Steps) ResolveQualityTier(
 		Vector2I fullSize,
 		int terrainAoResolution)
@@ -425,7 +469,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		}
 
 		(Vector2I traceSize, Vector2I outSize, int numDirs, int numSteps) =
-			ResolveQualityTier(fullSize, Engine_LevelAmbientOcclusion.TerrainAoResolution);
+			ResolveQualityTier(fullSize, ConfiguredSsaoQuality);
 
 		EnsureTargets(traceSize, outSize);
 		if (Engine_RdHealth.IsDeviceLost || !_rawTraceTex.IsValid || !_outAoTex.IsValid)

@@ -510,7 +510,7 @@ void fragment() {
 	float tl_total = 0.0;
 	bool tl_dropped = false;
 
-#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MAX_LAYERS)
+#ifdef FABLE_LITE_TERRAIN_MAX_LAYERS
 	// Scalar top-K insertion registers (1 <= K <= 4) avoid OpVectorExtractDynamic on DXIL.
 	float w0 = 0.0, g0 = 0.0; int i0 = -1;
 	float w1 = 0.0, g1 = 0.0; int i1 = -1;
@@ -578,7 +578,7 @@ void fragment() {
 	}
 	tl_dropped = tl_sampled < tl_weighed;
 #else
-#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MIN_WEIGHT)
+#ifdef FABLE_LITE_TERRAIN_MIN_WEIGHT
 	float tl_low_w = 0.0;
 	float tl_low_g = 1.0;
 	int tl_low_i = 0;
@@ -594,7 +594,7 @@ void fragment() {
 			if (weight_sum > 0.001) {
 				break;
 			}
-#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MIN_WEIGHT)
+#ifdef FABLE_LITE_TERRAIN_MIN_WEIGHT
 			if (tl_low_w > 0.0) {
 				slice = tl_low_i;
 				w = tl_low_w;
@@ -613,7 +613,7 @@ void fragment() {
 			if (w <= 0.001) {
 				continue;
 			}
-#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MIN_WEIGHT)
+#ifdef FABLE_LITE_TERRAIN_MIN_WEIGHT
 			tl_total += w;
 			if (w < FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE) {
 				tl_dropped = true;
@@ -832,13 +832,17 @@ void fragment() {
 #if defined(FABLE_LITE_MODERN) || defined(FABLE_MODERN_DIRECT)
 	// THE MODERN MODEL EMITS NONE OF IT. The ground is never amb3, so `fable_ambient` scales the
 	// whole authored term below by max(1 - fable_unified, 0) = 0: the lightmap fetch and the tether
-	// are compiled out, and the flat floor is what reaches EMISSION. The cavity and contact AO
+	// are compiled out, and the flat floor + baked static GI reach EMISSION. The cavity and contact AO
 	// occlude both the GI and the ambient floor.
-	EMISSION = final * fable_ambient_occluded(vec3(0.0), combined_ao, darken);
+	vec3 world_normal = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	EMISSION = final * (fable_ambient_occluded(vec3(0.0), combined_ao, darken)
+		+ (fable_sample_baked_gi(fable_world, world_normal) * max(combined_ao, 0.15)));
 	AO = combined_ao;
 #else
 	if (FABLE_UNIFIED > 0.999) {
-		EMISSION = final * fable_ambient_occluded(vec3(0.0), combined_ao, darken);
+		vec3 world_normal = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+		EMISSION = final * (fable_ambient_occluded(vec3(0.0), combined_ao, darken)
+			+ (fable_sample_baked_gi(fable_world, world_normal) * max(combined_ao, 0.15)));
 		AO = combined_ao;
 	} else {
 	// D3D12 warning: `lightmap` uses `filter_linear` (no mipmaps) and sits inside divergent

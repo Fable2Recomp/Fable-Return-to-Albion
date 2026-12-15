@@ -1068,7 +1068,7 @@ public partial class GameEntities : Node3D
             if (!hasPreExistingNode && !LoadHold &&
                 Refii.Entities.Engine_EntityCreateBudget.Defer(
                     _createdThisFrame,
-                    MaxCreationsPerFrame,
+                    MaxGameplayCreationsPerFrame,
                     _createTicksThisFrame * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
                     DefaultEntityCreateBudgetMs))
             {
@@ -1314,7 +1314,7 @@ public partial class GameEntities : Node3D
             bool hasExistingNode = existingNode is not null && GodotObject.IsInstanceValid(existingNode);
             if (!hasExistingNode)
             {
-                int maxCreations = LoadHold ? MaxCreationsPerLoadFrame : MaxCreationsPerFrame;
+                int maxCreations = LoadHold ? MaxCreationsPerLoadFrame : MaxGameplayCreationsPerFrame;
                 double budgetMs = LoadHold ? CreateMillisecondsPerLoadFrame : DefaultEntityCreateBudgetMs;
                 double createSpentMs = _createTicksThisFrame * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (Refii.Entities.Engine_EntityCreateBudget.Defer(
@@ -3201,8 +3201,8 @@ public partial class GameEntities : Node3D
 
     private static long _unchangedSkippedTotal;
 
-    /// <summary>And never more, however cheap: a crowd arriving together is still a crowd.</summary>
-    private const int MaxCreationsPerFrame = 128;
+    /// <summary>Hard ceiling on new entity node builds per gameplay frame so sudden combat waves spread smoothly.</summary>
+    private const int MaxGameplayCreationsPerFrame = 6;
 
     /// <summary>The same limit while the world holds the guest behind its loading screen.</summary>
     private const int MaxCreationsPerLoadFrame = 2048;

@@ -308,8 +308,15 @@ void eval_direct_lights(
 		}
 		vec4 col_flags = gi_lights.lights[lo + 1];
 		uint flags = floatBitsToUint(col_flags.w);
-		if (direct_static_only && (flags & GI_FLAG_STATIC_BAKED) == 0u) {
-			continue;
+		float role_share = 1.0;
+		if (direct_static_only) {
+			if ((flags & GI_FLAG_STATIC_BAKED) != 0u) {
+				role_share = 1.0;
+			} else if ((flags & GI_FLAG_STATIONARY_HERO) != 0u) {
+				role_share = 0.65;
+			} else {
+				continue;
+			}
 		}
 		float dist = sqrt(max(dist2, 1e-6));
 		vec3 ldir = to_light / dist;
@@ -330,7 +337,7 @@ void eval_direct_lights(
 		if (trace_shadow_occluded(pos, pos_range.xyz, dist)) {
 			continue;
 		}
-		vec3 contrib = col_flags.rgb * (atten * ndotl);
+		vec3 contrib = col_flags.rgb * (atten * ndotl * role_share);
 		if ((flags & GI_FLAG_INDOOR_LIGHT) != 0u) {
 			indoor_out += contrib;
 		} else {

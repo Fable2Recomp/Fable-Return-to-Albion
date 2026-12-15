@@ -481,16 +481,34 @@ void fragment() {
 		}
 
 		_idle = 0f;
-		Frame(front + Clearance);
 		FableFx.LapAt = System.Diagnostics.Stopwatch.GetTimestamp();
+		int aliveParticles = 0;
 		foreach (Live live in _alive.Values)
 		{
 			live.Fx.Step(delta, _camera);
+			aliveParticles += live.Fx.DebugAlive;
 		}
 
 		foreach (OneShot burst in _bursts)
 		{
 			burst.Fx.Step(delta, _camera);
+			aliveParticles += burst.Fx.DebugAlive;
+		}
+
+		if (aliveParticles > 0)
+		{
+			Frame(front + Clearance);
+		}
+		else if (_view is not null)
+		{
+			if (_quad is not null && _quad.Visible)
+			{
+				_quad.Visible = false;
+			}
+			if (_view.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+			{
+				_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+			}
 		}
 	}
 
@@ -609,7 +627,7 @@ void fragment() {
 			_view.Size = pixels;
 		}
 
-		_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Always;
+		_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
 	}
 
 	private void Idle(float delta)

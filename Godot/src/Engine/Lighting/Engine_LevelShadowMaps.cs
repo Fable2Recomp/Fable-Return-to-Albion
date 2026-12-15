@@ -737,6 +737,13 @@ public static partial class Engine_LevelShadowMaps
 
 	private static readonly object ActiveScenarioGate = new();
 	private static string _activeScenarioKey = string.Empty;
+	private static string _loadedScenarioKey = string.Empty;
+	private static int _loadedResolution;
+	private static int _loadedLightsPerMap;
+	private static float _loadedPlacedRange;
+	private static float _loadedInteriorReachScale;
+	private static bool _loadedFromPrebaked;
+	private static bool _loadedUpToDate;
 
 	/// <summary>
 	/// Loads and binds the scenario's <c>.shadows</c> file if present on disk, or binds a neutral
@@ -753,7 +760,18 @@ public static partial class Engine_LevelShadowMaps
 
 		if (Refii.Core.Engine_RendererMode.ClassicActive || Engine_BakePolicy.LevelsIgnoreBakes)
 		{
-			Clear();
+			if (Current is not null)
+			{
+				Clear();
+			}
+			else
+			{
+				lock (ActiveScenarioGate)
+				{
+					_activeScenarioKey = string.Empty;
+					_loadedScenarioKey = string.Empty;
+				}
+			}
 			return true;
 		}
 
@@ -761,9 +779,23 @@ public static partial class Engine_LevelShadowMaps
 		// valid prebaked assets are accepted unconditionally regardless of preset resolution.
 		string relPath = GetShadowMapRelativePath(level, gdbPath);
 		string diskPath = GetShadowMapDiskPath(level, gdbPath);
+		int reqRes = ConfiguredAtlasResolution;
+		int reqLights = ConfiguredLightsPerMap;
+		float reqPlacedRange = Engine_LevelLights.PlacedRange;
+		float reqInteriorReach = Engine_LevelLights.BuildingInteriorReachScale;
 		lock (ActiveScenarioGate)
 		{
 			_activeScenarioKey = diskPath;
+			if (Current is not null &&
+			    string.Equals(_loadedScenarioKey, diskPath, StringComparison.OrdinalIgnoreCase) &&
+			    (_loadedFromPrebaked ||
+			     (_loadedResolution == reqRes &&
+			      _loadedLightsPerMap == reqLights &&
+			      MathF.Abs(_loadedPlacedRange - reqPlacedRange) < 1e-4f &&
+			      MathF.Abs(_loadedInteriorReachScale - reqInteriorReach) < 1e-4f)))
+			{
+				return _loadedFromPrebaked || _loadedUpToDate;
+			}
 		}
 
 		byte[]? raw = null;
@@ -855,6 +887,16 @@ public static partial class Engine_LevelShadowMaps
 			previous.RuntimeTextureArray = null;
 		}
 
+		lock (ActiveScenarioGate)
+		{
+			_loadedScenarioKey = diskPath;
+			_loadedResolution = reqRes;
+			_loadedLightsPerMap = reqLights;
+			_loadedPlacedRange = reqPlacedRange;
+			_loadedInteriorReachScale = reqInteriorReach;
+			_loadedFromPrebaked = Engine_BakePackResolver.TryReadPrebakedBytes(BakeAssetKind.Shadows, relPath, out _, out _, out _);
+			_loadedUpToDate = upToDate;
+		}
 		BindAtlasTexture(container);
 		Engine_LightTable.RebindShadowMap(container);
 		GD.Print(
@@ -889,6 +931,17 @@ public static partial class Engine_LevelShadowMaps
 		{
 			previous.Texels = Array.Empty<ushort>();
 			previous.RuntimeTextureArray = null;
+		}
+
+		lock (ActiveScenarioGate)
+		{
+			_loadedScenarioKey = expectedKey;
+			_loadedResolution = container.AtlasSize;
+			_loadedLightsPerMap = ConfiguredLightsPerMap;
+			_loadedPlacedRange = Engine_LevelLights.PlacedRange;
+			_loadedInteriorReachScale = Engine_LevelLights.BuildingInteriorReachScale;
+			_loadedFromPrebaked = false;
+			_loadedUpToDate = true;
 		}
 
 		int atlasSize = container.AtlasSize;
@@ -1036,9 +1089,10 @@ public static partial class Engine_LevelShadowMaps
 
 	private static void Clear(bool preserveActiveScenario)
 	{
-		if (!preserveActiveScenario)
+		lock (ActiveScenarioGate)
 		{
-			lock (ActiveScenarioGate)
+			_loadedScenarioKey = string.Empty;
+			if (!preserveActiveScenario)
 			{
 				_activeScenarioKey = string.Empty;
 			}

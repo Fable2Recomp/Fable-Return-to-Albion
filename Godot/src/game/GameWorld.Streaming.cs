@@ -1156,6 +1156,16 @@ public partial class GameWorld
 			}
 
 			string buildDestination = $"{start.World}/{start.Level}";
+			string buildKey = $"{buildDestination}|{targetScenario}";
+			if (_latchedFailedTarget.Length != 0)
+			{
+				if (string.Equals(_latchedFailedTarget, buildKey, System.StringComparison.Ordinal))
+				{
+					return;
+				}
+				_latchedFailedTarget = string.Empty;
+			}
+
 			_regionPark.DiscardSlot(GameRegionPark.SlotFor(buildDestination), DisposeParkedRegion);
 
 			StartBuild(assets, start, targetScenario);
@@ -1267,6 +1277,10 @@ public partial class GameWorld
 			if (failed)
 			{
 				string destination = $"{start.World}/{start.Level}";
+				if (_hasMountedAnyRegion)
+				{
+					_latchedFailedTarget = $"{destination}|{currentScenario}";
+				}
 				if (destination != _reportedFailure)
 				{
 					_reportedFailure = destination;
@@ -1408,6 +1422,7 @@ public partial class GameWorld
 	/// </summary>
 	private void TearDownRegion()
 	{
+		Refii.Lighting.Engine_LevelShadowPrebuild.ClearActiveScenario();
 		Refii.Core.Engine_FreeCamera.DevFreeCamActive = false;
 		GameDevTabLua.ReleaseWorldPause();
 		Refii.Level.Engine_PropStreamer.StopAll();

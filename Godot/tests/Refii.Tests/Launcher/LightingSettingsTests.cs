@@ -17,19 +17,19 @@ public class LightingSettingsTests
     public void TestLightingRangesFollowMainGraphicsPresets()
     {
         var ultraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.DesktopForwardPlus)!;
-        AssertThat(ultraLow["placed_light_range"]).IsEqual("45.0");
+        AssertThat(ultraLow["placed_light_range"]).IsEqual("35.0");
         AssertThat(ultraLow["placed_shadow_range"]).IsEqual("30.0");
         AssertThat(ultraLow["terrain_ao_resolution"]).IsEqual("2048");
         AssertThat(ultraLow["static_shadow_resolution"]).IsEqual("2048");
 
         var balanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
-        AssertThat(balanced["placed_light_range"]).IsEqual("65.0");
+        AssertThat(balanced["placed_light_range"]).IsEqual("50.0");
         AssertThat(balanced["placed_shadow_range"]).IsEqual("50.0");
         AssertThat(balanced["terrain_ao_resolution"]).IsEqual("4096");
         AssertThat(balanced["static_shadow_resolution"]).IsEqual("2048");
 
         var ultra = GraphicsPresets.Values(GraphicsPresets.Ultra, SettingMetadata.DesktopForwardPlus)!;
-        AssertThat(ultra["placed_light_range"]).IsEqual("85.0");
+        AssertThat(ultra["placed_light_range"]).IsEqual("80.0");
         AssertThat(ultra["placed_shadow_range"]).IsEqual("70.0");
         AssertThat(ultra["terrain_ao_resolution"]).IsEqual("8192");
         AssertThat(ultra["static_shadow_resolution"]).IsEqual("4096");
@@ -43,11 +43,11 @@ public class LightingSettingsTests
         AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
 
         // Tweak light range -> custom
-        values["placed_light_range"] = "50.0";
+        values["placed_light_range"] = "65.0";
         AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Custom);
 
         // Restore it -> balanced
-        values["placed_light_range"] = "65.0";
+        values["placed_light_range"] = "50.0";
         AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
 
         // Tweak shadow range -> custom

@@ -194,7 +194,9 @@ public partial class Engine_LightShadowBudget
 			Engine_LightingFrame.ModernModel,
 			Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable3);
 
-		int maxShafts = Engine_VolumetricLightShafts.EffectiveMaxActiveShaftLights(Engine_LevelLighting.SunShadowMap);
+		int maxShafts = Engine_VolumetricLightShafts.EffectiveMaxActiveShaftLights(
+			Engine_LevelLighting.SunShadowMap,
+			Engine_VolumetricLightShafts.ConfiguredShaftLimit);
 		if (maxShafts <= 0)
 		{
 			_cachedShaftValid = false;

@@ -815,7 +815,6 @@ vec3 fable_ambient_occluded(vec3 bake, float modern_ao, vec3 modern_darken) {
 /// flickering radius (`row1.x`) without moving the node's spatial AABB when shrinking.
 /// Unregistered lights (FX lights, spell lights, mod lights) use `clamp(godot_attenuation, 0.0, 1.0)`
 /// directly.
-#ifndef FABLE_LITE
 global uniform sampler3D fable_baked_gi_indirection : filter_nearest, repeat_disable;
 global uniform sampler3D fable_baked_gi_indoor : filter_linear, repeat_disable;
 global uniform sampler3D fable_baked_gi_night : filter_linear, repeat_disable;
@@ -855,11 +854,19 @@ vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
 	vec3 brick_texel = (vec3(float(bx), float(by), float(bz)) * 4.0) + vec3(0.5) + (local_frac * 3.0);
 	vec3 pool_uv = brick_texel / pool_size;
 
-	vec3 indoor = textureLod(fable_baked_gi_indoor, pool_uv, 0.0).rgb * fable_baked_gi_weights.x;
-	vec3 night = textureLod(fable_baked_gi_night, pool_uv, 0.0).rgb * fable_baked_gi_weights.y;
-	vec3 sky = textureLod(fable_baked_gi_sky, pool_uv, 0.0).rgb * fable_baked_gi_sky_tint.rgb * fable_baked_gi_weights.z;
+	// Uniform-gated reads skip night emission during midday and sky fill indoors across the whole wavefront.
+	vec3 indoor = fable_baked_gi_weights.x > 0.005
+		? textureLod(fable_baked_gi_indoor, pool_uv, 0.0).rgb * fable_baked_gi_weights.x
+		: vec3(0.0);
+	vec3 night = fable_baked_gi_weights.y > 0.005
+		? textureLod(fable_baked_gi_night, pool_uv, 0.0).rgb * fable_baked_gi_weights.y
+		: vec3(0.0);
+	vec3 sky = fable_baked_gi_weights.z > 0.005
+		? textureLod(fable_baked_gi_sky, pool_uv, 0.0).rgb * fable_baked_gi_sky_tint.rgb * fable_baked_gi_weights.z
+		: vec3(0.0);
 	vec3 total = (indoor + night + sky) * fable_baked_gi_weights.w;
 
+#ifndef FABLE_LITE
 	vec4 dir_info = textureLod(fable_baked_gi_dir, pool_uv, 0.0);
 	vec3 dom_dir = (dir_info.xyz * 2.0) - vec3(1.0);
 	float dir_len2 = dot(dom_dir, dom_dir);
@@ -869,14 +876,10 @@ vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
 		float half_lambert = clamp(0.5 + (0.5 * ndotl), 0.15, 1.35);
 		total *= mix(1.0, half_lambert, clamp(dir_info.w, 0.0, 0.85));
 	}
+#endif
 
 	return max(total, vec3(0.0));
 }
-#else
-vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
-	return vec3(0.0);
-}
-#endif
 
 vec2 fable_octahedral_uv(vec3 dir) {
 	vec3 n = dir / max(abs(dir.x) + abs(dir.y) + abs(dir.z), 1e-6);

@@ -307,6 +307,12 @@ public static partial class RuntimeCVarsGodot
             "Enable GTAO (Screen-Space Ambient Occlusion / SSAO) contact & crevice darkening in Modern mode.",
             Capabilities: SettingCapabilities.ForwardPlus),
 
+        new("ssao_quality", LightingCategory, RuntimeCVarType.String, "balanced",
+            "Quality preset for custom PreOpaque GTAO screen-space ambient occlusion: "
+            + "Low/Balanced run half-res 2x3 horizon tracing, High runs half-res 3x3, Ultra runs full-res 3x4.",
+            "low|Low,balanced|Balanced,high|High,ultra|Ultra",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
         new("baked_ao_enabled", LightingCategory, RuntimeCVarType.Bool, "true",
             "Enable Baked Ambient Occlusion (pre-baked model self-AO and cropped GPU ground contact AO) in Modern mode."),
 
@@ -419,6 +425,16 @@ public static partial class RuntimeCVarsGodot
             "Whether the modern model uses Godot's 3D Volumetric Fog in the near-to-mid field "
             + "so dynamic lights, spot shadows, and sun cascades scatter through the fog and "
             + "produce volumetric light shafts. Modern model only.",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_fog_quality", LightingCategory, RuntimeCVarType.String, "balanced",
+            "3D Volumetric Fog froxel grid density: Low/Balanced (48x48), High (64x48), Ultra (64x64).",
+            "low|Low,balanced|Balanced,high|High,ultra|Ultra",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_shaft_limit", LightingCategory, RuntimeCVarType.Int, "4",
+            "Maximum active local volumetric light shafts ray-marched per frame on Forward+ (0 to 16).",
+            "0|Off (0),2|2,4|4 (Balanced),6|6 (High),8|8 (Ultra),12|12,16|16",
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("baked_light_weight", LightingCategory, RuntimeCVarType.Double, "0.45",

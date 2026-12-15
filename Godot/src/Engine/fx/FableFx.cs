@@ -53,7 +53,7 @@ public partial class FableFx : Node3D
 
 	public const string AddLayerShaderPath = "res://src/Engine/fx/fx_particle_addone.gdshader";
 
-	private const double GameplayBuildBudgetMs = 1.5;
+	private const double GameplayBuildBudgetMs = 1.0;
 	private static long _frameBuildTicks;
 	private static int _frameBuildCount;
 
@@ -233,6 +233,7 @@ public partial class FableFx : Node3D
 	/// <summary>Displacement mesh effects: instances in the displacement layer's world, by path;
 	/// the node in <see cref="_meshNodes"/> is kept for its MultiMesh and never enters the tree.</summary>
 	private readonly Dictionary<string, Engine_FxLayerInstance> _meshInstances = new();
+	private readonly FxPlacement[] _singlePlacement = new FxPlacement[1];
 	private bool _built;
 	private string _builtName = string.Empty;
 	private bool _hasDisplacement;
@@ -2246,7 +2247,8 @@ public partial class FableFx : Node3D
 			placement.EffectName = _effectName;
 		}
 
-		_system.Build(bank, new[] { placement });
+		_singlePlacement[0] = placement;
+		_system.Build(bank, _singlePlacement);
 		_system.GroundConform = placement.EffectHash != 0u && Engine_FxGroundConform.ShouldConformEffect(placement.EffectHash);
 		BuildPieces(bank, placement);
 		_hasDisplacement = _system.HasDisplacement;

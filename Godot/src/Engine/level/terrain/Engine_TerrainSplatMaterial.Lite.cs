@@ -23,6 +23,7 @@ public static partial class Engine_TerrainSplatMaterial
     private static readonly System.Collections.Generic.List<WeakReference<ShaderMaterial>> FullSplats = new();
     private static bool _fullTerrainWeatherHooked;
     private static (bool SurfaceWeather, bool CloudShadows) _lastFullTerrainWeatherFlags;
+    private static (int MaxLayers, double MinWeight) _lastFullTerrainSplatLevers;
 
     private static void EnsureFullTerrainWeatherHook()
     {
@@ -40,6 +41,7 @@ public static partial class Engine_TerrainSplatMaterial
 
             _fullTerrainWeatherHooked = true;
             _lastFullTerrainWeatherFlags = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+            _lastFullTerrainSplatLevers = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
             Refii.Core.Engine_RefiiConfig.OnConfigChanged += static (name, _) =>
             {
                 if (Refii.Models.Engine_ShaderSpecialisation.IsDynamicWeatherConfigKey(name))
@@ -58,15 +60,17 @@ public static partial class Engine_TerrainSplatMaterial
         }
 
         (bool surfaceWeather, bool cloudShadows) next = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+        (int maxLayers, double minWeight) nextLevers = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
         System.Collections.Generic.List<ShaderMaterial> live;
         lock (FullSplatGate)
         {
-            if (next == _lastFullTerrainWeatherFlags)
+            if (next == _lastFullTerrainWeatherFlags && nextLevers == _lastFullTerrainSplatLevers)
             {
                 return;
             }
 
             _lastFullTerrainWeatherFlags = next;
+            _lastFullTerrainSplatLevers = nextLevers;
             live = new System.Collections.Generic.List<ShaderMaterial>(FullSplats.Count);
             for (int i = FullSplats.Count - 1; i >= 0; i--)
             {
@@ -86,7 +90,7 @@ public static partial class Engine_TerrainSplatMaterial
         {
             if (Refii.Models.Engine_ShaderSpecialisation.Load(
                     ShaderPath,
-                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: false),
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: false, nextLevers.maxLayers, nextLevers.minWeight),
                     baseShader) is { } updated)
             {
                 splat.Shader = updated;
@@ -95,7 +99,7 @@ public static partial class Engine_TerrainSplatMaterial
             if (NoCliff.TryGetValue(splat, out ShaderMaterial? noCliffCopy) &&
                 Refii.Models.Engine_ShaderSpecialisation.Load(
                     ShaderPath,
-                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: true),
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: true, nextLevers.maxLayers, nextLevers.minWeight),
                     baseShader) is { } updatedNoCliff)
             {
                 noCliffCopy.Shader = updatedNoCliff;
@@ -121,14 +125,15 @@ public static partial class Engine_TerrainSplatMaterial
 
         EnsureFullTerrainWeatherHook();
         (bool surfaceWeather, bool cloudShadows) = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+        (int maxLayers, double minWeight) = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
         Shader? baseShader = Refii.Models.Engine_ShaderSpecialisation.LoadFile(ShaderPath);
         _ = Refii.Models.Engine_ShaderSpecialisation.Load(
             ShaderPath,
-            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false),
+            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false, maxLayers, minWeight),
             baseShader);
         _ = Refii.Models.Engine_ShaderSpecialisation.Load(
             ShaderPath,
-            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: true),
+            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: true, maxLayers, minWeight),
             baseShader);
     }
 
@@ -254,9 +259,10 @@ public static partial class Engine_TerrainSplatMaterial
         {
             EnsureFullTerrainWeatherHook();
             (bool surfaceWeather, bool cloudShadows) = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+            (int maxLayers, double minWeight) = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
             if (Refii.Models.Engine_ShaderSpecialisation.Load(
                     ShaderPath,
-                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false),
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false, maxLayers, minWeight),
                     Refii.Models.Engine_ShaderSpecialisation.LoadFile(ShaderPath)) is { } full)
             {
                 material.Shader = full;

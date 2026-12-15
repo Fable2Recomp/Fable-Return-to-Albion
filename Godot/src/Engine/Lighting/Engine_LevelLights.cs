@@ -186,10 +186,30 @@ public static partial class Engine_LevelLights
 	/// <summary>Metadata key marking whether a spawned placed light is 100% covered by baked static GI (<c>.lgi</c>).</summary>
 	public const string StaticBakedMeta = "refii_static_baked";
 
+	/// <summary>Metadata key marking whether a spawned placed light is a hybrid <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
+	public const string StationaryHeroMeta = "refii_stationary_hero";
+
+	/// <summary>Fraction of direct radiance from <see cref="LightBakeRole.StationaryHero"/> fixtures baked into <c>.lgi</c> so distant lights stay lit when dynamic lights are capped.</summary>
+	public const float StationaryBakedDirectShare = 0.65f;
+
+	/// <summary>Runtime dynamic energy scale applied to active <see cref="LightBakeRole.StationaryHero"/> lights when <c>.lgi</c> baked GI is active (leaving live flicker/specular/character illumination without double-counting).</summary>
+	public const float StationaryDynamicHeroScale = 0.45f;
+
+	/// <summary>
+	/// Returns true when flicker amplitude is prominent enough to warrant keeping the fixture live
+	/// as <see cref="LightBakeRole.StationaryHero"/> instead of folding 100% into static baked GI. Pure.
+	/// </summary>
+	public static bool IsProminentFlicker(float brightnessRange, float radiusRange, float rate) =>
+		rate > 1e-4f && (brightnessRange >= 0.12f || radiusRange >= 0.25f);
+
+	/// <summary>Returns the runtime dynamic energy scale for a placed light given whether it is <see cref="LightBakeRole.StationaryHero"/> and baked GI is active. Pure.</summary>
+	public static float ComputeBakedGiDynamicEnergyScale(bool isStationaryHero, bool bakedGiActive) =>
+		(isStationaryHero && bakedGiActive) ? StationaryDynamicHeroScale : 1.0f;
+
 	/// <summary>
 	/// Classifies a placed light into <see cref="LightBakeRole.StaticBaked"/> (100% baked into <c>.lgi</c>
 	/// and hidden at runtime when baked GI is active), <see cref="LightBakeRole.StationaryHero"/>
-	/// (indirect bounce baked, direct diffuse/specular + shadow/flicker live), or
+	/// (partial direct + indirect bounce baked, dynamic hero direct/specular + shadow/flicker live), or
 	/// <see cref="LightBakeRole.FullyDynamic"/> (excluded from static direct bake).
 	/// </summary>
 	public static LightBakeRole ClassifyLightBakeRole(
@@ -461,6 +481,8 @@ public static partial class Engine_LevelLights
 			Engine_LightZones.IsIndoorLight(node),
 			out baseEnergy,
 			out authoredRange);
+		bool isStationaryHero = node.HasMeta(StationaryHeroMeta) && node.GetMeta(StationaryHeroMeta).AsBool();
+		baseEnergy *= ComputeBakedGiDynamicEnergyScale(isStationaryHero, Engine_LevelStaticLighting.HasActiveVolume);
 	}
 
 	/// <summary>Refreshes all lighting settings and rechecks the active scenario's bake caches.</summary>

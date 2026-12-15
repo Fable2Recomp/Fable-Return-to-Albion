@@ -22,9 +22,47 @@ public static class Engine_VolumetricLightShafts
 	/// </summary>
 	public static int MaxActiveShaftLights = 16;
 
+	private static int? _configuredShaftLimit;
+
+	/// <summary>Clears cached <c>volumetric_shaft_limit</c> so preset/CVar changes take effect immediately.</summary>
+	public static void ReloadConfig() => _configuredShaftLimit = null;
+
+	/// <summary>Configured local volumetric shaft cap from <c>volumetric_shaft_limit</c> (default 4).</summary>
+	public static int ConfiguredShaftLimit
+	{
+		get
+		{
+			if (_configuredShaftLimit is null)
+			{
+				try
+				{
+					_configuredShaftLimit = Refii.Core.Engine_RefiiConfig.Int(
+						Refii.Core.Engine_RefiiConfig.Read(out _), "volumetric_shaft_limit", 4);
+				}
+				catch (Exception)
+				{
+					_configuredShaftLimit = 4;
+				}
+			}
+
+			return _configuredShaftLimit.Value;
+		}
+	}
+
 	/// <summary>Caps active volumetric shaft lights on Balanced/Low tiers (&lt; 4096 shadow atlas).</summary>
 	public static int EffectiveMaxActiveShaftLights(int sunShadowMap) =>
-		Math.Clamp(sunShadowMap < 4096 ? Math.Min(MaxActiveShaftLights, 8) : MaxActiveShaftLights, 0, MaxShaftLights);
+		EffectiveMaxActiveShaftLights(sunShadowMap, configuredLimit: null);
+
+	/// <summary>Caps active volumetric shaft lights by <paramref name="configuredLimit"/> (when specified) or tier fallback. Pure.</summary>
+	public static int EffectiveMaxActiveShaftLights(int sunShadowMap, int? configuredLimit)
+	{
+		if (configuredLimit.HasValue)
+		{
+			return Math.Clamp(configuredLimit.Value, 0, MaxShaftLights);
+		}
+
+		return Math.Clamp(sunShadowMap < 4096 ? Math.Min(MaxActiveShaftLights, 8) : MaxActiveShaftLights, 0, MaxShaftLights);
+	}
 
 	/// <summary>
 	/// Sticky score multiplier granted to a fixture that already emitted volumetric shafts on the

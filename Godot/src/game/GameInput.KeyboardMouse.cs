@@ -262,6 +262,7 @@ public partial class GameInput
 	/// whether the mouse is captured for the camera. Once per frame.
 	/// </summary>
 	public static bool Playing { get; private set; }
+	private static int _lastGlyphContextKey = int.MinValue;
 
 	/// <summary>The mouse buttons a press made in play holds until released (<see cref="Refii.Core.Engine_PlayButtons"/>).</summary>
 	private static readonly Refii.Core.Engine_PlayButtons PlayButtons = new((int)MouseButton.Xbutton2 + 1);
@@ -302,6 +303,7 @@ public partial class GameInput
 
 		// The controller's remap and the prompts' glyph settings come from the same read.
 		ReadControllerSettings(values);
+		Engine_UiKeyGlyphs.MarkBindingDirty();
 	}
 
 	private static BoundInput? ParseInput(string name)
@@ -481,6 +483,16 @@ public partial class GameInput
 		}
 
 		Engine_UiKeyGlyphs.LabelFor ??= KeyLabel;
+		int glyphContextKey = System.HashCode.Combine(
+			Playing,
+			GamePhotoMode.Active,
+			Engine_TitleGame.Active.InteractionOwnsDevices,
+			MapHasMouse);
+		if (glyphContextKey != _lastGlyphContextKey)
+		{
+			_lastGlyphContextKey = glyphContextKey;
+			Engine_UiKeyGlyphs.MarkBindingDirty();
+		}
 		using (Refii.Core.Engine_FramePhases.Measure("input.glyphs"))
 		{
 			UpdateGlyphDevice();

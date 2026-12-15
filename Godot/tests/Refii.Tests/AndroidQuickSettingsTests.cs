@@ -288,7 +288,7 @@ public class AndroidQuickSettingsTests
             AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.UltraLow, (_, _) => { });
             AssertThat(AndroidQuickSettings.Value(config, "render_scale_percent")).IsEqual("40");
             AssertThat(AndroidQuickSettings.Value(config, "sun_shadow_distance")).IsEqual("0");
-            AssertThat(AndroidQuickSettings.Value(config, "placed_light_limit")).IsEqual("4");
+            AssertThat(AndroidQuickSettings.Value(config, "placed_light_limit")).IsEqual("2");
             AssertThat(AndroidQuickSettings.Value(config, "bloom_scale")).IsEqual("0.5");
             AssertThat(AndroidQuickSettings.FrameCap(config)).IsEqual(30);
             AssertThat(AndroidQuickSettings.Value(config, "placed_light_shadows")).IsEqual("false");

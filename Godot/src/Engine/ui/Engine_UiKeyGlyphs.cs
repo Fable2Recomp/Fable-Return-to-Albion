@@ -40,8 +40,21 @@ namespace Refii.Ui;
 /// </remarks>
 public static partial class Engine_UiKeyGlyphs
 {
+	private static Func<string, string?>? _labelFor;
+
 	/// <summary>The key a pad button stands for now: "A" → "E", "B" → "Esc" in a menu.</summary>
-	public static Func<string, string?>? LabelFor { get; set; }
+	public static Func<string, string?>? LabelFor
+	{
+		get => _labelFor;
+		set
+		{
+			if (!ReferenceEquals(_labelFor, value))
+			{
+				_labelFor = value;
+				MarkBindingDirty();
+			}
+		}
+	}
 
 	/// <summary>The font keycaps are lettered in — the game's own, once the UI has loaded it.</summary>
 	public static Engine_UiFontLibrary? Fonts { get; set; }
@@ -126,9 +139,42 @@ public static partial class Engine_UiKeyGlyphs
 			? cached
 			: Refii.Core.Engine_ServerSyncs.Image(texture);
 
+	private static int _bindingGeneration;
+	private static int _lastCheckedBindingGen = -1;
+	private static int _lastCheckedPackGen = -1;
+	private static int _lastCheckedPadGen = -1;
+	private static int _lastCheckedGlyphPlayer = -1;
+	private static bool _lastCheckedKeys;
+	private static string _lastCheckedPackName = string.Empty;
+	private static GlyphStyle _lastCheckedStyle;
+	private static ControllerFamily _lastCheckedPadFamily;
+
 	private static int _drawnSignature;
 
 	private static bool _drawnOnce;
+
+	/// <summary>Marks button-to-keycap bindings/context dirty so <see cref="Update"/> re-hashes key labels on the next pass.</summary>
+	public static void MarkBindingDirty() => System.Threading.Interlocked.Increment(ref _bindingGeneration);
+
+	/// <summary>
+	/// Returns true when <see cref="Update"/> must re-evaluate key labels via <see cref="LabelFor"/> instead
+	/// of skipping the per-frame button scan. Pure.
+	/// </summary>
+	public static bool ShouldRehashKeyLabels(
+		bool drawnOnce,
+		int bindingGen,
+		int lastBindingGen,
+		bool keys,
+		bool lastKeys,
+		int packGen,
+		int lastPackGen,
+		int padGen,
+		int lastPadGen) =>
+		!drawnOnce ||
+		bindingGen != lastBindingGen ||
+		keys != lastKeys ||
+		packGen != lastPackGen ||
+		padGen != lastPadGen;
 	private static bool _pendingKeysMode;
 	private static readonly Queue<string> _pendingKeycaps = new();
 	private static readonly Queue<Proxy> _pendingProxies = new();
@@ -567,10 +613,39 @@ public static partial class Engine_UiKeyGlyphs
 		}
 
 		bool keys = Engine_UiInputMode.Keycaps;
+		int bindingGen = System.Threading.Volatile.Read(ref _bindingGeneration);
+		int packGen = Engine_UiGlyphPack.Generation;
+		int padGen = Engine_PadRemap.Generation;
+		string packName = PackName;
+		GlyphStyle style = Style;
+		ControllerFamily padFamily = PadFamily;
+		int glyphPlayer = GlyphPlayer;
+
+		if (!ShouldRehashKeyLabels(
+				_drawnOnce, bindingGen, _lastCheckedBindingGen, keys, _lastCheckedKeys,
+				packGen, _lastCheckedPackGen, padGen, _lastCheckedPadGen) &&
+			string.Equals(packName, _lastCheckedPackName, StringComparison.Ordinal) &&
+			style == _lastCheckedStyle &&
+			padFamily == _lastCheckedPadFamily &&
+			glyphPlayer == _lastCheckedGlyphPlayer)
+		{
+			DrainPendingUpdates(SecondaryGlyphBudgetMs);
+			return;
+		}
+
+		_lastCheckedBindingGen = bindingGen;
+		_lastCheckedKeys = keys;
+		_lastCheckedPackGen = packGen;
+		_lastCheckedPadGen = padGen;
+		_lastCheckedPackName = packName;
+		_lastCheckedStyle = style;
+		_lastCheckedPadFamily = padFamily;
+		_lastCheckedGlyphPlayer = glyphPlayer;
+
 		var hash = new HashCode();
 		hash.Add(keys);
-		hash.Add(PackName);
-		hash.Add(Engine_UiGlyphPack.Generation);
+		hash.Add(packName);
+		hash.Add(packGen);
 		if (keys)
 		{
 			foreach (string button in Buttons)
@@ -580,10 +655,10 @@ public static partial class Engine_UiKeyGlyphs
 		}
 		else
 		{
-			hash.Add(Style);
-			hash.Add(PadFamily);
-			hash.Add(GlyphPlayer);
-			hash.Add(Engine_PadRemap.Generation);
+			hash.Add(style);
+			hash.Add(padFamily);
+			hash.Add(glyphPlayer);
+			hash.Add(padGen);
 		}
 
 		int signature = hash.ToHashCode();

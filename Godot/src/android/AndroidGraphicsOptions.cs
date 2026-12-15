@@ -131,13 +131,13 @@ public static class AndroidGraphicsOptions
             Needs = "sun_shadow_distance",
         },
         // 0 lights every one within the range. The range moves with the count: the presets reach further
-        // only once 32 or more are lit.
+        // as dynamic hero lamps increase alongside baked GI.
         new("placed_light_limit", "Lamps", AndroidGraphicsImpact.Low,
-            "How many of the nearest lamps, torches and fires light their surroundings at once, and from how far; the rest fade out until you come near. All lights every one.",
-            new[] { "4", "8", "16", "24", "32", "48", "0" },
+            "How many of the nearest lamps, torches and fires light their surroundings at once, and from how far; the rest are covered by baked GI until you come near. All lights every one.",
+            new[] { "2", "3", "4", "5", "7", "16", "32", "0" },
             v => v == 0 ? "All" : Number(v))
         {
-            Linked = new[] { ("placed_light_range", new[] { "45.0", "45.0", "45.0", "45.0", "65.0", "65.0", "85.0" }) },
+            Linked = new[] { ("placed_light_range", new[] { "35.0", "40.0", "45.0", "65.0", "65.0", "65.0", "65.0", "85.0" }) },
         },
         new("placed_light_shadows", "Lamp shadows", AndroidGraphicsImpact.High,
             "Lets lamps and torches near you cast moving shadows. Each one draws its own shadow, so it costs a lot.",
@@ -256,8 +256,8 @@ internal static class AndroidGraphicsPresets
         Set(Refii.Models.Engine_ShaderVariant.Key, "ultra_low", "lite", "lite", "lite", "lite");
         Set("water_quality", "low", "low", "low", "balanced", "high");
         Set("fur_quality", "low", "low", "low", "balanced", "high");
-        Set("glass_quality", "low", "low", "low", "balanced", "high");
-        Set("anisotropic_filtering", "2", "2", "4", "8", "16");
+        Set("glass_quality", "low", "balanced", "balanced", "high", "high");
+        Set("anisotropic_filtering", "4", "8", "16", "16", "16");
 
         Set("corpse_lifetime_seconds", "10", "15", "25", "45", "120");
         All("tree_shadow_reach", "stated");
@@ -272,9 +272,9 @@ internal static class AndroidGraphicsPresets
         Set("sun_shadow_map", "1024", "1024", "1024", "2048", "2048");
         Set("sun_shadow_filter", "0", "0", "1", "2", "2");
         Set(Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey, "true", "true", "false", "false", "false");
-        Set("placed_light_limit", "4", "8", "24", "32", "32");
+        Set("placed_light_limit", "2", "3", "4", "5", "7");
         All("placed_light_shadows", "false");
-        Set("placed_light_range", "45.0", "45.0", "45.0", "65.0", "65.0");
+        Set("placed_light_range", "35.0", "40.0", "45.0", "65.0", "65.0");
         All("placed_shadow_limit", "2");
         All("placed_shadow_range", "30.0");
 
@@ -375,11 +375,11 @@ internal static class AndroidGraphicsPresets
     /// <param name="preset">Canonical preset name.</param>
     internal static string? Summary(string preset) => preset switch
     {
-        GraphicsPresets.UltraLow => "40% of 720p, simple surfaces and leaves, 4 lamps and no moving sun shadows.",
-        GraphicsPresets.Low => "45% of 720p, surface detail, 8 lamps and no moving sun shadows.",
-        GraphicsPresets.Balanced => "50% of 720p, 24 lamps and up to 50 m of sun shadows.",
-        GraphicsPresets.High => "67% of screen resolution, full foliage, detailed terrain, 32 lamps and up to 100 m of sun shadows.",
-        GraphicsPresets.Ultra => "75% of screen resolution, finer meshes, high-quality water, fur and glass, 16× filtering and 100 m of sun shadows.",
+        GraphicsPresets.UltraLow => "40% of 720p, simple surfaces and leaves, 2 hero lamps + baked GI and no moving sun shadows.",
+        GraphicsPresets.Low => "45% of 720p, surface detail, 3 hero lamps + baked GI and no moving sun shadows.",
+        GraphicsPresets.Balanced => "50% of 720p, 4 hero lamps + baked GI and up to 50 m of sun shadows.",
+        GraphicsPresets.High => "67% of screen resolution, full foliage, detailed terrain, 5 hero lamps + baked GI and up to 100 m of sun shadows.",
+        GraphicsPresets.Ultra => "75% of screen resolution, finer meshes, high-quality water, fur and glass, 16× filtering, 7 hero lamps and 100 m of sun shadows.",
         _ => null,
     };
 }

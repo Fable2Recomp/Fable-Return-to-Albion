@@ -190,6 +190,8 @@ public static class Engine_LevelLighting
 	}
 
 	private static float? _sunScale;
+	private static string? _volumetricFogQuality;
+	private static (int Size, int Depth) _lastVolumetricFogGrid = (-1, -1);
 
 	public static void ReloadConfig()
 	{
@@ -199,7 +201,40 @@ public static class Engine_LevelLighting
 		_sunScale = null;
 		_giHalfResolution = null;
 		_sdfgiEnabled = null;
+		_volumetricFogQuality = null;
 		SunShadowMap = ReadSunShadowMap();
+		Engine_ScreenSpaceAoEffect.ReloadConfig();
+		Engine_VolumetricLightShafts.ReloadConfig();
+	}
+
+	/// <summary>Resolves the 3D Volumetric Fog froxel dimensions `(size, depth)` from <c>volumetric_fog_quality</c>. Pure.</summary>
+	public static (int Size, int Depth) ResolveVolumetricFogGrid(string? quality) =>
+		quality?.Trim().ToLowerInvariant() switch
+		{
+			"high" => (64, 48),
+			"ultra" => (64, 64),
+			_ => (48, 48),
+		};
+
+	private static string VolumetricFogQuality
+	{
+		get
+		{
+			if (_volumetricFogQuality is null)
+			{
+				try
+				{
+					_volumetricFogQuality = Refii.Core.Engine_RefiiConfig.String(
+						Refii.Core.Engine_RefiiConfig.Read(out _), "volumetric_fog_quality", "balanced");
+				}
+				catch (System.Exception)
+				{
+					_volumetricFogQuality = "balanced";
+				}
+			}
+
+			return _volumetricFogQuality;
+		}
 	}
 
 	public static void ApplyWeatherSun(DirectionalLight3D light, LightingFrame frame)
@@ -1022,6 +1057,16 @@ public static class Engine_LevelLighting
 	/// </summary>
 	private static void ConfigureFogMedium(Godot.Environment environment, bool interior)
 	{
+		if (!Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			(int fogSize, int fogDepth) = ResolveVolumetricFogGrid(VolumetricFogQuality);
+			if (_lastVolumetricFogGrid != (fogSize, fogDepth))
+			{
+				_lastVolumetricFogGrid = (fogSize, fogDepth);
+				RenderingServer.EnvironmentSetVolumetricFogVolumeSize(fogSize, fogDepth);
+			}
+		}
+
 		float ambientInject = interior ? 0.15f : 0.20f;
 		float giInject = interior ? 0.85f : 0.30f;
 		float skyAffect = interior ? 1.0f : 0.45f;

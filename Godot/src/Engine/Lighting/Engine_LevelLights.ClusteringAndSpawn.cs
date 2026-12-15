@@ -827,7 +827,7 @@ public static partial class Engine_LevelLights
 		node.SetMeta(RawFadeDistanceMeta, light.FadeDistance);
 		node.SetMeta(RawFadeRangeMeta, light.FadeRange);
 		node.SetMeta(FloatingAmbientMeta, light.IsFloatingAmbient);
-		bool hasFlicker = light.FlickerBrightnessRange > 1e-4f || light.FlickerRadiusRange > 1e-4f || light.FlickerRate > 1e-4f;
+		bool hasFlicker = IsProminentFlicker(light.FlickerBrightnessRange, light.FlickerRadiusRange, light.FlickerRate);
 		LightBakeRole bakeRole = ClassifyLightBakeRole(
 			light.Active,
 			hasFlicker,
@@ -836,6 +836,7 @@ public static partial class Engine_LevelLights
 			light.IsFloatingAmbient,
 			isDynamicTarget: false);
 		node.SetMeta(StaticBakedMeta, bakeRole == LightBakeRole.StaticBaked);
+		node.SetMeta(StationaryHeroMeta, bakeRole == LightBakeRole.StationaryHero);
 		node.SetMeta(VolumetricFogScaleMeta, DefaultVolumetricFogScale);
 		ComputeEffectiveLightValues(node, out float initialEnergy, out float initialRange);
 		node.SetMeta(AuthoredRangeMeta, initialRange);

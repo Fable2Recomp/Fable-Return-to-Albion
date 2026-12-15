@@ -153,19 +153,26 @@ public static class Engine_TextureUpload
         return false;
     }
 
+    private static bool IsValidUploadImage(Image? image) =>
+        image is not null &&
+        GodotObject.IsInstanceValid(image) &&
+        !image.IsEmpty() &&
+        image.GetWidth() > 0 &&
+        image.GetHeight() > 0 &&
+        image.GetDataSize() > 0;
+
     /// <summary>
     /// Creates an <see cref="ImageTexture"/> from a non-empty <paramref name="image"/> and pins it
     /// against premature GC disposal while <c>CommandQueueMT</c> drains on the render thread.
     /// </summary>
     public static ImageTexture CreateFromImageSafe(Image? image)
     {
-        if (Refii.Core.Engine_RdHealth.IsDeviceLost ||
-            image is null || !GodotObject.IsInstanceValid(image) || image.IsEmpty())
+        if (Refii.Core.Engine_RdHealth.IsDeviceLost || !IsValidUploadImage(image))
         {
             return new ImageTexture();
         }
 
-        ImageTexture created = ImageTexture.CreateFromImage(image);
+        ImageTexture created = ImageTexture.CreateFromImage(image!);
         PinUploadedImage(image);
         return created;
     }
@@ -177,7 +184,7 @@ public static class Engine_TextureUpload
     /// down; nothing that reads its own size to place itself may set this.</param>
     public static ImageTexture CreateTexture(Image image, bool world = false)
     {
-        if (Refii.Core.Engine_RdHealth.IsDeviceLost || image is null || image.IsEmpty())
+        if (Refii.Core.Engine_RdHealth.IsDeviceLost || !IsValidUploadImage(image))
         {
             return new ImageTexture();
         }
@@ -193,7 +200,7 @@ public static class Engine_TextureUpload
     /// </summary>
     internal static ImageTexture CreateTextureOnMainThread(Image image, bool world = false)
     {
-        if (Refii.Core.Engine_RdHealth.IsDeviceLost || image is null || image.IsEmpty())
+        if (Refii.Core.Engine_RdHealth.IsDeviceLost || !IsValidUploadImage(image))
         {
             return new ImageTexture();
         }
@@ -217,7 +224,7 @@ public static class Engine_TextureUpload
                 prepared = image;
             }
 
-            if (prepared.IsEmpty())
+            if (!IsValidUploadImage(prepared))
             {
                 return new ImageTexture();
             }
@@ -263,16 +270,20 @@ public static class Engine_TextureUpload
 
     private static int _emptyWriteWarnings;
 
-    private static void NoteEmptyWriteWarning(ImageTexture texture, Image? prepared)
+    private static void NoteEmptyWriteWarning(ImageTexture? texture, Image? prepared)
     {
         if (System.Threading.Interlocked.Increment(ref _emptyWriteWarnings) > 8)
         {
             return;
         }
 
-        string name = string.IsNullOrEmpty(texture.ResourcePath) ? texture.ResourceName : texture.ResourcePath;
+        string name = texture is null || !GodotObject.IsInstanceValid(texture)
+            ? "<invalid texture>"
+            : (string.IsNullOrEmpty(texture.ResourcePath) ? texture.ResourceName : texture.ResourcePath);
         string state = prepared is null ? "null" : !GodotObject.IsInstanceValid(prepared) ? "disposed" : "empty";
-        GD.PushWarning($"[tex] skipped {state} image write on '{name}' ({texture.GetWidth()}x{texture.GetHeight()})");
+        int w = texture is not null && GodotObject.IsInstanceValid(texture) ? texture.GetWidth() : 0;
+        int h = texture is not null && GodotObject.IsInstanceValid(texture) ? texture.GetHeight() : 0;
+        GD.PushWarning($"[tex] skipped {state} image write on '{name}' ({w}x{h})");
     }
 
     /// <summary>
@@ -283,7 +294,7 @@ public static class Engine_TextureUpload
     internal static bool WriteImage(ImageTexture texture, Image prepared, bool unconverted, bool allowD3D12Replace = true)
     {
         _ = unconverted;
-        if (prepared is null || !GodotObject.IsInstanceValid(prepared) || prepared.IsEmpty())
+        if (texture is null || !GodotObject.IsInstanceValid(texture) || !IsValidUploadImage(prepared))
         {
             NoteEmptyWriteWarning(texture, prepared);
             return false;
@@ -325,7 +336,7 @@ public static class Engine_TextureUpload
     {
         if (Refii.Core.Engine_RdHealth.IsDeviceLost ||
             texture is null || !GodotObject.IsInstanceValid(texture) ||
-            image is null || image.IsEmpty())
+            !IsValidUploadImage(image))
         {
             return;
         }
@@ -334,7 +345,7 @@ public static class Engine_TextureUpload
         {
             if (Refii.Core.Engine_RdHealth.IsDeviceLost ||
                 !GodotObject.IsInstanceValid(texture) ||
-                image.IsEmpty())
+                !IsValidUploadImage(image))
             {
                 return;
             }
@@ -394,25 +405,49 @@ public static class Engine_TextureUpload
     private static readonly System.Collections.Generic.Queue<(Image Image, ulong After, ulong Epoch)> PinnedUploadedImages = new();
     private static ulong _retireSubmitEpoch;
     private static long _renderAckEpoch;
-    private static ulong _lastBarrierFrame = ulong.MaxValue;
+    private static bool _barrierPending;
 
-    private static void AdvanceRenderBarrierLocked(ulong now)
+    private static ulong AdvanceRenderBarrierLocked()
     {
-        if (!IsSeparateRenderThread || now == _lastBarrierFrame)
+        ulong epoch = ++_retireSubmitEpoch;
+        if (!IsSeparateRenderThread || _barrierPending)
         {
-            return;
+            return epoch;
         }
 
-        _lastBarrierFrame = now;
-        ulong epoch = ++_retireSubmitEpoch;
-        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        _barrierPending = true;
+        ulong capturedEpoch = epoch;
+        RenderingServer.CallOnRenderThread(Callable.From(() => CompleteRenderBarrier(capturedEpoch)));
+        return epoch;
+    }
+
+    private static void CompleteRenderBarrier(ulong completedEpoch)
+    {
+        bool rearm = false;
+        ulong nextEpoch = 0;
+        lock (RetiredTransientImagesLock)
         {
             long cur = System.Threading.Interlocked.Read(ref _renderAckEpoch);
-            if ((long)epoch > cur)
+            if ((long)completedEpoch > cur)
             {
-                System.Threading.Interlocked.Exchange(ref _renderAckEpoch, (long)epoch);
+                System.Threading.Interlocked.Exchange(ref _renderAckEpoch, (long)completedEpoch);
             }
-        }));
+
+            if (_retireSubmitEpoch > completedEpoch)
+            {
+                nextEpoch = _retireSubmitEpoch;
+                rearm = true;
+            }
+            else
+            {
+                _barrierPending = false;
+            }
+        }
+
+        if (rearm)
+        {
+            RenderingServer.CallOnRenderThread(Callable.From(() => CompleteRenderBarrier(nextEpoch)));
+        }
     }
 
     /// <summary>
@@ -443,11 +478,7 @@ public static class Engine_TextureUpload
                 PinnedUploadedImages.Dequeue();
             }
 
-            if (separate)
-            {
-                AdvanceRenderBarrierLocked(now);
-            }
-            ulong submitEpoch = _retireSubmitEpoch;
+            ulong submitEpoch = separate ? AdvanceRenderBarrierLocked() : 0UL;
             PinnedUploadedImages.Enqueue((image, now + TransientImageHoldFrames, submitEpoch));
         }
     }
@@ -482,11 +513,7 @@ public static class Engine_TextureUpload
                 matured.Add(RetiredTransientImages.Dequeue().Image);
             }
 
-            if (separate)
-            {
-                AdvanceRenderBarrierLocked(now);
-            }
-            ulong submitEpoch = _retireSubmitEpoch;
+            ulong submitEpoch = separate ? AdvanceRenderBarrierLocked() : 0UL;
             RetiredTransientImages.Enqueue((image, now + TransientImageHoldFrames, submitEpoch));
         }
 

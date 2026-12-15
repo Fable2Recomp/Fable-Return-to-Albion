@@ -724,6 +724,9 @@ public static class SettingMetadata
         ["placed_shadow_limit"] = ("Shadowing lamps", "How many of the nearest lamps and torches can cast moving shadows at once when Lamp shadows is on."),
         ["placed_shadow_range"] = ("Lamp shadow distance", "How far away, in metres, a lamp's shadows are drawn."),
         ["baked_lighting_quality"] = ("Baked indirect light", "How finely bounced lamp and sky light is pre-baked for offline speed and quality."),
+        ["volumetric_fog_quality"] = ("Fog detail", "Froxel resolution for 3D Volumetric Fog."),
+        ["volumetric_shaft_limit"] = ("Light shafts", "Maximum nearby torches and lamps casting volumetric rays at once."),
+        ["ssao_quality"] = ("Crevice shadow quality", "Resolution and sample density for GTAO screen-space ambient occlusion."),
         ["tree_far_reach"] = ("Tree distance", "How far away, in metres, trees are still drawn. 0 draws them as far as the area does."),
         ["tree_lod_bias"] = ("Distant tree detail", "When distant trees switch to their simpler versions: lower switches nearer."),
         ["terrain_lod_bias"] = ("Distant ground detail", "When the distant ground switches to its simpler versions: lower switches nearer."),
@@ -1032,6 +1035,14 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "Lighting & Shadows", SettingTier.Essential, "3D Volumetric Fog & Light Rays",
                 "Atmospheric light shafts through mist, trees, and cave openings.",
                 Order: 30),
+            ["volumetric_fog_quality"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "Volumetric Fog Grid Quality",
+                "3D froxel grid resolution for volumetric fog scattering.",
+                Order: 842, ContextualParentKey: "volumetric_fog"),
+            ["volumetric_shaft_limit"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "Active Volumetric Light Shafts",
+                "Maximum number of local light shafts ray-marched simultaneously.",
+                Order: 843, ContextualParentKey: "volumetric_fog"),
             ["sun_shadows"] = new(
                 SettingsTab.Graphics, "Lighting & Shadows", SettingTier.Essential, "Directional Sun & Moon Shadows",
                 "Real-time cascading shadows from the sun and moon.",
@@ -1164,6 +1175,10 @@ public static class SettingMetadata
                 SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "GTAO (Screen-Space AO / SSAO)",
                 "Real-time screen-space horizon GTAO crevice darkening in Modern mode.",
                 Order: 849, HandledByLightingModal: true),
+            ["ssao_quality"] = new(
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "GTAO Quality",
+                "Resolution and horizon direction count for screen-space ambient occlusion.",
+                Order: 849, ContextualParentKey: "screen_space_ao"),
             ["baked_lighting_quality"] = new(
                 SettingsTab.Graphics, "Lighting & Shadows", SettingTier.Essential, "Baked GI Lighting Quality",
                 "Probe spacing and ray bounces for multi-bounce baked lamp and sky GI (.lgi).",
@@ -1519,6 +1534,7 @@ public static class SettingMetadata
             ["baked_ao_strength"] = new(0.0, 2.0, 0.05),
             ["ao_light_affect"] = new(0.0, 1.0, 0.05),
             ["outdoor_fog_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
+            ["volumetric_shaft_limit"] = new(0, 16, 1, "", "Off"),
             ["interior_fog_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
             ["outdoor_volumetric_shaft_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
             ["interior_volumetric_shaft_scale"] = new(0.0, 4.0, 0.05, "", "Off"),

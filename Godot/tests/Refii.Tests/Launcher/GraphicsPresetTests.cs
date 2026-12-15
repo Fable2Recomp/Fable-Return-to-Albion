@@ -319,9 +319,9 @@ public sealed class GraphicsPresetTests
         AssertThat(ultra["fur_quality"]).IsEqual("high");
 
         AssertThat(ultraLow["glass_quality"]).IsEqual("low");
-        AssertThat(low["glass_quality"]).IsEqual("low");
-        AssertThat(balanced["glass_quality"]).IsEqual("low");
-        AssertThat(high["glass_quality"]).IsEqual("balanced");
+        AssertThat(low["glass_quality"]).IsEqual("balanced");
+        AssertThat(balanced["glass_quality"]).IsEqual("balanced");
+        AssertThat(high["glass_quality"]).IsEqual("high");
         AssertThat(ultra["glass_quality"]).IsEqual("high");
 
         var fwdUltraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.DesktopForwardPlus)!;
@@ -336,7 +336,7 @@ public sealed class GraphicsPresetTests
         AssertThat(fwdUltra["fur_quality"]).IsEqual("ultra");
 
         AssertThat(fwdUltraLow["glass_quality"]).IsEqual("low");
-        AssertThat(fwdLow["glass_quality"]).IsEqual("low");
+        AssertThat(fwdLow["glass_quality"]).IsEqual("balanced");
         AssertThat(fwdBalanced["glass_quality"]).IsEqual("balanced");
         AssertThat(fwdHigh["glass_quality"]).IsEqual("high");
         AssertThat(fwdUltra["glass_quality"]).IsEqual("ultra");

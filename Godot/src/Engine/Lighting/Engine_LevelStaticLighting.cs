@@ -71,7 +71,7 @@ public sealed class StaticLightingContainer
 public static class Engine_LevelStaticLighting
 {
 	public const uint Magic = 0x49474652u; // "RFGI" little-endian
-	public const uint Version = 1u;
+	public const uint Version = 2u;
 	public const int BrickDim = 4;
 	public const int BrickVoxels = BrickDim * BrickDim * BrickDim;
 	private const int HeaderBytes = 64;
@@ -90,6 +90,11 @@ public static class Engine_LevelStaticLighting
 
 	private static readonly object ActiveScenarioGate = new();
 	private static string _activeScenarioKey = string.Empty;
+	private static string _loadedGiScenarioKey = string.Empty;
+	private static BakeQualityTier _loadedGiQuality;
+	private static bool _loadedGiFromPrebaked;
+	private static bool _loadedGiUpToDate;
+	private static Vector4 _lastDynamicWeights = new(1.0f, 1.0f, 1.0f, 0.0f);
 
 	private static StringName? _paramIndirection;
 	private static StringName? _paramIndoor;
@@ -156,7 +161,17 @@ public static class Engine_LevelStaticLighting
 			return;
 		}
 
-		Engine_LevelLights.ApplyBakedGiLightVisibility(HasActiveVolume);
+		Engine_LevelLights.RefreshAllLightScales();
+		Vector4 weights = _lastDynamicWeights with { W = HasActiveVolume ? 1.0f : 0.0f };
+		_lastDynamicWeights = weights;
+		if (OS.GetThreadCallerId() == OS.GetMainThreadId())
+		{
+			RenderingServer.GlobalShaderParameterSet(ParamWeights, weights);
+		}
+		else
+		{
+			Callable.From(() => RenderingServer.GlobalShaderParameterSet(ParamWeights, weights)).CallDeferred();
+		}
 	}
 
 	public static List<BakeGiLightSpec> CollectGiLights(
@@ -189,9 +204,10 @@ public static class Engine_LevelStaticLighting
 				continue;
 			}
 
-			bool hasFlicker = item.Light.FlickerBrightnessRange > 1e-4f ||
-			                  item.Light.FlickerRadiusRange > 1e-4f ||
-			                  item.Light.FlickerRate > 1e-4f;
+			bool hasFlicker = Engine_LevelLights.IsProminentFlicker(
+				item.Light.FlickerBrightnessRange,
+				item.Light.FlickerRadiusRange,
+				item.Light.FlickerRate);
 			bool isSpot = item.Light.Type == Engine_LevelLights.LightTypeSpot;
 			Engine_LevelLights.LightBakeRole role = Engine_LevelLights.ClassifyLightBakeRole(
 				item.Light.Active,
@@ -588,9 +604,19 @@ public static class Engine_LevelStaticLighting
 		for (int i = 0; i < lights.Count; i++)
 		{
 			BakeGiLightSpec l = lights[i];
-			if (directStaticOnly && l.Role != Engine_LevelLights.LightBakeRole.StaticBaked)
+			float roleShare = 1.0f;
+			if (directStaticOnly)
 			{
-				continue;
+				roleShare = l.Role switch
+				{
+					Engine_LevelLights.LightBakeRole.StaticBaked => 1.0f,
+					Engine_LevelLights.LightBakeRole.StationaryHero => Engine_LevelLights.StationaryBakedDirectShare,
+					_ => 0.0f,
+				};
+				if (roleShare <= 0.0f)
+				{
+					continue;
+				}
 			}
 
 			Vector3 toLight = l.WorldOrigin - pos;
@@ -625,7 +651,7 @@ public static class Engine_LevelStaticLighting
 				continue;
 			}
 
-			Vector3 col = l.LinearColor * (l.EffectiveEnergy * atten * ndotl);
+			Vector3 col = l.LinearColor * (l.EffectiveEnergy * roleShare * atten * ndotl);
 			if (l.IsIndoor)
 			{
 				indoor += col;
@@ -1087,15 +1113,33 @@ public static class Engine_LevelStaticLighting
 
 		if (!Enabled || Engine_BakePolicy.LevelsIgnoreBakes)
 		{
-			Clear();
+			if (_current is not null)
+			{
+				Clear();
+			}
+			else
+			{
+				lock (ActiveScenarioGate)
+				{
+					_activeScenarioKey = string.Empty;
+					_loadedGiScenarioKey = string.Empty;
+				}
+			}
 			return true;
 		}
 
 		string relPath = GetScenarioRelativePath(level, gdbPath);
 		string diskPath = GetScenarioDiskPath(level, gdbPath);
+		BakeQualityTier requested = Engine_BakePackResolver.BakedLightingQuality;
 		lock (ActiveScenarioGate)
 		{
 			_activeScenarioKey = diskPath;
+			if (_current is not null &&
+			    string.Equals(_loadedGiScenarioKey, diskPath, StringComparison.OrdinalIgnoreCase) &&
+			    (_loadedGiFromPrebaked || _loadedGiQuality == requested))
+			{
+				return _loadedGiFromPrebaked || _loadedGiUpToDate;
+			}
 		}
 
 		if (Engine_BakePackResolver.TryReadPrebakedBytes(
@@ -1104,12 +1148,18 @@ public static class Engine_LevelStaticLighting
 		    TryDeserialize(packRaw, out StaticLightingContainer? packContainer) &&
 		    packContainer is not null)
 		{
+			lock (ActiveScenarioGate)
+			{
+				_loadedGiScenarioKey = diskPath;
+				_loadedGiQuality = requested;
+				_loadedGiFromPrebaked = true;
+				_loadedGiUpToDate = true;
+			}
 			BindContainer(packContainer);
 			GD.Print($"[lgi] {level}: loaded prebaked static GI ({packContainer.Quality}, {packContainer.BrickCount} bricks) from {packLoc}");
 			return true;
 		}
 
-		BakeQualityTier requested = Engine_BakePackResolver.BakedLightingQuality;
 		bool upToDate = IsFileValid(diskPath, requested);
 		if (!File.Exists(diskPath))
 		{
@@ -1127,6 +1177,13 @@ public static class Engine_LevelStaticLighting
 				return false;
 			}
 
+			lock (ActiveScenarioGate)
+			{
+				_loadedGiScenarioKey = diskPath;
+				_loadedGiQuality = requested;
+				_loadedGiFromPrebaked = false;
+				_loadedGiUpToDate = upToDate;
+			}
 			BindContainer(container);
 			GD.Print($"[lgi] {level}: loaded static GI ({container.Quality}, {container.BrickCount} bricks) from {diskPath}");
 			return upToDate;
@@ -1155,6 +1212,14 @@ public static class Engine_LevelStaticLighting
 			return;
 		}
 
+		lock (ActiveScenarioGate)
+		{
+			_loadedGiScenarioKey = expectedKey;
+			_loadedGiQuality = container.Quality;
+			_loadedGiFromPrebaked = false;
+			_loadedGiUpToDate = true;
+		}
+
 		BindContainer(container);
 		if (!Engine_AppRoot.IsTestHost)
 		{
@@ -1164,9 +1229,10 @@ public static class Engine_LevelStaticLighting
 
 	public static void Clear(bool preserveActiveScenario = false)
 	{
-		if (!preserveActiveScenario)
+		lock (ActiveScenarioGate)
 		{
-			lock (ActiveScenarioGate)
+			_loadedGiScenarioKey = string.Empty;
+			if (!preserveActiveScenario)
 			{
 				_activeScenarioKey = string.Empty;
 			}
@@ -1182,7 +1248,7 @@ public static class Engine_LevelStaticLighting
 		if (!Engine_AppRoot.IsTestHost)
 		{
 			ApplyShaderClear();
-			Engine_LevelLights.ApplyBakedGiLightVisibility(false);
+			Engine_LevelLights.RefreshAllLightScales();
 		}
 	}
 
@@ -1218,8 +1284,9 @@ public static class Engine_LevelStaticLighting
 
 		bool active = HasActiveVolume;
 		float sunFactor = frame.HasSky ? Math.Clamp(frame.SunEnergy / 1.5f, 0.0f, 1.0f) : 0.0f;
-		float nightWeight = frame.HasSky ? (1.0f - (sunFactor * 0.55f)) : 1.0f;
+		float nightWeight = frame.HasSky ? Math.Clamp(1.0f - (sunFactor * 1.15f), 0.0f, 1.0f) : 1.0f;
 		Vector4 weights = new(1.0f, nightWeight, frame.HasSky ? 1.0f : 0.0f, active ? 1.0f : 0.0f);
+		_lastDynamicWeights = weights;
 		Vector4 skyTint = frame.HasSky
 			? new Vector4(
 				frame.AmbientColour[0] * MathF.Max(frame.AmbientEnergy, 0.15f),
@@ -1288,9 +1355,11 @@ public static class Engine_LevelStaticLighting
 			1.0f));
 		RenderingServer.GlobalShaderParameterSet(ParamGrid, new Vector4(
 			container.CellsX, container.CellsY, container.CellsZ, container.PoolSideBricks));
-		RenderingServer.GlobalShaderParameterSet(ParamWeights, new Vector4(1.0f, 1.0f, container.HasSky ? 1.0f : 0.0f, 1.0f));
+		Vector4 initialWeights = new(1.0f, 1.0f, container.HasSky ? 1.0f : 0.0f, 1.0f);
+		_lastDynamicWeights = initialWeights;
+		RenderingServer.GlobalShaderParameterSet(ParamWeights, initialWeights);
 
-		Engine_LevelLights.ApplyBakedGiLightVisibility(true);
+		Engine_LevelLights.RefreshAllLightScales();
 	}
 
 	private static byte[] ExpandPoolToFullGridBytes(uint[] srcWords, int brickCount, int poolSide, int totalVoxels)

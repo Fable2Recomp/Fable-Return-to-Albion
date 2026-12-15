@@ -279,15 +279,48 @@ public static class Engine_ShaderSpecialisation
     }
 
     /// <summary>
-    /// Computes the lossless compile-time defines for Full terrain splat shaders. Pure.
+    /// Computes the compile-time defines for Full terrain splat shaders, including lossless
+    /// weather/cliff specialisation and optional splat layer pruning. Pure.
     /// </summary>
-    public static string[] TerrainFullDefines(bool surfaceWeather, bool cloudShadows, bool noCliff = false)
+    public static string[] TerrainFullDefines(
+        bool surfaceWeather,
+        bool cloudShadows,
+        bool noCliff = false,
+        int maxLayers = 0,
+        double minWeight = 0.0)
     {
-        var defines = new List<string>(3);
+        var defines = new List<string>(7);
         if (!surfaceWeather) defines.Add("FABLE_SPEC_NO_WEATHER");
         if (!cloudShadows) defines.Add("FABLE_SPEC_NO_CLOUD_SHADOW");
         if (noCliff) defines.Add("FABLE_SPEC_NO_CLIFF");
+        if (maxLayers >= 1 && maxLayers < TerrainMaxLayersCap + 1)
+        {
+            defines.Add("FABLE_LITE_TERRAIN_MAX_LAYERS");
+            defines.Add("FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE " + maxLayers.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        if (minWeight > 0.0)
+        {
+            defines.Add("FABLE_LITE_TERRAIN_MIN_WEIGHT");
+            defines.Add("FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE " + ShaderFloat(Math.Min(minWeight, 0.5)));
+        }
         return defines.ToArray();
+    }
+
+    internal static (int MaxLayers, double MinWeight) ReadFullTerrainSplatLevers()
+    {
+        try
+        {
+            var cfg = Refii.Core.Engine_RefiiConfig.Read(out _);
+            int maxLayers = Refii.Core.Engine_RefiiConfig.Int(cfg, TerrainMaxLayersKey, 0);
+            double minWeight = Refii.Core.Engine_RefiiConfig.Float(cfg, TerrainMinWeightKey, 0f);
+            return (
+                maxLayers >= 1 && maxLayers < TerrainMaxLayersCap + 1 ? maxLayers : 0,
+                minWeight > 0.0 ? Math.Min(minWeight, 0.5) : 0.0);
+        }
+        catch (Exception)
+        {
+            return (0, 0.0);
+        }
     }
 
     internal static (bool SurfaceWeather, bool CloudShadows) ReadDynamicWeatherFlags()
@@ -307,7 +340,9 @@ public static class Engine_ShaderSpecialisation
     internal static bool IsDynamicWeatherConfigKey(string name) =>
         string.Equals(name, Refii.Level.Engine_DynamicSky.SwitchKey, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(name, Refii.Level.Engine_DynamicSurfaceWeather.SwitchKey, StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(name, Refii.Level.Engine_DynamicSky.CloudShadowsKey, StringComparison.OrdinalIgnoreCase);
+        string.Equals(name, Refii.Level.Engine_DynamicSky.CloudShadowsKey, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, TerrainMaxLayersKey, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, TerrainMinWeightKey, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The defines for the lite terrain splat (not the vista page, which has no loop):

@@ -534,12 +534,13 @@ public sealed class Engine_HudValues
         return gap;
     }
 
-    private static void AdvanceSeeks(IEnumerable<Seek> seeks, float dt)
+    private static void AdvanceSeeks(Dictionary<uint, Seek>.ValueCollection seeks, float dt)
     {
         foreach (Seek seek in seeks)
         {
-            if (seek.Current == seek.Target)
+            if (System.MathF.Abs(seek.Current - seek.Target) <= 1e-4f)
             {
+                seek.Current = seek.Target;
                 continue;
             }
 
@@ -567,7 +568,7 @@ public sealed class Engine_HudValues
         {
             foreach (Seek seek in _statedMeters.Values)
             {
-                if (seek.Current != seek.Target)
+                if (System.MathF.Abs(seek.Current - seek.Target) > 1e-4f)
                 {
                     return true;
                 }
@@ -575,7 +576,7 @@ public sealed class Engine_HudValues
 
             foreach (Seek seek in _polledMeters.Values)
             {
-                if (seek.Current != seek.Target)
+                if (System.MathF.Abs(seek.Current - seek.Target) > 1e-4f)
                 {
                     return true;
                 }

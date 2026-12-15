@@ -105,7 +105,7 @@ public partial class Engine_FxDisplacement : Node
     {
         _enabled = on;
         _lastActive = null;
-        if (_viewport is not null) _viewport.RenderTargetUpdateMode = on ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+        if (_viewport is not null && !on) _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
         if (_layer is not null) _layer.Visible = on;
         if (_second is not null && GodotObject.IsInstanceValid(_second)) _second.SetEnabled(on);
     }
@@ -155,10 +155,17 @@ public partial class Engine_FxDisplacement : Node
     private void SetViewActive(bool active)
     {
         if ((uint)_view < 2u) System.Threading.Volatile.Write(ref _viewActive[_view], active);
+        if (_viewport is not null && active)
+        {
+            _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+        }
         if (_lastActive == active) return;
         _lastActive = active;
         _rect.Visible = active;
-        _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+        if (!active && _viewport is not null)
+        {
+            _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+        }
     }
 
     public Image? CaptureMap() => _viewport?.GetTexture()?.GetImage();
