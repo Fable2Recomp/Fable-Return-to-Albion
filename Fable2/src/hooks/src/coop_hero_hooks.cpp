@@ -78,7 +78,9 @@
 #include "core/payload_bridge_fable2.h"
 #include "core/refii_coop_role.h"
 #include "core/refii_mod.h"
+#include "hooks/game_flow_stated.h"
 #include "hooks/gui_screen_stubs.h"
+#include "hooks/world_frame_stated.h"
 
 
 extern "C" REX_FUNC(__imp__rex_CECVillager_OnUse);
@@ -132,11 +134,27 @@ bool HenchmanHere() {
   return base != nullptr && RefiiCoopGetOwnHero() == 0 && refii_mod_player_hero(base, 2) != 0u;
 }
 
-/// The guest's IsLocalCoopGame: game+0x11C == 2.
+/// Local co-op, as Multiplayer.IsLocalCoopGame answers it (TU1 0x82340300 / disc 0x82322AC0, a leaf that
+/// touches no stack). Guest tick thread.
 bool LocalCoopGame(uint8_t* base) {
+  // A leaf with no null test of its own (`lwz r10,0xC(root)`, `lwz r11,0x11C(r10)` 0x82340308/0x8234030C).
+  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
+  if (!Plausible(root) || !Plausible(refii::vfs::LoadGuestU32(base, root + 0xCu))) {
+    return false;
+  }
+  PPCContext work{};
+  return refii::mods::CallGuest(work, base, refii::guest::Address(0x82340300u)) && (work.r3.u32 & 0xFFu) != 0u;
+}
+
+/// The game mode (0 alone, 1 online, 2 local co-op), as Global.GetGameMode answers it for the game (TU1
+/// 0x82312DC8 / disc 0x8233D248, `lwz r3,0x11C(r3)`, a leaf). The game is the global the guest's own callers
+/// load inline (`*(0x83496AB8)+0xC`). Guest tick thread.
+uint32_t GameMode(uint8_t* base) {
   const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
   const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
-  return Plausible(game) && refii::vfs::LoadGuestU32(base, game + 0x11Cu) == 2u;
+  PPCContext work{};
+  work.r3.u64 = game;
+  return Plausible(game) && refii::mods::CallGuest(work, base, refii::guest::Address(0x82312DC8u)) ? work.r3.u32 : 0u;
 }
 
 /// sub_821C7CE0's rule: the local player is player one when this machine is the session host
@@ -154,15 +172,25 @@ bool LocalPlayerIsPlayerTwo(uint8_t* base) {
 
 uint32_t PlayerForKey(uint8_t* base, uint32_t key);
 
-/// This machine holds a Player of player-map key 2. Only where player two plays on it: the scene's node update
+uint32_t RecordHero(uint8_t* base, uint32_t record);
+
+/// This machine holds a Player of player-map key 2 that names player two's hero. The scene's node update
 /// (`lhScene_UpdateNodes`, TU1 0x823168D8 / disc 0x82352C38) builds key 2 in local co-op (game+0x11C == 2) and on a
-/// network client, and on an online session HOST erases it — with keys 1 and 2 both found (`li r4,1` / `bl
-/// sub_82264230` 0x82316928, `li r4,2` / `bl sub_82264230` 0x82316934) and the host test passed (`lbz r9,0x34` /
-/// `lbz r11,0x35` 0x823169C8..0x823169F0), key 2's entry is found by its Player's own key (`lwz r6,0x24(r30)`
-/// 0x82316A8C), the entries above it are moved down over it (`bl sub_82528050` 0x82316B50) and the end pulled in
-/// (`addi r11,r11,-0xC` / `stw r11,8(r29)` 0x82316B7C..0x82316B80; disc 0x82352ED8..0x82352EE0). So the online
-/// joiner's hero, hero two on the host, has no Player there, and a lookup of key 2 answers 0.
-bool PlayerTwoRecordHere(uint8_t* base) { return PlayerForKey(base, 2u) != 0u; }
+/// network client, its pad a local user's; on an online HOST its erase (TU1 0x82316A20 / disc 0x82352D80) runs
+/// only after the peer has left, and key 2 is the peer's Player, pad -1, bound to hero two
+/// (coop_host_player_two.cpp). A peer's Player answers once bound (RecordHero); before that a lookup's record names
+/// no hero and the record stays player one's (RefiiCoopRecordHeroForPlayerTwo).
+bool PlayerTwoRecordHere(uint8_t* base) {
+  const uint32_t player = PlayerForKey(base, 2u);
+  return player != 0u && (refii::vfs::LoadGuestU32(base, player + 0x28u) < 4u || RecordHero(base, player) != 0u);
+}
+
+/// Key 2 is played on this machine: held, its pad (Player+0x28) a local user (0..3). The online host's key 2 is
+/// the peer's (pad -1).
+bool PlayerTwoPlayedHere(uint8_t* base) {
+  const uint32_t player = PlayerForKey(base, 2u);
+  return player != 0u && refii::vfs::LoadGuestU32(base, player + 0x28u) < 4u;
+}
 
 /// The hero a Player names, as `sub_8229EE78` reads it: the handle at record+0xC, its target +4, the entity there.
 uint32_t RecordHero(uint8_t* base, uint32_t record) {
@@ -257,6 +285,9 @@ void RefiiCoopDeedDoer(PPCRegister& r1, PPCRegister& r3) {
 // RefiiCoopListenerForSound, below.
 extern "C" int RefiiCoopSplitScreen(void);
 extern "C" uint32_t RefiiCameraManagerOfKey(uint32_t key);
+/// The block a manager's getter last built (camera_statements.cpp): position, up, forward, FOV, cut byte.
+extern "C" int RefiiCameraManagerLastBlock(uint32_t manager, uint8_t* out);
+constexpr uint32_t kStatedBlockBytes = 0x38u;
 
 void RefiiCoopAudibleToBoth(PPCRegister& r4) {
   if (RefiiCoopSplitScreen() != 0) {
@@ -272,19 +303,14 @@ void RefiiCoopAudibleToBoth(PPCRegister& r4) {
 // drops on the first read after the shop screen is gone.
 namespace {
 
-bool ShopScreenUp(uint8_t* base) {
-  using refii::vfs::LoadGuestU32;
-  const uint32_t gui = LoadGuestU32(base, refii::guest::Address(0x83496B08u));
-  const uint32_t screens = Plausible(gui) ? LoadGuestU32(base, gui + 56u) : 0u;
-  const uint32_t id = Plausible(screens) ? LoadGuestU32(base, screens + 4u) : 0xFFFFFFFFu;
-  return id != 0xFFFFFFFFu && refii::guest::ScreenIdToTu1(id) == 22u;
-}
+/// The screen up is the shop's (22), as the GUI manager's screen setter stated it (TU1 numbering).
+bool ShopScreenUp() { return refii_bridge_stated_screen_now() == 22u; }
 
-bool Shopping(uint8_t* base) {
+bool Shopping() {
   if (!g_shopping_player_two.load(std::memory_order_relaxed)) {
     return false;
   }
-  if (!ShopScreenUp(base)) {
+  if (!ShopScreenUp()) {
     g_shopping_player_two.store(false, std::memory_order_relaxed);
     return false;
   }
@@ -309,18 +335,18 @@ extern "C" void RefiiCoopLocalPlayerTwoCall(int on) { g_local_player_two_call +=
 // `sub_821C7CE0`'s tail (`li r4, 1` then `b sub_82264230`): r4 is the local player's number. Also the shop's
 // inline pick of the same number in the sell folders' count `sub_82996508` (disc `sub_828E1498`): `lbz r9,0x34` /
 // `lbz r11,0x35`, `li r4,1`, `li r4,2` when not both, `bl sub_82264230` 0x8299656C (disc `bl sub_822641F0`
-// 0x828E14FC). Key 2 only where this machine holds it (PlayerTwoRecordHere): on the online host the lookup would
-// answer 0 and `sub_8229EE78` read guest 0x10 (the joiner's shop, 2026-11-28 20:57:28, pc sub_8229EE78+0x44); there
+// 0x828E14FC). Key 2 only where this machine holds it for player two's hero (PlayerTwoRecordHere): a lookup that
+// answers 0 has `sub_8229EE78` read guest 0x10 (the joiner's shop, 2026-11-28 20:57:28, pc sub_8229EE78+0x44); there
 // the record stays player one's and its hero answers (RefiiCoopRecordHeroForPlayerTwo, RefiiCoopInlineRecordHero).
 void RefiiCoopShopPlayer(PPCRegister& r4) {
   uint8_t* base = RefiiGuestBase();
-  if (base != nullptr && r4.u32 == 1u && (g_local_player_two_call > 0 || Shopping(base)) && PlayerTwoRecordHere(base)) {
+  if (base != nullptr && r4.u32 == 1u && (g_local_player_two_call > 0 || Shopping()) && PlayerTwoRecordHere(base)) {
     r4.u64 = 2u;
   }
 }
 
-// THE LOCAL PLAYER'S HERO, FOR A CALL MADE FOR PLAYER TWO WHERE PLAYER TWO HAS NO PLAYER (the online host). The
-// local player's hero is `sub_8229EE78(sub_821C7CE0(gui))`: 35 sites call one right after the other (both builds),
+// THE LOCAL PLAYER'S HERO, FOR A CALL MADE FOR PLAYER TWO WHERE PLAYER TWO HAS NO PLAYER (an online host before
+// the peer's Player names hero two). The local player's hero is `sub_8229EE78(sub_821C7CE0(gui))`: 35 sites call one right after the other (both builds),
 // among them the shop's buyer and seller (sub_826B0768 0x826B094C, sub_826B0D10 0x826B0D70, sub_826AFCF0 0x826AFEA8,
 // sub_826AF430 0x826AF674 / 0x826AF6E0, sub_826CB218 0x826CB250 / 0x826CB384, the sell rows sub_829955B0 0x82995764).
 // `sub_8229EE78` (disc `sub_82455F20`, the same 21 instructions): `addi r3,r3,0xC` / `lwz r11,4(r3)` / `lwz r10,0(r11)`
@@ -372,14 +398,25 @@ void RefiiCoopInlineRecordHero(PPCRegister& r11) {
 // 0x826B718C / 0x8259C3A4; the furniture pages `sub_8299B6D8` 0x8299B780 / 0x828F12A8 and `sub_8299C710`
 // 0x8299C780 / 0x828F2328; the decoration pages `sub_8299C008` 0x8299C0AC / 0x828F1C5C and `sub_8299CF80`
 // 0x8299CFEC / 0x828F2B94; the received card's Equip now `sub_8246FFF0` 0x82470068 / disc `sub_8283BB90` 0x8283BC08
-// (gui_screen_stub_receive_items.cpp DispatchCard); the Options pages' commits and readers, Game `sub_829BF698`
-// 0x829BF6F0 / 0x828D8B48 and `sub_829BF088` 0x829BF0E8 / 0x828D8540, Controls `sub_829C00E0` 0x829C0140 /
-// 0x828D96B8 and `sub_829BFF18` 0x829BFF74 / 0x828D94EC (gui_screen_stub_options.cpp). While a call is made for local player two, each answers player
+// (gui_screen_stub_receive_items.cpp DispatchCard). While a call is made for local player two, each answers player
 // two — where this machine holds a Player of theirs (PlayerTwoRecordHere; each site reads the record unguarded).
 void RefiiCoopInlineLocalPlayer(PPCRegister& r4) {
   if (r4.u32 == 1u && g_local_player_two_call > 0) {
     uint8_t* base = RefiiGuestBase();
     if (base != nullptr && PlayerTwoRecordHere(base)) {
+      r4.u64 = 2u;
+    }
+  }
+}
+
+// The same rule inlined in the Options pages' commits and readers, Game `sub_829BF698` 0x829BF6F0 / disc 0x828D8B48
+// and `sub_829BF088` 0x829BF0E8 / 0x828D8540, Controls `sub_829C00E0` 0x829C0140 / 0x828D96B8 and `sub_829BFF18`
+// 0x829BFF74 / 0x828D94EC (gui_screen_stub_options.cpp). The settings are the player's who plays here: while a call
+// is made for local player two, key 2 where it is played on this machine (PlayerTwoPlayedHere).
+void RefiiCoopInlineOptionsPlayer(PPCRegister& r4) {
+  if (r4.u32 == 1u && g_local_player_two_call > 0) {
+    uint8_t* base = RefiiGuestBase();
+    if (base != nullptr && PlayerTwoPlayedHere(base)) {
       r4.u64 = 2u;
     }
   }
@@ -391,11 +428,12 @@ void RefiiCoopInlineLocalPlayer(PPCRegister& r4) {
 // 0x82584C30..0x82584C40), then `lwz r3,0x28(r3)` (0x826CDF24) for XamShowKeyboardUI. An online joiner holds no
 // player of key 1 (its local player is key 2, sub_821C7CE0's rule): the lookup answered 0 and the read of +0x28
 // faulted (the collar's rename, 2026-11-28 18:52:37, guest 0x00000028). At the `bl`, the player this machine plays:
-// key 2 on an online joiner, and while a call is made for local player two (where key 2 is held: PlayerTwoRecordHere).
+// key 2 on an online joiner, and while a call is made for local player two — where key 2 is played on this machine
+// (PlayerTwoPlayedHere; the online host's key 2 is the peer's, pad -1).
 void RefiiCoopRenameKeyboardUser(PPCRegister& r4) {
   uint8_t* base = RefiiGuestBase();
   if (r4.u32 == 1u && base != nullptr && (LocalPlayerIsPlayerTwo(base) || g_local_player_two_call > 0) &&
-      PlayerTwoRecordHere(base)) {
+      PlayerTwoPlayedHere(base)) {
     r4.u64 = 2u;
     Once(g_said_rename, "the dog's rename keyboard is this machine's player two's");
   }
@@ -432,7 +470,7 @@ void RefiiCoopShopHero(PPCRegister& r3) {
   uint8_t* base = RefiiGuestBase();
   // Also inside a call made for player two: the host's run of an online joiner's shop
   // (coop_shop_for_joiner.cpp, RefiiCoopLocalPlayerTwoCall around each step).
-  if (base != nullptr && (Shopping(base) || g_local_player_two_call > 0)) {
+  if (base != nullptr && (Shopping() || g_local_player_two_call > 0)) {
     const uint32_t two = refii_mod_player_hero(base, 2);
     if (two != 0u) {
       r3.u64 = two;
@@ -598,9 +636,9 @@ bool RefiiCoopActivateCameraAsJoiner() { return g_activate_as_joiner; }
 // local player's manager (`bl lhEntity_UpdateTransform` 0x823D64DC / 0x8245DABC, then `li r11,6`). So
 // a snap that would run camera Lua on the joiner while its queued CmdLevelChange (vtable 0x820AECE8,
 // state word +0x2C, set 1 by the constructor 0x823D56BC / 0x8245CC9C) is still in states 1..3 is not
-// run. The queue walk is Debug.IsLevelLoading's own (`lwz r9,0x80(r10)`, `lwz r8,4(r9)`, `lwz
-// r7,4(r8)`, `lwz r11,4(r7)`, `lwz r3,8(r11)` 0x82350128..0x8235014C / 0x8234A0D0..), through every
-// node, as World_RequestLevelChange queues a command in front of it.
+// run. Every command on the published flow's stack (hooks/game_flow_stated.h) is asked, as Debug.IsLevelLoading
+// walks the whole queue (0x82350128..0x8235014C / 0x8234A0D0..): World_RequestLevelChange queues a command in
+// front of it. The state word has no getter: the constructor and Update's own stores write it.
 extern "C" int RefiiCoopSnapWaitsForLevel(uint8_t* base, uint32_t manager) {
   if (base == nullptr || !Plausible(manager) || !IsJoiner(base)) {
     return 0;
@@ -608,18 +646,11 @@ extern "C" int RefiiCoopSnapWaitsForLevel(uint8_t* base, uint32_t manager) {
   if (refii::vfs::LoadGuestU32(base, manager + 0x3Cu) == 0u && refii::vfs::LoadGuestU32(base, manager + 0x2Cu) == 0u) {
     return 0;
   }
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t holder = Plausible(game) ? refii::vfs::LoadGuestU32(base, game + 0x80u) : 0u;
-  const uint32_t flow = Plausible(holder) ? refii::vfs::LoadGuestU32(base, holder + 0x4u) : 0u;
-  const uint32_t sentinel = Plausible(flow) ? refii::vfs::LoadGuestU32(base, flow + 0x4u) : 0u;
-  if (!Plausible(sentinel)) {
-    return 0;
-  }
+  uint32_t commands[64];
+  const uint32_t count = refii::vfs::StatedGameFlowCommands(refii::vfs::StatedGameFlow(), commands, 64u);
   const uint32_t vtable = refii::guest::Address(0x820AECE8u);
-  uint32_t node = refii::vfs::LoadGuestU32(base, sentinel + 0x4u);
-  for (uint32_t step = 0; step < 64u && Plausible(node) && node != sentinel; ++step) {
-    const uint32_t command = refii::vfs::LoadGuestU32(base, node + 0x8u);
+  for (uint32_t step = 0; step < count && step < 64u; ++step) {
+    const uint32_t command = commands[step];
     if (Plausible(command) && refii::vfs::LoadGuestU32(base, command) == vtable) {
       const uint32_t state = refii::vfs::LoadGuestU32(base, command + 0x2Cu);
       if (state < 1u || state > 3u) {
@@ -630,7 +661,6 @@ extern "C" int RefiiCoopSnapWaitsForLevel(uint8_t* base, uint32_t manager) {
                   manager, state);
       return 1;
     }
-    node = refii::vfs::LoadGuestU32(base, node + 0x4u);
   }
   return 0;
 }
@@ -1040,28 +1070,21 @@ constexpr uint32_t kFlowPoseSlot = 0x1Cu;
 
 /// The command under the pause / box commands on top of the GameFlow stack, in an online session with a
 /// partner; 0 when the top is not one of them, out of such a session, or nothing lies under them. The stack is
-/// the list at `*(*(game+0x80)+4)`: sentinel `+4`, count `+8`, the top the sentinel's `+4`, each node's command `+8`.
+/// the published flow's, as its pushes and erases state it (hooks/game_flow_stated.h).
 uint32_t CommandUnderOwnPause(uint8_t* base) {
   using refii::vfs::LoadGuestU32;
-  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 0xCu) : 0u;
-  if (!Plausible(game) || LoadGuestU32(base, game + 0x11Cu) != 1u) {
+  if (GameMode(base) != 1u) {
     return 0u;
   }
-  const uint32_t net = LoadGuestU32(base, game + 0x8Cu);
+  const uint32_t net = RefiiCoopNetworkManager(base);
   if (!Plausible(net) || refii::vfs::LoadGuestU8(base, net + 0x34u) == 0u || LoadGuestU32(base, net + 0x64u) == 0u) {
     return 0u;
   }
-  const uint32_t holder = LoadGuestU32(base, game + 0x80u);
-  const uint32_t flow = Plausible(holder) ? LoadGuestU32(base, holder + 4u) : 0u;
-  if (!Plausible(flow) || LoadGuestU32(base, flow + 8u) == 0u) {
-    return 0u;
-  }
-  const uint32_t sentinel = LoadGuestU32(base, flow + 4u);
-  uint32_t node = Plausible(sentinel) ? LoadGuestU32(base, sentinel + 4u) : 0u;
+  uint32_t commands[8];
+  const uint32_t count = refii::vfs::StatedGameFlowCommands(refii::vfs::StatedGameFlow(), commands, 8u);
   bool paused = false;
-  for (int depth = 0; depth < 8 && Plausible(node) && node != sentinel; ++depth) {
-    const uint32_t command = LoadGuestU32(base, node + 8u);
+  for (uint32_t depth = 0; depth < count && depth < 8u; ++depth) {
+    const uint32_t command = commands[depth];
     if (!Plausible(command)) {
       return 0u;
     }
@@ -1070,7 +1093,6 @@ uint32_t CommandUnderOwnPause(uint8_t* base) {
       return paused && Plausible(vtable) ? command : 0u;
     }
     paused = true;
-    node = LoadGuestU32(base, node + 4u);
   }
   return 0u;
 }
@@ -1350,9 +1372,7 @@ REX_EXTERN(rex_lhCameraManager_SpawnCameraEntities) {
   const PPCContext entry = ctx;
   __imp__rex_lhCameraManager_SpawnCameraEntities(ctx, base);
 
-  const uint32_t root = LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t net = Plausible(game) ? LoadGuestU32(base, game + 0x8Cu) : 0u;
+  const uint32_t net = RefiiCoopNetworkManager(base);
   const bool session = Plausible(net) && refii::vfs::LoadGuestU8(base, net + 0x34u) != 0u;
   if (!Plausible(manager) || (!session && RefiiCoopPartnerCameraManager() == 0)) {
     return;
@@ -1508,14 +1528,19 @@ uint32_t PeerCone(const PPCContext& ctx, uint8_t* base) {
     g_peer_guest = (call.r3.u32 + 15u) & ~15u;
   }
 
-  const uint32_t frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+  const uint32_t frame = refii::vfs::GuestWorldFrame();
   if (frame != g_peer_built_frame) {
     static PPCFunc* const build_cone = refii::vfs::FindGuestFunction(refii::guest::Address(0x82294468u));
     if (build_cone == nullptr) {
       return 0u;
     }
     if (split_manager != 0u) {
-      std::memmove(base + g_peer_guest, base + split_manager + 0x90u, kCameraBlockBytes);
+      std::array<uint8_t, kStatedBlockBytes> block{};
+      if (RefiiCameraManagerLastBlock(split_manager, block.data()) == 0) {
+        return 0u;
+      }
+      std::memset(base + g_peer_guest, 0, kCameraBlockBytes);
+      std::memcpy(base + g_peer_guest, block.data(), kStatedBlockBytes);
     } else {
       std::lock_guard<std::mutex> lock(g_peer_mutex);
       std::memcpy(base + g_peer_guest, g_peer_received.data(), kCameraBlockBytes);
@@ -1554,7 +1579,7 @@ uint32_t WidePrimaryCone(const PPCContext& ctx, uint8_t* base) {
     g_wide_guest = (call.r3.u32 + 15u) & ~15u;
   }
 
-  const uint32_t frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+  const uint32_t frame = refii::vfs::GuestWorldFrame();
   if (frame != g_wide_built_frame) {
     static PPCFunc* const build_cone = refii::vfs::FindGuestFunction(refii::guest::Address(0x82294468u));
     if (build_cone == nullptr) {
@@ -1683,15 +1708,20 @@ extern "C" int RefiiCoopPartnerViewHere(void) {
 }
 
 /// Player two's camera position as the block their camera's getter last built (split screen: their
-/// manager's +0x90) or as the joiner stated it (online host: the received 0xBD block, +0); guest axes.
+/// manager's, as lhCameraManager_Block stated it) or as the joiner stated it (online host: the received 0xBD
+/// block, +0); guest axes.
 bool PartnerCameraPosition(uint8_t* base, float* out) {
   if (RefiiCoopSplitScreen() != 0) {
+    std::array<uint8_t, kStatedBlockBytes> block{};
     const uint32_t manager = ManagerForKey(base, 2u);
-    if (manager == 0u) {
+    if (manager == 0u || RefiiCameraManagerLastBlock(manager, block.data()) == 0) {
       return false;
     }
     for (uint32_t i = 0; i < 3u; ++i) {
-      out[i] = LoadF32(base, manager + 0x90u + i * 4u);
+      uint32_t bits;
+      std::memcpy(&bits, block.data() + i * 4u, sizeof(bits));
+      bits = __builtin_bswap32(bits);
+      std::memcpy(out + i, &bits, sizeof(bits));
     }
     return true;
   }
@@ -1896,7 +1926,7 @@ REX_EXTERN(rex_lhVisibility_Refresh) {
   if (view != 0u || !Plausible(comp)) {
     return;
   }
-  const uint32_t frame = LoadGuestU32(base, refii::guest::Address(0x83319650u));
+  const uint32_t frame = refii::vfs::GuestWorldFrame();
   if (LoadGuestU32(base, comp + 232u) != frame) {
     return;  // not refreshed this frame: the stored answer already holds both views
   }
@@ -2079,7 +2109,7 @@ struct Waiting {
 Waiting g_waiting;
 
 void WaitingFrame(uint8_t* base) {
-  const uint32_t frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+  const uint32_t frame = refii::vfs::GuestWorldFrame();
   if (frame != g_waiting.frame) {
     refii_bridge_set_exit_waiting(g_waiting.now ? 1 : 0);
     g_waiting.frame = frame;
@@ -2101,9 +2131,7 @@ float DistanceSquared3(const float* a, const float* b) {
 
 /// Whether this exit waits for player two this tick, and the notices that go with it.
 bool ExitRefused(PPCContext& ctx, uint8_t* base, uint32_t exit) {
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t mode = Plausible(game) ? refii::vfs::LoadGuestU32(base, game + 0x11Cu) : 0u;
+  const uint32_t mode = GameMode(base);
   if (mode == 0u || !Plausible(exit)) {
     return false;  // solo
   }
@@ -2158,7 +2186,7 @@ bool ExitRefused(PPCContext& ctx, uint8_t* base, uint32_t exit) {
   const bool partner_alone = !interaction && partner_in && !hero_in;
   g_exit_tester = two_tests ? partner : 0u;
   if (two_tests && tester_in && !refused) {
-    g_exit_prompt_two_frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+    g_exit_prompt_two_frame = refii::vfs::GuestWorldFrame();
   }
   Tell(exit, two_tests ? 2 : 1, refused, two_tests ? true : !joiner);
   Tell(exit, two_tests ? 1 : 2, partner_alone, joiner || mode == 2u);
@@ -2327,6 +2355,7 @@ namespace {
 
 std::atomic<bool> g_said_prompt{false};
 std::atomic<bool> g_said_hold{false};
+std::atomic<bool> g_said_hold_taken{false};
 
 /// The player a usable thing's update tests, for its call (0: the hero, as shipped).
 uint32_t g_use_viewer = 0u;
@@ -2349,14 +2378,10 @@ struct PlayerSpots {
 };
 PlayerSpots g_spots;
 
-bool CoopGame(uint8_t* base) {
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
-  return Plausible(game) && refii::vfs::LoadGuestU32(base, game + 0x11Cu) != 0u;
-}
+bool CoopGame(uint8_t* base) { return GameMode(base) != 0u; }
 
 const PlayerSpots& Spots(PPCContext& ctx, uint8_t* base) {
-  const uint32_t frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+  const uint32_t frame = refii::vfs::GuestWorldFrame();
   if (frame != g_spots.frame) {
     g_spots.frame = frame;
     g_spots.one = refii_mod_player_hero(base, 1);
@@ -2376,12 +2401,10 @@ const PlayerSpots& Spots(PPCContext& ctx, uint8_t* base) {
 /// near the host's hero); an online host, the hero as shipped.
 /// Player two only when they can run the player's checks (component 33).
 uint32_t NearerPlayerTwo(PPCContext& ctx, uint8_t* base, uint32_t thing) {
-  if (!Plausible(thing) || !CoopGame(base)) {
+  const uint32_t mode = Plausible(thing) ? GameMode(base) : 0u;
+  if (mode == 0u) {
     return 0u;
   }
-  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = Plausible(root) ? refii::vfs::LoadGuestU32(base, root + 0xCu) : 0u;
-  const uint32_t mode = Plausible(game) ? refii::vfs::LoadGuestU32(base, game + 0x11Cu) : 0u;
   if (mode == 1u) {
     const uint32_t two = IsJoiner(base) ? refii_mod_player_hero(base, 2) : 0u;
     return Plausible(two) && refii_mod_component(base, two, 33u) != 0u ? two : 0u;
@@ -2422,6 +2445,20 @@ bool PlayerTwoTargetsHoldUse(PPCContext& ctx, uint8_t* base) {
   }
   const uint32_t use = refii_mod_component(base, target, 78u);
   return use != 0u && refii::vfs::LoadGuestU8(base, use + 0x1Au) != 0u;
+}
+
+/// Player two's own targeting's live target (component 77, vfunc +0x44), 0 for none.
+uint32_t PlayerTwoTarget(PPCContext& ctx, uint8_t* base) {
+  const uint32_t two = refii_mod_player_hero(base, 2);
+  const uint32_t targeting = Plausible(two) ? refii_mod_component(base, two, 77u) : 0u;
+  if (targeting == 0u) {
+    return 0u;
+  }
+  PPCContext work = refii::mods::Frame(ctx);
+  if (!refii::mods::CallVirtual(work, base, targeting, 0x44u / 4u)) {
+    return 0u;
+  }
+  return Plausible(work.r3.u32) ? work.r3.u32 : 0u;
 }
 
 }  // namespace
@@ -2582,7 +2619,7 @@ struct PromptMasks {
 PromptMasks g_prompt_masks;
 
 void NotePromptMask(uint8_t* base, uint32_t thing, uint8_t mask) {
-  const uint32_t frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+  const uint32_t frame = refii::vfs::GuestWorldFrame();
   if (frame != g_prompt_masks.frame) {
     refii_bridge_set_prompt_masks(g_prompt_masks.things.data(), g_prompt_masks.masks.data(), g_prompt_masks.count);
     g_prompt_masks.frame = frame;
@@ -2731,7 +2768,7 @@ REX_EXTERN(rex_CECOnActionUse_Update) {
         if (state.other[0] == 0u) {
           g_other_titles.erase(thing);
         } else if (const auto found = g_other_titles.find(thing); found != g_other_titles.end()) {
-          found->second.frame = LoadGuestU32(base, refii::guest::Address(0x83319650u));
+          found->second.frame = refii::vfs::GuestWorldFrame();
         }
       }
     }
@@ -2857,7 +2894,7 @@ REX_EXTERN(rex_lhPromptManager_Request) {
       OtherTitle& other = g_other_titles[ctx.r5.u32];
       other.player = g_use_pass_player;
       other.title = Plausible(ctx.r6.u32) ? refii::vfs::ReadGuestWideString(base, ctx.r6.u32) : std::string();
-      other.frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+      other.frame = refii::vfs::GuestWorldFrame();
     }
     ctx.r3.u64 = 1u;
     return;
@@ -2932,11 +2969,13 @@ REX_EXTERN(rex_lhPromptManager_HoldInput) {
   {
     const uint32_t event = ctx.r4.u32;
     const int32_t kind = Plausible(event) ? static_cast<int32_t>(refii::vfs::LoadGuestU32(base, event + 44u)) : 0;
-    const uint32_t frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+    const uint32_t frame = refii::vfs::GuestWorldFrame();
     if (g_hold_prompt_two.use != 0u && frame - g_exit_prompt_two_frame > 2u && Plausible(event) &&
         refii::vfs::LoadGuestU8(base, event + 8u) == 11u &&
         kind >= 13 && kind <= 15 && LocalCoopGame(base) && !PlayerOnesEvent(ctx, base, event) &&
-        !MovingTooFastToHold(ctx, base, refii_mod_player_hero(base, 2))) {
+        !MovingTooFastToHold(ctx, base, refii_mod_player_hero(base, 2)) &&
+        PlayerTwoTarget(ctx, base) == g_hold_prompt_two.thing) {
+      Once(g_said_hold_taken, "player two's A taken for their own hold prompt (they target its thing)");
       if (kind == 13) {
         g_two_held = true;
       } else if (kind == 15) {
@@ -2950,7 +2989,7 @@ REX_EXTERN(rex_lhPromptManager_HoldInput) {
   const bool previous = g_two_may_hold;
   const bool previous_exit = g_two_exit_hold;
   const uint32_t event = ctx.r4.u32;
-  const uint32_t frame = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+  const uint32_t frame = refii::vfs::GuestWorldFrame();
   const bool a_event = Plausible(event) && refii::vfs::LoadGuestU8(base, event + 8u) == 11u && CoopGame(base);
   g_hold_event_kind = Plausible(event) ? static_cast<int32_t>(refii::vfs::LoadGuestU32(base, event + 44u)) : 0;
   g_two_exit_hold = a_event && frame - g_exit_prompt_two_frame <= 2u;
@@ -2995,7 +3034,7 @@ void PublishHoldPromptTwo(PPCContext& ctx, uint8_t* base) {
 /// The other player's prompt texts (the dry pass), as `thing \t player \t title` lines; a thing
 /// no longer confirmed by its update for a few frames (unloaded, gone) is dropped.
 void PublishOtherTitles(uint8_t* base) {
-  const uint32_t now = refii::vfs::LoadGuestU32(base, refii::guest::Address(0x83319650u));
+  const uint32_t now = refii::vfs::GuestWorldFrame();
   std::string text;
   for (auto it = g_other_titles.begin(); it != g_other_titles.end();) {
     if (now - it->second.frame > 3u) {

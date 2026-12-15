@@ -55,7 +55,7 @@ public static class Fable2PortedScreens
 	public static string SafetyToggle(int player) => $"SafetyToggle:{player}";
 
 	/// <summary>The HUD target's villager card in play, the guest's raw-Y arm with every gate its own
-	/// (`TargetQuery:&lt;p&gt;`, hud_levers.cpp); the guest takes player one's pad alone.</summary>
+	/// (`TargetQuery:&lt;p&gt;`, hud_levers.cpp); player two's runs on hero two, as their own Y does.</summary>
 	public static string TargetQuery(int player) => $"TargetQuery:{player}";
 
 	/// <summary>Upgrade furniture, 26 (TU1 numbering).</summary>

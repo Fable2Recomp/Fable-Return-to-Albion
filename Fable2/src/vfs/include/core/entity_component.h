@@ -22,10 +22,10 @@
 
 namespace refii::fable2 {
 
-/// Component `id` of an entity, or 0. `field(offset)` reads the entity's word at +offset; `word` and
-/// `byte` read any guest address.
+/// The {id, component} pair entry of component `id` of an entity (the component at +4), or 0.
+/// `field(offset)` reads the entity's word at +offset; `word` and `byte` read any guest address.
 template <typename Field, typename Word, typename Byte>
-inline uint32_t ComponentOf(uint32_t id, Field field, Word word, Byte byte) {
+inline uint32_t ComponentSlotOf(uint32_t id, Field field, Word word, Byte byte) {
   using refii::walk::PlausibleAddress;
   if (id >= 256u) {
     return 0u;
@@ -43,17 +43,44 @@ inline uint32_t ComponentOf(uint32_t id, Field field, Word word, Byte byte) {
   if (PlausibleAddress(table)) {
     const uint32_t at = pairs + 8u * static_cast<uint32_t>(byte(table + id));
     if (at + 8u <= pairs_end && word(at) == id) {
-      const uint32_t component = word(at + 4u);
-      return PlausibleAddress(component) ? component : 0u;
+      return at;
     }
   }
   for (uint32_t at = pairs; at + 8u <= pairs_end; at += 8u) {
     if (word(at) == id) {
-      const uint32_t component = word(at + 4u);
-      return PlausibleAddress(component) ? component : 0u;
+      return at;
     }
   }
   return 0u;
+}
+
+/// Component `id` of an entity, or 0 (ComponentSlotOf's pair, its component).
+template <typename Field, typename Word, typename Byte>
+inline uint32_t ComponentOf(uint32_t id, Field field, Word word, Byte byte) {
+  const uint32_t slot = ComponentSlotOf(id, field, word, byte);
+  const uint32_t component = slot != 0u ? word(slot + 4u) : 0u;
+  return refii::walk::PlausibleAddress(component) ? component : 0u;
+}
+
+namespace detail {
+
+inline uint32_t ImageWord(const uint8_t* base, uint32_t at) {
+  uint32_t be = 0u;
+  std::memcpy(&be, base + at, sizeof(be));
+  return __builtin_bswap32(be);
+}
+
+}  // namespace detail
+
+/// The pair entry of component `id` of `entity` in the guest image at `base`, or 0.
+inline uint32_t EntityComponentSlotAt(const uint8_t* base, uint32_t entity, uint32_t id) {
+  if (base == nullptr || !refii::walk::PlausibleAddress(entity)) {
+    return 0u;
+  }
+  const auto word = [base](uint32_t at) { return detail::ImageWord(base, at); };
+  const auto byte = [base](uint32_t at) { return base[at]; };
+  const auto field = [&](uint32_t offset) { return word(entity + offset); };
+  return ComponentSlotOf(id, field, word, byte);
 }
 
 /// Component `id` of `entity` in the guest image at `base`, or 0.
@@ -61,11 +88,7 @@ inline uint32_t EntityComponentAt(const uint8_t* base, uint32_t entity, uint32_t
   if (base == nullptr || !refii::walk::PlausibleAddress(entity)) {
     return 0u;
   }
-  const auto word = [base](uint32_t at) {
-    uint32_t be = 0u;
-    std::memcpy(&be, base + at, sizeof(be));
-    return __builtin_bswap32(be);
-  };
+  const auto word = [base](uint32_t at) { return detail::ImageWord(base, at); };
   const auto byte = [base](uint32_t at) { return base[at]; };
   const auto field = [&](uint32_t offset) { return word(entity + offset); };
   return ComponentOf(id, field, word, byte);

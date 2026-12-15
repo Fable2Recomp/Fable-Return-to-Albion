@@ -9,7 +9,8 @@
 // the last one armed, so a missing element never consumes the ones after it.
 //
 // Seeded: the components the retype (`lhEntityManager_ChangeEntityType`) leaves in place. The worn list names its
-// items by their unit index in the inventory, so the modifiers are read only after the inventory was.
+// items by their unit index in the inventory, so the modifiers are read only after the inventory was. The same
+// kinds go home in the visit record (core/visit_record_rule.h) and are read from it into hero one at a load.
 
 #include <cstddef>
 #include <cstdint>
@@ -32,9 +33,27 @@ inline constexpr uint32_t kSpells = Fnv1("SpellManagerComponent");
 inline constexpr uint32_t kExpressions = Fnv1("ExpressionPerformerComponent");
 inline constexpr uint32_t kSeeded[] = {kInventory, kModifiers, kSpells, kExpressions};
 
+/// The seeded kinds' component ids (each class's GetECType, vtable slot 4: `li r3,0xD` / `0xF` / `0x38` /
+/// `0x9A`, TU1 0x82E2D5F0 / 0x8285A6A8 / 0x8286BF68 / 0x82326C80, disc 0x821F3C20 / 0x825961F0 / 0x82430A98 /
+/// 0x823ECC40), in the order the hero entity holds them and the visit record writes them.
+struct Kind {
+  uint32_t id;
+  uint32_t hash;
+};
+inline constexpr Kind kKinds[] = {{13u, kInventory}, {15u, kModifiers}, {56u, kSpells}, {154u, kExpressions}};
+
 /// The hero a save keeps ({1,0}) and the body the co-op join builds for player two ({2,0}).
 constexpr bool SavedHero(uint32_t id, uint32_t editor) { return id == 1u && editor == 0u; }
 constexpr bool HeroTwo(uint32_t id, uint32_t editor) { return id == 2u && editor == 0u; }
+
+/// Which build of the builder a seed is armed for, by the builder's flag (r14) and archive (r22): hero two's
+/// creation at a join has neither (`li r6,0` / `li r5,0` 0x8238B8EC / 0x8238B8F0), hero one's build in a save
+/// load has both (`li r5,1` 0x82367314, the save's reader as r5 0x8238CAEC).
+enum class Build : uint8_t { kJoin, kLoad };
+constexpr bool BuildTakes(Build build, uint32_t id, uint32_t editor, uint32_t flag, uint32_t archive) {
+  return build == Build::kJoin ? HeroTwo(id, editor) && flag == 0u && archive == 0u
+                               : SavedHero(id, editor) && flag == 1u && archive != 0u;
+}
 
 constexpr bool Seeded(uint32_t hash) {
   for (const uint32_t seeded : kSeeded) {

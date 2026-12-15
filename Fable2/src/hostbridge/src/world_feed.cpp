@@ -722,7 +722,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetActiveFx(uint32_t* out, uint32_t max_
 /// fields message 35 sets (`sub_82A81FB0`): [0..3] x0 y0 x1 y1 pixels (+76..+88), [4] z (+92),
 /// [5] rotation (+96), [6..13] the corners' uv (+100..+128, in the draw's v0..v3 order), [14..15]
 /// the guest's screen size (`0x834A5FE8` / +4, what the draw's g_ScreenToViewportTransform divides
-/// by). out[0] = quads; returns the floats written, 0 when the scene is not up.
+/// by; stated values 59 / 60 at its two stores, backbuffer_stated.cpp). out[0] = quads; returns the
+/// floats written, 0 when the scene is not up.
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDisplacementQuads(float* out, uint32_t capacity) {
     if (out == nullptr || capacity < 1u) {
         return 0u;
@@ -738,9 +739,8 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetDisplacementQuads(float* out, uint32_
         return 0u;
     }
     const auto plausible = [](uint32_t pointer) { return pointer >= 0x10000u && pointer < 0xC0000000u; };
-    const uint32_t screen = refii::guest::Address(0x834A5FE8u);
-    const float width = static_cast<float>(static_cast<int32_t>(GuestWordAt(base, screen)));
-    const float height = static_cast<float>(static_cast<int32_t>(GuestWordAt(base, screen + 4u)));
+    const float width = static_cast<float>(static_cast<int32_t>(refii_bridge_stated_value_now(59u)));
+    const float height = static_cast<float>(static_cast<int32_t>(refii_bridge_stated_value_now(60u)));
     const uint32_t list = scene + 3412u;
     const uint32_t nodes_begin = GuestWordAt(base, list + 4u);
     const uint32_t nodes_end = GuestWordAt(base, list + 8u);

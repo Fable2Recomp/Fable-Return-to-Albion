@@ -121,13 +121,6 @@ constexpr uint32_t kFileClose = 0x82C6EDD8u;
 constexpr uint32_t kRegistries[] = {0x8349E56Cu, 0x8349E65Cu, 0x8349E68Cu};
 constexpr uint32_t kSystemRegistry = 0x8349E65Cu;
 
-constexpr uint32_t kElementsBegin = 12u;
-constexpr uint32_t kElementsEnd = 16u;
-constexpr uint32_t kElementNext = 0xF8u;
-constexpr uint32_t kElementType = 0xD0u;
-constexpr uint32_t kElementRenderData = 0x168u;
-constexpr uint32_t kElementSystem = 0x170u;
-constexpr uint32_t kSystemMode = 32u;
 constexpr uint32_t kSystemMaterial = 56u;
 
 constexpr uint32_t kIdleTicksBeforeRelease = 300u;
@@ -153,6 +146,8 @@ struct Dress {
 
 // The dress tint of the instance whose constructor is running on this thread, or null.
 thread_local const float* t_construction_tint = nullptr;
+// The tint a mod's fx_play states for the instance it is about to construct, or null.
+thread_local const float* t_spawn_tint = nullptr;
 
 struct Copy {
   uint32_t root = 0;  // the bank's own material this copy descends from
@@ -253,25 +248,6 @@ float InstanceScale(uint32_t instance) {
   std::lock_guard lock(g_mutex);
   auto found = g_instance_scale.find(instance);
   return found == g_instance_scale.end() ? 1.0f : found->second;
-}
-
-uint32_t NextElement(uint8_t* base, uint32_t element) {
-  const uint32_t block = LoadU32(base, element + kElementNext);
-  return Plausible(block) ? LoadU32(base, block) : 0u;
-}
-
-/// An emitter element (kinds 0 and 9: the test `sub_83232290` makes at 0x83232304..0x8323233c
-/// through the type's vtable slot 5).
-bool IsEmitter(const PPCContext& ctx, uint8_t* base, uint32_t element) {
-  const uint32_t type = LoadU32(base, element + kElementType);
-  if (!Plausible(type)) {
-    return false;
-  }
-  PPCContext work = refii::mods::Frame(ctx, 0x200u);
-  if (!refii::mods::CallVirtual(work, base, type, 5u)) {
-    return false;
-  }
-  return work.r3.u32 == 0u || work.r3.u32 == 9u;
 }
 
 uint32_t Allocate(const PPCContext& ctx, uint8_t* base, uint32_t bytes) {
@@ -428,41 +404,12 @@ bool FxSystemMeshAlign(uint32_t system, float* xyzw) {
   return true;
 }
 
-/// Points every emitter of `instance` at a copy of its material with the keyframe colours times
-/// `rgb` (see above). White does nothing.
-void TintFxInstance(const PPCContext& ctx, uint8_t* base, uint32_t instance, const float* rgb) {
-  if (!Plausible(instance) || (rgb[0] == 1.0f && rgb[1] == 1.0f && rgb[2] == 1.0f)) {
-    return;
-  }
-  const uint32_t begin = LoadU32(base, instance + kElementsBegin);
-  const uint32_t end = LoadU32(base, instance + kElementsEnd);
-  if (!Plausible(begin) || end < begin || end - begin > 8u * 256u) {
-    return;
-  }
-  for (uint32_t at = begin; at + 8u <= end; at += 8u) {
-    const uint32_t root = LoadU32(base, at);
-    uint32_t element = Plausible(root) ? NextElement(base, root) : 0u;
-    for (int n = 0; Plausible(element) && n < 4096; ++n, element = NextElement(base, element)) {
-      if (!IsEmitter(ctx, base, element)) {
-        continue;
-      }
-      const uint32_t data = LoadU32(base, element + kElementRenderData);
-      const uint32_t system = LoadU32(base, element + kElementSystem);
-      if (!Plausible(data) || !Plausible(system)) {
-        continue;
-      }
-      const uint32_t mode = LoadU32(base, system + kSystemMode);
-      const uint32_t slot = mode == 1u ? 48u : mode == 2u ? 64u : mode == 3u ? 44u : 0u;
-      const uint32_t material = slot != 0u ? LoadU32(base, data + slot) : 0u;
-      if (!Plausible(material)) {
-        continue;
-      }
-      const uint32_t copy = Tinted(ctx, base, material, mode, rgb);
-      if (copy != 0u) {
-        StoreU32(base, data + slot, copy);
-      }
-    }
-  }
+/// Sets the tint the next instance constructed on this thread is built with, on top of its
+/// effect's own dress tint (mod_commands.cpp fx_play); returns the previous one.
+const float* ExchangeSpawnTint(const float* rgb) {
+  const float* const outer = t_spawn_tint;
+  t_spawn_tint = rgb;
+  return outer;
 }
 
 /// The guest's own particle_bank.bnk read again through its own loader (see above), the previous
@@ -590,10 +537,17 @@ REX_EXTERN(rex_CParticleSystemEntityInstance_Ctor) {
 
   Dress dress;
   const bool dressed = hash != 0u && DressFor(hash, dress);
-  const bool tinted = dressed && !(dress.tint[0] == 1.0f && dress.tint[1] == 1.0f && dress.tint[2] == 1.0f);
+  const float* const spawn = t_spawn_tint;
+  float tint[3];
+  for (int c = 0; c < 3; ++c) {
+    tint[c] = (dressed ? dress.tint[c] : 1.0f) * (spawn != nullptr ? spawn[c] : 1.0f);
+  }
+  const bool tinted = !(tint[0] == 1.0f && tint[1] == 1.0f && tint[2] == 1.0f);
   const float* const outer_tint = t_construction_tint;
-  t_construction_tint = tinted ? dress.tint : nullptr;
+  t_construction_tint = tinted ? tint : nullptr;
+  t_spawn_tint = nullptr;
   __imp__rex_CParticleSystemEntityInstance_Ctor(ctx, base);
+  t_spawn_tint = spawn;
   t_construction_tint = outer_tint;
   const uint32_t instance = ctx.r3.u32;
   if (!Plausible(instance)) {

@@ -27,6 +27,7 @@ public static class Fable2CardLayouts
 	{
 		5 => QuestBox,
 		7 => InfoCard,
+		8 => ReceivedItem,
 		10 => Villager,
 		11 => MiniGame,
 		12 => QuestCompletion,
@@ -38,6 +39,21 @@ public static class Fable2CardLayouts
 	/// authored alike — x 0, maiandra 18, white (Engine_UiCreditsRoll draws them).
 	/// </summary>
 	public static readonly Engine_UiCreditsRoll.LineStyle Credits = new(0f, 18, new Godot.Color(1f, 1f, 1f));
+
+	/// <summary>
+	/// The received-item card (screen 8, `receiveitemsscreen`): a BOX card with no book, whose two sides
+	/// the box view draws, flips and clips (Engine_UiReceiveItems); this places them, front then back, at
+	/// the file's numbers under `Layer` (identity): `Foreground` (0, 0, 0), `CardBack` (0, -2.88672, 0).
+	/// </summary>
+	public static readonly Engine_UiCardLayout ReceivedItem = new()
+	{
+		Presentation = "receiveitemsscreen",
+		Pieces = new Engine_UiCardPiece[]
+		{
+			new() { Art = "Foreground" },
+			new() { Art = "CardBack", Y = -2.88672f },
+		},
+	};
 
 	private static string Row(int row) => "Amounts.Amount" + row.ToString(System.Globalization.CultureInfo.InvariantCulture);
 

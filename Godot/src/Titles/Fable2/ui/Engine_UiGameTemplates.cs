@@ -1741,9 +1741,6 @@ public static class Engine_UiGameTemplates
       "purse": true,
       "rowAction": "Crime:choice",
       "provider": "crime",
-      "scrollContent": "Foreground.Book.Pages.Page1.Contents.Text|Foreground.Book.Pages.Page2.Contents.Text|Foreground.Book.Pages.Page3.Contents.Text",
-      "scrollMask": "Mask|Mask|Mask",
-      "scrollBar": "Foreground.Book.Pages.Page1.Contents.Scrollbar|Foreground.Book.Pages.Page2.Contents.Scrollbar|Foreground.Book.Pages.Page3.Contents.Scrollbar",
       "presentation": "crimescreen",
       "pageRootUnit": "Pages",
       "backdropUnit": "background_grey",
@@ -1752,7 +1749,19 @@ public static class Engine_UiGameTemplates
       ],
       "ownedElsewhere": [
         "ExpandableMenu.Buttons",
-        "MenuHighlight"
+        "MenuHighlight",
+        "Page1.Contents.Title",
+        "Page1.Contents.motifs",
+        "Page1.Contents.Text",
+        "Page1.Contents.Scrollbar",
+        "Page2.Contents.Title",
+        "Page2.Contents.motifs",
+        "Page2.Contents.Text",
+        "Page2.Contents.Scrollbar",
+        "Page3.Contents.Title",
+        "Page3.Contents.motifs",
+        "Page3.Contents.Text",
+        "Page3.Contents.Scrollbar"
       ],
       "wideLeft": [
         "Foreground.ExpandableMenu"
@@ -1760,6 +1769,49 @@ public static class Engine_UiGameTemplates
       "wideRight": [
         "Foreground.Book"
       ],
+      "page": {
+        "pieces": [
+          {
+            "role": "rule",
+            "art": "Contents.motifs",
+            "at": [
+              207,
+              236
+            ]
+          },
+          {
+            "role": "title",
+            "art": "Contents.Title",
+            "at": [
+              207,
+              279
+            ]
+          },
+          {
+            "role": "body",
+            "art": "Contents.Text",
+            "at": [
+              35,
+              194
+            ]
+          },
+          {
+            "role": "scrollbar",
+            "art": "Contents.Scrollbar",
+            "at": [
+              379,
+              -189
+            ]
+          }
+        ],
+        "window": [
+          -6,
+          -200,
+          394,
+          200
+        ],
+        "ride": 0
+      },
       "pages": [
         "Foreground.Book.Pages.Page1",
         "Foreground.Book.Pages.Page2",

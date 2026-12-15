@@ -83,6 +83,16 @@ CardLine g_card_line;
 
 CardLine CardLineOf(uint32_t h) { return g_card_line.card == h ? g_card_line : CardLine{}; }
 
+/// The record the card's fills last stated for a handler. Guest tick thread only.
+struct CardRecord {
+  uint32_t card = 0;
+  uint32_t record = 0;
+};
+
+CardRecord g_card_record;
+
+uint32_t CardRecordOf(uint32_t h) { return g_card_record.card == h ? g_card_record.record : 0u; }
+
 }  // namespace
 
 // THE EXTRA LINE, STATED AT ITS FILLS. The money fill `sub_825383D0` (r4 the amount) and the discount fill
@@ -102,27 +112,47 @@ void RefiiCardItemLine(PPCRegister& r10, PPCRegister& r29) {
   g_card_line = {r29.u32, r10.u32, 0u};
 }
 
+// THE RECORD, STATED AT ITS FILLS. The card's 3D view V = h+0x60 takes its record hash at +0 in the shared
+// view set `sub_828C3B30(V, recref)` (disc `sub_828348F8`): `lwz r11,0(r31)` / `stw r11,0(r29)` (TU1
+// 0x828C3B50 / 0x828C3B54, disc 0x82834918 / 0x8283491C), the only store to V+0. The card hands it V from
+// two fills, each past a test that skips a hash of 0 (V+0 then keeps the record before it):
+//   `sub_82538368(h, recref)` (disc `sub_82403B08`; SetItem, money, discount, work harder): `mr r31,r4` /
+//     `mr r30,r3` / `lwz r11,0(r31)` / `cmplwi` / `beq` (0x8253837C..0x8253838C, disc 0x82403B1C..0x82403B2C),
+//     then 0x82538390 / 0x82403B30 — RefiiCardRecord, r11 the hash, r30 = h;
+//   `CGUIReceiveItems_SetPeerItem` (TU1 0x82538268 / disc 0x82403A08): `mr r31,r3`, its r4 the hash stored
+//     into the stack recref by `sub_821DA348` (`stw r4,0(r7)` 0x821DA360 / disc `sub_821D9ED8` 0x821D9EF0),
+//     `lwz r10,var_48` / `cmplwi` / `beq` (0x825382A0..0x825382AC, disc 0x82403A40..0x82403A4C), then
+//     0x825382B0 / 0x82403A50 — RefiiCardPeerRecord, r10 the hash, r31 = h.
+// Between there and the store the recref is only read (`sub_82538DF8` / `sub_82404598`: `lwz r5,0(r30)`).
+// The card's draw reads neither V+0 nor the view's model V+0x7C, which the view derives from the record's
+// InventoryItemComponent; the model is not stated with the card (the record names it).
+void RefiiCardRecord(PPCRegister& r11, PPCRegister& r30) {
+  g_card_record = {r30.u32, r11.u32};
+}
+
+void RefiiCardPeerRecord(PPCRegister& r10, PPCRegister& r31) {
+  g_card_record = {r31.u32, r10.u32};
+}
+
 // THE CARD'S DRAW, `sub_82538910(h)` (TU1 0x82538910 / disc 0x824040B0): the guest's presentation of
 // the handler it is handed — the title `SetText(TextManager_GetString(h+60))` (0x82538984), the icon
 // element's texture h+56 (0x825389F0), the description h+64 (0x82538A44), the line h+76 (0x82538A78),
 // the use prompt's slide by h+80 on the side h+52 (0x82538AC0 / 0x82538B08), "GUI_DONE" on the partner's
 // card h+324 (0x82538B70). Replaced in full: its argument is stated as the card record (kind 1006), with the
-// extra line its fills stated, and none of those elements is written. Kept: h+81 = 1 (0x82538BD0) and the
-// scroll region's `sub_828C3358(h+24)` (0x82538BD8 / 0x82833D40).
+// extra line and the item record its fills stated, and none of those elements is written. Kept: h+81 = 1
+// (0x82538BD0) and the scroll region's `sub_828C3358(h+24)` (0x82538BD8 / 0x82833D40).
 REX_EXTERN(rex_CGUIReceiveItems_DrawCard) {
   REX_FUNC_PROLOGUE();
   const uint32_t h = ctx.r3.u32;
-  const uint32_t preview = h + 96u;
   const CardLine line = CardLineOf(h);
   const uint32_t extra = line.key;
   const uint32_t amount = line.amount;
   char fields[512];
   std::snprintf(fields, sizeof(fields),
-                "up=1,peer=%u,front=1,usable=%u,record=%u,model=%u,icon=%u,title=%u,desc=%u,extra=%u,amount=%u,"
+                "up=1,peer=%u,front=1,usable=%u,record=%u,icon=%u,title=%u,desc=%u,extra=%u,amount=%u,"
                 "name='%s'",
-                base[h + 324u] != 0u ? 1u : 0u, base[h + 80u] != 0u ? 1u : 0u, LoadU32(base, preview),
-                LoadU32(base, preview + 124u), LoadU32(base, h + 56u), LoadU32(base, h + 60u),
-                LoadU32(base, h + 64u), extra, amount,
+                base[h + 324u] != 0u ? 1u : 0u, base[h + 80u] != 0u ? 1u : 0u, CardRecordOf(h),
+                LoadU32(base, h + 56u), LoadU32(base, h + 60u), LoadU32(base, h + 64u), extra, amount,
                 NameLine(base, h + 76u).c_str());
   refii::mods::PostEvent(kCardKind, fields);
   base[h + 81u] = 1u;

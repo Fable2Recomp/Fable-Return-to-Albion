@@ -192,7 +192,7 @@ public class PlayerTwoScreenPiecesTests
 
 		string ui = File.ReadAllText(Path.Combine(root, "Godot", "src", "Titles", "Fable2", "game", "GameUi.cs"));
 		AssertThat(ui).Contains("HostBridge.Stated(HostBridge.StatedValue.JobWorker)");
-		AssertThat(ui).Contains("_hud.ExpressionPlayers = armed != 0 ? armed : jobSeat == 2 ? 2 : 1;");
+		AssertThat(ui).Contains("_hud.ExpressionPlayers = jobSeat is 1 or 2 && meter.Mode != 0 ? jobSeat : armed != 0 ? armed : jobSeat == 2 ? 2 : 1;");
 
 		string lua = File.ReadAllText(Path.Combine(root, "Godot", "src", "Titles", "Fable2", "host", "CoopHeroLua.cs"));
 		AssertThat(lua).Contains("C.CoSet(co, \"acting\", { RefiiResolve = C.JobWorker, RefiiArg = sign })");

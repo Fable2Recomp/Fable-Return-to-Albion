@@ -25,10 +25,30 @@
 // 0x829B11A8 remover targets, 0x82430500 gift, 0x826CF708 counts, 0x826CF218 best ratings, 0x8246B1B4 the
 // page info; disc `bl sub_822641F0` at 0x828CAB0C, 0x828CCEC0, 0x828CB3D4, 0x828C9E10, 0x828CA2C8,
 // 0x823A4690, 0x824091F8, 0x82408D08, 0x82836DE4), whose key local player two's book states as 2
-// (RefiiCoopInventoryListPlayer, guest_tick_pump.cpp). The mark reads the hero-ONE slot instead
-// (`lwz r11, 0x6C(r11)` of the players record, 0x826D08CC / 0x8240A404). For the length of this call the
-// slot holds the listed record's holder (Player record + 12 + 4) when that is another entity — local
-// player two, and an online joiner, whose populates pick key 2 — so the list and its marks are one hero's.
+// (RefiiCoopInventoryListPlayer, guest_tick_pump.cpp). The row's readers ask hero ONE instead, each through
+// the chain `*(*(*(*(*(0x83496AB8)+0xC)+0x58)+4))` (disc root 0x83496920) to the players record, then its
+// holder +0x6C — inline, or through `lhEntity_GetModel` (TU1 0x8222C1B8 / disc 0x8222C210: `addi r3,r3,0x68`
+// / `lwz r11,4(r3)` / `lwz r10,0(r11)` / `clrlwi r3,r10,0`, the hero `*holder`). Every such read in the
+// call's direct-call closure (625 TU1 / 649 disc functions):
+//   worn mark    sub_826D0890 / sub_8240A3C8  `lwz r11,0x6C(r11)`    0x826D08CC / 0x8240A404  the holder
+//   price factor sub_8296C598 / sub_828E8C80  `lwz r11,0x6C(r11)`    0x8296C5D8 / 0x828E8CC0  the holder
+//   affordable   sub_8246DB30 / sub_82839750  `bl lhEntity_GetModel` 0x8246DBB0 / 0x828397D0  the hero
+//   title free   sub_8296B310 / sub_828E79F8  `bl lhEntity_GetModel` 0x8296B384 / 0x828E7A6C  the hero
+//   buy price    sub_8296B890 / sub_828E7F78  `bl lhEntity_GetModel` 0x8296B8E4 / 0x828E7FCC  the hero
+//   text form    sub_8230FC40 / sub_82303898  `bl lhEntity_GetModel` 0x8230FC9C / 0x823038F4  the hero
+// THE LIST IS THE ONE ITS POPULATE PICKED. Every row of screens 15 / 16 / 25 (disc 14 / 15 / 24) is built
+// inside one of six populates, each after its own pick (xrefs of the row call, both builds; the pick's block
+// dominates the row call in each): items `sub_829B1968` / disc `sub_828CAA88`, clothing `sub_829B3D28` /
+// `sub_828CCE48`, dye targets `sub_829B2168` / `sub_828CB288`, augment targets `sub_829B0BF0` /
+// `sub_828C9D10`, remover targets `sub_829B10A8` / `sub_828CA1C8`, gift `lhGuiGiftGoldScreen_PopulateMenu`
+// (`li r9,0x19` / disc `0x18`). After the pick each loads the record's holder, `addi r3,r3,0xC` /
+// `lwz r11,4(r3)`, then tests it, `cmplwi cr6,r11,0` (TU1 0x829B19F8, 0x829B3DAC, 0x829B22C0, 0x829B0CFC,
+// 0x829B11B4, 0x8243050C; disc 0x828CAB18, 0x828CCECC, 0x828CB3E0, 0x828C9E1C, 0x828CA2D4, 0x823A469C), and
+// next its hero, `lwz r10,0(r11)`. RefiiItemListPicked takes both there, on the populating thread.
+// While a row is built for a list of another hero than hero one (refii_bridge_player_hero(1)) — local player
+// two, and an online joiner, whose populates pick key 2 — those six reads answer the picked holder and its
+// hero, on this thread only (RefiiItemRowHeroHolder / RefiiItemRowHero, after each instruction): the list and
+// its marks are one hero's, and the hero-one slot itself is never written.
 //
 // THE VIEWED MARK. The item pages' fills set an item's viewed byte, `+0x14`, only when it is clear (`lbz
 // r10,0x14(r11)` / `addi r30,r11,0x14` / `bne` past the store: items `sub_829B5160` 0x829B5470..0x829B547C,
@@ -44,6 +64,7 @@
 #include "core/guest_state.h"
 #include "core/payload_bridge.h"
 #include "core/payload_bridge_fable2.h"
+#include "core/players_state.h"
 #include "hooks/item_rows_stated.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
@@ -53,10 +74,20 @@ uint32_t PlayerWithId(uint8_t* base, uint32_t id);
 bool MenusActForPlayerTwo(uint8_t* base);
 }  // namespace refii::vfs
 
+extern "C" uint8_t* RefiiGuestBase(void);
+
 namespace {
 
 thread_local refii::vfs::ItemRowFacts t_row;
 thread_local bool t_open = false;
+
+/// The listed hero the open call's reads of hero one answer: its holder and the hero it holds; 0 when the
+/// list is hero one's own.
+struct ListedHero {
+    uint32_t holder = 0u;
+    uint32_t hero = 0u;
+};
+thread_local ListedHero t_listed;
 
 bool Plausible(uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; }
 
@@ -75,6 +106,9 @@ uint32_t ListedPlayerKey(uint8_t* base) {
     const bool host = refii::vfs::LoadGuestU8(base, net + 0x34u) != 0u && refii::vfs::LoadGuestU8(base, net + 0x35u) != 0u;
     return host ? 1u : 2u;
 }
+
+/// The holder and hero of the record this thread's last populate picked (RefiiItemListPicked).
+thread_local ListedHero t_picked;
 
 }  // namespace
 
@@ -155,6 +189,28 @@ void RefiiItemMarkedViewed() {
     refii_bridge_ui_data_changed();
 }
 
+// The populates' test of the picked record's holder, `cmplwi cr6,r11,0` (see the file note).
+void RefiiItemListPicked(PPCRegister& r11) {
+    uint8_t* base = RefiiGuestBase();
+    const uint32_t holder = r11.u32;
+    const uint32_t hero = base != nullptr && Plausible(holder) ? refii::vfs::LoadGuestU32(base, holder) : 0u;
+    t_picked = Plausible(hero) ? ListedHero{holder, hero} : ListedHero{};
+}
+
+// The row's inline reads of the hero-one holder, after `lwz r11,0x6C(r11)` (see the file note).
+void RefiiItemRowHeroHolder(PPCRegister& r11) {
+    if (t_listed.holder != 0u) {
+        r11.u64 = t_listed.holder;
+    }
+}
+
+// The row's `lhEntity_GetModel(players record)` returns, after the `bl` (see the file note).
+void RefiiItemRowHero(PPCRegister& r3) {
+    if (t_listed.hero != 0u) {
+        r3.u64 = t_listed.hero;
+    }
+}
+
 REX_EXTERN(rex_lhGuiItemRow_Build) {
     REX_FUNC_PROLOGUE();
     using refii::vfs::LoadGuestU32;
@@ -163,6 +219,7 @@ REX_EXTERN(rex_lhGuiItemRow_Build) {
     const uint32_t screen = refii::guest::ScreenIdToTu1(ctx.r9.u32);
     const bool outer = t_open;
     const refii::vfs::ItemRowFacts was = t_row;
+    const ListedHero listed_was = t_listed;
     t_row = refii::vfs::ItemRowFacts{};
     t_row.screen = screen;
     t_row.ticket = ctx.r7.u32;
@@ -174,12 +231,12 @@ REX_EXTERN(rex_lhGuiItemRow_Build) {
         t_row.category = LoadGuestU32(base, item + 0x10u);
         t_row.viewed = refii::vfs::LoadGuestU8(base, item + 0x14u) != 0u;
     }
+    const bool lists = screen == 15u || screen == 16u || screen == 25u;
+    const bool other = Plausible(t_picked.hero) && t_picked.hero != refii_bridge_player_hero(1);
+    t_listed = lists && other ? t_picked : ListedHero{};
     t_open = true;
-    {
-        const bool lists = screen == 15u || screen == 16u || screen == 25u;
-        refii::vfs::ListedHeroScope lend(lists ? base : nullptr, screen);
-        __imp__rex_lhGuiItemRow_Build(ctx, base);
-    }
+    __imp__rex_lhGuiItemRow_Build(ctx, base);
     t_open = outer;
     t_row = was;
+    t_listed = listed_was;
 }

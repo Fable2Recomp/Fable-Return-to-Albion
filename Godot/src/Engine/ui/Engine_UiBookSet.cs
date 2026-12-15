@@ -314,6 +314,7 @@ public sealed class Engine_UiBookSet
 		{
 			Engine_UiDetailPages.FillOnDraw(screenId, book, Host?.Strings);
 			Engine_UiCardView.Show(book, Refii.Core.Engine_TitleGame.Active.CardLayout(screenId));
+			Engine_UiBookPageView.Show(book);
 
 			// Every presentation is headless (gui_headless_presentation.cpp): there is no guest
 			// sample, so the book stands on its file, the host and the guest's statements.

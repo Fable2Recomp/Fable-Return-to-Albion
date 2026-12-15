@@ -126,28 +126,27 @@ uint32_t SalesManager(uint8_t* base) {
   return Heap(manager) ? manager : 0u;
 }
 
-/// The quest tracker the world map's lists read on this machine: the guest's pick (key 1 when the net
-/// context +0x8C has +0x34 and +0x35 set, else 2), its record by `sub_82264230(*(game+0x9C), key)`, the
-/// record's hero (`v8 = record + 12; entity = *v8[1]`, the lists' read) and that hero's comp 102; 0 when any
-/// is missing — the lists' own "no tracker" answer. `key_out` gets the key.
-uint32_t PickedTracker(const PPCContext& ctx, uint8_t* base, uint32_t* key_out) {
+/// The quest tracker the world map's lists read on this machine: the local player's record as the guest picks
+/// it, `sub_821C7CE0()` (disc `sub_821C7D38`: the lists' own `lbz r9,0x34(r11)` / `lbz r11,0x35(r11)` key test
+/// and `b sub_82264230` (disc `sub_822641F0`) with `li r4,1` / `li r4,2`, 0x821C7CF0..0x821C7D2C /
+/// 0x821C7D48..0x821C7D84), that record's entity `sub_8229EE78(record)` (disc `sub_82455F20`; `addi r3,r3,0xC` /
+/// `lwz r11,4(r3)` / `lwz r10,0(r11)`, the lists' own read 0x8246E868..0x8246E878 / 0x8283A488..0x8283A498), and
+/// its comp 102; 0 when any is missing — the lists' own "no tracker" answer.
+uint32_t PickedTracker(const PPCContext& ctx, uint8_t* base) {
+  const auto call = [&](uint32_t tu1, uint32_t r3) {
+    PPCContext work = refii::mods::Frame(ctx, 0x100u);
+    work.r3.u64 = r3;
+    return CallGuest(work, base, refii::guest::Address(tu1)) ? work.r3.u32 : 0u;
+  };
+  // sub_821C7CE0 has no null test of its own (`lwz r10,0xC(r11)`, `lwz r11,0x8C(r10)`, then the player map +0x9C):
+  // it is called only while those it walks exist.
   const uint32_t root = LoadU32(base, refii::guest::Address(0x83496AB8u));
   const uint32_t game = Heap(root) ? LoadU32(base, root + 12u) : 0u;
-  const uint32_t net = Heap(game) ? LoadU32(base, game + 0x8Cu) : 0u;
-  const uint32_t players = Heap(game) ? LoadU32(base, game + 0x9Cu) : 0u;
-  const uint32_t key = Heap(net) && base[net + 0x34u] != 0u && base[net + 0x35u] != 0u ? 1u : 2u;
-  if (key_out != nullptr) {
-    *key_out = key;
-  }
-  if (!Heap(players)) {
+  if (!Heap(game) || !Heap(LoadU32(base, game + 0x8Cu)) || !Heap(LoadU32(base, game + 0x9Cu))) {
     return 0u;
   }
-  PPCContext work = refii::mods::Frame(ctx, 0x100u);
-  work.r3.u64 = players;
-  work.r4.u64 = key;
-  const uint32_t record = CallGuest(work, base, refii::guest::Address(0x82264230u)) ? work.r3.u32 : 0u;
-  const uint32_t cell = Heap(record) ? LoadU32(base, record + 16u) : 0u;
-  const uint32_t hero = Heap(cell) ? LoadU32(base, cell) : 0u;
+  const uint32_t record = call(0x821C7CE0u, 0u);
+  const uint32_t hero = Heap(record) ? call(0x8229EE78u, record) : 0u;
   return Heap(hero) && refii_mod_entity_alive(base, hero) != 0 ? refii_mod_component(base, hero, kQuestTracker) : 0u;
 }
 
@@ -204,8 +203,7 @@ WorldState g_world;
 
 /// Host: hero one's quests, the stops and the sales, as the world save writes them.
 void StateWorld(PPCContext& ctx, uint8_t* base) {
-  uint32_t key = 0u;
-  const uint32_t tracker = PickedTracker(ctx, base, &key);  // key 1 here: hero one's
+  const uint32_t tracker = PickedTracker(ctx, base);  // the host's: hero one's
   const uint32_t travel = TravelManager(base);
   const uint32_t sales = SalesManager(base);
   if (tracker == 0u && travel == 0u && sales == 0u) {
@@ -237,9 +235,9 @@ void StateWorld(PPCContext& ctx, uint8_t* base) {
   }
   if (held != bytes) {
     refii_bridge_player_blob_set(1, kWorldBlob, bytes.data(), static_cast<uint32_t>(bytes.size()));
-    REXLOG_INFO("Refii co-op world: the host states its world to the joiner ({} bytes): record {}'s {} quest(s), "
-                "the travel stops{}, the sales{}",
-                bytes.size(), key, tracker != 0u ? QuestCount(base, tracker) : 0u, travel != 0u ? "" : " (no manager)",
+    REXLOG_INFO("Refii co-op world: the host states its world to the joiner ({} bytes): the local player's {} "
+                "quest(s), the travel stops{}, the sales{}",
+                bytes.size(), tracker != 0u ? QuestCount(base, tracker) : 0u, travel != 0u ? "" : " (no manager)",
                 sales != 0u ? "" : " (no manager)");
   }
   g_world.stated = true;
@@ -253,8 +251,7 @@ void TakeWorld(PPCContext& ctx, uint8_t* base) {
   }
   std::vector<uint8_t> bytes(static_cast<size_t>(size));
   refii_bridge_player_blob_get(1, kWorldBlob, bytes.data(), static_cast<uint32_t>(bytes.size()));
-  uint32_t key = 0u;
-  const uint32_t tracker = PickedTracker(ctx, base, &key);  // key 2 on a joiner: its own hero's
+  const uint32_t tracker = PickedTracker(ctx, base);  // a joiner's: its own hero's
   if (bytes == g_world.loaded && tracker == g_world.loaded_onto) {
     return;
   }
@@ -291,9 +288,9 @@ void TakeWorld(PPCContext& ctx, uint8_t* base) {
   if (!found) {
     REXLOG_WARN("Refii co-op world: the host's world ({} bytes) did not load here", bytes.size());
   } else {
-    REXLOG_INFO("Refii co-op world: the host's world loaded here ({} bytes): {} quest(s) on the tracker of player "
-                "record {}{}, travel stops {}, sales {}",
-                bytes.size(), quests ? QuestCount(base, tracker) : 0u, key,
+    REXLOG_INFO("Refii co-op world: the host's world loaded here ({} bytes): {} quest(s) on the local player's "
+                "tracker{}, travel stops {}, sales {}",
+                bytes.size(), quests ? QuestCount(base, tracker) : 0u,
                 tracker != 0u ? "" : " (that record's hero has no tracker here: the map lists none)",
                 stops ? "loaded" : "not loaded", sold ? "loaded" : "not loaded");
   }

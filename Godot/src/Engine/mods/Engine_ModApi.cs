@@ -2691,8 +2691,9 @@ public static class ModApi
 
 	/// <summary>The live field of view, the same on every surface.</summary>
 	public const string CameraFovMeaning =
-		"the field of view of player p's live camera in degrees: the horizontal 4:3 angle the game's cameras state (70 the default, first person 75), from the camera manager's " +
-		"live block the player's view is drawn from (manager+0x90, +0x30 copied from the active camera each frame), 0 with no camera. Every camera writes its own FOV each update, " +
+		"the field of view of the camera player p sees, in degrees: the horizontal 4:3 angle the game's cameras state (70 the default, first person 75), from the block the " +
+		"camera manager's getter last stated (manager+0x90, +0x30 copied from the active camera): p's own manager's while it is drawn or the screen is split, else the " +
+		"drawn shared camera's, so on a shared screen player two answers the camera both see. 0 with no camera. Every camera writes its own FOV each update, " +
 		"so there is no per-player FOV to set: camera_override's fov is the stated way.";
 
 	/// <summary>The camera's shape, the rule every shape call keeps, the same on every surface.</summary>

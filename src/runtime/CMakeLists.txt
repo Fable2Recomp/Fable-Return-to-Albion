@@ -69,6 +69,8 @@ add_library(refii_runtime SHARED
     # The world a title states between its hooks and its host bridge: its levels' up and down,
     # its effects by handle, its decals.
     ${REFII_RUNTIME_ROOT}/src/core/stated_world.cpp
+    # The render twins' world matrices a title's writer hooks state, for the FX-mesh and decal exports.
+    ${REFII_RUNTIME_ROOT}/src/core/twin_matrix_state.cpp
     # Unified push-driven FX event bus shared by Fable 2 and Fable 3.
     ${REFII_RUNTIME_ROOT}/src/core/stated_fx_events.cpp
     # Sparse 8-byte drunk mask state shared by Fable 2 and Fable 3.

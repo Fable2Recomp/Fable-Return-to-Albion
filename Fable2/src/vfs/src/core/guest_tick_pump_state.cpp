@@ -82,10 +82,6 @@ std::atomic<int32_t> g_coop_split_in_effect{0};
 /// compile and must not import from. They are the same plain loads and stores; the payload's
 /// StoreGuestU8 carries one extra guard, for the synthetic startup frame's failure byte at
 /// frame+244, and that is not an address this file writes.
-uint8_t ReadU8(uint8_t* base, uint32_t at) {
-  return *rex::memory::GuestPtr<uint8_t*>(base, at);
-}
-
 uint32_t ReadU32(uint8_t* base, uint32_t at) {
   const auto* ptr = rex::memory::GuestPtr<uint8_t*>(base, at);
   return (uint32_t(ptr[0]) << 24) | (uint32_t(ptr[1]) << 16) | (uint32_t(ptr[2]) << 8) |
@@ -103,8 +99,6 @@ void WriteU32(uint8_t* base, uint32_t at, uint32_t value) {
   ptr[2] = static_cast<uint8_t>((value >> 8) & 0xFF);
   ptr[3] = static_cast<uint8_t>(value & 0xFF);
 }
-
-bool IsGuestPointer(uint32_t value) { return value >= 0x10000 && value < 0x90000000; }
 
 /// Copies into the caller's buffer and returns the length that WOULD have been written, so a
 /// caller can size a buffer with a null probe — the convention the whole payload ABI uses.
@@ -151,35 +145,75 @@ uint32_t PauseTabsMask() { return g_pause_tabs.load(std::memory_order_relaxed); 
 /// the copy the host bridge reads.
 int32_t CoopSplitInEffect() { return g_coop_split_in_effect.load(std::memory_order_relaxed); }
 
-/// The in-game loading screen the guest stood up, or 0 when none is up.
-///
-/// Same three-root walk the host bridge's `loading_screen_object` uses — `sub_82388380`'s own
-/// fallback chain (0x83496AB8, then 0x83496AC0, then 0x8335C4C4) -> app -> +8 context -> +36
-/// manager -> +4 screen. `manager+4` is 0 when there is no screen, which is the ordinary case
-/// out of game and during the front end.
-///
-/// Here rather than in the pump because BOTH sides walk it: the payload's own finisher on the
-/// in-game tick and the host's step finisher below. One copy, so they cannot disagree about
-/// which object is the screen.
-uint32_t ResolveInGameLoadingScreen(uint8_t* base) {
-  if (base == nullptr) {
-    return 0;
+/// THE ENTITY MANAGER AND ITS LEVEL BYTE, AS THEIR WRITERS STATE THEM (hooks/entity_manager_stated.cpp).
+/// The manager lhGameInit_CreateGameSystems builds (`sub_82363120`, disc `sub_8235E7C0`) is the one
+/// `**(*(game+0x58)+4)` names; `+0xA8` is set by the level activation `sub_823640E0` (disc `sub_8235F780`,
+/// from CmdLevelChange_Update / CmdLoadSaveGame_Update) and cleared by the ctor and the unload `sub_82364698`
+/// (disc `sub_8235FD38`, from lhWorld_UnloadLevel). The manager's destructor body `sub_823634B8` (disc
+/// `sub_8235EB58`) ends it.
+namespace {
+std::atomic<uint32_t> g_entity_manager{0u};
+std::atomic<uint32_t> g_level_active_manager{0u};
+
+/// The screen whose take-down `sub_82361458` (disc `sub_8235DA58`) asked for (`+0xAC` = 1.0, `+0xB0` = 1)
+/// and that no finisher has taken yet: this pump, the host step below, or the guest's own take-down in
+/// lhLoadingScreen_UpdateAndRender. Each takes it once, so the screen's event is signalled once.
+std::atomic<uint32_t> g_loading_request{0u};
+
+void ClearIf(std::atomic<uint32_t>& slot, uint32_t value) {
+  uint32_t expected = value;
+  slot.compare_exchange_strong(expected, 0u, std::memory_order_acq_rel);
+}
+
+/// The screen the loading-screen registry holds (the constructors and destructor state it), or 0.
+uint32_t StatedLoadingScreen() {
+  uint32_t screen = 0u;
+  refii_bridge_loading_screen_read(nullptr, &screen, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0u);
+  return screen;
+}
+}  // namespace
+
+extern "C" void refii_bridge_entity_manager_made(uint32_t manager) {
+  ClearIf(g_level_active_manager, manager);
+  g_entity_manager.store(manager, std::memory_order_release);
+}
+
+extern "C" void refii_bridge_entity_manager_level(uint32_t manager, uint32_t active) {
+  if (active != 0u) {
+    g_level_active_manager.store(manager, std::memory_order_release);
+  } else {
+    ClearIf(g_level_active_manager, manager);
   }
-  for (uint32_t root : {refii::guest::Address(0x83496AB8u), refii::guest::Address(0x83496AC0u), refii::guest::Address(0x8335C4C4u)}) {
-    const uint32_t app = ReadU32(base, root);
-    if (!IsGuestPointer(app)) continue;
-    const uint32_t owner = ReadU32(base, app + 8u);
-    if (!IsGuestPointer(owner)) continue;
-    const uint32_t manager = ReadU32(base, owner + 36u);
-    if (!IsGuestPointer(manager)) continue;
-    const uint32_t screen = ReadU32(base, manager + 4u);
-    if (IsGuestPointer(screen)) return screen;
-  }
-  return 0;
+}
+
+extern "C" void refii_bridge_entity_manager_gone(uint32_t manager) {
+  ClearIf(g_level_active_manager, manager);
+  ClearIf(g_entity_manager, manager);
+}
+
+extern "C" uint32_t refii_bridge_entity_manager(void) { return g_entity_manager.load(std::memory_order_acquire); }
+
+extern "C" int32_t refii_bridge_level_active(void) {
+  const uint32_t manager = g_entity_manager.load(std::memory_order_acquire);
+  return manager != 0u && g_level_active_manager.load(std::memory_order_acquire) == manager ? 1 : 0;
+}
+
+extern "C" void refii_bridge_loading_screen_requested(uint32_t screen) {
+  g_loading_request.store(screen, std::memory_order_release);
+}
+
+extern "C" void refii_bridge_loading_screen_taken_down(uint32_t screen) { ClearIf(g_loading_request, screen); }
+
+extern "C" int32_t refii_bridge_take_loading_screen_request(uint32_t screen) {
+  uint32_t expected = screen;
+  return screen != 0u &&
+                 g_loading_request.compare_exchange_strong(expected, 0u, std::memory_order_acq_rel)
+             ? 1
+             : 0;
 }
 
 /// DELIBERATE REPLACEMENT, with its writes: the take-down `sub_8235E5A0` makes inline at
-/// 0x8235E7C4 (disc `sub_8235ABA0` 0x8235ADD0), on the render side this build does not run.
+/// 0x8235E7C4 (disc `sub_8235ABA0` 0x8235ADC4); it may also run headless, and only the first taker signals.
 void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   if (base == nullptr) {
     return;
@@ -194,44 +228,29 @@ void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   // lock (0x83498D14) and the VFS request-manager lock (0x42100018). Setting one releases a
   // critical-section waiter that does not own the lock, and RtlEnterCriticalSection aborts on
   // `owning_thread == 0` (xboxkrnl_rtl.cpp:405).
-  const uint32_t screen = ResolveInGameLoadingScreen(base);
+  const uint32_t requested = g_loading_request.load(std::memory_order_acquire);
+  const uint32_t screen = requested != 0u && requested == StatedLoadingScreen() ? requested : 0u;
 
   static uint32_t watched = 0;
   static uint32_t stuck_steps = 0;
 
-  // Once the guest has activated the destination world (`World+0xA8 != 0`), hold the final
-  // loading-screen teardown while Godot's world build is still pending so `CmdLoadSaveGame`
+  // Once the guest has activated the destination level (the entity manager's `+0xA8`), hold the
+  // final loading-screen teardown while Godot's world build is still pending so `CmdLoadSaveGame`
   // stays parked in its loading screen rather than entering world simulation and audio early.
-  // Before `World+0xA8 != 0`, intermediate preload screens must still finish so the guest can
-  // reach entity activation.
-  if (refii_bridge_world_build_pending() != 0) {
-    const auto hop = [&](uint32_t at, uint32_t offset) -> uint32_t {
-      return IsGuestPointer(at) ? ReadU32(base, at + offset) : 0u;
-    };
-    uint32_t world = ReadU32(base, refii::guest::Address(0x83496AB8u));
-    world = hop(world, 0x0Cu);
-    world = hop(world, 0x58u);
-    world = hop(world, 0x04u);
-    world = hop(world, 0x00u);
-    if (IsGuestPointer(world) && ReadU8(base, world + 0xA8u) != 0u) {
-      watched = 0;
-      stuck_steps = 0;
-      return;
-    }
+  // Before that, intermediate preload screens must still finish so the guest can reach entity
+  // activation.
+  if (refii_bridge_world_build_pending() != 0 && refii_bridge_level_active() != 0) {
+    watched = 0;
+    stuck_steps = 0;
+    return;
   }
 
-  // NOT gated on the world being up. The guest's game thread blocks on the loading
+  // NOT gated on the level being up. The guest's game thread blocks on the loading
   // screen's fade-out, which only its present loop ticks — off in this headless build —
   // so the level change that would activate the world can never advance while the block
   // holds. Waiting for the world before breaking the wait is the deadlock, not a guard.
-  // The stuck test below is the specificity: `sub_82361458` sets fade=1.0 (+172) and
-  // shutdown requested (+176) and then blocks on the event (+180) until the render side
-  // latches done (+177). Stuck = requested set, done not latched, 30 host steps.
-  // `+176` ALONE. `+177` was in this test and must not be: it is write-once (only the ctor
-  // `sub_8235CA90` clears it) and the screen object is reused between loads, so a `done` left
-  // set by a previous teardown made every later load read as "not stuck" and never released.
-  const bool stuck = screen != 0 && ReadU8(base, screen + 176u) != 0u;
-  if (!stuck) {
+  // Stuck = a take-down requested and untaken for 30 host steps.
+  if (screen == 0u) {
     watched = 0;
     stuck_steps = 0;
     return;
@@ -245,6 +264,12 @@ void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   constexpr uint32_t kStuckSteps = 30u;
   if (stuck_steps < kStuckSteps) {
     ++stuck_steps;
+    return;
+  }
+
+  watched = 0;
+  stuck_steps = 0;
+  if (refii_bridge_take_loading_screen_request(screen) == 0) {
     return;
   }
 
@@ -264,9 +289,6 @@ void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   if (event != 0u) {
     rex::kernel::xboxkrnl::xeNtSetEvent(event, nullptr);
   }
-
-  watched = 0;
-  stuck_steps = 0;
 
   static std::atomic<uint32_t> logged{0};
   if (logged.fetch_add(1, std::memory_order_relaxed) < 8u) {
@@ -1186,7 +1208,4 @@ bool RestateCapturedMenuRow(const std::string& name, const std::string* parent, 
 }  // namespace refii::vfs
 }  // extern "C++"
 
-uint32_t refii_bridge_resolve_in_game_loading_screen(uint8_t* base) {
-  return refii::vfs::ResolveInGameLoadingScreen(base);
-}
 }  // extern "C"

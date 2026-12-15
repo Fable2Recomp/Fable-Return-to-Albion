@@ -16,6 +16,7 @@
 #include "core/refii_mod.h"
 #include "core/rex_payload_bridge.h"
 #include "hooks/frontend_stated.h"
+#include "hooks/game_lua_state_stated.h"
 #include "hooks/ppc_externs.h"
 
 #include "../../../lua/src/tools/luadec/luac32_luaconf.h"
@@ -52,8 +53,6 @@ namespace {
 namespace flua = refii::frontend_lua;
 
 using refii::mods::LoadU32;
-
-constexpr uint32_t kGameRoot = 0x83496AB8u;
 
 constexpr const char* kChunkKey = "refii/mod_frontend.lua";
 constexpr const char* kProbe = "__refii_need_init(Refii == nil or Refii._frontend ~= true)";
@@ -367,12 +366,8 @@ bool RunChunk(flua::lua_State* L, const char* text, size_t length, const char* n
 
 namespace refii::vfs {
 
-/// Whether the game's own Lua VM is up (`*(*(*(0x83496AB8)+0xC)+0xAC)`, RunGameLua's state).
-bool GameLuaUp(uint8_t* base) {
-  const uint32_t root = LoadU32(base, refii::guest::Address(kGameRoot));
-  const uint32_t game = Plausible(root) ? LoadU32(base, root + 0xCu) : 0u;
-  return Plausible(game) && Plausible(LoadU32(base, game + 0xACu));
-}
+/// Whether the game's own Lua VM is up (`game+0xAC`, RunGameLua's state, hooks/game_lua_state_stated.cpp).
+bool GameLuaUp(uint8_t* /*base*/) { return Plausible(StatedGameLuaState()); }
 
 /// Runs `chunk` in the front end's mod Lua: the active screen's host state, the composed front-end
 /// chunk run first where it has not been. False when no front-end screen is active, or no chunk is

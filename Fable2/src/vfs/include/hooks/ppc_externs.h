@@ -209,6 +209,8 @@ PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndTitle_Update);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndTitle_AttractExitClear);
 PPC_EXTERN_FUNC(__imp__rex_lhGui_FrontendTitle_OnScreenAction);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiInput_RawPass);
+// The HUD's raw-Y arm, player two's Y on hero two — hooks/hud_levers.cpp.
+PPC_EXTERN_FUNC(__imp__rex_lhGuiHud_TargetQueryArm);
 PPC_EXTERN_FUNC(__imp__rex_lhGui_FrontendRoot_OnScreenAction);
 PPC_EXTERN_FUNC(__imp__rex_lhGui_FrontendRoot_MenuActionDispatch);
 PPC_EXTERN_FUNC(__imp__rex_lhGuiFrontEndRoot_SelectCard);

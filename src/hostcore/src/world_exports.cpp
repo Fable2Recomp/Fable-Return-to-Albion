@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "core/payload_bridge.h"
+#include "core/twin_matrix_state.h"
 #include "guest_span.h"
 #include "host_abi.h"
 #include "host_core.h"
@@ -245,11 +246,19 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetFxMeshes(float* out, uint32_t capacit
                 continue;
             }
             float* m = out + used;
+            // The twin's world matrix as the guest's writers stated it (core/twin_matrix_state.h); none
+            // stated yet (the table slot is published before the initialiser writes it) is no row.
+            if (cb.stated_twin_matrix) {
+                if (refii_bridge_twin_matrix(twin, m + 3) == 0u) {
+                    continue;
+                }
+            } else {
+                ReadGuestFloats(base, twin + 336u, m + 3, 12u);
+            }
             std::memcpy(m + 0, &descriptor, sizeof(float));
             const uint32_t hash = GuestWordAt(base, descriptor + 128u);
             std::memcpy(m + 1, &hash, sizeof(float));
             m[2] = static_cast<float>(GuestWordAt(base, descriptor + 20u));
-            ReadGuestFloats(base, twin + 336u, m + 3, 12u);
             refii_bridge_fx_mesh_look_since(since[i], handle, m + 15);
             ReadGuestFloats(base, twin + 284u, m + 20, 3u);
             m[23] = static_cast<float>(GuestWordAt(base, twin + 4u));

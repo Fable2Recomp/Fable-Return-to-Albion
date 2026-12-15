@@ -278,6 +278,9 @@ constexpr uint32_t kTargetingSetForceLock = 0x8290F078u;  // disc 0x82455F10
 /// Sprinting.IsSprinting `lbz r3,0x24(r3)` (sub_82647318 0x826474E4 / sub_8265BB00 0x8265BCCC). Folded body
 /// (CNPCRewardGift_vf1): called, never hooked.
 constexpr uint32_t kSprintingIsSprinting = 0x82172680u;  // disc 0x8248D4B0
+/// The game's partner mode (0 alone, 1 online, 2 local co-op): Lua_Global_GetGameMode `lwz r3,0x11C(r3); blr` on the
+/// game object (sub_82312A30 binds it, "GetGameMode" 0x82312BC8 / disc 0x8233D130).
+constexpr uint32_t kGlobalGetGameMode = 0x82312DC8u;  // disc 0x8233D248
 
 /// Calls the leaf at `address` on `object` with `r4` / `f1` as its argument; `work` holds the answer.
 bool CallLeaf(uint8_t* base, uint32_t address, uint32_t object, PPCContext& work) {
@@ -306,6 +309,14 @@ bool LeafWord(uint8_t* base, uint32_t address, uint32_t object, uint32_t argumen
     *out = work.r3.u32;
   }
   return true;
+}
+
+/// The game's partner mode as GetGameMode answers it on the game object (root +0xC); 0 with no game.
+uint32_t GameMode(uint8_t* base) {
+  const uint32_t root = refii::vfs::LoadGuestU32(base, refii::guest::Address(kGameRoot));
+  const uint32_t game = root >= 0x10000u && root < 0xC0000000u ? refii::vfs::LoadGuestU32(base, root + 12u) : 0u;
+  uint32_t mode = 0u;
+  return game >= 0x10000u && game < 0xC0000000u && LeafWord(base, kGlobalGetGameMode, game, 0u, &mode) ? mode : 0u;
 }
 
 }  // namespace
@@ -390,12 +401,11 @@ void DrivePlayerState(uint8_t* base) {
   refii_bridge_player_set_owned(!live ? 3u : (IsCoopJoiner(base) ? 2u : 1u));
 
   const uint32_t root = LoadGuestU32(base, refii::guest::Address(kGameRoot));
-  const uint32_t game = Plausible(root) ? LoadGuestU32(base, root + 12u) : 0u;
-  if (!Plausible(game)) {
+  if (!Plausible(root) || !Plausible(LoadGuestU32(base, root + 12u))) {
     return;
   }
 
-  const uint32_t mode = LoadGuestU32(base, game + 0x11Cu);
+  const uint32_t mode = GameMode(base);
   if (partner_mode != 0u && mode == 0u) {
     refii_bridge_player_clear(2, 0);
   }
@@ -521,7 +531,7 @@ extern "C" int32_t refii_mod_menu_player(uint8_t* base) {
   return refii::vfs::IsCoopJoiner(base) || refii::vfs::MenusActForPlayerTwo(base) ? 2 : 1;
 }
 
-// How this game is shared: 0 alone, 1 local co-op (game+0x11C == 2, the guest's IsLocalCoopGame),
+// How this game is shared: 0 alone, 1 local co-op (GetGameMode 2, what IsLocalCoopGame tests),
 // 2 online with this machine hosting, 3 online with this machine joined. A partner counts once their
 // hero exists.
 extern "C" int32_t refii_mod_coop_mode(uint8_t* base) {
@@ -531,9 +541,7 @@ extern "C" int32_t refii_mod_coop_mode(uint8_t* base) {
   if (refii::vfs::IsCoopJoiner(base)) {
     return 3;
   }
-  const uint32_t root = refii::mods::LoadU32(base, refii::guest::Address(0x83496AB8u));
-  const uint32_t game = root >= 0x10000u && root < 0xC0000000u ? refii::mods::LoadU32(base, root + 12u) : 0u;
-  return game >= 0x10000u && game < 0xC0000000u && refii::mods::LoadU32(base, game + 0x11Cu) == 2u ? 1 : 2;
+  return GameMode(base) == 2u ? 1 : 2;
 }
 
 extern "C" int32_t refii_mod_world_here(uint8_t* base) { return refii_mod_coop_mode(base) == 3 ? 0 : 1; }

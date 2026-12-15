@@ -855,10 +855,13 @@ public static class CoopHeroLua
 		-- target of the player who is engaging — player one's when they are in range of it, else
 		-- player two's — and the distance test accepts player two targeting the giver from range.
 		local function HenchmanTargeting(entity)
-			if not C.TwoIsHero() then
+			-- Player two by seat, not the acting-relative GetPlayerHenchman(): inside hero two's own scope (a job
+			-- sign's worker, C.JobWorker) that answers player one, while the henchman native measures player two
+			-- (player one's +0x74, TU1 0x82429B20 / disc 0x823998F8). Hidden (C.HideHenchman) still answers no one.
+			if not C.TwoIsHero() or GetPlayerHenchman == nil or GetPlayerHenchman() == nil then
 				return false
 			end
-			local henchman = GetPlayerHenchman and GetPlayerHenchman()
+			local henchman = C.HeroTwo()
 			if henchman == nil or not henchman:IsAlive() then
 				return false
 			end
@@ -889,9 +892,8 @@ public static class CoopHeroLua
 					and C.ShippedIsHeroWithinInteractionDistance(target) then
 					return target
 				end
-				local henchman = GetPlayerHenchman and GetPlayerHenchman()
 				if HenchmanTargeting(nil) then
-					return Targeting.GetTarget(henchman)
+					return Targeting.GetTarget(C.HeroTwo())
 				end
 				return target
 			end, "GetPlayersTarget")
@@ -3843,9 +3845,20 @@ public static class CoopHeroLua
 			local tally = Refii.player_value(2, rank.key, 0)
 			Gameflow[rank.total] = tally
 			Gameflow.UnlockedArtisanAchievement = Refii.player_value(2, "refii.job.artisan", 0) ~= 0
-			for field, value in pairs(C.JobRankFields(rank, quest, tally)) do
+			local two = C.JobRankFields(rank, quest, tally)
+			for field, value in pairs(two) do
 				quest[field] = value
 			end
+			-- A posting never asks more than its worker's rank: gameflow.lua rolls JobDifficulty[layer] from the
+			-- worker's own tally (0 = 1, else GetJobDifficulty(band) <= band). Hero two's is capped at their level.
+			local level = two["Current" .. rank.level]
+			if swap.layer ~= nil and type(Gameflow.JobDifficulty) == "table" and type(swap.one.difficulty) == "number"
+				and swap.one.difficulty > level then
+				Gameflow.JobDifficulty[swap.layer] = level
+			end
+			-- What a promotion inside the swap would move (LevelUp: JobDifficulty[layer] and the tracker rating).
+			swap.two_difficulty = swap.layer ~= nil and type(Gameflow.JobDifficulty) == "table"
+				and Gameflow.JobDifficulty[swap.layer] or nil
 			swap.applied = true
 		end
 
@@ -3862,7 +3875,13 @@ public static class CoopHeroLua
 			Gameflow[rank.total] = one.total
 			Gameflow.UnlockedArtisanAchievement = one.artisan
 			if swap.layer ~= nil and type(Gameflow.JobDifficulty) == "table" then
+				local promoted = Gameflow.JobDifficulty[swap.layer] ~= swap.two_difficulty
 				Gameflow.JobDifficulty[swap.layer] = one.difficulty
+				-- Hero two's promotion stated its level on player one's tracker (LevelUp's QuestTracker.SetRating, made
+				-- for the world's hero); player one's own posting rating is stated back, as the poster stated it.
+				if promoted and type(one.difficulty) == "number" and QuestTracker ~= nil and QuestTracker.SetRating ~= nil then
+					QuestTracker.SetRating(rawget(QuestManager, "RefiiHeroEntity"), swap.layer, one.difficulty)
+				end
 			end
 			for field, value in pairs(one.fields) do
 				swap.quest[field] = value
@@ -4057,7 +4076,8 @@ public static class CoopHeroLua
 		function C.JobBusyTick()
 			-- Hero two's job rank (C.JobRank): taken up again after a save, put back when they left.
 			if C.JobSwap ~= nil then
-				if C.HeroTwo() == nil then
+				local thread = type(C.JobSwap.sign) == "table" and C.JobSwap.sign.custom_update or nil
+				if C.HeroTwo() == nil or type(thread) ~= "thread" or coroutine.status(thread) == "dead" then
 					C.JobSwapOut()
 				elseif not C.JobSwap.applied then
 					C.JobApplyTwo()
@@ -4161,6 +4181,20 @@ public static class CoopHeroLua
 				end
 			end
 		end
+
+		-- The worker put back at the sign leaves the partner where they stand. ScriptFunction.TeleportPlayerTo
+		-- (miscfunctions.lua; qj002 and qj004 state 3) teleports QuestManager.HeroEntity, then, unless its third
+		-- argument says not to, places GetPlayerHenchman() beside it (Creature.PlaceAllyNearHero(ally, hero): TU1
+		-- 0x824B4710 -> sub_824B3AF8, disc 0x8256BE60 -> sub_8256B248, the ally set beside the hero's position).
+		-- In hero two's job that henchman is player one.
+		C.Wrap("ScriptFunction", "TeleportPlayerTo", "Job", function(shipped)
+			return function(position, no_dog, no_henchman, ...)
+				if C.CoGet(coroutine.running(), "job") and C.Acting() ~= nil then
+					return shipped(position, no_dog, true, ...)
+				end
+				return shipped(position, no_dog, no_henchman, ...)
+			end
+		end)
 
 		-- A JOB'S RULES ARE ITS WORKER'S. A rule set on player one's hero is set on player two's as well
 		-- (Lua_Player_AddScriptRules TU1 0x823E290C..0x823E2AA4, disc 0x823C12D4..0x823C146C: player 2's hero

@@ -24,18 +24,17 @@
 // it. Here every restored child that is a particle emitter (component 85) is withheld from the
 // resolver and killed with the entity kill the Morph rebuild itself uses (`lhEntity_Destroy`).
 //
-// The child is the resolver's own lookup, taken where it returns on the pending-vector path (the
-// one a save load fills: CECObjectAttachment_vf9 installs it at +0x24 first):
-//   TU1 0x825EF0A4 `bl sub_82264488` / 0x825EF0A8 `mr r4,r3`, then 0x825EF0AC `cmplwi r4,0` /
-//   0x825EF0B0 `beq` skips the record; disc 0x82511234 `bl sub_82264448` / 0x82511238.
-// RefiiAttachRestoreChild runs at the `mr r4,r3`: a child it withholds is answered as not found,
-// and the entry hook kills it once the resolver has returned.
+// The child is the resolver's own lookup on the pending-vector path (the one a save load fills:
+// CECObjectAttachment_vf9 installs it at +0x24 first), and so is its answer whether the child is
+// live: TU1 0x825EF0A4 `bl sub_82264488` / `mr r4,r3` / `cmplwi r4,0`, then `lbz r11,0x90(r4)` /
+// `rlwinm r10,r11,0,25,25` / `li r11,1`, r11 = r25 (0) when not, and at 0x825EF0CC
+// `clrlwi r11,r11,24` / `cmplwi` / `beq` skips the record; disc 0x82511234 `bl sub_82264448` ..
+// 0x8251125C. RefiiAttachRestoreChild runs at the `clrlwi` (both paths meet there): a live child it
+// withholds is answered as not live, and the entry hook kills it once the resolver has returned.
 
 namespace {
 
 constexpr uint32_t kParticleEmitterComponent = 85u;
-constexpr uint32_t kEntityFlags = 144u;
-constexpr uint8_t kEntityAlive = 0x40u;
 
 thread_local std::vector<uint32_t> t_withheld;
 
@@ -50,16 +49,16 @@ bool HasComponent(uint8_t* base, uint32_t entity, uint32_t id) {
 
 extern "C" uint8_t* RefiiGuestBase(void);
 
-void RefiiAttachRestoreChild(PPCRegister& r3) {
+// r4 = the child, r11 = 1 when it is live.
+void RefiiAttachRestoreChild(PPCRegister& r4, PPCRegister& r11) {
   uint8_t* base = RefiiGuestBase();
-  const uint32_t child = r3.u32;
-  if (base == nullptr || !Plausible(child) ||
-      (refii::vfs::LoadGuestU8(base, child + kEntityFlags) & kEntityAlive) == 0u ||
+  const uint32_t child = r4.u32;
+  if (base == nullptr || r11.u32 == 0u || !Plausible(child) ||
       !HasComponent(base, child, kParticleEmitterComponent)) {
     return;
   }
   t_withheld.push_back(child);
-  r3.u64 = 0u;
+  r11.u64 = 0u;
 }
 
 REX_EXTERN(rex_lhObjectAttachment_ResolveLoaded) {

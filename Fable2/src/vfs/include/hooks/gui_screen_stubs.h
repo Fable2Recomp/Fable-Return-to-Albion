@@ -120,8 +120,8 @@ bool DispatchQuery(PPCContext& ctx, uint8_t* base, uint32_t player, const std::s
 /// (hud_levers.cpp); player two is refused, as their wheel only closes.
 bool DispatchSafetyToggle(PPCContext& ctx, uint8_t* base, uint32_t player);
 
-/// `TargetQuery:<p>` — the HUD's raw-Y arm `sub_823FDA78` on an event carrying player one's pad and Y:
-/// the target, the gates and the card's opener are the guest's (hud_levers.cpp).
+/// `TargetQuery:<p>` — the HUD's raw-Y arm `sub_823FDA78` on an event carrying the player's pad and Y:
+/// the target, the gates and the card's opener are the guest's, player two's on hero two (hud_levers.cpp).
 bool DispatchTargetQuery(PPCContext& ctx, uint8_t* base, uint32_t player);
 
 /// `CreditsEnd` — Godot's credits roll ended: the quiet exit.

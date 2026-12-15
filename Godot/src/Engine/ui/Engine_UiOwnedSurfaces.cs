@@ -845,10 +845,10 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 	/// <summary>One stated card: the handler's fields at its draw; the side is the surface's own.</summary>
 	public sealed record CardState(
 		bool Up, bool Peer, bool Front, bool Usable,
-		uint Record, uint Model, uint Icon, uint Title, uint Description, uint Extra, uint Amount,
+		uint Record, uint Icon, uint Title, uint Description, uint Extra, uint Amount,
 		string Name);
 
-	private static readonly CardState Down = new(false, false, true, false, 0, 0, 0, 0, 0, 0, 0, string.Empty);
+	private static readonly CardState Down = new(false, false, true, false, 0, 0, 0, 0, 0, 0, string.Empty);
 
 	/// <summary>What the guest last stated; read by the drive each frame.</summary>
 	public static CardState State { get; private set; } = Down;
@@ -859,7 +859,7 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 	/// <summary>Turns the standing card over; nothing to turn when none stands.</summary>
 	public static void Turn() => Reversed = State.Up && !Reversed;
 
-	/// <summary>A record from the hooks: `up=1,peer=,front=,usable=,record=,model=,icon=,title=,desc=,extra=,amount=,name='…'` or `up=0`.</summary>
+	/// <summary>A record from the hooks: `up=1,peer=,front=,usable=,record=,icon=,title=,desc=,extra=,amount=,name='…'` or `up=0`.</summary>
 	public static void Stated(string fields)
 	{
 		var values = new System.Collections.Generic.Dictionary<string, object>(System.StringComparer.Ordinal);
@@ -881,7 +881,7 @@ public sealed class Engine_UiReceiveItemsSurface : Engine_UiModalSurface<Engine_
 		Reversed = false;
 		State = new CardState(
 			true, B("peer"), true, B("usable"),
-			U("record"), U("model"), U("icon"), U("title"), U("desc"), U("extra"), U("amount"),
+			U("record"), U("icon"), U("title"), U("desc"), U("extra"), U("amount"),
 			values.TryGetValue("name", out object? name) ? name as string ?? name?.ToString() ?? string.Empty : string.Empty);
 		GD.Print($"[game-ui] received-item card stated UP — record 0x{State.Record:X8} title 0x{State.Title:X8} " +
 			$"icon 0x{State.Icon:X8} {(State.Front ? "front" : "back")} {(State.Usable ? "usable" : "NOT usable")}" +

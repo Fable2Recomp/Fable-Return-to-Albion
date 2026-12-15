@@ -205,7 +205,9 @@
 0x822298A0 = { size = 0x3C }
 0x826064D0 = { size = 0xA4 }
 0x8222C1A0 = { size = 0x6C }
-0x8222C210 = { name = "rex_lhEntity_GetModel", size = 0x54 }
+# IDB name lhEntity_GetModel: `addi r3,r3,0x68` / `lwz r11,4(r3)` / `lwz r10,0(r11)`, the weak reference at this+0x68 of
+# whatever object it is given, not an entity getter.
+0x8222C210 = { name = "rex_WeakRef68_Get", size = 0x54 }
 0x8222C3E8 = { name = "rex_floor", size = 0x3C }
 0x8222CA28 = { name = "rex_lhMemAlloc", size = 0x234 }
 0x82794ED8 = { size = 0x10 }
@@ -557,7 +559,7 @@
 0x8233E578 = { size = 0x88 }
 0x82350F48 = { size = 0x8 }
 0x82309B38 = { size = 0x8 }
-0x82351090 = { name = "rex_lhScene_AddNode", size = 0xA4 }
+0x82351090 = { name = "rex_PlayerManager_AddPlayer", size = 0xA4 }
 0x82351138 = { name = "rex_lhScene_GetDefaultCamera", size = 0x258 }
 0x82352A60 = { name = "rex_lhScene_FindNode", size = 0x68 }
 0x82352C38 = { name = "rex_lhScene_UpdateNodes", size = 0x640 }
@@ -656,6 +658,7 @@
 0x8231EC50 = { size = 0x8 }
 0x8231EC58 = { size = 0x8 }
 0x8231EC60 = { size = 0x18 }
+0x8231EC78 = { name = "rex_lhNetManager_SetSharedScreenMode", size = 0x264 }
 0x82321000 = { size = 0x8 }
 0x824DB858 = { size = 0x8 }
 0x82321008 = { size = 0x8 }
@@ -1228,7 +1231,7 @@
 0x8260D420 = { size = 0xA0 }
 0x8260D4C0 = { size = 0xA8 }
 0x823FAEB0 = { name = "rex_lhGuiHud_OnFinishedTransitioningToGame", size = 0x54 }
-0x8245D088 = { name = "rex_lhWorld_Update", size = 0xCAC }
+0x8245D088 = { name = "rex_CmdLevelChange_Update", size = 0xCAC }
 0x8240CA58 = { size = 0x3C }
 0x823BE7D0 = { size = 0x8 }
 0x823BE7D8 = { size = 0x8 }
@@ -4231,7 +4234,9 @@
 0x828A7478 = { size = 0x17C }
 0x828A75F8 = { size = 0x178 }
 0x82887598 = { size = 0x4C }
-0x828BEEC0 = { name = "rex_lhEntity_GetRenderObject", size = 0x54 }
+# IDB name lhEntity_GetRenderObject: `addi r3,r3,0x70` / `lwz r11,4(r3)` / `lwz r10,0(r11)`, the weak reference at this+0x70 of
+# whatever object it is given, not an entity getter.
+0x828BEEC0 = { name = "rex_WeakRef70_Get", size = 0x54 }
 0x828C0D00 = { size = 0x17C }
 0x828C0E80 = { size = 0x1D8 }
 0x828C2100 = { size = 0x174 }
@@ -4568,6 +4573,9 @@
 0x823BFED8 = { name = "rex_CPlayer_SetHeroStage" }
 0x8256F910 = { name = "rex_CECAppearanceModifiers_AddAndReplaceItem" }
 0x8256FE20 = { name = "rex_CECAppearanceModifiers_RemoveItem" }
+0x82576A20 = { name = "rex_CECAppearanceModifiers_NetWornRemoved" }
+0x82576330 = { name = "rex_CECAppearanceModifiers_NetWornAdded" }
+0x82576638 = { name = "rex_CECAppearanceModifiers_NetWornDyed" }
 0x82570FB0 = { name = "rex_CECAppearanceModifiers_SetDyeColour" }
 0x825ABDC0 = { name = "rex_lhPubGameManager_Settle" }
 0x825DC448 = { name = "rex_CECVillage_AdjustWealthIndex" }
@@ -5215,7 +5223,7 @@
 0x82B66BC8 = { name = "rex_lhResource_InitSystem", size = 0x58 }
 0x82B67DB8 = { name = "rex_lhResource_LoaderThread", size = 0xDC }
 0x82B68F60 = { name = "rex_lhRenderer_BeginScene", size = 0x64 }
-0x82B68FC8 = { name = "rex_lhRenderer_PrepareFrame", size = 0x78 }
+0x82B68FC8 = { name = "rex_Render_D3DDeviceOwnership_Claim", size = 0x78 }
 0x82B69098 = { name = "rex_Render_D3DDeviceOwnership_WaitAndReclaim", size = 0xE8 }
 0x82B69488 = { name = "rex_lhRenderer_EndScene", size = 0x2EC }
 0x82B69978 = { name = "rex_lhGfx_CreateDevice", size = 0x30C }
@@ -15523,6 +15531,8 @@
 # of the listing it is made from (player_state_hooks.cpp).
 0x8247C000 = { name = "rex_lhGuiCoopScreen_ListPickerSaves" }
 0x823B4590 = { name = "rex_lhGuiInput_RawPass" }
+# The HUD's raw-Y arm: an event of player two's user runs on hero two (hud_levers.cpp).
+0x8256D1A8 = { name = "rex_lhGuiHud_TargetQueryArm" }
 0x823B56F8 = { name = "rex_lhGuiInput_PlayAPress" }
 0x823B5948 = { name = "rex_lhGuiInput_PostExpressionMenuOpened" }
 # B7 UI cut: entries whose arguments state what the headless stamps and told texts used to catch.
@@ -15578,6 +15588,7 @@
 
 # Round 2026-12-14_f2-finish (pickers, gb1, coopscreen, frontend).
 0x8274C418 = { name = "rex_CECBuilding_OnActivate" }
+0x8274E438 = { name = "rex_CECBuilding_IncomeModifier", size = 0x8 }
 0x82983668 = { name = "rex_lhWorkplace_Employ" }
 0x822D40B8 = { name = "rex_CECFlitSwitch_Update" }
 0x829424D8 = { name = "rex_CECDogTrigger_OnActivate" }
@@ -15610,6 +15621,7 @@
 0x826C5B88 = { name = "rex_lhFrontEndInput_OnAction" }
 0x826C5A88 = { name = "rex_lhFrontEndInput_ReleaseSticks" }
 0x82335218 = { name = "rex_lhGuiManager_Ctor" }
+0x82780B58 = { name = "rex_CECDog_Activate", size = 0x914 }
 
 # The HUD's screen sprites (hud_sprites_stated.cpp): each runs before the post that is handed the sprite
 # command. HudReticule_Draw's create (`bl lhRenderCommandStream_PostCreateCommand`, r3 the command) and
@@ -15844,25 +15856,25 @@ registers = ["r4"]
 # card equip sub_8283BB90
 
 [[midasm_hook]]
-name = "RefiiCoopInlineLocalPlayer"
+name = "RefiiCoopInlineOptionsPlayer"
 address = 0x828D96B8
 registers = ["r4"]
 # Options Controls commit sub_828D9658
 
 [[midasm_hook]]
-name = "RefiiCoopInlineLocalPlayer"
+name = "RefiiCoopInlineOptionsPlayer"
 address = 0x828D94EC
 registers = ["r4"]
 # Options Controls reader cache sub_828D9490
 
 [[midasm_hook]]
-name = "RefiiCoopInlineLocalPlayer"
+name = "RefiiCoopInlineOptionsPlayer"
 address = 0x828D8B48
 registers = ["r4"]
 # Options Game commit sub_828D8AF0
 
 [[midasm_hook]]
-name = "RefiiCoopInlineLocalPlayer"
+name = "RefiiCoopInlineOptionsPlayer"
 address = 0x828D8540
 registers = ["r4"]
 # Options Game reader cache sub_828D84E0
@@ -16293,7 +16305,7 @@ registers = ["r3"]
 [[midasm_hook]]
 name = "RefiiCoopTopBoxPlayer"
 address = 0x82332A14
-registers = ["r3"]
+registers = ["r3", "r23"]
 
 [[midasm_hook]]
 name = "RefiiCoopEstateBuyer"
@@ -17016,6 +17028,41 @@ name = "RefiiCoopSafetyGateForHeroTwo"
 address = 0x823BF578
 registers = ["r10", "r11"]
 
+# The wheel build's Safety-wedge gate call (`mr r3,r11` before `bl` the gate): player two's own wheel asks it as
+# player two's lever does (hud_levers.cpp).
+[[midasm_hook]]
+name = "RefiiCoopWheelSafetyGate"
+address = 0x8258EEAC
+registers = ["r30"]
+
+# The wheel build's Safety-wedge chooser calls (`mr r3,r30` before `bl` the chooser), and each chooser after its
+# hero-one load: player two's own wheel asks hero two's safety (hud_levers.cpp).
+[[midasm_hook]]
+name = "RefiiCoopWheelSafetyTitle"
+address = 0x8258ED30
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "RefiiCoopWheelSafetyTitle"
+address = 0x8258ED50
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "RefiiCoopWheelSafetyChooser"
+address = 0x82590614
+registers = ["r3", "r11"]
+
+[[midasm_hook]]
+name = "RefiiCoopWheelSafetyChooser"
+address = 0x825907EC
+registers = ["r3", "r11"]
+
+# The safety getter's local co-op test: player two's own hero answers its own component (hud_levers.cpp).
+[[midasm_hook]]
+name = "RefiiCoopSafetyStateForHeroTwo"
+address = 0x821EE2B4
+registers = ["r10"]
+
 [[midasm_hook]]
 name = "RefiiCoopCardKey"
 address = 0x8256D1D4
@@ -17025,6 +17072,20 @@ registers = ["r4"]
 name = "RefiiCoopCardOwner"
 address = 0x82583A30
 registers = ["r4"]
+
+# The arm's comp-97 test, reached only with no comp 26 on the target: on an online joiner, a target the host
+# states is a villager passes (hud_levers.cpp RefiiCoopCardVillagerStated).
+[[midasm_hook]]
+name = "RefiiCoopCardVillagerStated"
+address = 0x8256D418
+registers = ["r10"]
+
+# The LT-press handler's comp-26 test before the focus is set: on an online hero joiner, a target the host states
+# is a villager passes (Fable2/src/vfs/src/hooks/coop_villager_use.cpp RefiiCoopFocusVillagerStated).
+[[midasm_hook]]
+name = "RefiiCoopFocusVillagerStated"
+address = 0x8274598C
+registers = ["r10", "r23", "r28"]
 
 [[midasm_hook]]
 name = "RefiiCoopAutosaveNoticeHere"
@@ -17136,7 +17197,7 @@ registers = ["r4"]
 [[midasm_hook]]
 name = "RefiiBoxQueued"
 address = 0x8240D4E4
-registers = ["r31"]
+registers = ["r31", "r30"]
 
 # lhGfx_CreateDevice's backbuffer height store `stw r23,qword_834A5FE8+4`, r24 the width just stored (backbuffer_stated.cpp).
 [[midasm_hook]]
@@ -17193,18 +17254,50 @@ name = "RefiiFrontEndUpdateSkipTail"
 address = 0x82379E58
 jump_address = 0x82379F1C
 
+# lhFrontEnd_Enter: the preview scene's stage lights `bl lhGui_PreviewScene_CreateSceneObjects`, to the next call (frontend_gui_trim.cpp).
+[[midasm_hook]]
+name = "RefiiFrontEndEnterSkipPreviewScene"
+address = 0x823790D0
+jump_address = 0x823790D4
+
+# Front-end GUI preload: the title presentation's particle descriptors, GetRootElement and the walk, to the title's park (frontend_gui_trim.cpp).
+[[midasm_hook]]
+name = "RefiiFrontEndPreloadSkipTitleParticles"
+address = 0x82378FE0
+jump_address = 0x82378FF4
+
+# Front-end GUI preload: the main menu presentation's particle descriptors, GetRootElement and the walk, to the menu's park (frontend_gui_trim.cpp).
+[[midasm_hook]]
+name = "RefiiFrontEndPreloadSkipMenuParticles"
+address = 0x8237903C
+jump_address = 0x82379050
+
 # RetirePass's registry erase `bl sub_829FD450`, r3 = the 28-byte entry removed (fx_event_hooks.cpp).
 [[midasm_hook]]
 name = "RefiiFxRegistryErase"
 address = 0x8322DF5C
 registers = ["r3"]
 
-# lhObjectAttachment_ResolveLoaded's pending-vector lookup result `mr r4,r3`, r3 = the child
-# (attached_particle_restore.cpp).
+# lhObjectAttachment_ResolveLoaded's pending-vector live test `clrlwi r11,r11,24` (after
+# `bl sub_82264448` / `mr r4,r3`), r4 = the child, r11 = 1 when live (attached_particle_restore.cpp).
 [[midasm_hook]]
 name = "RefiiAttachRestoreChild"
-address = 0x82511238
-registers = ["r3"]
+address = 0x8251125C
+registers = ["r4", "r11"]
+
+# The emitter busy test vf6's live-count `cntlzw r10,r11`, r3 = the emitter, r11 = its count
+# (fx_event_hooks.cpp).
+[[midasm_hook]]
+name = "RefiiEmitterLiveCount"
+address = 0x832261FC
+registers = ["r3", "r11"]
+
+# The FX mesh renderer's twin-handle store `stw r3,4(r30)` after `bl sub_8229B5D0`, r3 = the
+# handle, r30 = the descriptor (fx_meshes.cpp).
+[[midasm_hook]]
+name = "RefiiFxMeshTwinCreated"
+address = 0x821CE9C0
+registers = ["r3", "r30"]
 
 # CLegacyMemoryFile_vf1's provider open `bctrl` (r4 the provider object, r5 the file name) and the
 # instruction after it (resource_manager_streams.cpp).
@@ -17216,3 +17309,509 @@ address = 0x82C63B48
 name = "RefiiRawFileOpenEnd"
 address = 0x82C63B4C
 registers = ["r3"]
+
+# ---- k4_left (2026-12-15) ----
+# The card's record fill `sub_82403B08` past its hash-0 `beq`: r11 the record hash, r30 the card (gui_screen_stub_receive_items.cpp).
+[[midasm_hook]]
+name = "RefiiCardRecord"
+address = 0x82403B30
+registers = ["r11", "r30"]
+
+# CGUIReceiveItems_SetPeerItem past its hash-0 `beq`: r10 the record hash, r31 the card (gui_screen_stub_receive_items.cpp).
+[[midasm_hook]]
+name = "RefiiCardPeerRecord"
+address = 0x82403A50
+registers = ["r10", "r31"]
+
+# An item row's inline hero-one holder read `lwz r11,0x6C(r11)`, after it: the worn mark `sub_8240A3C8` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemRowHeroHolder"
+address = 0x8240A404
+registers = ["r11"]
+after_instruction = true
+
+# An item row's inline hero-one holder read `lwz r11,0x6C(r11)`, after it: the price factor `sub_828E8C80` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemRowHeroHolder"
+address = 0x828E8CC0
+registers = ["r11"]
+after_instruction = true
+
+# An item row's hero-one `bl lhEntity_GetModel`, after it: affordable `sub_82839750` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemRowHero"
+address = 0x828397D0
+registers = ["r3"]
+after_instruction = true
+
+# An item row's hero-one `bl lhEntity_GetModel`, after it: title free `sub_828E79F8` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemRowHero"
+address = 0x828E7A6C
+registers = ["r3"]
+after_instruction = true
+
+# An item row's hero-one `bl lhEntity_GetModel`, after it: buy price `sub_828E7F78` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemRowHero"
+address = 0x828E7FCC
+registers = ["r3"]
+after_instruction = true
+
+# An item row's hero-one `bl lhEntity_GetModel`, after it: text form `sub_82303898` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemRowHero"
+address = 0x823038F4
+registers = ["r3"]
+after_instruction = true
+
+# A populate's pick: `cmplwi cr6,r11,0` on the picked record's holder: items `sub_828CAA88` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemListPicked"
+address = 0x828CAB18
+registers = ["r11"]
+
+# A populate's pick: `cmplwi cr6,r11,0` on the picked record's holder: clothing `sub_828CCE48` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemListPicked"
+address = 0x828CCECC
+registers = ["r11"]
+
+# A populate's pick: `cmplwi cr6,r11,0` on the picked record's holder: dye targets `sub_828CB288` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemListPicked"
+address = 0x828CB3E0
+registers = ["r11"]
+
+# A populate's pick: `cmplwi cr6,r11,0` on the picked record's holder: augment targets `sub_828C9D10` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemListPicked"
+address = 0x828C9E1C
+registers = ["r11"]
+
+# A populate's pick: `cmplwi cr6,r11,0` on the picked record's holder: remover targets `sub_828CA1C8` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemListPicked"
+address = 0x828CA2D4
+registers = ["r11"]
+
+# A populate's pick: `cmplwi cr6,r11,0` on the picked record's holder: gift `lhGuiGiftGoldScreen_PopulateMenu` (item_rows_stated.cpp).
+[[midasm_hook]]
+name = "RefiiItemListPicked"
+address = 0x823A469C
+registers = ["r11"]
+
+# ---- k356_left (2026-12-15) ----
+[[midasm_hook]]
+name = "RefiiEstateStatedDecoration"
+address = 0x828EE0E8
+registers = ["r10", "r25"]
+
+[[midasm_hook]]
+name = "RefiiEstateStatedLevelAdjuster"
+address = 0x825972F4
+registers = ["r10", "r31"]
+
+[[midasm_hook]]
+name = "RefiiEstateStatedLevelAdjuster"
+address = 0x8259733C
+registers = ["r10", "r31"]
+
+[[midasm_hook]]
+name = "RefiiEstateStatedLevelRecord"
+address = 0x8274CDD0
+registers = ["r5", "r31"]
+
+[[midasm_hook]]
+name = "RefiiEstateStatedLevelIncomeRow"
+address = 0x828AD390
+registers = ["r11", "r31"]
+
+[[midasm_hook]]
+name = "RefiiEstateStatedLevelPaid"
+address = 0x828AD72C
+registers = ["r11"]
+jump_address_on_true = 0x828AD730
+
+[[midasm_hook]]
+name = "RefiiTwinMatrixMessage"
+address = 0x8220B850
+registers = ["r31"]
+
+[[midasm_hook]]
+name = "RefiiTwinMatrixCreated"
+address = 0x82A98B10
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "RefiiTwinMatrixBlended"
+address = 0x82222364
+registers = ["r29"]
+
+[[midasm_hook]]
+name = "RefiiTwinMatrixGone"
+address = 0x82A982E0
+registers = ["r31"]
+
+# ---- k1_left (2026-12-15) ----
+# GameFlow_QueueCommand after the list insert `bl sub_8261DAE8` / `sub_82858B28`: r31 the flow, r30 the command, r3 the new node (game_flow_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameFlowPushed"
+address = 0x8233A24C
+registers = ["r31", "r30", "r3"]
+
+# GameFlow pop `sub_82318800` / `sub_8233A280`, the erase of the top node: r30 the flow, r5 (low word) the node (game_flow_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameFlowErased"
+address = 0x8233A348
+registers = ["r30", "r5"]
+
+# GameFlow pop, the erase of the matching node below the top: r30 the flow, r31 the node (game_flow_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameFlowErased"
+address = 0x8233A410
+registers = ["r30", "r31"]
+
+# Debug-pause unwind `sub_823189A0` / `sub_8233A420`, the erase of the top node: r31 the flow, r5 (low word) the node (game_flow_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameFlowParked"
+address = 0x8233A53C
+registers = ["r31", "r5"]
+
+# Debug-pause unwind, after the insert that puts a parked command back: r31 the flow, r3 the new node (game_flow_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameFlowRestored"
+address = 0x8233A5E4
+registers = ["r31", "r3"]
+
+# Flow holder ctor `sub_82318BC0` / `sub_8233A640` `stw r30,4(r29)`: r30 the flow (game_flow_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameFlowPublished"
+address = 0x8233A6E4
+registers = ["r30"]
+
+# Flow holder ctor, second path `stw r30,4(r29)`: r30 the flow (game_flow_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameFlowPublished"
+address = 0x8233A700
+registers = ["r30"]
+
+# Flow holder ctor, no flow `stw r11,4(r29)`, r11 = 0 (game_flow_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameFlowPublished"
+address = 0x8233A718
+registers = ["r11"]
+
+# Flow holder dtor `sub_82318CF8` / `sub_8233A778` after the top's exit, before the list clear: r31 the flow (game_flow_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameFlowTornDown"
+address = 0x8233A7D4
+registers = ["r31"]
+
+# GuiManager ctor `stw r27,0x34(r23)`: r27 the new box owner (display_box_router_stated.cpp).
+[[midasm_hook]]
+name = "RefiiBoxRouterOwner"
+address = 0x823353E8
+registers = ["r27"]
+
+# Box owner teardown `stw r28,0x34(r30)`, r28 = 0 (display_box_router_stated.cpp).
+[[midasm_hook]]
+name = "RefiiBoxRouterOwner"
+address = 0x8230798C
+registers = ["r28"]
+
+# Box queue activate `sub_826B9C90` / `sub_8240D6F8` after `lwz r3,0(r30)`: r3 the box made current, r30 queue+0x14 (display_box_router_stated.cpp).
+[[midasm_hook]]
+name = "RefiiBoxShown"
+address = 0x8240D748
+registers = ["r3", "r30"]
+
+# Box queue tick `sub_822C2480` / `sub_822C2478`, `mr r3,r31` before the release of current: r30 the queue (display_box_router_stated.cpp).
+[[midasm_hook]]
+name = "RefiiBoxReleased"
+address = 0x822C24E8
+registers = ["r30"]
+
+# Box queue tick, the erase after an activate `bl sub_826B9E60` / `sub_8240D8C8`: r31 queue+4 (display_box_router_stated.cpp).
+[[midasm_hook]]
+name = "RefiiBoxDequeued"
+address = 0x822C2608
+registers = ["r31"]
+
+# Box remove-by-name `sub_826B9AA8` / `sub_8240D510`, the erase `bl`: r30 queue+4 (display_box_router_stated.cpp).
+[[midasm_hook]]
+name = "RefiiBoxDequeued"
+address = 0x8240D6CC
+registers = ["r30"]
+
+# Game_InitDatabases `stw r3,0xAC(r27)` after lhCreateLuaState: r3 the game's Lua state (game_lua_state_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameLuaStateStore"
+address = 0x8233B3C8
+registers = ["r3"]
+
+# In-game shutdown body `sub_823117A8` / `sub_8233BD40` `stw r30,0xAC(r31)` after lhDestroyLuaHeap, r30 = 0 (game_lua_state_stated.cpp).
+[[midasm_hook]]
+name = "RefiiGameLuaStateStore"
+address = 0x8233BFC0
+registers = ["r30"]
+
+# CGameModePlayGame_p_vf6 `stw r11,dword_83319650` (disc dword_8331950C), the increment (world_frame_stated.cpp).
+[[midasm_hook]]
+name = "RefiiWorldFrameStore"
+address = 0x821D4874
+registers = ["r11"]
+
+# `sub_82350430` / `sub_8234A3D8` `li r11,1` / `stw r11` world frame reset (world_frame_stated.cpp).
+[[midasm_hook]]
+name = "RefiiWorldFrameStore"
+address = 0x8234A704
+registers = ["r11"]
+
+# `sub_823D9898` / `sub_82460E78` `stw r11` world frame increment after lhCameraManager_Update (world_frame_stated.cpp).
+[[midasm_hook]]
+name = "RefiiWorldFrameStore"
+address = 0x82460EE4
+registers = ["r11"]
+
+# `sub_823509E8` / `sub_8234A990` after `bl Serializer_SerializeInt32` on the world frame (world_frame_stated.cpp).
+[[midasm_hook]]
+name = "RefiiWorldFrameSerialized"
+address = 0x8234A9EC
+registers = []
+
+# HUD load `sub_823CA428` / `sub_823FACE0`, `bl lhGuiPresentation_RunInitScripts`: r4 the HUD presentation, r31 the HUD (hud_presentation_stated.cpp).
+[[midasm_hook]]
+name = "RefiiHudPresentationLoaded"
+address = 0x823FAD34
+registers = ["r4", "r31"]
+
+# HUD dtor `sub_823C9FB8` / `sub_823FA870` `stw r31,4(r30)`: r30 the HUD (hud_presentation_stated.cpp).
+[[midasm_hook]]
+name = "RefiiHudPresentationGone"
+address = 0x823FA884
+registers = ["r30"]
+
+# Skeleton pass `sub_8220D1B8` / `sub_8220D2F0` after `lbz r23,0x84(r26)`: r23 the force byte, r27 the entity (preview_pose_read.cpp).
+[[midasm_hook]]
+name = "RefiiPreviewPoseForceRead"
+address = 0x8220D608
+registers = ["r23", "r27"]
+
+# GuiManager ctor wheel byte `stb r31,0x23(r23)` / disc `stb r30,0x22(r23)`, always 0: r23 the owner (wheel_open_stated.cpp).
+[[midasm_hook]]
+name = "RefiiWheelOpenCleared"
+address = 0x82335248
+registers = ["r23"]
+
+# lhGuiManager_OpenExpressionWheel `stb r29,0x23(r28)` / disc `0x22(r28)`, r29 = 1 (wheel_open_stated.cpp).
+[[midasm_hook]]
+name = "RefiiWheelOpenStore"
+address = 0x8233751C
+registers = ["r28", "r29"]
+
+# lhGuiManager_CloseExpressionWheel `stb r9,0x23(r31)` / disc `0x22(r31)`, r9 = 0 (wheel_open_stated.cpp).
+[[midasm_hook]]
+name = "RefiiWheelOpenStore"
+address = 0x82337574
+registers = ["r31", "r9"]
+
+# HasAuthority `sub_82214AF8` / `sub_82214C28`, host read `lbz r10,0x68(r3)`, on its `cmplwi` (network_authority_read.cpp).
+[[midasm_hook]]
+name = "RefiiNetworkAuthorityRead"
+address = 0x82214C74
+registers = ["r3", "r10"]
+
+# HasAuthority, client read `lbz r11,0x68(r3)`, on its `cmplwi` (network_authority_read.cpp).
+[[midasm_hook]]
+name = "RefiiNetworkAuthorityRead"
+address = 0x82214CAC
+registers = ["r3", "r11"]
+# Real-estate page 1 `bl Lua_Building_GetBuildingOwner`: r1 page 1's frame (coop_estate_owner.cpp).
+[[midasm_hook]]
+name = "RefiiEstatePageOneCall"
+address = 0x828EDFC4
+registers = ["r1"]
+
+# Real-estate page 1 `bl sub_8282D5D8` / `sub_8274F908` (CECBuilding_Occupant): r1 page 1's frame (coop_estate_owner.cpp).
+[[midasm_hook]]
+name = "RefiiEstatePageOneCall"
+address = 0x828EE048
+registers = ["r1"]
+
+# Real-estate page 1 `bl Lua_Stats_GetTitle`, first: r1 page 1's frame (coop_estate_owner.cpp).
+[[midasm_hook]]
+name = "RefiiEstatePageOneCall"
+address = 0x828EDEEC
+registers = ["r1"]
+
+# Real-estate page 1 `bl Lua_Stats_GetTitle`, second: r1 page 1's frame (coop_estate_owner.cpp).
+[[midasm_hook]]
+name = "RefiiEstatePageOneCall"
+address = 0x828EDFA0
+registers = ["r1"]
+
+# Real-estate page 1 `bl Lua_Stats_GetTitle`, third: r1 page 1's frame (coop_estate_owner.cpp).
+[[midasm_hook]]
+name = "RefiiEstatePageOneCall"
+address = 0x828EDFB8
+registers = ["r1"]
+
+# lhBinkMoviePlayer_Ctor `bl lhRenderer_SuspendThread`: r1 the Ctor's frame (boot_lifecycle.cpp).
+[[midasm_hook]]
+name = "RefiiStartupFrameWaitCall"
+address = 0x8236CF80
+registers = ["r1"]
+
+# lhGameData_Init `bl lhFile_CloseAndRelease`, its only call: r3 the file (boot_lifecycle.cpp).
+[[midasm_hook]]
+name = "RefiiGameDataFinalClose"
+address = 0x822F3D14
+registers = ["r3"]
+
+# lhGameLoop_Tick `bl SwitchToThread`, the no-tick-due yield: r1 the loop's frame (frontend_video_handoff.cpp).
+[[midasm_hook]]
+name = "RefiiTickWaitYieldCall"
+address = 0x82277208
+registers = ["r1"]
+
+# lhRenderer_SuspendThread `bl lhSyncEvent_Wait`, the suspend ack: r3 the event, controller+196 (frontend_video_handoff.cpp).
+[[midasm_hook]]
+name = "RefiiLhSuspendAckWaitCall"
+address = 0x8236CB98
+registers = ["r3"]
+
+# lhRenderer_ResumeThread `bl lhSyncEvent_Wait`, the resume ack: r3 the event, controller+460 (frontend_video_handoff.cpp).
+[[midasm_hook]]
+name = "RefiiLhResumeAckWaitCall"
+address = 0x8236CC08
+registers = ["r3"]
+
+# lhRenderer_SyncThread `bl lhSyncEvent_Wait`, the present gate: r3 the stack event (frontend_video_handoff.cpp).
+[[midasm_hook]]
+name = "RefiiPresentGateWaitCall"
+address = 0x82A3925C
+registers = ["r3"]
+
+# ---- p2online_code rev 2 (2026-12-15) ----
+[[midasm_hook]]
+name = "RefiiCoopPeerPlayerBodyKept"
+address = 0x8238F600
+registers = ["r27"]
+jump_address_on_true = 0x8238F730
+
+[[midasm_hook]]
+name = "RefiiCoopPeerPlayerKept"
+address = 0x82352D80
+registers = ["r30"]
+jump_address_on_true = 0x82352F74
+
+[[midasm_hook]]
+name = "RefiiCoopPeerPlayerPadHeld"
+address = 0x82352B70
+registers = ["r31"]
+jump_address_on_true = 0x82352BA0
+
+[[midasm_hook]]
+name = "RefiiCoopRulesAddForJoiner"
+address = 0x823C1340
+registers = ["r3", "r27", "r28", "r30"]
+jump_address_on_true = 0x823C1470
+
+[[midasm_hook]]
+name = "RefiiCoopRulesRemoveForJoiner"
+address = 0x823C1610
+registers = ["r3", "r27", "r28", "r30"]
+jump_address_on_true = 0x823C1740
+
+[[midasm_hook]]
+name = "RefiiCoopRulesRemoveAllForJoiner"
+address = 0x823C18F0
+registers = ["r3", "r28", "r30"]
+jump_address_on_true = 0x823C1A1C
+
+[[midasm_hook]]
+name = "RefiiCoopCutsceneRulesForJoiner"
+address = 0x823C0CC0
+registers = ["r11", "r29", "r30"]
+jump_address_on_true = 0x823C0DDC
+
+# The entity manager's ctor, last store `stb r30,0xA8(r31)` (r30 = 0): the manager made (entity_manager_stated.cpp).
+[[midasm_hook]]
+name = "RefiiEntityManagerMade"
+address = 0x8235E9D8
+registers = ["r31"]
+after_instruction = true
+
+# Level activation `sub_8235F780` `stb r10,0xA8(r25)` (r10 = 1): the level up (entity_manager_stated.cpp).
+[[midasm_hook]]
+name = "RefiiEntityManagerLevel"
+address = 0x8235F7AC
+registers = ["r25", "r10"]
+after_instruction = true
+
+# Level unload `sub_8235FD38` `stb r24,0xA8(r23)` (r24 = 0): the level down (entity_manager_stated.cpp).
+[[midasm_hook]]
+name = "RefiiEntityManagerLevel"
+address = 0x8236017C
+registers = ["r23", "r24"]
+after_instruction = true
+
+# The entity manager's destructor body `sub_8235EB58` `mr r31,r3`: the manager gone (entity_manager_stated.cpp).
+[[midasm_hook]]
+name = "RefiiEntityManagerGone"
+address = 0x8235EB64
+registers = ["r3"]
+
+# Loading-screen shutdown `sub_8235DA58` `stb r10,0xB0(r8)`: the take-down requested, r8 the screen (loading_request_stated.cpp).
+[[midasm_hook]]
+name = "RefiiLoadingScreenRequested"
+address = 0x8235DAF0
+registers = ["r8"]
+after_instruction = true
+
+# lhLoadingScreen_UpdateAndRender's own take-down, `bl PulseEvent` after its `+0xB0`/`+0xB1` stores, r31 the screen (loading_request_stated.cpp).
+[[midasm_hook]]
+name = "RefiiLoadingScreenTakenDown"
+address = 0x8235ADD4
+registers = ["r31"]
+
+# ---- k5 hooks-not-reads final (2026-12-15) ----
+# The property screen's inline lookups of its bound hero's properties (comp 69), at `lwz r11,0x8C(<hero>)` after the
+# presence test: inside a partner's screen bound to the viewer, the owner's; true jumps to the table path's
+# continuation with the answer set (coop_estate_owner.cpp RefiiEstateLentProperties). Binding, rows, page 1, tick.
+[[midasm_hook]]
+name = "RefiiEstateLentProperties"
+address = 0x82596E70
+registers = ["r6", "r11"]
+jump_address_on_true = 0x82596E90
+
+[[midasm_hook]]
+name = "RefiiEstateLentProperties"
+address = 0x828ED038
+registers = ["r20", "r29"]
+jump_address_on_true = 0x828ED05C
+
+[[midasm_hook]]
+name = "RefiiEstateLentProperties"
+address = 0x828EDCF0
+registers = ["r28", "r31"]
+jump_address_on_true = 0x828EDD14
+
+[[midasm_hook]]
+name = "RefiiEstateLentProperties"
+address = 0x828EF460
+registers = ["r31", "r30"]
+jump_address_on_true = 0x828EF484
+
+# lhRenderer_RenderFrame `bl Render_PresentFrame`, the 3D engine's own present: r1 its frame (present_pacing.cpp).
+[[midasm_hook]]
+name = "RefiiEnginePresentCall"
+address = 0x8236C80C
+registers = ["r1"]
+
+# lhRenderer_ThreadFunc `bctrl` of the app's slot 3 (lhApp_IdleWaitForFlags): r1 the loop's frame (present_pacing.cpp).
+[[midasm_hook]]
+name = "RefiiEngineIdleWaitCall"
+address = 0x8236C4E4
+registers = ["r1"]

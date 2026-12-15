@@ -750,6 +750,32 @@ public sealed class Engine_UiGuiBoxes
 	/// <summary>The player a guest box was built for, 0 when none was stated.</summary>
 	public int SeatOf(uint box) => box != 0u && _seats.TryGetValue(box, out int player) ? player : 0;
 
+	/// <summary>
+	/// The player each TopBox record was pushed for, by its name hash: the seat scope open around
+	/// the guest call that pushed it (`@Gui.Seat`). A push with no scope makes the name the window's again.
+	/// </summary>
+	private readonly Dictionary<uint, int> _topBoxSeats = new();
+
+	/// <summary>A TopBox record named <paramref name="nameHash"/> was pushed for <paramref name="player"/> (0 nobody).</summary>
+	public void SeatTopBox(uint nameHash, int player)
+	{
+		if (player is not (1 or 2))
+		{
+			_topBoxSeats.Remove(nameHash);
+			return;
+		}
+
+		if (_topBoxSeats.Count > 64)
+		{
+			_topBoxSeats.Clear();
+		}
+
+		_topBoxSeats[nameHash] = player;
+	}
+
+	/// <summary>The player a TopBox record was pushed for, 0 when none was stated.</summary>
+	public int TopBoxSeatOf(uint nameHash) => _topBoxSeats.TryGetValue(nameHash, out int player) ? player : 0;
+
 	/// <summary>The guest opened a MessageBox — it now holds GameFlow state 8, both players'
 	/// movement, until action 36 closes it.</summary>
 	public void GuestMessageOpened(uint box, string identity, string body = "")

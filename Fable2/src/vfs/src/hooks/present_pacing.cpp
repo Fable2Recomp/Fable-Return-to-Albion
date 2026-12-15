@@ -57,14 +57,33 @@ void PaceGuestPresent() {
 
   next += period;
 }
+
+// THE 3D ENGINE LOOP'S OWN CALLS, named at the call site (lhRenderer_RenderFrame / lhRenderer_ThreadFunc):
+//   its present, `bl Render_PresentFrame` TU1 0x8238866C / disc 0x8236C80C (RefiiEnginePresentCall);
+//   the app's slot 3, `bctrl` TU1 0x82388344 / disc 0x8236C4E4 (RefiiEngineIdleWaitCall),
+// each with the loop's r1. The callee's hook takes its mark when its entry has the same r1, and clears it.
+thread_local uint32_t t_engine_present_call = 0u;
+thread_local uint32_t t_engine_idle_wait_call = 0u;
+
+bool TakeMark(uint32_t& mark, uint32_t r1) {
+  if (mark == 0u || r1 != mark) {
+    return false;
+  }
+  mark = 0u;
+  return true;
+}
 }  // namespace
+
+void RefiiEnginePresentCall(PPCRegister& r1) { t_engine_present_call = r1.u32; }
+
+void RefiiEngineIdleWaitCall(PPCRegister& r1) { t_engine_idle_wait_call = r1.u32; }
 
 REX_EXTERN(rex_lhRenderer_EndScene) {
   REX_FUNC_PROLOGUE();
-  const uint32_t caller = ctx.lr;
+  const bool engine_present = TakeMark(t_engine_present_call, ctx.r1.u32);
   __imp__rex_lhRenderer_EndScene(ctx, base);
 
-  // NOT for the 3D Engine's own present (0x8238866C in `sub_82388380`): that thread holds the
+  // NOT for the 3D Engine's own present (RefiiEnginePresentCall): that thread holds the
   // engine context lock across its whole frame (entered at 0x82388270 and again at 0x823883E4,
   // released only at 0x8238832C), and a 33 ms sleep under it left the lock free for
   // microseconds a frame. The kernel's auto-reset event (`PosixCondition<Event>`: a flag and a
@@ -72,21 +91,21 @@ REX_EXTERN(rex_lhRenderer_EndScene) {
   // // once, so a queued game-thread waiter starves: the engine pause request before each boot
   // // movie (`sub_823889A8` -> RtlEnterCriticalSection). That present is paced after the frame
   // // instead — see `sub_82A1AC40` below.
-  if (caller != refii::guest::Address(0x82388670u)) {
+  if (!engine_present) {
     PaceGuestPresent();
   }
 }
 
 // Slot 3 of the app object's vtable (`off_82002818` + 12, built in `sub_822EA228`), called by
-// the 3D Engine thread proc at 0x82388344 once per loop — after it released the engine context
-// lock at 0x8238832C and before it re-enters at 0x82388270. The only point in the loop where the
-// lock is free, so the frame's pacing sleep lives here: every waiter gets a whole present
+// the 3D Engine thread proc at 0x82388344 (RefiiEngineIdleWaitCall) once per loop — after it
+// released the engine context lock at 0x8238832C and before it re-enters at 0x82388270. The only
+// point in the loop where the lock is free, so the frame's pacing sleep lives here: every waiter gets a whole present
 // period to take the lock, and the frame itself is paced exactly as before.
 REX_EXTERN(rex_lhApp_IdleWaitForFlags) {
   REX_FUNC_PROLOGUE();
-  const uint32_t caller = ctx.lr;
+  const bool engine_loop = TakeMark(t_engine_idle_wait_call, ctx.r1.u32);
   __imp__rex_lhApp_IdleWaitForFlags(ctx, base);
-  if (caller == refii::guest::Address(0x82388348u)) {
+  if (engine_loop) {
     PaceGuestPresent();
   }
 }

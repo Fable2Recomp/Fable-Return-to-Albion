@@ -200,20 +200,18 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
     StateDrawnLights(base, ctx.r3.u32);
   }
 
-  // THE TWO QUESTIONS THE DRAW USED TO ANSWER, ANSWERED BY THE HOST. Nothing in the guest
-  // draws any more, so "are this view's textures resident?" has one honest answer: yes,
-  // Godot has them. Two readers ask it: the pre-warm `sub_82A54500` (evaluates every layer
-  // node's readiness and sets the view's warmed byte at +3692, else waits out a timeout at
-  // +3704 — the level load sat 6 minutes on that) and the texture holders' boxes (`box+8`,
-  // written by `sub_82A67188` from the resident mip; the front-end tick waits on two and
-  // parks the title in state 9). Both readiness paths needed the draw to REQUEST the
-  // textures first (`*(tex+132)` wanted mips), so calling them here produced nothing.
+  // THE TEXTURE HOLDERS' BOXES, ANSWERED BY THE HOST. Nothing in the guest draws any more, so
+  // "are this view's textures resident?" has one honest answer: yes, Godot has them. The box
+  // (`box+8`) was written by the holder's `sub_82A67188` (vtable +8) from the resident mip, which
+  // only the draw called; the front-end tick waits on two and parks the title in state 9.
+  // The view's warmed byte (+3692) is not stated here: the guest's own view walk `sub_82181B68`
+  // (disc `sub_821815B0`) asks `rex_lhRenderView_UpdatePrewarm` for every unwarmed view of the
+  // same table once its engine-data gate (`sub_82ABAAE8`) has passed, and that hook answers.
   //
-  // Views: the table `dword_8349F79C..dword_8349F7A0` (128 slots), each V with +3692 the
-  // warmed byte and the object container at V+3412: sorted 24-byte nodes from `*(list+4)`
-  // to `*(list+8)`, node+0 the object tag, node+12..+16 the object pointer array
-  // (`sub_82A8B998`, `sub_821D4F60`). Tag 46 = texture holder (`sub_82A41680`: +80 box).
-  // Verified live 2026-09-04 against the front end (2218 holders) and the level view.
+  // Views: the table `dword_8349F79C..dword_8349F7A0` (128 slots), each V with the object
+  // container at V+3412: sorted 24-byte nodes from `*(list+4)` to `*(list+8)`, node+0 the
+  // object tag, node+12..+16 the object pointer array (`sub_82A8B998`, `sub_821D4F60`).
+  // Tag 46 = texture holder (`sub_82A41680`: +80 box).
   const auto load32 = [base](uint32_t at) {
     uint32_t raw;
     std::memcpy(&raw, base + at, sizeof(raw));
@@ -225,7 +223,7 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
   };
   const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xE0000000u; };
 
-  static uint32_t frames = 0, warmed = 0, boxes = 0;
+  static uint32_t frames = 0, boxes = 0;
   static uint32_t refused_nodes = 0, refused_objects = 0;
   ++frames;
 
@@ -269,11 +267,6 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
     const uint32_t view = load32(slot);
     if (!plausible(view)) {
       continue;
-    }
-
-    if (base[view + 3692u] == 0u) {
-      base[view + 3692u] = 1u;
-      ++warmed;
     }
 
     const uint32_t list = view + 3412u;
@@ -354,8 +347,8 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
   }
 
   if (frames % 300u == 1u) {
-    REXLOG_INFO("Refii null-frame: frames={} views warmed={} boxes stated={} refused nodes={} "
-                "objects={}", frames, warmed, boxes, refused_nodes, refused_objects);
+    REXLOG_INFO("Refii null-frame: frames={} boxes stated={} refused nodes={} objects={}", frames,
+                boxes, refused_nodes, refused_objects);
   }
 }
 

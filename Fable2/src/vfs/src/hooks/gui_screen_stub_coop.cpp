@@ -25,6 +25,7 @@
 
 #include <rex/logging.h>
 
+#include "core/entity_component.h"
 #include "core/guest_build.h"
 #include "core/guest_state.h"
 #include "core/gui_native_calls.h"
@@ -163,18 +164,10 @@ bool SameIgnoringCase(const std::string& a, const std::string& b) {
   return true;
 }
 
-/// One component off an entity by id, or 0: the presence bitmask (eight words at +0x24), then the sorted
-/// `{id, component}` pairs at +0x48..+0x4C — what the OnEnter's inline lookup of component 122 reads (presence
+/// One component off an entity by id, or 0 — what the OnEnter's inline lookup of component 122 reads (presence
 /// `lwz r10,0x30(r26); extrwi r9,r10,1,5` 0x8243561C, the pairs `lwz r10,0x48(r26)` / `lwz r6,0x4C(r26)` 0x82435658).
 uint32_t ComponentOf(const uint8_t* base, uint32_t entity, uint32_t id) {
-  if (!Plausible(entity)) return 0u;
-  if (((LoadU32(base, entity + 0x24u + (id / 32u) * 4u) >> (id % 32u)) & 1u) == 0u) return 0u;
-  const uint32_t pairs = LoadU32(base, entity + 0x48u);
-  const uint32_t end = LoadU32(base, entity + 0x4Cu);
-  for (uint32_t at = pairs; Plausible(pairs) && at + 8u <= end && at < pairs + 8u * 512u; at += 8u) {
-    if (LoadU32(base, at) == id) return LoadU32(base, at + 4u);
-  }
-  return 0u;
+  return refii::fable2::EntityComponentAt(base, entity, id);
 }
 
 /// The current level's name as the OnEnter reads it (0x82435520..0x824355A8): the first node of

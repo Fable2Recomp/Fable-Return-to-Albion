@@ -431,6 +431,19 @@ extern "C" uint32_t RefiiCameraManagerOfKey(uint32_t key) {
   return NewestOfKey(key);
 }
 
+/// The block `manager`'s getter last built (lhCameraManager_Block, the bytes it left at manager+0x90): its
+/// position, up, forward, FOV and cut byte, `kBlockBytes` of them into `out`. False before its first. Any thread.
+extern "C" int RefiiCameraManagerLastBlock(uint32_t manager, uint8_t* out) {
+  std::lock_guard<std::mutex> lock(g_block_mutex);
+  for (const LastBlock& last : g_last_blocks) {
+    if (manager != 0u && last.manager == manager) {
+      std::memcpy(out, last.bytes.data(), kBlockBytes);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /// The manager's destructor is about to run (coop_hero_hooks.cpp owns the hook): the shell drops the
 /// manager, and its last block is forgotten, so a manager built later at the same address states its
 /// first block whatever it holds.

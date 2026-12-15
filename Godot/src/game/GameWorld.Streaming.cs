@@ -921,6 +921,10 @@ public partial class GameWorld
 			}
 
 			_hasMountedAnyRegion = false;
+			if (WorldBuildHeld && _build is null && !RetirementBlocksBuild)
+			{
+				SetWorldBuildHeld(false);
+			}
 			return;
 		}
 
@@ -1104,6 +1108,20 @@ public partial class GameWorld
 		}
 
 		HostBridge.CurrentLevel start = here;
+
+		// THE HOLD FROM THE GUEST'S STATED LOAD. Level-change state 7 asks IsEnginePreLoading once
+		// (TU1 0x823D65D0 / disc 0x8245DBB0) and goes on when the answer is 0; the answer is the hold.
+		// From state 3 the guest has stated the destination, and with nothing standing a build or a
+		// parked mount follows, so the hold goes up now instead of when the build can start (banks
+		// still mounting, a retirement still running). Not for a destination whose build failed:
+		// the failure path releases the hold and must not have it raised again.
+		if (_build is null && !WorldBuildHeld && inFlight is { FullLoad: true, State: >= 3 } &&
+			!$"{start.World}/{start.Level}".Equals(_reportedFailure, System.StringComparison.Ordinal))
+		{
+			SetWorldBuildHeld(true);
+			GD.Print($"[game-world] the guest states a load of {start.World}/{start.Level} (state {inFlight.Value.State}); " +
+				"holding it in its loading screen until the region is built");
+		}
 
 		if (!_announced)
 		{

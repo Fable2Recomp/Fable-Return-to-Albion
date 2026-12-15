@@ -134,6 +134,9 @@ struct TitleCallbacks {
     bool use_stated_fx_meshes;
     uint32_t (*fx_twin_table)(const uint8_t* base, uint32_t* out_table, uint32_t* out_end);
     uint32_t (*fx_mesh_descriptor_vtable)();
+    /// The FX-mesh and decal-owner twins' world matrices come from core/twin_matrix_state.h (the title's
+    /// writer hooks state them), not from the twin's +0x150.
+    bool stated_twin_matrix;
 };
 
 struct AnimWalkCounters {

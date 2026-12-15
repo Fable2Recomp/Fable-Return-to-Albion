@@ -212,6 +212,43 @@ REX_EXTERN(rex_lhRenderCommandStream_Drain) {
   REFII_VFS_NATIVE_PASSTHROUGH(rex_lhRenderCommandStream_Drain);
 }
 
+// THE WAITS THESE HOOKS TREAT AS THEIR OWN, named at the call site. Each midasm sits on the `bl` and
+// marks this thread with the argument the callee will see; the callee's hook takes the mark when its entry
+// matches and clears it. Every other caller of the same callee gets the plain call.
+//   the tick wait's yield: lhGameLoop_Tick `bl SwitchToThread` TU1 0x82277344 / disc 0x82277208, after
+//     `b loc_82277348` skips it on a due tick (RefiiTickWaitYieldCall, r1 the loop's frame);
+//   the suspend ack: lhRenderer_SuspendThread `li r4,-1` / `addi r3,r31,0xC4` / `bl lhSyncEvent_Wait`
+//     0x823889F0 / 0x823889F4 / 0x823889F8, disc 0x8236CB90 / 0x8236CB94 / 0x8236CB98
+//     (RefiiLhSuspendAckWaitCall, r3 the event, controller+196);
+//   the resume ack: lhRenderer_ResumeThread `li r4,-1` / `addi r3,r31,0x1CC` / `bl lhSyncEvent_Wait`
+//     0x82388A60 / 0x82388A64 / 0x82388A68, disc 0x8236CC00 / 0x8236CC04 / 0x8236CC08
+//     (RefiiLhResumeAckWaitCall, r3 the event, controller+460);
+//   the present gate: lhRenderer_SyncThread `li r4,0x3E8` / `addi r3,r1,0x110+var_C0` / `bl lhSyncEvent_Wait`
+//     0x82A3ECA4 / 0x82A3ECA8 / 0x82A3ECAC, disc 0x82A39254 / 0x82A39258 / 0x82A3925C, looping on
+//     timeout through `beq loc_82A3ECA0` (RefiiPresentGateWaitCall, r3 the stack event).
+namespace {
+thread_local uint32_t t_tick_wait_yield = 0u;
+thread_local uint32_t t_suspend_ack_wait = 0u;
+thread_local uint32_t t_resume_ack_wait = 0u;
+thread_local uint32_t t_present_gate_wait = 0u;
+
+bool TakeWaitMark(uint32_t& mark, uint32_t value) {
+  if (mark == 0u || value != mark) {
+    return false;
+  }
+  mark = 0u;
+  return true;
+}
+}  // namespace
+
+void RefiiTickWaitYieldCall(PPCRegister& r1) { t_tick_wait_yield = r1.u32; }
+
+void RefiiLhSuspendAckWaitCall(PPCRegister& r3) { t_suspend_ack_wait = r3.u32; }
+
+void RefiiLhResumeAckWaitCall(PPCRegister& r3) { t_resume_ack_wait = r3.u32; }
+
+void RefiiPresentGateWaitCall(PPCRegister& r3) { t_present_gate_wait = r3.u32; }
+
 REX_EXTERN(rex_SwitchToThread) { // Lumen: SwitchToThread
   // Every guest thread yields here sooner or later; one thread_local test per call.
   refii::vfs::EnsureAlternateSignalStack();
@@ -221,18 +258,18 @@ REX_EXTERN(rex_SwitchToThread) { // Lumen: SwitchToThread
   // this hook, including the native-passthrough early out, so the policy is not
   // conditional on the loose-asset backend.
   //
-  // The game thread's "no game tick due yet" wait (lr 0x82277348, in sub_82276D10) may sleep
+  // The game thread's "no game tick due yet" wait (the tick wait's yield, above) may sleep
   // longer: REFII_TICK_WAIT_SLEEP_US (`android_guest_tick_wait_us` in refii.toml), 500-8000 us, so a
   // tick may start that much later. Only this site: the drain wait (0x822DFF2C) holds the
   // GPU-access lock while it spins.
   {
-    static const uint32_t tick_wait_lr = refii::guest::Address(0x82277348u);
+    const bool tick_wait = TakeWaitMark(t_tick_wait_yield, ctx.r1.u32);
     static const uint32_t tick_wait_us = [] {
       const char* text = std::getenv("REFII_TICK_WAIT_SLEEP_US");
       const unsigned long parsed = text != nullptr ? std::strtoul(text, nullptr, 10) : 0ul;
       return parsed >= 500ul && parsed <= 8000ul ? static_cast<uint32_t>(parsed) : 0u;
     }();
-    refii::vfs::MaybeBackOffBeforeGuestYield(ctx.lr, ctx.lr == tick_wait_lr ? tick_wait_us : 0u);
+    refii::vfs::MaybeBackOffBeforeGuestYield(ctx.lr, tick_wait ? tick_wait_us : 0u);
   }
 
   REFII_VFS_NATIVE_PASSTHROUGH(rex_SwitchToThread);
@@ -246,14 +283,14 @@ namespace {
 // +193 suspend-ack, and THREE auto-reset events signalled with PulseEvent
 // (sub_822C9388), each waited INFINITE via sub_82B4F400(event_obj = obj +
 // embed_offset, -1, 0) where the OS handle lives at event_obj+128:
-//   A embed +196 (handle +324) suspend ack — waited at lr 0x823889FC
-//     (sub_823889A8), pulsed at lr 0x823882B8 AFTER the render thread stores
+//   A embed +196 (handle +324) suspend ack — waited in lhRenderer_SuspendThread
+//     (the suspend ack, above), pulsed at lr 0x823882B8 AFTER the render thread stores
 //     +192=0, +193=1;
 //   B embed +328 (handle +456) resume kick — waited at lr 0x823882E0
 //     (rex_lhRenderer_ThreadFunc), pulsed at lr 0x82388A40 (sub_82388A18);
 //     the only other +456 xref is CloseHandle in the dtor sub_82388720;
-//   C embed +460 (handle +588) resume ack — waited at lr 0x82388A6C
-//     (sub_82388A18), pulsed at lr 0x82388308 AFTER the render thread clears
+//   C embed +460 (handle +588) resume ack — waited in lhRenderer_ResumeThread
+//     (the resume ack, above), pulsed at lr 0x82388308 AFTER the render thread clears
 //     +193.
 // Every waiter releases the controller CS BEFORE entering its wait, and
 // PulseEvent releases only threads ALREADY waiting — a pulse landing in that
@@ -274,18 +311,14 @@ namespace {
 //     pulse site bumps a host-side epoch BEFORE the guest pulse and the wait
 //     completes when epoch > consumed.
 // A lost pulse therefore costs at most one slice instead of a permanent
-// park. Behaviour is unchanged whenever the pulse is delivered. Kill switch:
-// REX_VFS_LH_HANDSHAKE_EMULATION=0 restores the original INFINITE waits.
-constexpr refii::guest::Addr kLhSuspendAckWaitLr{0x823889FCu};
-constexpr refii::guest::Addr kLhResumeAckWaitLr{0x82388A6Cu};
+// park. Behaviour is unchanged whenever the pulse is delivered.
 // THE WORLD UPDATE'S PRESENT GATE. rex_lhRenderer_SyncThread (sub_82A3EC50)
-// polls a present-completion event with a bounded 1000ms wait (lr 0x82A3ECB0,
-// loop loc_82A3ECA0) and re-loops while the result is timeout. The render side
+// polls a present-completion event with a bounded 1000ms wait (the present gate,
+// above) and re-loops while the result is timeout. The render side
 // that signals it is off in this headless build, so the game thread parks here
 // forever after New Game — the camera frozen in the void (the world loads, the
 // guest is released, but the frame/camera pass never advances). Release it at
 // the call site: signal the event and return signalled so the loop exits.
-constexpr refii::guest::Addr kPresentGateWaitLr{0x82A3ECB0u};
 constexpr uint32_t kLhEventSuspendAckEmbedOffset = 196u;
 constexpr uint32_t kLhEventResumeAckEmbedOffset = 460u;
 constexpr uint32_t kLhSuspendAckFlagOffset = 193u;
@@ -297,42 +330,20 @@ constexpr uint32_t kStatedInGame = 56u;
 constexpr uint32_t kLhWaitResultTimeout = 0u;
 constexpr uint32_t kLhWaitSliceMs = 4u;
 
-bool LhHandshakeEmulationEnabled() {
-  static const bool enabled = [] {
-    const char* value = std::getenv("REX_VFS_LH_HANDSHAKE_EMULATION");
-    return value == nullptr || value[0] != '0';
-  }();
-  return enabled;
-}
+enum class LhWaitKind { kNone, kSuspendAck, kResumeAck };
 
 // Returns true when it handled the wait (ctx.r3 holds the mapped result);
 // false hands the call to the original INFINITE wait.
 bool TryEmulateLhRendererHandshakeWait(PPCContext& ctx, uint8_t* base,
-                                       const PPCContext& original_ctx) {
-  if (!LhHandshakeEmulationEnabled()) {
-    return false;
-  }
-  // Only the known INFINITE handshake waits; anything else (including
-  // these sites with a finite timeout, which never ships) is untouched.
-  if (original_ctx.r4.u32 != 0xFFFFFFFFu) {
+                                       const PPCContext& original_ctx, LhWaitKind kind) {
+  // Only the two handshake waits, INFINITE as both call sites pass it (`li r4,-1`).
+  if (kind == LhWaitKind::kNone || original_ctx.r4.u32 != 0xFFFFFFFFu) {
     return false;
   }
   const uint32_t lr = static_cast<uint32_t>(original_ctx.lr);
-  enum class LhWaitKind { kSuspendAck, kResumeAck };
-  LhWaitKind kind;
-  uint32_t controller_guest = 0;
-  switch (refii::guest::ToTu1(lr)) {
-    case kLhSuspendAckWaitLr.tu1():
-      kind = LhWaitKind::kSuspendAck;
-      controller_guest = original_ctx.r3.u32 - kLhEventSuspendAckEmbedOffset;
-      break;
-    case kLhResumeAckWaitLr.tu1():
-      kind = LhWaitKind::kResumeAck;
-      controller_guest = original_ctx.r3.u32 - kLhEventResumeAckEmbedOffset;
-      break;
-    default:
-      return false;
-  }
+  const uint32_t controller_guest =
+      original_ctx.r3.u32 - (kind == LhWaitKind::kSuspendAck ? kLhEventSuspendAckEmbedOffset
+                                                              : kLhEventResumeAckEmbedOffset);
   const auto condition_satisfied = [&]() -> bool {
     const uint8_t ack =
         refii::vfs::LoadGuestU8(base, controller_guest + kLhSuspendAckFlagOffset);
@@ -386,6 +397,13 @@ REX_EXTERN(rex_lhSyncEvent_Wait) {
   REX_FUNC_PROLOGUE();
 
   const PPCContext original_ctx = ctx;
+  const bool present_gate = TakeWaitMark(t_present_gate_wait, original_ctx.r3.u32);
+  LhWaitKind handshake = LhWaitKind::kNone;
+  if (TakeWaitMark(t_suspend_ack_wait, original_ctx.r3.u32)) {
+    handshake = LhWaitKind::kSuspendAck;
+  } else if (TakeWaitMark(t_resume_ack_wait, original_ctx.r3.u32)) {
+    handshake = LhWaitKind::kResumeAck;
+  }
 
   // Names every unbounded wait once per caller. This is the guest's WaitForSingleObjectEx
   // wrapper, so a thread that parks forever parks here and only `lr` says which wait it was —
@@ -425,7 +443,7 @@ REX_EXTERN(rex_lhSyncEvent_Wait) {
   // consumer is sub_822DFE08, and Render_GpuAccessLock_Enter (0x82A4F0E0) picks between
   // them — 0x82A4F19C drains inline when this thread owns the lock, 0x82A4F1AC posts the
   // fence and waits (sub_82A3EC20) when it does not. Headless nothing drains the ring, so
-  // the wait at lr 0x82A3ECB0 never completes and the game thread parks after New Game.
+  // the present gate's wait never completes and the game thread parks after New Game.
   //
   // Returning kLhWaitResultSignalled IS the release. Signalling the event first would be a
   // no-op: sub_82A3EC20 CloseHandle()s it at 0x82A3ECD4, two instructions after the wait
@@ -439,7 +457,7 @@ REX_EXTERN(rex_lhSyncEvent_Wait) {
   const bool frontend_or_databases_up =
       refii_bridge_stated_value_now(kStatedFrontEndMode) != 0u ||
       refii_bridge_stated_value_now(kStatedInGame) != 0u;
-  if (original_ctx.lr == kPresentGateWaitLr && frontend_or_databases_up) {
+  if (present_gate && frontend_or_databases_up) {
     ctx.r3.u32 = kLhWaitResultSignalled;
     return;
   }
@@ -448,7 +466,7 @@ REX_EXTERN(rex_lhSyncEvent_Wait) {
   // present-gate wait in that window goes to a fence nothing
   // drains headless. The decision is unchanged, since no signal is yet known to separate the
   // two cases; this only logs the wait.
-  if (original_ctx.lr == kPresentGateWaitLr) {
+  if (present_gate) {
     static std::atomic<uint32_t> gap_waits{0u};
     const uint32_t seen = gap_waits.fetch_add(1u, std::memory_order_relaxed) + 1u;
     if (seen == 1u || seen == 64u) {
@@ -468,7 +486,7 @@ REX_EXTERN(rex_lhSyncEvent_Wait) {
   // (sub_823889A8) park the game thread forever — the "camera in the void"
   // stall after New Game. Emulation is backend-independent; a lost pulse is a
   // no-present hazard, not a loose-asset one.
-  if (TryEmulateLhRendererHandshakeWait(ctx, base, original_ctx)) {
+  if (TryEmulateLhRendererHandshakeWait(ctx, base, original_ctx, handshake)) {
     return;
   }
 

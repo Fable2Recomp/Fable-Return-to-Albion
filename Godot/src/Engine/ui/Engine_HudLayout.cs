@@ -397,12 +397,15 @@ public sealed partial class Engine_HudLayout
 
     /// <summary>
     /// WHOSE the top-centre notification is: 0 when it is the window's (a guest box — quest, tutorial,
-    /// objective — or a Refii notice for everyone), else the one player a Refii notice is addressed to
-    /// (<paramref name="noticePlayer"/>, Engine_UiNotices.Notice.Player). The guest's box wins the box
-    /// whenever it stands (<paramref name="guestBoxUp"/>); a Refii notice shows only while it is down.
+    /// objective — or a Refii notice for everyone), else the one player it is for: the player the guest's
+    /// standing box was pushed for (<paramref name="guestBoxPlayer"/>, the seat stated around its call), or
+    /// the one a Refii notice is addressed to (<paramref name="noticePlayer"/>, Engine_UiNotices.Notice.Player).
+    /// The guest's box wins the box whenever it stands (<paramref name="guestBoxUp"/>); a Refii notice shows
+    /// only while it is down.
     /// </summary>
-    public static int NoticeSeat(bool guestBoxUp, bool hostNoticeUp, int noticePlayer) =>
-        !guestBoxUp && hostNoticeUp && noticePlayer is 1 or 2 ? noticePlayer : 0;
+    public static int NoticeSeat(bool guestBoxUp, bool hostNoticeUp, int noticePlayer, int guestBoxPlayer = 0) =>
+        guestBoxUp ? (guestBoxPlayer is 1 or 2 ? guestBoxPlayer : 0)
+        : hostNoticeUp && noticePlayer is 1 or 2 ? noticePlayer : 0;
 
     /// <summary>
     /// Whether a Refii notice takes the top-centre box from the guest's box standing there: only a notice

@@ -69,7 +69,7 @@ public class CoopWorldRulesTests
 		AssertThat(worker).Contains("C.JobRank(sign, partner ~= nil and C.CoGet(thread, \"worker\") ~= nil) return partner ~= nil and C.CoGet(thread, \"worker\") or hero");
 		// Taken up again after a save, put back when hero two leaves or the running sign's thread is gone.
 		string tick = Between(lua, "function C.JobBusyTick()", "local running = C.ActiveJobSign");
-		AssertThat(tick).Contains("if C.HeroTwo() == nil then C.JobSwapOut() elseif not C.JobSwap.applied then C.JobApplyTwo() end");
+		AssertThat(tick).Contains("if C.HeroTwo() == nil or type(thread) ~= \"thread\" or coroutine.status(thread) == \"dead\" then C.JobSwapOut() elseif not C.JobSwap.applied then C.JobApplyTwo() end");
 	}
 
 	[TestCase]

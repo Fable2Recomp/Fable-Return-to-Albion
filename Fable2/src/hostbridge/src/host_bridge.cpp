@@ -412,6 +412,7 @@ const bool g_fable2_registered = [] {
     callbacks.read_classic_trails = &Fable2GetClassicTrails;
     callbacks.use_stated_fx_meshes = true;
     callbacks.fx_twin_table = &Fable2FxTwinTable;
+    callbacks.stated_twin_matrix = true;
     callbacks.fx_mesh_descriptor_vtable = nullptr;
 #if defined(REXGLUE_ENABLE_REXNET)
     callbacks.guest_joined_session = &GuestJoinedSession;
@@ -435,20 +436,10 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostIsInGame(void) {
     return refii_bridge_stated_value_now(56u);
 }
 
+/// `dword_83319650` (disc `dword_8331950C`), the play-game update count, as its writers stored it
+/// (Fable2/src/vfs/src/hooks/world_frame_stated.cpp).
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetSimTick(void) {
-    auto* memory = SafeKernelMemory();
-    if (memory == nullptr) {
-        return 0;
-    }
-
-    uint8_t* base = memory->virtual_membase();
-    if (base == nullptr) {
-        return 0;
-    }
-
-    uint32_t raw;
-    raw = __builtin_bswap32(GuestWordAt(base, refii::guest::Address(0x83319650u)));
-    return __builtin_bswap32(raw);
+    return refii::vfs::StatedWorldFrame();
 }
 
 /// The guest's own simulation clock, in seconds, and its game-tick counter.

@@ -108,8 +108,9 @@ public class ModCameraTests
         string commands = Read(root, "Fable2", "src", "vfs", "src", "hooks", "mod_commands.cpp");
         AssertThat(commands.Contains("op == \"camera_override\"", StringComparison.Ordinal)).IsTrue();
         AssertThat(commands.Contains("what == \"camera_mode\"", StringComparison.Ordinal)).IsTrue();
-        // The live block's FOV: `lfs f0,0x30(r3); stfs f0,0xC0(r31)`, manager+0x90 +0x30.
-        AssertThat(commands.Contains("manager + 0xC0u", StringComparison.Ordinal)).IsTrue();
+        // The FOV is the stated block's (rex_lhCameraManager_Block's answer, manager+0x90, FOV at +0x30), not a read.
+        AssertThat(commands.Contains("refii_mod_camera_stated(player, block)", StringComparison.Ordinal)).IsTrue();
+        AssertThat(commands.Contains("manager + 0xC0u", StringComparison.Ordinal)).IsFalse();
 
         // A held LookAt half is a mod's camera, not a scene's.
         string api = (Read(root, "Fable2", "src", "vfs", "src", "hooks", "mod_api.cpp") + Read(root, "src", "payload", "src", "core", "mod_requests.cpp"));

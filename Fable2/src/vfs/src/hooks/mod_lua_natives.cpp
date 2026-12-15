@@ -113,6 +113,7 @@
 #include "core/rex_payload_bridge.h"
 #include "hooks/keyboard_ui.h"
 #include "hooks/ppc_externs.h"
+#include "hooks/world_frame_stated.h"
 
 /// The local co-op screen mode (guest_tick_pump.cpp).
 extern "C" int RefiiCoopSplitScreen(void);
@@ -1463,7 +1464,7 @@ REFII_LUA_NATIVE(NativeEstateBuyer) {
   const int32_t buyer = RefiiEstateBuyerOpens(&lua.ctx, lua.base, stated);
   RefiiCoopSetEstateBuyer(buyer);
   REXLOG_INFO("Refii estate: GUI.DisplayRealEstateScreen asked as player {}, buyer {}, frame {}", stated, buyer,
-              refii::mods::LoadU32(lua.base, refii::guest::Address(0x83319650u)));
+              refii::vfs::GuestWorldFrame());
   lua.PushBoolean(buyer != 0);
   RESULTS(1);
 }
@@ -1490,7 +1491,7 @@ REFII_LUA_NATIVE(NativeEstateLook) {
   std::snprintf(text, sizeof(text), "look:%016llX:0", static_cast<unsigned long long>(uid));
   refii_bridge_estate_intent_post(text);
   REXLOG_INFO("Refii estate: the joiner asks the host for the book of sale sign {:016X}, frame {}", uid,
-              refii::mods::LoadU32(lua.base, refii::guest::Address(0x83319650u)));
+              refii::vfs::GuestWorldFrame());
   RESULTS(0);
 }
 
@@ -1911,12 +1912,6 @@ REFII_LUA_NATIVE(NativeDogCombat) {
   if (stats == 0u) {
     lua.PushNil();
   } else {
-    if (lua.Type(2) == kTypeNumber) {
-      const int32_t level = lua.Int(2);
-      if (level >= 0 && level <= 5) {
-        refii::mods::StoreU32(lua.base, stats + 0xBCu, static_cast<uint32_t>(level));
-      }
-    }
     lua.PushNumber(static_cast<double>(static_cast<int32_t>(refii::mods::LoadU32(lua.base, stats + 0xBCu))));
   }
   RESULTS(1);

@@ -138,6 +138,7 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/scars_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/light_zone_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/pause_tokens_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/twin_matrix_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/crime_screen_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/cutscene_movie_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/frontend_stated.cpp
@@ -201,6 +202,20 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/menu_box_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/spells_menu_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/render_lodding_read.cpp
+    # The GameFlow stack, the box the router shows, the game's Lua state, the world frame, the HUD
+    # presentation, the wheel's open byte and player two's dog as their writers state them; the pose
+    # force and the authority byte at their readers.
+    ${REFII_VFS_ROOT}/src/hooks/game_flow_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/display_box_router_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/game_lua_state_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/world_frame_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/entity_manager_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/loading_request_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/hud_presentation_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/wheel_open_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/partner_dog_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/preview_pose_read.cpp
+    ${REFII_VFS_ROOT}/src/hooks/network_authority_read.cpp
     ${REFII_VFS_ROOT}/src/hooks/hero_vitals_sample.cpp
     # Each hero's raw ability levels from the setter's store and the abilities screen's read; the
     # suffix the guest's text lookup tries first; player two's targeted readout from the guest's driver.
@@ -227,13 +242,18 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/coop_estate_owner.cpp
     ${REFII_VFS_ROOT}/src/hooks/coop_estate_statements.cpp
     ${REFII_VFS_ROOT}/src/hooks/coop_villager_use.cpp
+    ${REFII_VFS_ROOT}/src/hooks/coop_worn_echo_gate.cpp
     ${REFII_VFS_ROOT}/src/hooks/coop_shop_for_joiner.cpp
+    # The online host's Player for the joiner's hero, and that player's script rules sent to the joiner.
+    ${REFII_VFS_ROOT}/src/hooks/coop_host_player_two.cpp
     # Player state's saves: a hero's saved mod values beside the save the game writes it into.
     ${REFII_VFS_ROOT}/src/hooks/player_state_hooks.cpp
     # A visiting hero's dog goes home with them.
     ${REFII_VFS_ROOT}/src/hooks/mpsave_dog.cpp
     # Couch co-op: hero two built from player two's own save.
     ${REFII_VFS_ROOT}/src/hooks/coop_hero_seed.cpp
+    # A visiting hero's personal state goes home: the visit record.
+    ${REFII_VFS_ROOT}/src/hooks/visit_record.cpp
     # The widened entity serializer pair: our per-entity sections beside the save the game writes.
     ${REFII_VFS_ROOT}/src/hooks/entity_save_sections.cpp
     ${REFII_VFS_ROOT}/src/hooks/entity_save_takeout.cpp

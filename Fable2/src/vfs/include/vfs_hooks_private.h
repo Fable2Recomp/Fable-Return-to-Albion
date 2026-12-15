@@ -274,11 +274,6 @@ uint32_t MenuRows(uint32_t index, char* out_name, size_t name_capacity, char* ou
 // beside the pump hook; see that file. The pump compiles into the payload, so it crosses
 // through the C entries in core/payload_bridge.h rather than by C++ symbol.
 
-/// The in-game loading screen the guest stood up, or 0 when none is up.
-inline uint32_t ResolveInGameLoadingScreen(uint8_t* base) {
-  return refii_bridge_resolve_in_game_loading_screen(base);
-}
-
 /// Ticks observed BEFORE this one, so the pump's first tick reads 0.
 inline uint64_t GuestTickPumpObserveTick() {
   return refii_bridge_guest_tick_pump_observe_tick();
@@ -487,7 +482,8 @@ void EstateSessionBegin(uint32_t screen);
 void EstateSessionEnd(uint32_t screen);
 /// The session of the open property screen `screen`, or null.
 const EstateSession* EstateSessionOf(uint32_t screen);
-/// While alive, inside a partner's screen `screen`: the owner's use target answers the viewer's sign.
+/// While alive, inside a partner's screen `screen`: the owner's use target answers the viewer's sign, and
+/// (kViewerOwnersProperties) the screen's own lookups of the viewer's properties answer the owner's.
 class EstateTargetScope {
 public:
   explicit EstateTargetScope(uint32_t screen);
@@ -498,11 +494,9 @@ public:
 private:
   uint32_t use_;
   uint32_t target_;
-  /// The viewer's comp69 pair slot this scope lent the owner's properties into, and what it held.
-  uint32_t lent_slot_ = 0u;
-  uint32_t lent_was_ = 0u;
-  bool counted_ = false;  // the outermost lending scope
-  bool nested_ = false;   // inside an outer one
+  uint32_t lend_hero_;
+  uint32_t lend_props_;
+  int32_t lend_owner_;
 };
 /// The building getters the host states to an online joiner (hooks/coop_estate_statements.cpp), in
 /// the statement's order: base value, economy bonus, rent, the not-for-sale, hero-opinion and
@@ -530,6 +524,10 @@ void CardForJoiner(PPCContext& ctx, uint8_t* base, uint64_t uid);
 void JoinerCardTick(PPCContext& ctx, uint8_t* base, uint32_t card);
 /// Joiner: the villager card `card` closed.
 void JoinerCardClosed(uint32_t card);
+/// Joiner: whether the host states player two's card target `entity` a villager (its comp 26, in the `cardask`
+/// answer): 1 yes, 0 no, -1 not answered yet — then asked, and player two's Y runs again on the answer
+/// (hooks/coop_villager_use.cpp; asked by hooks/hud_levers.cpp).
+int32_t JoinerCardVillager(uint8_t* base, uint32_t entity);
 /// THE ONLINE JOINER'S SHOP (hooks/coop_shop_for_joiner.cpp). Host: inside a step of the shop run for the
 /// joiner's hero two (the spawn and modal sinks take what it makes).
 bool JoinerShopRunning();
