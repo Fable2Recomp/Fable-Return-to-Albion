@@ -595,6 +595,14 @@ public static class Engine_ModernFur
             forceCopySkin = true;
         }
 
+        if (furred.HasFurMesh && !ReferenceEquals(furred.Shell.Skin, furred.Source.Skin))
+        {
+            furred.Shell.Skin = furred.Source.Skin;
+            furred.Shell.Skeleton = furred.Source.GetNodeOrNull(furred.Source.Skeleton) is { } skeleton
+                ? furred.Shell.GetPathTo(skeleton)
+                : new NodePath();
+        }
+
         ShaderMaterial? currentSkin = SkinOf(furred.Source, furred.ShellMesh);
         if (currentSkin is not null && (forceCopySkin || !ReferenceEquals(currentSkin, furred.LastSkin)))
         {

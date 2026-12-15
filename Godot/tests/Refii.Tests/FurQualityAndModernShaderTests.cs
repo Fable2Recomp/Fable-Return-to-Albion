@@ -298,4 +298,228 @@ public sealed class FurQualityAndModernShaderTests
 		AssertThat(Engine_ModernFurSynthesizer.ApplyBoneGuardsAndProfile(0.95f, "Shadow_F_nose", in husky)).IsLessEqual(0.02f);
 		AssertThat(Engine_ModernFurSynthesizer.ApplyBoneGuardsAndProfile(0.95f, "Shadow_L_earBone2", in bloodhound)).IsLessEqual(bloodhound.EarCap);
 	}
+
+	[TestCase]
+	public void Fable3DogAndWolfFurProfilesMatchAndExcludeProps()
+	{
+		(string Path, string ExpectedKey)[] positive =
+		{
+			("art/creatures/pet/dotxsi/fableiii_dog_collie/fableiii_dog_collie.mdl", "f3_collie"),
+			("art/creatures/pet/dotxsi/fableiii_dog_collie_nofur/fableiii_dog_collie_nofur.mdl", "f3_collie_nofur"),
+			("art/creatures/pet/dotxsi/fableiii_dog/fableiii_dog.mdl", "f3_setter"),
+			("art/creatures/pet/dotxsi/fableiii_dog_boxer/fableiii_dog_boxer.mdl", "f3_boxer"),
+			("art/creatures/pet/dotxsi/f3_dlc_alsatian/f3_dlc_alsatian.mdl", "f3_alsatian"),
+			("art/creatures/pet/dotxsi/f3_dlc_doberman/f3_dlc_doberman.mdl", "f3_doberman"),
+			("art/creatures/pet/dotxsi/f3_dlc_poodle/f3_dlc_poodle.mdl", "f3_poodle"),
+			("art/creatures/combatant/wolf/dotxsi/wolf/wolf.mdl", "f3_wolf"),
+			("art/creatures/combatant/wolf/dotxsi/wolf_elite/wolf_elite.mdl", "f3_wolf_elite"),
+		};
+
+		foreach ((string path, string expectedKey) in positive)
+		{
+			AssertThat(Engine_ModernFurSynthesizer.TryMatchProfile(
+				new[] { path }, out DogBreedFurProfile matched, out int partIdx)).IsTrue();
+			AssertThat(matched.Key).IsEqual(expectedKey);
+			AssertThat(partIdx).IsEqual(0);
+		}
+
+		string[] excluded =
+		{
+			"art/creatures/pet/dotxsi/dog_clockwork/dog_clockwork.mdl",
+			"art/creatures/combatant/hollowdog/hollowdog.mdl",
+			"art/characters/hero/ch_hero_dog_torso.mdl",
+			"art/inventory/dlc/ob_potion_dlc_dog_red_setter.mdl",
+			"art/creatures/pet/dotxsi/ob_dog_collar_spike.mdl",
+			"art/objects/esa_dog_ball.mdl",
+			"art/gui/mf_wheelicon_wolf.mdl",
+			"art/gui/gui_wolf.mdl",
+		};
+
+		foreach (string path in excluded)
+		{
+			AssertThat(Engine_ModernFurSynthesizer.TryMatchProfile(
+				new[] { path }, out _, out _)).IsFalse();
+		}
+	}
+
+	[TestCase]
+	public void Fable3CoatSurfaceSelectionHandlesAlphaScissorTeethMetalEyesAndDobermanFur()
+	{
+		// Collie: skips Fur1 (alpha-scissor), selects Body1.
+		int collieBody = Engine_ModernFurSynthesizer.SelectCoatSurface(
+			surfaceCount: 2,
+			partIndices: new[] { 0, 0 },
+			matchedPartIndex: 0,
+			vertexCounts: new[] { 598, 4711 },
+			skinnedFlags: new[] { true, true },
+			surfaceNames: new[] { "Fur1", "Body1" },
+			hasDiffuseFlags: new[] { true, true },
+			alphaScissorFlags: new[] { true, false },
+			diffuseTexNames: new[] { "fableiii_dog_collie_fur.tex", "fableiii_dog_collie.tex" });
+		AssertThat(collieBody).IsEqual(1);
+
+		// Red Setter: skips Metal_Shiny and Skin1 (alpha-scissor + hair_polish.tex), selects Skin.
+		int setterBody = Engine_ModernFurSynthesizer.SelectCoatSurface(
+			surfaceCount: 3,
+			partIndices: new[] { 0, 0, 0 },
+			matchedPartIndex: 0,
+			vertexCounts: new[] { 983, 3594, 812 },
+			skinnedFlags: new[] { true, true, true },
+			surfaceNames: new[] { "Metal_Shiny", "Skin", "Skin1" },
+			hasDiffuseFlags: new[] { true, true, true },
+			alphaScissorFlags: new[] { false, false, true },
+			diffuseTexNames: new[] { "dog_polish.tex", "dog_polish.tex", "hair_polish.tex" });
+		AssertThat(setterBody).IsEqual(1);
+
+		// Alsatian: skips Material2 (_eyes_diff.tex), selects Material3.
+		int alsatianBody = Engine_ModernFurSynthesizer.SelectCoatSurface(
+			surfaceCount: 2,
+			partIndices: new[] { 0, 0 },
+			matchedPartIndex: 0,
+			vertexCounts: new[] { 4354, 231 },
+			skinnedFlags: new[] { true, true },
+			surfaceNames: new[] { "Material3", "Material2" },
+			hasDiffuseFlags: new[] { true, true },
+			alphaScissorFlags: new[] { false, false },
+			diffuseTexNames: new[] { "f3_dlc_alsatian.tex", "f3_dlc_alsatian_eyes_diff.tex" });
+		AssertThat(alsatianBody).IsEqual(0);
+
+		// Doberman: skips TeethEyes, selects opaque coat surface named "Fur".
+		int dobermanBody = Engine_ModernFurSynthesizer.SelectCoatSurface(
+			surfaceCount: 2,
+			partIndices: new[] { 0, 0 },
+			matchedPartIndex: 0,
+			vertexCounts: new[] { 1109, 3491 },
+			skinnedFlags: new[] { true, true },
+			surfaceNames: new[] { "TeethEyes", "Fur" },
+			hasDiffuseFlags: new[] { true, true },
+			alphaScissorFlags: new[] { false, false },
+			diffuseTexNames: new[] { "f3_dlc_doberman.tex", "f3_dlc_doberman.tex" });
+		AssertThat(dobermanBody).IsEqual(1);
+
+		// Poodle: single coat surface Material20.
+		int poodleBody = Engine_ModernFurSynthesizer.SelectCoatSurface(
+			surfaceCount: 1,
+			partIndices: new[] { 0 },
+			matchedPartIndex: 0,
+			vertexCounts: new[] { 7323 },
+			skinnedFlags: new[] { true },
+			surfaceNames: new[] { "Material20" },
+			hasDiffuseFlags: new[] { true },
+			alphaScissorFlags: new[] { false },
+			diffuseTexNames: new[] { "f3_dlc_poodle.tex" });
+		AssertThat(poodleBody).IsEqual(0);
+
+		// Wolf: skips Eyes and wolf_fur3 (wolf_fur.tex), selects Wolf3.
+		int wolfBody = Engine_ModernFurSynthesizer.SelectCoatSurface(
+			surfaceCount: 3,
+			partIndices: new[] { 0, 0, 0 },
+			matchedPartIndex: 0,
+			vertexCounts: new[] { 5014, 482, 1704 },
+			skinnedFlags: new[] { true, true, true },
+			surfaceNames: new[] { "Wolf3", "Eyes", "wolf_fur3" },
+			hasDiffuseFlags: new[] { true, true, true },
+			alphaScissorFlags: new[] { false, false, true },
+			diffuseTexNames: new[] { "wolf_fur_body.tex", "wolf_eyes.tex", "wolf_fur.tex" });
+		AssertThat(wolfBody).IsEqual(0);
+	}
+
+	[TestCase]
+	public void Fable3HashedBoneResolutionParentFallbackAndSmoothBlending()
+	{
+		AssertThat(Engine_ModernFurSynthesizer.TryMatchProfile(
+			new[] { "art/creatures/pet/dotxsi/fableiii_dog_collie/fableiii_dog_collie.mdl" },
+			out DogBreedFurProfile collie,
+			out _)).IsTrue();
+
+		string[] hashed =
+		{
+			Engine_GmdSkeleton.HashedNodeName("Shadow_F_tongue_m1"),
+			Engine_GmdSkeleton.HashedNodeName("Shadow_L_FrontTipBone"),
+			Engine_GmdSkeleton.HashedNodeName("Shadow_Chest"),
+			Engine_GmdSkeleton.HashedNodeName("Shadow_L_earBone2"),
+			Engine_GmdSkeleton.HashedNodeName("Shadow_L_F_pupil"),
+			Engine_GmdSkeleton.HashedNodeName("Shadow_tummyBoneBone"),
+			Engine_GmdSkeleton.HashedNodeName("Shadow_Head"),
+			"0xDEADBEEF", // unknown child of Shadow_Head
+		};
+		int[] parents = { -1, 0, 0, 6, 6, 2, 2, 6 };
+
+		string[] resolved = Engine_ModernFurSynthesizer.ResolveCanonicalBoneNames(hashed, parents);
+		AssertThat(resolved[0]).IsEqual("Shadow_F_tongue_m1");
+		AssertThat(resolved[1]).IsEqual("Shadow_L_FrontTipBone");
+		AssertThat(resolved[2]).IsEqual("Shadow_Chest");
+		AssertThat(resolved[3]).IsEqual("Shadow_L_earBone2");
+		AssertThat(resolved[4]).IsEqual("Shadow_L_F_pupil");
+		AssertThat(resolved[5]).IsEqual("Shadow_tummyBoneBone");
+		AssertThat(resolved[6]).IsEqual("Shadow_Head");
+		AssertThat(resolved[7]).IsEqual("Shadow_Head");
+
+		AssertThat(Engine_ModernFurSynthesizer.EvaluateFallbackBoneShare(resolved[0], in collie)).IsEqual(0f);
+		AssertThat(Engine_ModernFurSynthesizer.EvaluateFallbackBoneShare(resolved[1], in collie)).IsEqual(0f);
+		AssertThat(Engine_ModernFurSynthesizer.EvaluateFallbackBoneShare(resolved[2], in collie)).IsGreaterEqual(0.70f);
+		AssertThat(Engine_ModernFurSynthesizer.EvaluateFallbackBoneShare(resolved[3], in collie)).IsLessEqual(collie.EarCap);
+
+		// Multi-influence blending: v0 blends Head (60%) + Chest (40%), v1 has 40% pupil bare-zone weight.
+		string[] blendBones = { "Shadow_Head", "Shadow_Chest", "Shadow_L_F_pupil" };
+		int[] bones = { 0, 1, 0, 0, 0, 2, 0, 0 };
+		float[] weights = { 0.6f, 0.4f, 0f, 0f, 0.6f, 0.4f, 0f, 0f };
+		float blendedHeadChest = Engine_ModernFurSynthesizer.EvaluateBlendedBoneShare(
+			0, 4, bones, weights, blendBones, in collie);
+		AssertThat(blendedHeadChest).IsGreater(0.25f);
+		AssertThat(blendedHeadChest).IsLess(0.75f);
+
+		float bareSuppressed = Engine_ModernFurSynthesizer.EvaluateBlendedBoneShare(
+			1, 4, bones, weights, blendBones, in collie);
+		AssertThat(bareSuppressed).IsEqual(0f);
+
+		// Laplacian smoothing feathers torso/neck seam while keeping bare, split-weighted (0f),
+		// and nose (0.02f) vertices strictly pinned.
+		float[] shares = { 0.80f, 0.22f, 0.00f, 0.02f };
+		int[] indices = { 0, 1, 2, 1, 3, 2 };
+		string[] primary = { "Shadow_Chest", "Shadow_Head", "Shadow_Head", "Shadow_F_nose" };
+		Engine_ModernFurSynthesizer.SmoothCoatShares(shares, indices, primary, passes: 2);
+		AssertThat(shares[2]).IsEqual(0f);
+		AssertThat(shares[3]).IsEqual(0.02f);
+		AssertThat(shares[1]).IsNotEqual(0.22f);
+	}
+
+	[TestCase]
+	public void Fable3DevMenuExposesDogBreedsWithDlcErrorHandling()
+	{
+		var kit = new Refii.Titles.Fable3.Fable3Title().DevLuaKit();
+		var dogPresets = new Dictionary<string, Refii.Game.GameDevLuaPreset>(StringComparer.Ordinal);
+		foreach (Refii.Game.GameDevLuaPreset preset in kit.Presets)
+		{
+			if (preset.Tab == "Hero" && preset.Category == "Dog")
+			{
+				dogPresets[preset.Id] = preset;
+			}
+		}
+
+		string[] expectedIds =
+		{
+			"dog_breed_collie",
+			"dog_breed_boxer",
+			"dog_breed_setter",
+			"dog_breed_alsatian",
+			"dog_breed_doberman",
+			"dog_breed_poodle_white",
+			"dog_breed_poodle_pink",
+			"dog_breed_clockwork",
+			"dog_teleport",
+		};
+
+		foreach (string id in expectedIds)
+		{
+			AssertThat(dogPresets.ContainsKey(id)).IsTrue();
+			AssertThat(dogPresets[id].LuaChunk.Contains("DogPoodleBlack", StringComparison.Ordinal)).IsFalse();
+		}
+
+		AssertThat(dogPresets["dog_breed_alsatian"].LuaChunk).Contains("GDB.GetRecord");
+		AssertThat(dogPresets["dog_breed_alsatian"].LuaChunk).Contains("IsNull()");
+		AssertThat(dogPresets["dog_breed_alsatian"].LuaChunk).Contains("Dog Breed Set");
+		AssertThat(dogPresets["dog_breed_alsatian"].LuaChunk).Contains("GraphicAppearanceMorph.SetCharacterRecord");
+		AssertThat(dogPresets["dog_breed_clockwork"].LuaChunk).Contains("Traitor's Keep");
+	}
 }

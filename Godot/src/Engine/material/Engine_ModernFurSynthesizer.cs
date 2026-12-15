@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using Godot;
@@ -8,9 +9,9 @@ using Refii.Core;
 namespace Refii.Models;
 
 /// <summary>
-/// Per-breed coat parameters used by <see cref="Engine_ModernFurSynthesizer"/> for Fable II
-/// companion dog models that ship without an authored <c>MdlFurBlock</c> (Husky, Bloodhound,
-/// Dalmatian). Applies strictly in Modern mode; Classic mode stays untouched.
+/// Per-breed coat parameters used by <see cref="Engine_ModernFurSynthesizer"/> for Fable II and
+/// Fable III dog and wolf models that ship without an authored <c>MdlFurBlock</c>.
+/// Applies strictly in Modern mode; Classic mode stays untouched.
 /// </summary>
 public readonly record struct DogBreedFurProfile(
     string Key,
@@ -22,12 +23,13 @@ public readonly record struct DogBreedFurProfile(
     float EarCap);
 
 /// <summary>
-/// Synthesizes Modern fur shell meshes for furless <i>See the Future</i> DLC companion dog breeds
-/// (<c>DLC_Husky_Dog.mdl</c>, <c>DLC_BloodHound.mdl</c>, <c>DLC_Dalmation.mdl</c>) by transferring
-/// <c>NeutralDog.mdl</c>'s authored coat-length distribution (<c>COLOR.a</c>) per matching
-/// <c>Shadow_*</c> bone bucket, selecting strictly the coat body surface (excluding eyeballs,
-/// collars, and mouth interiors), and computing physical-density <c>CUSTOM0</c> fur UVs and comb
-/// drift from <see cref="Engine_MdlSurfaceArrays"/> without GPU readbacks.
+/// Synthesizes Modern fur shell meshes for dog and wolf models lacking an authored
+/// <c>MdlFurBlock</c> (Fable II <i>See the Future</i> DLC dogs, Fable III base + DLC dogs,
+/// and Fable III wolves) by transferring <c>NeutralDog.mdl</c>'s coat-length distribution when
+/// mounted or using multi-influence blended bone shares + mesh-neighbor smoothing across
+/// matching <c>Shadow_*</c> or CRC-32 hashed bone names, selecting strictly the coat body
+/// surface, and computing physical-density <c>CUSTOM0</c> fur UVs and comb drift from
+/// <see cref="Engine_MdlSurfaceArrays"/> without GPU readbacks.
 /// </summary>
 public static class Engine_ModernFurSynthesizer
 {
@@ -37,9 +39,11 @@ public static class Engine_ModernFurSynthesizer
     private const int KNearest = 3;
 
     private const string AlbedoParamName = "albedo_tex";
+    private const string AlphaScissorParamName = "alpha_scissor_on";
 
     private static readonly DogBreedFurProfile[] BreedProfiles =
     {
+        // Fable II See the Future DLC breeds
         new(
             Key: "husky",
             ModelToken: "dlc_husky_dog.mdl",
@@ -64,7 +68,88 @@ public static class Engine_ModernFurSynthesizer
             Falloff: 0.85f,
             RuffBoost: 1.00f,
             EarCap: 0.14f),
+
+        // Fable III base + Collector's Edition breeds
+        new(
+            Key: "f3_collie",
+            ModelToken: "fableiii_dog_collie.mdl",
+            Length: 0.018f,
+            Occlusion: 0.82f,
+            Falloff: 0.80f,
+            RuffBoost: 1.12f,
+            EarCap: 0.22f),
+        new(
+            Key: "f3_collie_nofur",
+            ModelToken: "fableiii_dog_collie_nofur.mdl",
+            Length: 0.018f,
+            Occlusion: 0.82f,
+            Falloff: 0.80f,
+            RuffBoost: 1.12f,
+            EarCap: 0.22f),
+        new(
+            Key: "f3_setter",
+            ModelToken: "fableiii_dog.mdl",
+            Length: 0.017f,
+            Occlusion: 0.80f,
+            Falloff: 0.82f,
+            RuffBoost: 1.10f,
+            EarCap: 0.24f),
+        new(
+            Key: "f3_boxer",
+            ModelToken: "fableiii_dog_boxer.mdl",
+            Length: 0.010f,
+            Occlusion: 0.68f,
+            Falloff: 0.86f,
+            RuffBoost: 1.00f,
+            EarCap: 0.14f),
+
+        // Fable III Dog Breed Set DLC
+        new(
+            Key: "f3_alsatian",
+            ModelToken: "f3_dlc_alsatian.mdl",
+            Length: 0.016f,
+            Occlusion: 0.82f,
+            Falloff: 0.80f,
+            RuffBoost: 1.10f,
+            EarCap: 0.18f),
+        new(
+            Key: "f3_doberman",
+            ModelToken: "f3_dlc_doberman.mdl",
+            Length: 0.010f,
+            Occlusion: 0.68f,
+            Falloff: 0.86f,
+            RuffBoost: 1.00f,
+            EarCap: 0.14f),
+        new(
+            Key: "f3_poodle",
+            ModelToken: "f3_dlc_poodle.mdl",
+            Length: 0.016f,
+            Occlusion: 0.84f,
+            Falloff: 0.78f,
+            RuffBoost: 1.12f,
+            EarCap: 0.28f),
+
+        // Fable III wolves
+        new(
+            Key: "f3_wolf",
+            ModelToken: "wolf/wolf.mdl",
+            Length: 0.019f,
+            Occlusion: 0.85f,
+            Falloff: 0.78f,
+            RuffBoost: 1.15f,
+            EarCap: 0.20f),
+        new(
+            Key: "f3_wolf_elite",
+            ModelToken: "wolf_elite.mdl",
+            Length: 0.020f,
+            Occlusion: 0.86f,
+            Falloff: 0.76f,
+            RuffBoost: 1.18f,
+            EarCap: 0.22f),
     };
+
+    private static readonly ConcurrentDictionary<string, string> CanonicalBonesByHash =
+        new(StringComparer.OrdinalIgnoreCase);
 
     private sealed class SynthesizedFurResult
     {
@@ -87,6 +172,7 @@ public static class Engine_ModernFurSynthesizer
 
     private static readonly object TemplateGate = new();
     private static bool _templateAttempted;
+    private static int _templateMountGen = -1;
     private static NeutralCoatTemplate? _template;
 
     /// <summary>Registered DLC breed profiles.</summary>
@@ -133,11 +219,22 @@ public static class Engine_ModernFurSynthesizer
                 if (!lower.Contains("collar", StringComparison.Ordinal) &&
                     !lower.Contains("potion", StringComparison.Ordinal) &&
                     !lower.Contains("biscuit", StringComparison.Ordinal) &&
-                    !lower.Contains("icon", StringComparison.Ordinal))
+                    !lower.Contains("icon", StringComparison.Ordinal) &&
+                    !lower.Contains("clockwork", StringComparison.Ordinal) &&
+                    !lower.Contains("hollowdog", StringComparison.Ordinal) &&
+                    !lower.Contains("outfit", StringComparison.Ordinal) &&
+                    !lower.Contains("suit", StringComparison.Ordinal) &&
+                    !lower.Contains("clothes", StringComparison.Ordinal) &&
+                    !lower.Contains("doghat", StringComparison.Ordinal) &&
+                    !lower.Contains("gui_", StringComparison.Ordinal) &&
+                    !lower.Contains("wheelicon", StringComparison.Ordinal) &&
+                    !lower.Contains("_prop", StringComparison.Ordinal))
                 {
                     for (int i = 0; i < BreedProfiles.Length; i++)
                     {
-                        if (lower.Contains(BreedProfiles[i].ModelToken, StringComparison.Ordinal))
+                        string token = BreedProfiles[i].ModelToken;
+                        if (lower.EndsWith("/" + token, StringComparison.Ordinal) ||
+                            lower.Equals(token, StringComparison.Ordinal))
                         {
                             profile = BreedProfiles[i];
                             matchedPartIndex = partIdx;
@@ -157,7 +254,32 @@ public static class Engine_ModernFurSynthesizer
 
     /// <summary>
     /// Selects the single coat-bearing body surface index for a matched dog part, strictly
-    /// ignoring other composite parts (collars), eyeball meshes, and empty-diffuse mouth interiors.
+    /// ignoring other composite parts (collars), eyeball/teeth/metal meshes, and empty-diffuse
+    /// mouth interiors. Returns -1 if no eligible surface exists. Pure managed.
+    /// </summary>
+    public static int SelectCoatSurface(
+        int surfaceCount,
+        ReadOnlySpan<int> partIndices,
+        int matchedPartIndex,
+        ReadOnlySpan<int> vertexCounts,
+        ReadOnlySpan<bool> skinnedFlags,
+        IReadOnlyList<string> surfaceNames,
+        ReadOnlySpan<bool> hasDiffuseFlags) =>
+        SelectCoatSurface(
+            surfaceCount,
+            partIndices,
+            matchedPartIndex,
+            vertexCounts,
+            skinnedFlags,
+            surfaceNames,
+            hasDiffuseFlags,
+            ReadOnlySpan<bool>.Empty,
+            null);
+
+    /// <summary>
+    /// Selects the single coat-bearing body surface index for a matched dog or wolf part,
+    /// filtering out alpha-scissored fur fins, eyeballs, teeth, metal trim, and legacy fur/hair
+    /// overlay textures while preserving opaque coat surfaces even when named <c>Fur</c> (Doberman).
     /// Returns -1 if no eligible surface exists. Pure managed.
     /// </summary>
     public static int SelectCoatSurface(
@@ -167,7 +289,9 @@ public static class Engine_ModernFurSynthesizer
         ReadOnlySpan<int> vertexCounts,
         ReadOnlySpan<bool> skinnedFlags,
         IReadOnlyList<string> surfaceNames,
-        ReadOnlySpan<bool> hasDiffuseFlags)
+        ReadOnlySpan<bool> hasDiffuseFlags,
+        ReadOnlySpan<bool> alphaScissorFlags,
+        IReadOnlyList<string>? diffuseTexNames)
     {
         int bestWithDiffuse = -1;
         int bestWithDiffuseVerts = -1;
@@ -189,11 +313,30 @@ public static class Engine_ModernFurSynthesizer
                 continue;
             }
 
+            if (s < alphaScissorFlags.Length && alphaScissorFlags[s])
+            {
+                continue;
+            }
+
             string name = s < surfaceNames.Count ? surfaceNames[s] ?? string.Empty : string.Empty;
             if (name.Contains("eye", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("teeth", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("metal", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("scene_material", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
+            }
+
+            if (diffuseTexNames is not null && s < diffuseTexNames.Count)
+            {
+                string tex = (diffuseTexNames[s] ?? string.Empty).Replace('\\', '/');
+                if (tex.Contains("_eye", StringComparison.OrdinalIgnoreCase) ||
+                    tex.EndsWith("_fur.tex", StringComparison.OrdinalIgnoreCase) ||
+                    tex.EndsWith("_fur_elite.tex", StringComparison.OrdinalIgnoreCase) ||
+                    tex.EndsWith("hair_polish.tex", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
             }
 
             bool hasDiffuse = s >= hasDiffuseFlags.Length || hasDiffuseFlags[s];
@@ -271,8 +414,241 @@ public static class Engine_ModernFurSynthesizer
     }
 
     /// <summary>
+    /// Registers plaintext skeleton bone names from a title rig so hashed v47 bone tokens
+    /// (<c>"0x..."</c>) resolve back to their canonical names for anatomical coat weighting.
+    /// Pure managed, thread-safe.
+    /// </summary>
+    public static void RegisterCanonicalBoneNames(ReadOnlySpan<string> canonicalNames)
+    {
+        foreach (string name in canonicalNames)
+        {
+            if (!string.IsNullOrEmpty(name))
+            {
+                CanonicalBonesByHash[Engine_GmdSkeleton.HashedNodeName(name)] = name;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resolves a Fable III hashed bone token (<c>"0x..."</c>) to its canonical <c>Shadow_*</c>
+    /// bone name, or returns the original bone name unchanged if it is already named or unknown.
+    /// Pure managed.
+    /// </summary>
+    public static string ResolveBoneName(string? rawBoneName)
+    {
+        if (string.IsNullOrEmpty(rawBoneName))
+        {
+            return string.Empty;
+        }
+
+        return CanonicalBonesByHash.TryGetValue(rawBoneName, out string? canonical)
+            ? canonical
+            : rawBoneName;
+    }
+
+    /// <summary>
+    /// Resolves an array of skeleton bone names (and optional <c>boneParents</c> indices) into
+    /// canonical <c>Shadow_*</c> names, falling back to the nearest resolved ancestor for any
+    /// still-hashed child bone. Pure managed.
+    /// </summary>
+    public static string[] ResolveCanonicalBoneNames(string[] rawBoneNames, int[]? boneParents = null)
+    {
+        if (rawBoneNames.Length == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var resolved = new string[rawBoneNames.Length];
+        for (int i = 0; i < rawBoneNames.Length; i++)
+        {
+            resolved[i] = ResolveBoneName(rawBoneNames[i]);
+        }
+
+        if (boneParents is { Length: > 0 })
+        {
+            int limit = Math.Min(resolved.Length, boneParents.Length);
+            for (int i = 0; i < limit; i++)
+            {
+                if (!IsUnresolvedHash(resolved[i]))
+                {
+                    continue;
+                }
+
+                int current = boneParents[i];
+                for (int depth = 0; depth < limit && (uint)current < (uint)limit; depth++)
+                {
+                    string candidate = resolved[current];
+                    if (!string.IsNullOrEmpty(candidate) && !IsUnresolvedHash(candidate))
+                    {
+                        resolved[i] = candidate;
+                        break;
+                    }
+
+                    current = boneParents[current];
+                }
+            }
+        }
+
+        return resolved;
+    }
+
+    private static bool IsUnresolvedHash(string boneName) =>
+        boneName.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Computes the weighted average fallback bone share across all bone influences of a vertex,
+    /// keeping hard bare zones (eyes, tongue, teeth, paws) pinned to zero when the primary bone
+    /// is bare. Pure managed.
+    /// </summary>
+    public static float EvaluateBlendedBoneShare(
+        int vertexIndex,
+        int influences,
+        int[] bones,
+        float[] weights,
+        string[] resolvedBoneNames,
+        in DogBreedFurProfile profile)
+    {
+        if (bones.Length == 0 || weights.Length == 0 || resolvedBoneNames.Length == 0)
+        {
+            return 0.35f;
+        }
+
+        int baseIdx = vertexIndex * influences;
+        if (baseIdx + influences > bones.Length || baseIdx + influences > weights.Length)
+        {
+            return 0.35f;
+        }
+
+        int primaryBone = -1;
+        float primaryWeight = -1f;
+        float bareWeight = 0f;
+        float weightedSum = 0f;
+        float weightTotal = 0f;
+
+        for (int k = 0; k < influences; k++)
+        {
+            float w = weights[baseIdx + k];
+            if (w <= 0f)
+            {
+                continue;
+            }
+
+            int b = bones[baseIdx + k];
+            if ((uint)b >= (uint)resolvedBoneNames.Length)
+            {
+                continue;
+            }
+
+            if (w > primaryWeight)
+            {
+                primaryWeight = w;
+                primaryBone = b;
+            }
+
+            string name = resolvedBoneNames[b];
+            if (!string.IsNullOrEmpty(name) && IsBareZoneBone(name.ToLowerInvariant()))
+            {
+                bareWeight += w;
+            }
+
+            weightedSum += EvaluateFallbackBoneShare(name, profile) * w;
+            weightTotal += w;
+        }
+
+        if (bareWeight >= 0.35f)
+        {
+            return 0f;
+        }
+
+        if ((uint)primaryBone < (uint)resolvedBoneNames.Length)
+        {
+            string primaryName = resolvedBoneNames[primaryBone];
+            if (!string.IsNullOrEmpty(primaryName) &&
+                IsBareZoneBone(primaryName.ToLowerInvariant()))
+            {
+                return 0f;
+            }
+        }
+
+        return weightTotal > 0f ? weightedSum / weightTotal : 0.35f;
+    }
+
+    /// <summary>
+    /// Runs Laplacian edge-neighbor smoothing passes over synthesized vertex shares while keeping
+    /// bare-zone vertices pinned at zero. Uses zero heap lists. Pure managed.
+    /// </summary>
+    public static void SmoothCoatShares(
+        float[] shares,
+        int[] indices,
+        IReadOnlyList<string> primaryBoneNames,
+        int passes = 2)
+    {
+        if (shares.Length == 0 || indices.Length < 3 || passes <= 0)
+        {
+            return;
+        }
+
+        int vertexCount = shares.Length;
+        var accum = new float[vertexCount];
+        var counts = new int[vertexCount];
+        var next = new float[vertexCount];
+
+        for (int pass = 0; pass < passes; pass++)
+        {
+            Array.Clear(accum, 0, vertexCount);
+            Array.Clear(counts, 0, vertexCount);
+
+            for (int t = 0; t + 2 < indices.Length; t += 3)
+            {
+                int a = indices[t];
+                int b = indices[t + 1];
+                int c = indices[t + 2];
+                if ((uint)a >= (uint)vertexCount || (uint)b >= (uint)vertexCount || (uint)c >= (uint)vertexCount)
+                {
+                    continue;
+                }
+
+                float sa = shares[a];
+                float sb = shares[b];
+                float sc = shares[c];
+
+                accum[a] += sb + sc;
+                counts[a] += 2;
+                accum[b] += sa + sc;
+                counts[b] += 2;
+                accum[c] += sa + sb;
+                counts[c] += 2;
+            }
+
+            for (int v = 0; v < vertexCount; v++)
+            {
+                float current = shares[v];
+                if (current <= 0.02f)
+                {
+                    next[v] = current;
+                    continue;
+                }
+
+                string primary = v < primaryBoneNames.Count ? primaryBoneNames[v] : string.Empty;
+                if (!string.IsNullOrEmpty(primary) && IsBareZoneBone(primary.ToLowerInvariant()))
+                {
+                    next[v] = 0f;
+                    continue;
+                }
+
+                int deg = counts[v];
+                next[v] = deg > 0
+                    ? current * 0.65f + (accum[v] / deg) * 0.35f
+                    : current;
+            }
+
+            Array.Copy(next, shares, vertexCount);
+        }
+    }
+
+    /// <summary>
     /// Deterministic bone-name fallback coat weight when <c>NeutralDog.mdl</c> is unavailable
-    /// (for example in headless unit tests). Pure managed.
+    /// (for example in Fable III or headless unit tests). Pure managed.
     /// </summary>
     public static float EvaluateFallbackBoneShare(string boneName, in DogBreedFurProfile profile)
     {
@@ -285,6 +661,10 @@ public static class Engine_ModernFurSynthesizer
         if (IsBareZoneBone(lower))
         {
             return 0f;
+        }
+        if (IsUnresolvedHash(lower))
+        {
+            return 0.28f;
         }
         if (lower.Contains("nose", StringComparison.Ordinal))
         {
@@ -318,6 +698,7 @@ public static class Engine_ModernFurSynthesizer
             return 0.36f;
         }
         if (lower.Contains("tummy", StringComparison.Ordinal) ||
+            lower.Contains("belly", StringComparison.Ordinal) ||
             lower.Contains("femur", StringComparison.Ordinal) ||
             lower.Contains("thigh", StringComparison.Ordinal))
         {
@@ -375,6 +756,7 @@ public static class Engine_ModernFurSynthesizer
 
     private static bool IsBareZoneBone(string lowerBone) =>
         lowerBone.Contains("tongue", StringComparison.Ordinal) ||
+        lowerBone.Contains("teeth", StringComparison.Ordinal) ||
         lowerBone.Contains("pupil", StringComparison.Ordinal) ||
         lowerBone.Contains("eyelid", StringComparison.Ordinal) ||
         lowerBone.Contains("eye", StringComparison.Ordinal) ||
@@ -410,8 +792,12 @@ public static class Engine_ModernFurSynthesizer
         var skinnedFlags = new bool[surfaceCount];
         var surfaceNames = new string[surfaceCount];
         var hasDiffuseFlags = new bool[surfaceCount];
+        var alphaScissorFlags = new bool[surfaceCount];
+        var diffuseTexNames = new string[surfaceCount];
 
         using var albedoParam = new StringName(AlbedoParamName);
+        using var alphaScissorParam = new StringName(AlphaScissorParamName);
+        using var texNamesMeta = new StringName(Engine_MdlMaterial.TextureNamesMeta);
         for (int s = 0; s < surfaceCount; s++)
         {
             vertexCounts[s] = Engine_MdlSurfaceArrays.VertexCount(source, s);
@@ -420,6 +806,20 @@ public static class Engine_ModernFurSynthesizer
             Material? mat = source.SurfaceGetMaterial(s);
             hasDiffuseFlags[s] = mat is not ShaderMaterial sm ||
                 sm.GetShaderParameter(albedoParam).VariantType != Variant.Type.Nil;
+            if (mat is ShaderMaterial smAlpha)
+            {
+                Variant alphaVar = smAlpha.GetShaderParameter(alphaScissorParam);
+                alphaScissorFlags[s] = alphaVar.VariantType == Variant.Type.Bool && alphaVar.AsBool();
+            }
+            if (mat is not null && mat.HasMeta(texNamesMeta))
+            {
+                string[] texNames = mat.GetMeta(texNamesMeta).AsStringArray();
+                diffuseTexNames[s] = texNames.Length > 0 ? texNames[0] ?? string.Empty : string.Empty;
+            }
+            else
+            {
+                diffuseTexNames[s] = string.Empty;
+            }
         }
 
         int bodySurface = SelectCoatSurface(
@@ -429,7 +829,9 @@ public static class Engine_ModernFurSynthesizer
             vertexCounts,
             skinnedFlags,
             surfaceNames,
-            hasDiffuseFlags);
+            hasDiffuseFlags,
+            alphaScissorFlags,
+            diffuseTexNames);
         if (bodySurface < 0)
         {
             return null;
@@ -462,14 +864,20 @@ public static class Engine_ModernFurSynthesizer
             return null;
         }
 
-        string[] boneNames = source.HasMeta(Engine_MdlMesh.BoneNamesMeta)
+        string[] rawBoneNames = source.HasMeta(Engine_MdlMesh.BoneNamesMeta)
             ? source.GetMeta(Engine_MdlMesh.BoneNamesMeta).AsStringArray()
             : Array.Empty<string>();
+        int[] boneParents = source.HasMeta(Engine_MdlMesh.BoneParentsMeta)
+            ? source.GetMeta(Engine_MdlMesh.BoneParentsMeta).AsInt32Array()
+            : Array.Empty<int>();
+        string[] boneNames = ResolveCanonicalBoneNames(rawBoneNames, boneParents);
         int influences = bones.Length == vertexCount * 8 ? 8 : 4;
         bool hasTangents = tangents.Length == vertexCount * 4;
         float uvScale = ComputeFurUvScale(vertices, uvs, indices);
 
         NeutralCoatTemplate? template = GetOrLoadTemplate();
+        var primaryBones = new string[vertexCount];
+        var shares = new float[vertexCount];
         var outColours = new Color[vertexCount];
         var outLanes = new float[vertexCount * 4];
         var sweepDir = new Vector3(0f, -0.55f, 0.84f).Normalized();
@@ -477,14 +885,23 @@ public static class Engine_ModernFurSynthesizer
         for (int v = 0; v < vertexCount; v++)
         {
             string boneName = ResolvePrimaryBoneName(v, influences, bones, weights, boneNames);
-            float share = template is not null
+            primaryBones[v] = boneName;
+            shares[v] = template is not null
                 ? ApplyBoneGuardsAndProfile(
                     TransferShare(template, boneName, vertices[v]),
                     boneName,
                     profile)
-                : EvaluateFallbackBoneShare(boneName, profile);
+                : EvaluateBlendedBoneShare(v, influences, bones, weights, boneNames, profile);
+        }
 
-            outColours[v] = new Color(1f, 1f, 1f, share);
+        if (template is null)
+        {
+            SmoothCoatShares(shares, indices, primaryBones, passes: 2);
+        }
+
+        for (int v = 0; v < vertexCount; v++)
+        {
+            outColours[v] = new Color(1f, 1f, 1f, shares[v]);
 
             Vector2 baseUv = v < uvs.Length ? uvs[v] : Vector2.Zero;
             outLanes[v * 4 + 0] = baseUv.X * uvScale;
@@ -726,14 +1143,16 @@ public static class Engine_ModernFurSynthesizer
 
     private static NeutralCoatTemplate? GetOrLoadTemplate()
     {
+        int mountGen = Refii.Assets.Engine_GameAssets.Instance?.MountGeneration ?? 0;
         lock (TemplateGate)
         {
-            if (_templateAttempted)
+            if (_templateAttempted && _templateMountGen == mountGen)
             {
                 return _template;
             }
 
             _templateAttempted = true;
+            _templateMountGen = mountGen;
             _template = TryLoadNeutralTemplate();
             return _template;
         }
