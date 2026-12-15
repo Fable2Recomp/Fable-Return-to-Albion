@@ -161,6 +161,8 @@ public sealed partial class Engine_FxSystem
         public bool Aligned;
         public float[] AxisR = { 1f, 0f, 0f };
         public float[] AxisU = { 0f, 1f, 0f };
+        public float[] LocalAxisR = { 1f, 0f, 0f };
+        public float[] LocalAxisU = { 0f, 1f, 0f };
 
         public bool IsMesh;
         public uint MeshHash;
@@ -563,6 +565,8 @@ public sealed partial class Engine_FxSystem
     private bool _beamDirty;
 
     private float _chainBoundRadius;
+
+    private bool _hasChainRoots;
 
     /// <summary>Returns and clears whether a weapon-locked double trail tip or guest double-trail ring moved since the last emit.</summary>
     public bool ConsumeLiveWeaponTipDirty()

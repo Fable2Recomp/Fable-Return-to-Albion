@@ -53,12 +53,7 @@ public partial class Engine_SkyEnvironmentNode
         Node3D? water = ResolveWaterNode();
         if (water is not null)
         {
-            WaterTheme baseWater = _waterStepStart is { } waterStart
-                ? (_waterStepEnd is { } waterEnd && w > 0f
-                    ? Engine_ThemeTimeline.BlendWaterInto(waterStart, waterEnd, w, _waterBlended)
-                    : waterStart)
-                : WaterTheme.Default;
-            WaterTheme waterTheme = WithGuestWater(baseWater);
+            WaterTheme waterTheme = WaterNow(w);
 
             ReadOnlySpan<ShaderMaterial> uniqueWaterMats = Engine_WaterMaterial.GetUniqueMaterials(water);
             for (int i = 0; i < uniqueWaterMats.Length; i++)
@@ -69,7 +64,7 @@ public partial class Engine_SkyEnvironmentNode
                 Engine_WaterMaterial.Apply(waterMaterial, waterTheme);
             }
 
-            Engine_LevelScene.ApplyVistaOceanGate(water, waterTheme);
+            Engine_LevelScene.ApplyVistaOceanGate(water, waterTheme, ResolveCamera());
         }
 
         if (_cloudStepStart is { } cloudStart)

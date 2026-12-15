@@ -22,6 +22,15 @@ public partial class Engine_SkyEnvironmentNode
     /// </summary>
     private readonly Dictionary<uint, (SkyTheme Start, SkyTheme? End)?> _paintedSkyThemes = new();
 
+    /// <summary>
+    /// Each painted day set's water theme at both ends of the current step, by hash; folded at
+    /// the layer's live weight (<see cref="WaterNow"/>).
+    /// </summary>
+    private readonly Dictionary<uint, (WaterTheme Start, WaterTheme? End)?> _paintedWaterThemes = new();
+
+    private readonly WaterTheme _waterPaintedBlend = new();
+    private readonly WaterTheme _waterPaintedLayerBlend = new();
+
     private void ProcessClassic(float world)
     {
         FollowGuestClockClassic(world);
@@ -43,7 +52,7 @@ public partial class Engine_SkyEnvironmentNode
 
         if (ResolveWaterNode() is { } water)
         {
-            Engine_LevelScene.ApplyVistaOceanGate(water, _waterStepStart ?? WaterTheme.Default);
+            Engine_LevelScene.ApplyVistaOceanGate(water, _waterStepStart ?? WaterTheme.Default, ResolveCamera());
         }
 
         PublishPostFx();
@@ -485,6 +494,27 @@ public partial class Engine_SkyEnvironmentNode
 
         SkyFrame frame = Engine_SkyFrame.Evaluate(Theme, _dayFraction);
 
+        _paintedWaterThemes.Clear();
+        if (LightingGdbs.Count != 0 && Painted is { Any: true } paintedWater)
+        {
+            foreach (Refii.Lighting.Engine_PaintedDaySets.Layer layer in paintedWater.Layers)
+            {
+                if (Engine_ThemeTimeline.TryExtractWaterBlended(
+                        LightingGdbs, stepStartTime, layer.Hash, out WaterTheme paintedWaterStart))
+                {
+                    _paintedWaterThemes[layer.Hash] = (paintedWaterStart,
+                        Engine_ThemeTimeline.TryExtractWaterBlended(
+                            LightingGdbs, stepEndTime, layer.Hash, out WaterTheme paintedWaterEnd)
+                            ? paintedWaterEnd
+                            : null);
+                }
+                else
+                {
+                    _paintedWaterThemes[layer.Hash] = null;
+                }
+            }
+        }
+
         if (LightingGdbs.Count != 0)
         {
             if (Engine_ThemeTimeline.TryExtractWaterBlended(
@@ -805,6 +835,42 @@ public partial class Engine_SkyEnvironmentNode
         return ComposeGuestToneLayer(composed, _guestStackLayers, _guestBlend);
     }
 
+    private WaterTheme WaterNow(float w)
+    {
+        WaterTheme now = _waterStepStart is { } waterStart
+            ? (_waterStepEnd is { } waterEnd && w > 0f
+                ? Engine_ThemeTimeline.BlendWaterInto(waterStart, waterEnd, w, _waterBlended)
+                : waterStart)
+            : WaterTheme.Default;
+
+        if (Painted is { Any: true } painted)
+        {
+            bool anyPainted = false;
+            foreach (Refii.Lighting.Engine_PaintedDaySets.Layer layer in painted.Layers)
+            {
+                if (layer.Weight > 0f &&
+                    _paintedWaterThemes.TryGetValue(layer.Hash, out var stated) && stated is { } pair)
+                {
+                    WaterTheme layerNow = pair.End is { } layerEnd && w > 0f
+                        ? Engine_ThemeTimeline.BlendWaterInto(pair.Start, layerEnd, w, _waterPaintedLayerBlend)
+                        : pair.Start;
+                    if (!anyPainted)
+                    {
+                        _waterPaintedBlend.CopyFrom(now);
+                        anyPainted = true;
+                    }
+                    Engine_WaterTheme.FoldLayerInto(_waterPaintedBlend, layerNow, layer.Weight);
+                }
+            }
+            if (anyPainted)
+            {
+                now = _waterPaintedBlend;
+            }
+        }
+
+        return WithGuestWater(now);
+    }
+
     private WaterTheme WithGuestWater(WaterTheme baseTheme)
     {
         if (!GuestOverrideActive || Refii.Core.Engine_RendererMode.ClassicActive)
@@ -998,26 +1064,7 @@ public partial class Engine_SkyEnvironmentNode
                 any = true;
             }
 
-            float w = Mathf.Clamp(layer.Weight, 0f, 1f);
-            for (int f = 0; f < WaterThemeParam.Count; f++)
-            {
-                if (!water.Stated[f]) continue;
-                into.Values[f] = Mathf.Lerp(into.Values[f], water.Values[f], w);
-                into.Stated[f] = true;
-            }
-
-            if (water.HasNormalMap)
-            {
-                Engine_ThemeTimeline.ResolveTexturePair(
-                    into.NormalMapHash, into.HasNormalMap,
-                    water.NormalMapHash, true,
-                    w, out uint n0, out uint n1, out float nb);
-                into.HasNormalMap = n0 != 0u;
-                into.NormalMapHash = n0;
-                into.NormalMapHash1 = n1;
-                into.NormalMapBlend = nb;
-            }
-            into.HasAny = true;
+            Engine_WaterTheme.FoldLayerInto(into, water, layer.Weight);
         }
 
         return any ? into : baseTheme;
@@ -1140,6 +1187,11 @@ public partial class Engine_SkyEnvironmentNode
                 Engine_EnvironmentTheme.TryExtractSkyEnvTheme(file, _dayFraction, bundle.Sky);
                 bundle.Lighting ??= new LightingTheme();
                 Engine_LightingTheme.TryExtractEnvTheme(file, _dayFraction, bundle.Lighting);
+                bundle.Water ??= new WaterTheme();
+                if (!Engine_WaterTheme.TryExtractEnvTheme(file, _dayFraction, bundle.Water))
+                {
+                    bundle.Water.HasAny = false;
+                }
                 bundle.Clouds ??= new CloudTheme();
                 Engine_EnvironmentTheme.TryExtractCloudsEnvTheme(file, _dayFraction, bundle.Clouds);
                 bundle.Weather ??= new WeatherTheme();

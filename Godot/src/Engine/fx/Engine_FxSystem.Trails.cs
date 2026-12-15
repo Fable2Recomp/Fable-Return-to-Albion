@@ -593,11 +593,12 @@ public sealed partial class Engine_FxSystem
     {
         if (nodeLocalRoots.Length == 0)
         {
-            if (_chainBoundRadius == 0f)
+            if (!_hasChainRoots)
             {
                 return;
             }
 
+            _hasChainRoots = false;
             _chainBoundRadius = 0f;
             foreach (InstanceState inst in _instances)
             {
@@ -605,6 +606,7 @@ public sealed partial class Engine_FxSystem
                 {
                     Array.Copy(inst.PlacePos, rt.PlacePos, 3);
                     Array.Copy(inst.PlaceRot, rt.PlaceRot, 9);
+                    RefreshAlignedAxes(rt);
                 }
                 foreach (AttractorRuntime at in inst.Attractors)
                 {
@@ -646,6 +648,7 @@ public sealed partial class Engine_FxSystem
             float dSq = nodeLocalRoots[r].Origin.LengthSquared();
             if (dSq > maxChainDistSq) maxChainDistSq = dSq;
         }
+        _hasChainRoots = true;
         _chainBoundRadius = MathF.Sqrt(maxChainDistSq);
 
         foreach (InstanceState inst in _instances)
@@ -662,13 +665,19 @@ public sealed partial class Engine_FxSystem
                         rt.PlacePos[k] = simPos[k];
                     }
                 }
+                bool rotChanged = false;
                 for (int k = 0; k < 9; k++)
                 {
                     if (MathF.Abs(rt.PlaceRot[k] - simRot[k]) > 1e-4f)
                     {
                         anyChanged = true;
+                        rotChanged = true;
                         rt.PlaceRot[k] = simRot[k];
                     }
+                }
+                if (rotChanged)
+                {
+                    RefreshAlignedAxes(rt);
                 }
                 if (inst.Frame == 0)
                 {
@@ -725,6 +734,8 @@ public sealed partial class Engine_FxSystem
         _ringFresh = false;
         _ringDirty = false;
         _ringBoundRadius = 0f;
+        _hasChainRoots = false;
+        _chainBoundRadius = 0f;
         _hasSingleTrailHead = false;
         _hasGuestSingleCursor = false;
         _lastGuestSingleTail = 0u;
@@ -867,7 +878,7 @@ public sealed partial class Engine_FxSystem
 
                     ++VisualsBuilt;
                     rt.LifeFrames = sysd.LastStartFrames;
-                    BuildVisuals(sysd, sc, rt.RotW, rt.Visuals);
+                    BuildVisuals(sysd, sc, rt.PlaceRot, rt.Visuals);
                     if (rt.Visuals.Count == 0)
                     {
                         ++BuiltButEmpty;
@@ -897,7 +908,7 @@ public sealed partial class Engine_FxSystem
                     FxSystemDef tsys = bank.Systems[part.TrailSystem];
                     if (tsys.Mode == 2 && tsys.ChildCount >= 2)
                     {
-                        BuildVisuals(tsys, sc, rt.RotW, rt.TrailVisuals);
+                        BuildVisuals(tsys, sc, rt.PlaceRot, rt.TrailVisuals);
 
                         rt.Trail = rt.TrailVisuals.Count != 0;
                         rt.TrailLife = tsys.LastStartFrames;
@@ -2111,6 +2122,8 @@ public sealed partial class Engine_FxSystem
         _ringFresh = false;
         _ringDirty = false;
         _ringBoundRadius = 0f;
+        _hasChainRoots = false;
+        _chainBoundRadius = 0f;
         _hasSingleTrailHead = false;
         _hasGuestSingleCursor = false;
         _lastGuestSingleTail = 0u;

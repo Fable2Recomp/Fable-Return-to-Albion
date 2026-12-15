@@ -539,6 +539,11 @@ public static class Engine_ThemeTimeline
     public static bool TryExtractWaterBlended(
         IReadOnlyList<byte[]> gdbs, float targetTime, out WaterTheme theme)
     {
+        if (Engine_EnvironmentTheme.CarriesEnvThemes(gdbs))
+        {
+            return Engine_WaterTheme.TryExtract(gdbs, targetTime, out theme);
+        }
+
         if (!CachedTimes(gdbs, out List<float> times) ||
             times.Count < 2)
         {
@@ -558,6 +563,10 @@ public static class Engine_ThemeTimeline
         theme.SourceTimeOfDay = targetTime - MathF.Floor(targetTime);
         return true;
     }
+
+    public static bool TryExtractWaterBlended(
+        IReadOnlyList<byte[]> gdbs, float targetTime, uint daySetHash, out WaterTheme theme) =>
+        Engine_WaterTheme.TryExtract(gdbs, targetTime, daySetHash, out theme);
 
     public static WaterTheme BlendWater(WaterTheme a, WaterTheme b, float w) =>
         BlendWaterInto(a, b, w, new WaterTheme());

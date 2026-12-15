@@ -693,6 +693,29 @@ public sealed class Fable3Title : Engine_TitleGame
 			DefaultWorld: "Fable3");
 	}
 
+	/// <summary>
+	/// Fable 3 builds a vista ocean on every playable level with .water bodies and gates visibility
+	/// data-driven via each level's .envtheme `Disable Vista Water` parameter (0x82189B08).
+	/// Sanctuary map-table dioramas under `maps/` carry no LevelSpecificData and never use an ocean sheet.
+	/// </summary>
+	public override bool? AllowsVistaOcean(Refii.Level.LevelEntry level)
+	{
+		string path = (level.LevelPath ?? string.Empty).ToLowerInvariant().Replace('\\', '/');
+		string world = (level.World ?? string.Empty).ToLowerInvariant();
+		if (world == "maps" || path.StartsWith("maps/") || path.Contains("/maps/"))
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Keep Fable 3 vista oceans calm without breaking coastal rollers so lakes, harbors, and inland vistas
+	/// never get ocean beach surf.
+	/// </summary>
+	public override bool? AllowsCoastalSurf(Refii.Level.LevelEntry level) => false;
+
 	public override bool HandleBusLine(int kind, string fields)
 	{
 		if (kind != Fable3Splash.StateKind)

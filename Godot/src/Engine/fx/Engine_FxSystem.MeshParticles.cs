@@ -10,27 +10,44 @@ public sealed partial class Engine_FxSystem
 {
 
     private readonly float[] _visAlignMatScratch = new float[9];
-    private readonly float[] _visRgScratch = new float[3];
-    private readonly float[] _visUgScratch = new float[3];
     private static readonly float[] UnitXAxis = { 1f, 0f, 0f };
     private static readonly float[] UnitYAxis = { 0f, 1f, 0f };
 
     /// <summary>Emitters that reached BuildVisuals, and those that came back with nothing.</summary>
     public static long VisualsBuilt;
 
-    private void BuildVisuals(FxSystemDef sysd, float sc, float[] rotW, List<VisualRuntime> outv)
+    private void BuildVisuals(FxSystemDef sysd, float sc, float[] placeRot, List<VisualRuntime> outv)
     {
         if (sysd.Visuals.Count == 0) return;
         foreach (FxVisual vis in sysd.Visuals)
         {
-            VisualRuntime? v = BuildVisual(vis, sc, rotW);
+            VisualRuntime? v = BuildVisual(vis, sc, placeRot);
             if (v is null) continue;
             (v.BlendMode, v.SatMask, v.SoftDepth) = ResolveVisualRenderState(vis);
             outv.Add(v);
         }
     }
 
-    private VisualRuntime? BuildVisual(FxVisual vis, float sc, float[] rotW)
+    private static void RefreshAlignedAxes(EmitterRuntime rt)
+    {
+        for (int i = 0; i < rt.Visuals.Count; i++)
+        {
+            VisualRuntime v = rt.Visuals[i];
+            if (!v.Aligned) continue;
+            MatVec(rt.PlaceRot, v.LocalAxisR, v.AxisR);
+            MatVec(rt.PlaceRot, v.LocalAxisU, v.AxisU);
+        }
+
+        for (int i = 0; i < rt.TrailVisuals.Count; i++)
+        {
+            VisualRuntime v = rt.TrailVisuals[i];
+            if (!v.Aligned) continue;
+            MatVec(rt.PlaceRot, v.LocalAxisR, v.AxisR);
+            MatVec(rt.PlaceRot, v.LocalAxisU, v.AxisU);
+        }
+    }
+
+    private VisualRuntime? BuildVisual(FxVisual vis, float sc, float[] placeRot)
     {
         if (vis.Texture.Length == 0 && !vis.HasMesh) return null;
         var v = new VisualRuntime
@@ -108,10 +125,10 @@ public sealed partial class Engine_FxSystem
         if (vis.HasAlignQuat)
         {
             QuatToMat(vis.AlignQuat, _visAlignMatScratch);
-            MatVec(_visAlignMatScratch, UnitXAxis, _visRgScratch);
-            MatVec(_visAlignMatScratch, UnitYAxis, _visUgScratch);
-            MatVec(rotW, _visRgScratch, v.AxisR);
-            MatVec(rotW, _visUgScratch, v.AxisU);
+            MatVec(_visAlignMatScratch, UnitXAxis, v.LocalAxisR);
+            MatVec(_visAlignMatScratch, UnitYAxis, v.LocalAxisU);
+            MatVec(placeRot, v.LocalAxisR, v.AxisR);
+            MatVec(placeRot, v.LocalAxisU, v.AxisU);
             v.Aligned = true;
         }
 
