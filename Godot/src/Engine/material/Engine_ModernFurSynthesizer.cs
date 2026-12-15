@@ -987,10 +987,12 @@ public static class Engine_ModernFurSynthesizer
             }
         }
 
+        int partSlot = Refii.Models.Engine_CompositePolicy.ResolvePartSlot(
+            partIndex, Engine_MdlComposite.PartSlotsOf(source));
         int bodySurface = SelectCoatSurface(
             surfaceCount,
             partIndices,
-            partIndex,
+            partSlot,
             vertexCounts,
             skinnedFlags,
             surfaceNames,
@@ -1051,7 +1053,7 @@ public static class Engine_ModernFurSynthesizer
         int cardSurface = SelectFurCardSurface(
             surfaceCount,
             partIndices,
-            partIndex,
+            partSlot,
             bodySurface,
             vertexCounts,
             skinnedFlags,

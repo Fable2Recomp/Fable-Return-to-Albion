@@ -52,55 +52,159 @@ public sealed class ClothPiece
 /// </summary>
 public static class Engine_ClothPieces
 {
+    private sealed record ParsedClothBlock(ClothAsset Asset, int Record);
+
+    private sealed class CachedClothModel
+    {
+        public List<ParsedClothBlock> Blocks { get; init; } = new();
+
+        public string[] BoneNames { get; init; } = Array.Empty<string>();
+
+        public bool HasValidRig { get; init; }
+
+        public int RigidRecords { get; init; }
+    }
+
     private static readonly object CacheLock = new();
 
-    private static readonly Dictionary<string, List<ClothPiece>> Cache =
+    private static readonly Dictionary<string, CachedClothModel> ModelCache =
         new(StringComparer.OrdinalIgnoreCase);
 
     public static void Invalidate()
     {
         lock (CacheLock)
         {
-            Cache.Clear();
+            ModelCache.Clear();
         }
+    }
+
+    /// <summary>
+    /// Binds a cloth record directly onto <paramref name="surfaceClothRecords"/> (and
+    /// <paramref name="targetPartSlot"/> when <c>&gt;= 0</c>), selecting the matching surface with the
+    /// largest vertex count for <paramref name="materialSurface"/>. Pure managed helper shared by
+    /// single-model and composite meshes across Fable 2 and Fable 3.
+    /// </summary>
+    public static bool TryBindRecordSurfaces(
+        ReadOnlySpan<int> surfaceClothRecords,
+        ReadOnlySpan<int> surfaceParts,
+        int targetPartSlot,
+        int targetClothRecord,
+        ReadOnlySpan<int> surfaceVertexCounts,
+        out UInt128 hiddenSurfaces,
+        out int materialSurface)
+    {
+        hiddenSurfaces = UInt128.Zero;
+        materialSurface = -1;
+        int bestVerts = -1;
+
+        int limit = Math.Min(surfaceClothRecords.Length, 128);
+        for (int s = 0; s < limit; s++)
+        {
+            if (targetPartSlot >= 0 && (s >= surfaceParts.Length || surfaceParts[s] != targetPartSlot))
+            {
+                continue;
+            }
+
+            if (surfaceClothRecords[s] != targetClothRecord)
+            {
+                continue;
+            }
+
+            hiddenSurfaces |= UInt128.One << s;
+            int verts = s < surfaceVertexCounts.Length ? surfaceVertexCounts[s] : 0;
+            if (materialSurface < 0 || verts > bestVerts)
+            {
+                bestVerts = verts;
+                materialSurface = s;
+            }
+        }
+
+        return hiddenSurfaces != UInt128.Zero;
     }
 
     public static List<ClothPiece> ForMesh(
         IReadOnlyList<string> modelPaths, ArrayMesh mesh, Func<string, ArrayMesh?> resolvePart)
     {
         var pieces = new List<ClothPiece>();
+        int surfaceCount = mesh.GetSurfaceCount();
+        int[] surfaceClothRecords = Engine_MdlMesh.SurfaceClothRecords(mesh);
+        bool hasProvenance = surfaceClothRecords.Length == surfaceCount && surfaceCount > 0;
 
         if (mesh.HasMeta(Engine_MdlComposite.PartPathsMeta) &&
             mesh.HasMeta(Engine_MdlComposite.SurfacePartsMeta))
         {
             string[] partPaths = mesh.GetMeta(Engine_MdlComposite.PartPathsMeta).AsStringArray();
             int[] surfaceParts = mesh.GetMeta(Engine_MdlComposite.SurfacePartsMeta).AsInt32Array();
+            int[] partSlots = Engine_MdlComposite.PartSlotsOf(mesh);
             Dictionary<string, int>? unionBones = UnionBoneIndex(mesh);
+
+            if (hasProvenance)
+            {
+                int[] surfaceVertexCounts = SurfaceVertexCounts(mesh, surfaceCount);
+                for (int i = 0; i < partPaths.Length; i++)
+                {
+                    string path = partPaths[i];
+                    if (!ContainsPath(modelPaths, path))
+                    {
+                        continue;
+                    }
+
+                    CachedClothModel model = LoadModel(path);
+                    if (model.Blocks.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    int slot = Engine_CompositePolicy.ResolvePartSlot(i, partSlots);
+                    int[] boneRemap = RemapForBones(model, unionBones);
+
+                    foreach (ParsedClothBlock block in model.Blocks)
+                    {
+                        if (!TryBindRecordSurfaces(
+                                surfaceClothRecords,
+                                surfaceParts,
+                                slot,
+                                block.Record,
+                                surfaceVertexCounts,
+                                out UInt128 hidden,
+                                out int materialSurface))
+                        {
+                            continue;
+                        }
+
+                        pieces.Add(new ClothPiece
+                        {
+                            Asset = block.Asset,
+                            HiddenSurfaces = hidden,
+                            Material = materialSurface >= 0 && materialSurface < surfaceCount
+                                ? mesh.SurfaceGetMaterial(materialSurface)
+                                : null,
+                            MaterialSurface = materialSurface,
+                            BoneRemap = boneRemap,
+                            ModelPath = path,
+                            Record = block.Record,
+                            RigidRecords = model.RigidRecords,
+                        });
+                    }
+                }
+
+                return pieces;
+            }
 
             for (int i = 0; i < partPaths.Length; i++)
             {
                 string path = partPaths[i];
-
-                bool wanted = false;
-                foreach (string requested in modelPaths)
-                {
-                    if (string.Equals(requested, path, StringComparison.OrdinalIgnoreCase))
-                    {
-                        wanted = true;
-                        break;
-                    }
-                }
-
-                if (!wanted || resolvePart(path) is not ArrayMesh part)
+                if (!ContainsPath(modelPaths, path) || resolvePart(path) is not ArrayMesh part)
                 {
                     continue;
                 }
 
+                int slot = Engine_CompositePolicy.ResolvePartSlot(i, partSlots);
                 int[]? remap = RemapForPart(part, unionBones);
 
                 foreach (ClothPiece piece in For(path, part))
                 {
-                    UInt128 lifted = LiftSurfaces(piece.HiddenSurfaces, i, surfaceParts);
+                    UInt128 lifted = LiftSurfaces(piece.HiddenSurfaces, slot, surfaceParts);
                     if (lifted == UInt128.Zero)
                     {
                         continue;
@@ -110,7 +214,7 @@ public static class Engine_ClothPieces
                     {
                         Asset = piece.Asset,
                         HiddenSurfaces = lifted,
-                        Material = CompositeMaterial(piece, mesh, i, surfaceParts),
+                        Material = CompositeMaterial(piece, mesh, slot, surfaceParts),
                         MaterialSurface = piece.MaterialSurface,
                         BoneRemap = remap is null ? piece.BoneRemap : Compose(piece.BoneRemap, remap),
                         ModelPath = path,
@@ -123,12 +227,57 @@ public static class Engine_ClothPieces
             return pieces;
         }
 
+        if (hasProvenance)
+        {
+            int[] surfaceVertexCounts = SurfaceVertexCounts(mesh, surfaceCount);
+            int[] identity = IdentityRemap(mesh);
+
+            foreach (string path in modelPaths)
+            {
+                CachedClothModel model = LoadModel(path);
+                if (model.Blocks.Count == 0)
+                {
+                    continue;
+                }
+
+                foreach (ParsedClothBlock block in model.Blocks)
+                {
+                    if (!TryBindRecordSurfaces(
+                            surfaceClothRecords,
+                            ReadOnlySpan<int>.Empty,
+                            -1,
+                            block.Record,
+                            surfaceVertexCounts,
+                            out UInt128 hidden,
+                            out int materialSurface))
+                    {
+                        continue;
+                    }
+
+                    pieces.Add(new ClothPiece
+                    {
+                        Asset = block.Asset,
+                        HiddenSurfaces = hidden,
+                        Material = materialSurface >= 0 && materialSurface < surfaceCount
+                            ? mesh.SurfaceGetMaterial(materialSurface)
+                            : null,
+                        MaterialSurface = materialSurface,
+                        BoneRemap = identity,
+                        ModelPath = path,
+                        Record = block.Record,
+                        RigidRecords = model.RigidRecords,
+                    });
+                }
+            }
+
+            return pieces;
+        }
+
         if (!mesh.HasMeta(Engine_MdlMesh.SourceVertexMapMeta))
         {
             return pieces;
         }
 
-        int surfaceCount = mesh.GetSurfaceCount();
         foreach (string path in modelPaths)
         {
             foreach (ClothPiece piece in For(path, mesh))
@@ -153,6 +302,62 @@ public static class Engine_ClothPieces
         }
 
         return pieces;
+    }
+
+    private static bool ContainsPath(IReadOnlyList<string> modelPaths, string path)
+    {
+        foreach (string requested in modelPaths)
+        {
+            if (string.Equals(requested, path, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int[] SurfaceVertexCounts(ArrayMesh mesh, int surfaceCount)
+    {
+        var counts = new int[surfaceCount];
+        for (int s = 0; s < surfaceCount; s++)
+        {
+            counts[s] = Engine_MdlSurfaceArrays.VertexCount(mesh, s);
+        }
+
+        return counts;
+    }
+
+    private static int[] RemapForBones(CachedClothModel model, Dictionary<string, int>? union)
+    {
+        if (union is null)
+        {
+            if (!model.HasValidRig)
+            {
+                return Array.Empty<int>();
+            }
+
+            var id = new int[model.BoneNames.Length];
+            for (int b = 0; b < id.Length; b++)
+            {
+                id[b] = b;
+            }
+
+            return id;
+        }
+
+        if (!model.HasValidRig || model.BoneNames.Length == 0)
+        {
+            return new[] { 0 };
+        }
+
+        var remap = new int[model.BoneNames.Length];
+        for (int b = 0; b < model.BoneNames.Length; b++)
+        {
+            remap[b] = union.TryGetValue(model.BoneNames[b], out int at) ? at : 0;
+        }
+
+        return remap;
     }
 
     /// <summary>
@@ -270,39 +475,101 @@ public static class Engine_ClothPieces
         return composed;
     }
 
-    public static IReadOnlyList<ClothPiece> For(string modelPath, ArrayMesh mesh)
+    private static CachedClothModel LoadModel(string modelPath)
     {
         if (modelPath.Length == 0)
         {
-            return Array.Empty<ClothPiece>();
+            return new CachedClothModel();
         }
 
         lock (CacheLock)
         {
-            if (Cache.TryGetValue(modelPath, out List<ClothPiece>? cached))
+            if (ModelCache.TryGetValue(modelPath, out CachedClothModel? cached))
             {
                 return cached;
             }
         }
 
-        List<ClothPiece> built = Build(modelPath, mesh);
+        CachedClothModel built = ParseModel(modelPath);
 
         lock (CacheLock)
         {
-            Cache[modelPath] = built;
+            if (ModelCache.TryGetValue(modelPath, out CachedClothModel? existing))
+            {
+                return existing;
+            }
+
+            ModelCache[modelPath] = built;
+            return built;
+        }
+    }
+
+    private static CachedClothModel ParseModel(string modelPath)
+    {
+        byte[]? bytes = Engine_BnkMeshLoader.ReadBytes(modelPath);
+        if (bytes is null ||
+            !Engine_MdlData.TryParseInfo(bytes, modelPath, out MdlInfo info, out _) ||
+            info.ClothBlocks.Count == 0)
+        {
+            return new CachedClothModel();
         }
 
-        return built;
+        byte[] payload = info.Body ?? bytes;
+        var blocks = new List<ParsedClothBlock>(info.ClothBlocks.Count);
+        foreach (MdlClothBlock block in info.ClothBlocks)
+        {
+            int record = (int)block.RecordIndex;
+            if (record < 0 || record >= info.MeshBuffers.Count || info.MeshBuffers[record].VertexCount == 0)
+            {
+                continue;
+            }
+
+            ClothAsset? asset = Engine_ClothBuilder.Build(payload, block, modelPath);
+            if (asset is null || !asset.Simulates || asset.Indices.Length < 3)
+            {
+                continue;
+            }
+
+            blocks.Add(new ParsedClothBlock(asset, record));
+        }
+
+        bool hasValidRig = info.Bones.Count != 0 &&
+            info.HasBoneTransforms &&
+            info.BoneTransforms.Count == info.Bones.Count;
+        string[] boneNames = Array.Empty<string>();
+        if (hasValidRig)
+        {
+            boneNames = new string[info.Bones.Count];
+            for (int b = 0; b < info.Bones.Count; b++)
+            {
+                boneNames[b] = info.Bones[b].Name;
+            }
+        }
+
+        return new CachedClothModel
+        {
+            Blocks = blocks,
+            BoneNames = boneNames,
+            HasValidRig = hasValidRig,
+            RigidRecords = (int)info.RigidCount,
+        };
     }
+
+    public static IReadOnlyList<ClothPiece> For(string modelPath, ArrayMesh mesh) =>
+        modelPath.Length == 0 ? Array.Empty<ClothPiece>() : Build(modelPath, mesh);
 
     private static List<ClothPiece> Build(string modelPath, ArrayMesh mesh)
     {
         var pieces = new List<ClothPiece>();
+        CachedClothModel model = LoadModel(modelPath);
+        if (model.Blocks.Count == 0)
+        {
+            return pieces;
+        }
 
         byte[]? bytes = Engine_BnkMeshLoader.ReadBytes(modelPath);
         if (bytes is null ||
             !Engine_MdlData.TryParseInfo(bytes, modelPath, out MdlInfo info, out _) ||
-            info.ClothBlocks.Count == 0 ||
             !mesh.HasMeta(Engine_MdlMesh.SourceVertexMapMeta))
         {
             return pieces;
@@ -330,12 +597,19 @@ public static class Engine_ClothPieces
         }
 
         int[] identity = IdentityRemap(mesh);
+        var byRecord = new Dictionary<int, ClothAsset>(model.Blocks.Count);
+        foreach (ParsedClothBlock block in model.Blocks)
+        {
+            byRecord.TryAdd(block.Record, block.Asset);
+        }
+
         int skipped = 0;
 
         foreach (MdlClothBlock block in info.ClothBlocks)
         {
             int record = (int)block.RecordIndex;
-            if (record < 0 || record >= bases.Count || bases[record].Count == 0)
+            if (record < 0 || record >= bases.Count || bases[record].Count == 0 ||
+                !byRecord.TryGetValue(record, out ClothAsset? asset))
             {
                 skipped++;
                 continue;
@@ -375,13 +649,6 @@ public static class Engine_ClothPieces
             }
 
             if (hidden == UInt128.Zero)
-            {
-                skipped++;
-                continue;
-            }
-
-            ClothAsset? asset = Engine_ClothBuilder.Build(info.Body ?? bytes, block, modelPath);
-            if (asset is null || !asset.Simulates || asset.Indices.Length < 3)
             {
                 skipped++;
                 continue;

@@ -719,6 +719,26 @@ public partial class GameEntities
         if (tan != 0.5f)
             signature = (signature ^ System.BitConverter.SingleToUInt32Bits(tan)) * 1099511628211UL;
 
+        int indexVersion = Refii.Level.Engine_PropModelIndex.Version;
+        if (indexVersion != _compositeIndexVersion)
+        {
+            _compositeIndexVersion = indexVersion;
+            _compositeStubReturns.Clear();
+            var staleSignatures = new List<ulong>();
+            foreach (KeyValuePair<ulong, string> kvp in _composedKeyBySignature)
+            {
+                if (!_composed.ContainsKey(kvp.Value))
+                {
+                    staleSignatures.Add(kvp.Key);
+                }
+            }
+
+            foreach (ulong stale in staleSignatures)
+            {
+                _composedKeyBySignature.Remove(stale);
+            }
+        }
+
         if (_composedBySignature.TryGetValue(signature, out Mesh? known))
         {
             return known;
@@ -740,6 +760,7 @@ public partial class GameEntities
 
         var paths = new List<string>(parts.Length);
         var hashes = new List<long>(parts.Length);
+        bool hasUnresolved = false;
         foreach (uint part in parts)
         {
             if (Refii.Level.Engine_PropModelIndex.Resolve(
@@ -750,6 +771,7 @@ public partial class GameEntities
             }
             else
             {
+                hasUnresolved = true;
                 ++_compositePartsUnresolved;
             }
         }
@@ -783,6 +805,7 @@ public partial class GameEntities
                     }
                     else
                     {
+                        hasUnresolved = true;
                         ++_compositePartsUnresolved;
                     }
                 }
@@ -792,17 +815,38 @@ public partial class GameEntities
         }
 
         string composedKey = key.ToString();
-        _composedKeyBySignature[signature] = composedKey;
+        if (!hasUnresolved)
+        {
+            _composedKeyBySignature[signature] = composedKey;
+        }
+
         if (_composed.TryGetValue(composedKey, out Mesh? cached))
         {
             _composedBySignature[signature] = cached;
             return cached;
         }
 
+        if (_compositeStubReturns.TryGetValue(composedKey, out int stubCount) &&
+            Refii.Models.Engine_CompositePolicy.ShouldPromoteProvisionalComposite(stubCount, StubGiveUp))
+        {
+            if ((_ticks % StubRetryTicks) == 0)
+            {
+                QueueCompositeBuild(composedKey, paths, hashes, layers, targets, tan, hasUnresolved);
+            }
+
+            if (_composedProvisional.TryGetValue(composedKey, out Mesh? provisional))
+            {
+                return provisional;
+            }
+
+            ++_awaitingStub;
+            return null;
+        }
+
         // Not built yet. Queue it and draw nothing this frame; the completion stores it and the
         // next frame is a cache hit.
         ++_awaitingBuild;
-        QueueCompositeBuild(composedKey, paths, hashes, layers, targets, tan);
+        QueueCompositeBuild(composedKey, paths, hashes, layers, targets, tan, hasUnresolved);
         return null;
     }
 
@@ -936,7 +980,8 @@ public partial class GameEntities
     private void QueueCompositeBuild(
         string key, List<string> paths, List<long> hashes,
         HostBridge.GuestTextureComposite[]? layers,
-        Dictionary<uint, List<(string Path, float Weight)>>? targets, float tan)
+        Dictionary<uint, List<(string Path, float Weight)>>? targets, float tan,
+        bool hasUnresolved)
     {
         // Already building, or the pipe is full and this retries next frame. NOT added to the
         // job set in the full case: leaving it out is what makes the retry possible.
@@ -953,6 +998,7 @@ public partial class GameEntities
             ArrayMesh? assembled = null;
             int resolved = 0;
             int missing = 0;
+            bool hasHeaderOnlyStub = false;
             string? error = null;
 
             try
@@ -987,6 +1033,17 @@ public partial class GameEntities
                     },
                     out resolved,
                     out missing);
+                if (missing > 0)
+                {
+                    foreach (string p in paths)
+                    {
+                        if (Refii.Level.Engine_PropStreamer.IsHeaderOnly(p))
+                        {
+                            hasHeaderOnlyStub = true;
+                            break;
+                        }
+                    }
+                }
                 long textureFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 
                 if (assembled is not null && (tan != 0.5f || layers is { Length: > 0 }))
@@ -1029,6 +1086,23 @@ public partial class GameEntities
                         return;
                     }
                 }
+                else if (!Refii.Models.Engine_CompositePolicy.ShouldCacheCompositeBuild(
+                             hasError: false, missing, hasHeaderOnlyStub, hasUnresolved))
+                {
+                    _compositeStubReturns[key] = _compositeStubReturns.GetValueOrDefault(key) + 1;
+                    if (assembled is not null)
+                    {
+                        assembled.SetMeta(Refii.Models.Engine_MdlComposite.PartHashesMeta, hashes.ToArray());
+                        _composedProvisional[key] = assembled;
+                    }
+
+                    _compositePartsDrawn += resolved;
+                    _compositePartsMissing += missing;
+                    return;
+                }
+
+                _compositeStubReturns.Remove(key);
+                _composedProvisional.Remove(key);
 
                 // Cached even when null, exactly as the synchronous path did: a part list whose
                 // models do not assemble will not assemble on the next frame either.

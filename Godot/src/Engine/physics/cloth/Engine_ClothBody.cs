@@ -461,6 +461,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         var body = new Engine_ClothBody
         {
             Name = NodeName,
+            Visible = node.IsVisibleInTree(),
             Layers = node.Layers,
             CastShadow = rigged ? GeometryInstance3D.ShadowCastingSetting.Off : node.CastShadow,
             _castsOwnShadow = castsOwnShadow,

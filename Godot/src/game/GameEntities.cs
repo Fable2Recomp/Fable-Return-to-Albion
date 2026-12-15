@@ -3221,6 +3221,12 @@ public partial class GameEntities : Node3D
     /// <summary>Assembled composite meshes, keyed by their part list — a crowd shares parts.</summary>
     private readonly Dictionary<string, Mesh?> _composed = new();
 
+    private readonly Dictionary<string, Mesh?> _composedProvisional = new(System.StringComparer.Ordinal);
+
+    private readonly Dictionary<string, int> _compositeStubReturns = new(System.StringComparer.Ordinal);
+
+    private int _compositeIndexVersion = -1;
+
     private int _composites;
 
     /// <summary>Entities drawn this tick from a multi-mesh appearance component (id 5).</summary>

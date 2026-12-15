@@ -624,6 +624,13 @@ public partial class Engine_PropStreamer : Node3D
 
     private static readonly Dictionary<string, object> InFlight = new();
 
+    /// <summary>
+    /// Returns true when a cached negative failure should short-circuit <see cref="Resolve"/>.
+    /// Header-only streaming stubs are excluded so models retry once streaming banks mount.
+    /// </summary>
+    internal static bool ShouldReturnCachedFailure(bool hasFailure, bool isHeaderOnly) =>
+        hasFailure && !isHeaderOnly;
+
     private static (bool Present, string Reason) FailureOf(string path)
     {
         lock (Cache)
@@ -664,8 +671,8 @@ public partial class Engine_PropStreamer : Node3D
                 return cached;
             }
 
-            if (Failed.ContainsKey(virtualPath) && !HeaderOnly.Contains(virtualPath) &&
-                Failed.TryGetValue(virtualPath, out (bool Present, string Reason) failure))
+            if (Failed.TryGetValue(virtualPath, out (bool Present, string Reason) failure) &&
+                ShouldReturnCachedFailure(true, HeaderOnly.Contains(virtualPath)))
             {
                 present = failure.Present;
                 reason = failure.Reason;
@@ -698,7 +705,8 @@ public partial class Engine_PropStreamer : Node3D
                     return cached;
                 }
 
-                if (Failed.TryGetValue(virtualPath, out (bool Present, string Reason) failure))
+                if (Failed.TryGetValue(virtualPath, out (bool Present, string Reason) failure) &&
+                    ShouldReturnCachedFailure(true, HeaderOnly.Contains(virtualPath)))
                 {
                     present = failure.Present;
                     reason = failure.Reason;

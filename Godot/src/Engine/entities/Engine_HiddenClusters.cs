@@ -39,6 +39,13 @@ public static class Engine_HiddenClusters
 	/// </summary>
 	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MeshInstance3D, System.Runtime.CompilerServices.StrongBox<(UInt128 Mask, bool CastsShadow)>> _clothSurfaces = new();
 
+	/// <summary>
+	/// Returns true when a cached <see cref="SurfaceState"/> belongs to a previous mesh instance
+	/// and must be reset before writing cloth/displacement masks onto <paramref name="sourceMeshId"/>.
+	/// </summary>
+	internal static bool ShouldResetStateForMeshSwap(ulong recordedMeshId, ulong sourceMeshId) =>
+		recordedMeshId != 0ul && recordedMeshId != sourceMeshId;
+
 	/// <summary>Sets, or with zero clears, the cloth-drawn surfaces of <paramref name="node"/> and re-presents it.</summary>
 	public static void SetClothSurfaces(MeshInstance3D node, UInt128 mask, bool castsShadow = false)
 	{
@@ -52,24 +59,29 @@ public static class Engine_HiddenClusters
 		}
 
 		bool hadState = _collapsedSurfaces.TryGetValue(node, out SurfaceState? state);
-		if (hadState)
-		{
-			state!.Cloth = mask;
-			state.ClothCastsShadow = mask != UInt128.Zero && castsShadow;
-		}
-
 		if (Engine_BodyVariants.SourceMesh(node) is not ArrayMesh source)
 		{
+			if (hadState)
+			{
+				state!.Cloth = mask;
+				state.ClothCastsShadow = mask != UInt128.Zero && castsShadow;
+			}
 			return;
 		}
 
-		if (!hadState)
+		ulong sourceId = source.GetInstanceId();
+		if (!hadState || ShouldResetStateForMeshSwap(state!.MeshId, sourceId))
 		{
-			state = NewState(node, 0ul);
-			_collapsedSurfaces.Add(node, state);
+			state = NewState(node, sourceId);
+			_collapsedSurfaces.AddOrUpdate(node, state);
+		}
+		else
+		{
+			state.Cloth = mask;
+			state.ClothCastsShadow = mask != UInt128.Zero && castsShadow;
 		}
 
-		Present(node, source, state!);
+		Present(node, source, state);
 	}
 
 	/// <summary>
@@ -90,21 +102,29 @@ public static class Engine_HiddenClusters
 		{
 			_displacedSurfaces.AddOrUpdate(node, new System.Runtime.CompilerServices.StrongBox<UInt128>(mask));
 		}
+
 		bool hadState = _collapsedSurfaces.TryGetValue(node, out SurfaceState? state);
-		if (hadState)
-		{
-			state!.Displaced = mask;
-		}
 		if (Engine_BodyVariants.SourceMesh(node) is not ArrayMesh source)
 		{
+			if (hadState)
+			{
+				state!.Displaced = mask;
+			}
 			return;
 		}
-		if (!hadState)
+
+		ulong sourceId = source.GetInstanceId();
+		if (!hadState || ShouldResetStateForMeshSwap(state!.MeshId, sourceId))
 		{
-			state = NewState(node, 0ul);
-			_collapsedSurfaces.Add(node, state);
+			state = NewState(node, sourceId);
+			_collapsedSurfaces.AddOrUpdate(node, state);
 		}
-		Present(node, source, state!);
+		else
+		{
+			state.Displaced = mask;
+		}
+
+		Present(node, source, state);
 	}
 
 	/// <summary>
