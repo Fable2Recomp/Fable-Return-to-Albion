@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Linq;
 using Refii.Gdb;
 
 namespace Refii.Titles.Fable2;
@@ -117,25 +116,27 @@ public static class Engine_UiLogbookPage
 		}
 
 		// THE METER PIPS — `sub_82881E38`: `<slider>.grp.pip` position = (v·440 − 210, 0, −1),
-		// v clamped to [0, 1]. The Alignment sliders take the morality and purity fractions
-		// (`sub_829B91F0`).
-		//
-		// The Attractiveness slider takes the fraction ALREADY STATED by `sub_829BA860`, which
-		// clamps its sum to [-100, 100] and scales by `(total + 100)·0.005` before handing it to
-		// the meter. Rescaling here would apply that curve twice; the sum it came from is also
-		// not the sum of the eleven rows this page shows, so it cannot be rebuilt from them.
-		if (hero.Known)
+		// v clamped to [0, 1], as each slider's SetValue states it (`@Slider.Set`): the Alignment
+		// sliders the morality and purity fractions (`sub_829B91F0` 0x829B9250 / 0x829B925C), the
+		// Attractiveness slider the meter `sub_829BA860` hands it — all three run by the pages' Shows
+		// when the book opens (gui_screen_stub_logbook.cpp).
+		foreach (string slider in MeterSliders)
 		{
-			places["Foreground.Book.Pages.MoralityPage.Contents.LogBook.Morality.slider.grp.pip"] =
-				Pip(hero.MoralityFraction);
-			places["Foreground.Book.Pages.MoralityPage.Contents.LogBook.Morality.slider2.grp.pip"] =
-				Pip(hero.PurityFraction);
-			places["Foreground.Book.Pages.AttractivenessPage.Contents.LogBook.slider.grp.pip"] =
-				Pip(hero.AttractivenessFraction);
+			if (Engine_UiRowWidgets.Value(slider) is { } value)
+			{
+				places[$"{slider}.grp.pip"] = Pip(value);
+			}
 		}
 
 		return places;
 	}
+
+	private static readonly string[] MeterSliders =
+	{
+		"Foreground.Book.Pages.MoralityPage.Contents.LogBook.Morality.slider",
+		"Foreground.Book.Pages.MoralityPage.Contents.LogBook.Morality.slider2",
+		"Foreground.Book.Pages.AttractivenessPage.Contents.LogBook.slider",
+	};
 
 	private static Godot.Vector3 Pip(float value) =>
 		new(Godot.Mathf.Clamp(value, 0f, 1f) * 440f - 210f, 0f, -1f);
@@ -180,9 +181,6 @@ public static class Engine_UiLogbookPage
 
 	private const int QuestsEventType = 62;
 
-	/// <summary>The key of the first completed-quest row — `sub_829B8B18` spawns `i + 1000`.</summary>
-	private const int QuestKeyBase = 1000;
-
 	private const string QuestTitle = "CompletedQuestsPage.Contents.Title";
 
 	private const string QuestDescription = "CompletedQuestsPage.Contents.Quests.DescriptionValue";
@@ -207,24 +205,6 @@ public static class Engine_UiLogbookPage
 	/// </summary>
 	private const int ExpressionsEventType = 61;
 
-	/// <summary>Morality shares a page with two EventTypes; renown has one.</summary>
-	private static readonly int[] MoralityEventTypes = { 60, 64 };
-
-	private const int RenownEventType = 65;
-
-	/// <summary>
-	/// The band edges the guest tests the NORMALISED value against — `sub_829B91F0` at
-	/// `0x829b9280`..`0x829b92c0`. Below the low edge and above the high edge are the named
-	/// extremes; between them is NEUTRAL, on both axes.
-	/// </summary>
-	private const float LowBand = 0.375f;
-
-	private const float HighBand = 0.625f;
-
-	/// <summary>
-	/// The eleven attractiveness rows, in the order the sampler fills them — which is the order
-	/// the page's own `Attractiveness.` prefix concatenates.
-	/// </summary>
 	/// <summary>
 	/// The 93 stat rows, as (counter id, element path under the Stats container). The id indexes
 	/// the counter array, not this list, so gaps (10, 12, 21, 26, …) are counters the page does
@@ -245,21 +225,6 @@ public static class Engine_UiLogbookPage
 		(IReadOnlyList<(int Id, string Path)>)System.Array.Empty<(int, string)>();
 
 	private const uint LogbookScreenId = 17u;
-
-	private static readonly string[] AttractivenessRows =
-	{
-		"Attractiveness.ClothingValue",
-		"Attractiveness.HairValue",
-		"Attractiveness.BeardValue",
-		"Attractiveness.MoustacheValue",
-		"Attractiveness.MakeupValue",
-		"Attractiveness.TattooValue",
-		"Attractiveness.PurityCorruptionValue",
-		"Attractiveness.MuscleValue",
-		"Attractiveness.FatnessValue",
-		"Attractiveness.ScarsValue",
-		"Attractiveness.HomeBonusValue",
-	};
 
 	/// <summary>Another player's stats as the stats page's fill was given them: 124 counters and the name.</summary>
 	public sealed record OrbView(int[] Stats, string Name);
@@ -314,7 +279,6 @@ public static class Engine_UiLogbookPage
 	public static IReadOnlyDictionary<string, string> Values(
 		Engine_UiExpandableMenu.Item? row,
 		Refii.Host.HostBridge.HeroDerived hero,
-		List<Refii.Host.HostBridge.CompletedQuest> quests,
 		Refii.Text.Engine_BabelDatabase? strings,
 		OrbView? orb = null)
 	{
@@ -324,8 +288,8 @@ public static class Engine_UiLogbookPage
 			[ExpressionDescription] = string.Empty,
 		};
 
-		// The hero pages do not depend on the cursor: morality, renown and the title are player
-		// state, filled whatever row is highlighted.
+		// The hero pages do not depend on the cursor: the pages' Shows stated them when the book
+		// opened, whatever row is highlighted.
 		HeroPages(values, hero, strings);
 
 		// ANOTHER PLAYER'S BOOK. An orb's View Stats opens this screen on that player's stats
@@ -342,7 +306,7 @@ public static class Engine_UiLogbookPage
 			}
 		}
 		HelpPage(values, row, strings);
-		QuestsPage(values, row, quests, strings);
+		QuestsPage(values, row);
 
 		// A row on any other tab leaves this page alone rather than blanking it — the guest
 		// shows one page at a time and the others keep whatever they last held.
@@ -508,161 +472,38 @@ public static class Engine_UiLogbookPage
 	}
 
 	/// <summary>
-	/// The completed-quests page: one quest's rewards, description and conclusion.
-	///
-	/// Markup is the guest's token for token — no newlines; `&lt;br&gt;` breaks, `&lt;s1&gt;…&lt;/s1&gt;` is the
-	/// heading style, money uses `&lt;gold_img&gt;` and renown `&lt;bullet.img&gt;` (not interchangeable).
-	/// Rewards precede the description: `sub_829BD5C8` runs before `sub_829BD8F8` into one
-	/// accumulator. Item bullets are a GDB walk (`sub_82523078` enumerates the quest record's
-	/// `RewardItems` sub-record with inheritance), so they need nothing live from the guest.
+	/// The completed-quests page as the guest's own fill wrote it for the highlighted row: the logbook's
+	/// Update runs `sub_829B8E58(h+0x20, id)` (the row's quest) and `sub_829BD4B0(h+0x1EC, quest)` — the
+	/// rewards, description and conclusion as one text on `…Quests.DescriptionValue`, the name on
+	/// `…Contents.Title` — stated as screen 17's "row.quest" fill keyed by the row's id
+	/// (gui_screen_stub_logbook.cpp). Blank until that fill is the row's.
 	/// </summary>
-	private static void QuestsPage(
-		Dictionary<string, string> values,
-		Engine_UiExpandableMenu.Item? row,
-		List<Refii.Host.HostBridge.CompletedQuest> quests,
-		Refii.Text.Engine_BabelDatabase? strings)
+	private static void QuestsPage(Dictionary<string, string> values, Engine_UiExpandableMenu.Item? row)
 	{
 		values[QuestTitle] = string.Empty;
 		values[QuestDescription] = string.Empty;
 
-		if (row is null || row.EventType != QuestsEventType || quests.Count == 0)
+		if (row is null || row.EventType != QuestsEventType)
 		{
 			return;
 		}
 
 		uint key = ((uint)row.IdHigh << 16) | ((uint)row.IdLow & 0xFFFFu);
-		long index = (long)key - QuestKeyBase;
-		if (index < 0 || index >= quests.Count)
+		if (Engine_UiPageFills.ForRow(LogbookScreenId, QuestScope, key) is not { } fill)
 		{
 			return;
 		}
 
-		// Descending by `DisplayPriority`, the guest's comparator. The bridge hands the list over
-		// filtered but unsorted; the sort must be stable to keep bridge order among equals.
-		var ordered = new List<Refii.Host.HostBridge.CompletedQuest>(quests);
-		ordered = ordered
-			.Select((quest, at) => (quest, at))
-			.OrderByDescending(pair => Priority(pair.quest.Record))
-			.ThenBy(pair => pair.at)
-			.Select(pair => pair.quest)
-			.ToList();
-
-		Refii.Host.HostBridge.CompletedQuest chosen = ordered[(int)index];
-		if (!Engine_GameGdb.TryLookupHash(chosen.Record, out GdbCursor at))
+		foreach ((string path, string text) in fill.Texts)
 		{
-			return;
-		}
-
-		GdbMulti? multi = Engine_GameGdb.Database;
-		if (multi is null)
-		{
-			return;
-		}
-
-		values[QuestTitle] = Babel(strings, Text(multi, at, "NameTag"));
-
-		var text = new System.Text.StringBuilder();
-
-		// `sub_829BD5C8` shows the header when items are non-empty OR money > 0 OR renown > 0
-		// (0x829BD624).
-		List<string> items = RewardItems(multi, at, strings);
-		bool money = chosen.Money > 0;
-		bool renown = chosen.Renown > 0;
-		if (items.Count > 0 || money || renown)
-		{
-			text.Append("<s1>")
-				.Append(Babel(strings, "GUI_SCREEN_WORLD_MAP_QUESTS_PAGE_REWARDS"))
-				.Append("</s1><br>");
-
-			// One `<br>` per item, then one more for the list: the trailing break at
-			// 0x829BD7A0 sits inside the `count > 0` arm.
-			if (items.Count > 0)
+			if (path.StartsWith(PagesPrefix, System.StringComparison.Ordinal))
 			{
-				foreach (string name in items)
-				{
-					text.Append("<bullet.img> ").Append(name).Append("<br>");
-				}
-
-				text.Append("<br>");
-			}
-
-			if (money)
-			{
-				text.Append("<gold_img> ")
-					.Append(Babel(strings, "GUI_SCREEN_WORLD_MAP_QUESTS_PAGE_MONEY"))
-					.Append(' ')
-					.Append(chosen.Money.ToString(System.Globalization.CultureInfo.InvariantCulture))
-					.Append("<br><br>");
-			}
-
-			if (renown)
-			{
-				text.Append("<bullet.img> ")
-					.Append(Babel(strings, "GUI_SCREEN_WORLD_MAP_QUESTS_PAGE_RENOWN"))
-					.Append(' ')
-					.Append(chosen.Renown.ToString(System.Globalization.CultureInfo.InvariantCulture))
-					.Append("<br><br>");
+				values[path[PagesPrefix.Length..]] = text;
 			}
 		}
-
-		text.Append("<s1>")
-			.Append(Babel(strings, "GUI_SCREEN_WORLD_MAP_QUESTS_PAGE_DESCRIPTION"))
-			.Append("</s1><br>")
-			.Append(Babel(strings, Text(multi, at, "DescriptionTag")))
-			.Append("<br><br>");
-
-		if (!string.IsNullOrEmpty(chosen.Conclusion))
-		{
-			text.Append("<s1>")
-				.Append(Babel(strings, "GUI_SCREEN_LOGBOOK_COMPLETED_QUESTS_CONCLUSION"))
-				.Append("</s1><br>")
-				.Append(Babel(strings, chosen.Conclusion))
-				.Append("<br><br>");
-		}
-
-		values[QuestDescription] = text.ToString();
 	}
 
-	/// <summary>
-	/// A quest's reward item names, already localised, in the guest's own order.
-	///
-	/// No type filter: `sub_82523078` reads every enumerated property's value as a record hash
-	/// (`v11 = *v10` at 0x8252312C) and lets the lookup fail. The real filter is that a record
-	/// with no `InventoryItemComponent` produces no bullet (`if (v14)` at 0x829BD6F8).
-	/// `NameTag` holds a Babel key, resolved by `sub_8230E0E8` at 0x829BD758.
-	/// </summary>
-	private static List<string> RewardItems(
-		GdbMulti multi, GdbCursor quest, Refii.Text.Engine_BabelDatabase? strings)
-	{
-		var names = new List<string>();
-		if (!Engine_AbilityRecords.TryRef(multi, quest, "RewardItems", out GdbCursor rewards))
-		{
-			return names;
-		}
-
-		foreach ((uint _, GdbFieldType _, uint raw) in multi.InheritedFields(rewards))
-		{
-			if (raw == 0u || !multi.TryLookup(raw, out GdbCursor item) ||
-				!Engine_AbilityRecords.TryRef(multi, item, "InventoryItemComponent", out GdbCursor part))
-			{
-				continue;
-			}
-
-			string name = Babel(strings, Text(multi, part, "NameTag"));
-			if (name.Length != 0)
-			{
-				names.Add(name);
-			}
-		}
-
-		return names;
-	}
-
-	/// <summary>A quest record's `DisplayPriority`, 0 when absent — the guest's own default.</summary>
-	private static int Priority(uint record) =>
-		Engine_GameGdb.TryLookupHash(record, out GdbCursor at)
-			? Engine_AbilityRecords.IntOn(at, "DisplayPriority")
-			: 0;
+	private const string QuestScope = "row.quest";
 
 	/// <summary>
 	/// The help page — a subject's name and description straight from Babel; no GDB record and
@@ -696,23 +537,22 @@ public static class Engine_UiLogbookPage
 	}
 
 	/// <summary>
-	/// The morality and renown pages, from the guest's own accessors.
-	///
-	/// Bands are tested on the accessor's answer, never the raw field: `sub_8223D320` adds
-	/// component 57's modifier maps plus the GDB `EvilMoralityAddition`/`HolyMoralityAddition`
-	/// constants for a flagged hero, and with edges at 0.375/0.625 the raw field names the wrong
-	/// personality near either one. Hence `RefiiHostGetHeroDerived` beside `…GetHeroVitals`.
+	/// The morality, renown and attractiveness pages as their own Shows wrote them when the book
+	/// opened (`@PageFill 17 pages`, gui_screen_stub_logbook.cpp): the band name and description, the
+	/// four axis captions, the renown number, the eleven attractiveness rows and each page's title.
+	/// The renown page's six region rows are found by `GuiElement_Resolve_p` (`sub_829B9960`) and are not
+	/// in that statement; they are ranked here from the sampled renown.
 	/// </summary>
 	private static void HeroPages(
 		Dictionary<string, string> values,
 		Refii.Host.HostBridge.HeroDerived hero,
 		Refii.Text.Engine_BabelDatabase? strings)
 	{
-		values["MoralityPage.Contents.LogBook.Morality.Name"] = string.Empty;
-		values["MoralityPage.Contents.LogBook.Morality.Desc"] = string.Empty;
-		values["MoralityPage.Contents.LogBook.Title"] = string.Empty;
-		values["RenownPage.Contents.LogBook.Title"] = string.Empty;
-		values["AttractivenessPage.Contents.LogBook.Title"] = string.Empty;
+		foreach (string path in StatedHeroFields)
+		{
+			values[path] = string.Empty;
+		}
+
 		values["StatsPage.Contents.LogBook.Title"] = string.Empty;
 		values["DogPage.Contents.LogBook.Title"] = string.Empty;
 		values["Dog.CombatAmount"] = string.Empty;
@@ -724,42 +564,32 @@ public static class Engine_UiLogbookPage
 			values[$"Stats.{path}"] = string.Empty;
 		}
 
-		foreach (string row in AttractivenessRows)
+		foreach (string region in RenownRegionRows)
 		{
-			values[row] = string.Empty;
+			values[$"RenownPage.Contents.LogBook.Renown.{region}"] = string.Empty;
 		}
-		values["RenownPage.Contents.LogBook.Renown.CurrentStateValue"] = string.Empty;
 
-		// The four fixed axis captions are authored tags and do not depend on the hero at all.
-		values["MoralityPage.Contents.LogBook.Morality.Evil"] =
-			Babel(strings, "GUI_SCREEN_PERSONALITY_MORALITY_EVIL");
-		values["MoralityPage.Contents.LogBook.Morality.Good"] =
-			Babel(strings, "GUI_SCREEN_PERSONALITY_MORALITY_GOOD");
-		values["MoralityPage.Contents.LogBook.Morality.Corrupt"] =
-			Babel(strings, "GUI_SCREEN_PERSONALITY_MORALITY_CORRUPT");
-		values["MoralityPage.Contents.LogBook.Morality.Pure"] =
-			Babel(strings, "GUI_SCREEN_PERSONALITY_MORALITY_PURE");
+		if (Engine_UiPageFills.Of(LogbookScreenId, PagesScope) is { } pages)
+		{
+			foreach ((string path, string text) in pages.Texts)
+			{
+				if (IsHeroPage(path))
+				{
+					values[path[PagesPrefix.Length..]] = text;
+				}
+			}
+
+			// The stats page's title is the hero's title, the one the other hero pages were given.
+			if (pages.Texts.TryGetValue(MoralityTitle, out string? title))
+			{
+				values["StatsPage.Contents.LogBook.Title"] = title;
+			}
+		}
 
 		if (!hero.Known)
 		{
 			return;
 		}
-
-		string moral = Band(hero.MoralityFraction, "EVIL", "GOOD");
-		string pure = Band(hero.PurityFraction, "CORRUPT", "PURE");
-
-		// `(morality, purity)` in THAT order — the guest composes the tag the same way.
-		values["MoralityPage.Contents.LogBook.Morality.Name"] =
-			Babel(strings, $"GUI_SCREEN_PERSONALITY_MORALITY_{moral}_{pure}_NAME");
-		values["MoralityPage.Contents.LogBook.Morality.Desc"] =
-			Babel(strings, $"GUI_SCREEN_PERSONALITY_MORALITY_{moral}_{pure}_DESC");
-
-		string title = Title(hero.TitleTag, strings);
-		values["MoralityPage.Contents.LogBook.Title"] = title;
-		values["RenownPage.Contents.LogBook.Title"] = title;
-
-		values["RenownPage.Contents.LogBook.Renown.CurrentStateValue"] =
-			hero.Renown.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
 		// THE SIX REGION ROWS — `sub_829B9960`/`sub_824E6168`: each shows the Babel tag
 		// `GUI_SCREEN_PERSONALITY_RENOWN_LEVEL_<n>`, n = how many of the GDB
@@ -773,8 +603,6 @@ public static class Engine_UiLogbookPage
 			values[$"RenownPage.Contents.LogBook.Renown.{region}"] = levelText;
 		}
 
-		values["AttractivenessPage.Contents.LogBook.Title"] = title;
-		values["StatsPage.Contents.LogBook.Title"] = title;
 		// The dog's name, or the Babel key the guest resolves in its place (`sub_823A8148`):
 		// 'Dog' on an unnamed dog. Left on the authored tag when neither resolves.
 		if (hero.DogKnown && !string.IsNullOrEmpty(hero.DogName))
@@ -809,18 +637,49 @@ public static class Engine_UiLogbookPage
 				hero.DogSearching.ToString(System.Globalization.CultureInfo.InvariantCulture);
 			values["Dog.CurrentStateAmount"] = Babel(strings, DogStateTag(hero.DogState));
 		}
-
-		// Each accessor ends in `clamp(v * 100, +/-100)` and `sub_829BABF0` formats it with a
-		// plain wide "%d": truncate, never round.
-		for (int row = 0; row < AttractivenessRows.Length; ++row)
-		{
-			values[AttractivenessRows[row]] =
-				row < hero.Attractiveness.Length
-					? ((int)hero.Attractiveness[row]).ToString(
-						System.Globalization.CultureInfo.InvariantCulture)
-					: string.Empty;
-		}
 	}
+
+	private const string PagesScope = "pages";
+
+	private const string PagesPrefix = "Foreground.Book.Pages.";
+
+	private const string MoralityTitle = "Foreground.Book.Pages.MoralityPage.Contents.LogBook.Title";
+
+	/// <summary>A path on one of the three pages the "pages" fill states for Godot.</summary>
+	private static bool IsHeroPage(string path) =>
+		path.StartsWith("Foreground.Book.Pages.MoralityPage.", System.StringComparison.Ordinal) ||
+		path.StartsWith("Foreground.Book.Pages.RenownPage.", System.StringComparison.Ordinal) ||
+		path.StartsWith("Foreground.Book.Pages.AttractivenessPage.", System.StringComparison.Ordinal);
+
+	/// <summary>
+	/// The fields the hero pages' Shows write, blank until their statement arrives: the names each Show
+	/// looks up (`sub_829B91F0`, `sub_829B9658`, `sub_829BA158`; TU1 `unk_8349DBDC..DBF4`, `unk_8349DC50..58`,
+	/// `unk_8349DCF8..DD2C`).
+	/// </summary>
+	private static readonly string[] StatedHeroFields =
+	{
+		"MoralityPage.Contents.LogBook.Title",
+		"MoralityPage.Contents.LogBook.Morality.Name",
+		"MoralityPage.Contents.LogBook.Morality.Desc",
+		"MoralityPage.Contents.LogBook.Morality.Evil",
+		"MoralityPage.Contents.LogBook.Morality.Good",
+		"MoralityPage.Contents.LogBook.Morality.Corrupt",
+		"MoralityPage.Contents.LogBook.Morality.Pure",
+		"RenownPage.Contents.LogBook.Title",
+		"RenownPage.Contents.LogBook.Renown.CurrentStateValue",
+		"AttractivenessPage.Contents.LogBook.Title",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.ClothingValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.HairValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.BeardValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.MoustacheValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.MakeupValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.TattooValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.PurityCorruptionValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.MuscleValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.FatnessValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.ScarsValue",
+		"AttractivenessPage.Contents.LogBook.Attractiveness.HomeBonusValue",
+	};
 
 	private static readonly string[] RenownRegionRows =
 	{
@@ -888,45 +747,6 @@ public static class Engine_UiLogbookPage
 		7 => "GUI_SCREEN_LOGBOOK_DOG_STATE_LEADING",
 		_ => "GUI_SCREEN_LOGBOOK_DOG_STATE_NORMAL",
 	};
-
-	/// <summary>Which of the three bands a normalised value falls in.</summary>
-	private static string Band(float fraction, string low, string high) =>
-		fraction < LowBand ? low : fraction > HighBand ? high : "NEUTRAL";
-
-	/// <summary>
-	/// The hero's title, resolved from the GDB record hash the pump published.
-	///
-	/// The pump must not call `sub_824D8A10`: it allocates (refcounts through `dword_83497088`
-	/// and builds a string) and `operator new` on the guest tick thread hangs. It publishes the
-	/// raw handle at `c57+92`; the chain is walked here against our own GDB —
-	/// record -> `HeroTitleComponent` (reference) -> `TextTag`, a Babel tag, not localised text.
-	/// </summary>
-	private static string Title(string handle, Refii.Text.Engine_BabelDatabase? strings)
-	{
-		if (string.IsNullOrEmpty(handle) ||
-			!uint.TryParse(handle, System.Globalization.NumberStyles.HexNumber,
-				System.Globalization.CultureInfo.InvariantCulture, out uint record) ||
-			record == 0u)
-		{
-			return string.Empty;
-		}
-
-		GdbMulti? multi = Engine_GameGdb.Database;
-		if (multi is null || !multi.TryLookup(record, out GdbCursor at))
-		{
-			return string.Empty;
-		}
-
-		if (!multi.TryFindInherited(
-				at, Refii.Core.Engine_GameHash.Fnv1("HeroTitleComponent"),
-				(int)GdbFieldType.Reference, out _, out uint component, out _) ||
-			!multi.TryLookup(component, out GdbCursor componentAt))
-		{
-			return string.Empty;
-		}
-
-		return Babel(strings, Text(multi, componentAt, "TextTag"));
-	}
 
 	/// <summary>A string property's text, following the record's parent chain.</summary>
 	internal static string Text(GdbMulti multi, GdbCursor at, string property)

@@ -18,6 +18,7 @@
 #include "core/refii_mod.h"
 #include "hooks/gui_screen_stub_support.h"
 #include "hooks/gui_screen_stubs.h"
+#include "hooks/page_fills_stated.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
@@ -48,8 +49,24 @@ bool g_logbook_update_said = false;
 // (`sub_829B8648` / 0x828D1A28), the "Dog" row ghost `sub_823DF660(17, "Dog", !sub_826D99C8(h), 0)`
 // (0x826D9128 / 0x8283F948, id 16 on disc) and the gold text `sub_8246B5E8(pres, 0x8349B458, 1)`
 // (0x826D914C / 0x82837218 with 0x83498A40). Dropped: the open sound, vf+4 (0x826D8DF4).
+//
+// THE HERO PAGES ARE STATED BY THEIR OWN SHOWS. The registration runs each page's slot 1 (`sub_82990610`:
+// `(*(*page + 4))(page)` over the page vector; disc `sub_828CE060` the same), once per open, as on the 360:
+// morality `sub_829B9030` (vtable 0x820EEB14 at h+0x68; disc `sub_828D2410`, 0x820E2B5C) → `sub_829B91F0` —
+// the two fractions to its sliders (`sub_82881E38` 0x829B9250 / 0x829B925C, `@Slider.Set`), the band
+// NAME / DESC by `lhGuiElement_SetTextFromTag`, the four axis captions, the title (`Lua_Stats_GetTitle`
+// 0x829B94BC); renown `sub_829B9658` (h+0xFC; disc `sub_828D2A38`) — the renown number
+// (`lhHeroStats_GetRenown` 0x829B9878 → SetText), the title (0x829B98C0); attractiveness `sub_829BA158`
+// (h+0x120; disc `sub_828D3538`) — the meter (its writer `sub_829BA860`, `bl` 0x829BA414 /
+// disc 0x828D37F4 → `@Slider.Set`), the eleven rows (`sub_829BABF0` on `…Attractiveness.<Row>Value`), the
+// title. Each page reads the hero at page+28 (h+132 / h+280 / h+316 above). The registration runs inside
+// screen 17's "pages" fill (page_fills_stated.cpp): every element those Shows find by name is stated as
+// one `@PageFill 17 pages 0`. The region rows of the renown page (`sub_829B9960`) and the dog page's fill
+// find theirs through `GuiElement_Resolve_p` and are not stated by it. The whole open runs for the
+// screen's owner (OwnerScope): the completed-quest rows' list picks "the local player" inline.
 REX_EXTERN(rex_lhGuiLogbookScreen_OnEnter) {
   REX_FUNC_PROLOGUE();
+  OwnerScope owner(base, 17u, false);
   const uint32_t h = ctx.r3.u32;
   const Scratch s = Claim(ctx);
   const uint32_t pages = s.data;          // {?, begin, end, capacity}
@@ -102,7 +119,9 @@ REX_EXTERN(rex_lhGuiLogbookScreen_OnEnter) {
   }
   push(last);
 
+  refii::vfs::OpenPageFill(17u, "pages");
   Call(ctx, base, s.frame, 0x82990610u, {h + 52u, pages, Address(0x8349B454u), pres, 1u});
+  refii::vfs::ClosePageFill(0u);
   base[h + 93u] = 0u;
   CallSlot(ctx, base, s.frame, h + 32u, 1u, {});
   MakeString(ctx, base, s.frame, text, text + 0x10u, "Dog");
@@ -123,13 +142,40 @@ REX_EXTERN(rex_lhGuiLogbookScreen_OnEnter) {
   Said("logbook (17)", "OnEnter", h, LoadU32(base, h + 4u));
 }
 
-// Update TU1 0x826D9168 / disc 0x82581DF8: the base widget tick and the highlight-keyed page
-// fills — drawing, driven by a guest highlight that Godot's cursor never moves. Nothing kept.
+// Update TU1 0x826D9168 / disc 0x82581DF8. Kept: the detail edge on the highlighted row's id
+// (`lhGuiMenu_GetHighlightedItemData` 0x826D91E8, answered natively from the row Godot states; `h+0x64`
+// against the id 0x826D95AC..0x826D95B4, stored 0x826D9604) and, for a completed-quest row (type 0x3E,
+// 0x826D95B8), the guest's own pair: the quest `sub_829B8E58(h+0x20, id)` (0x826D95C8; disc `sub_828D2238`
+// 0x82582258 — the row's index `id - 1000` into the list `sub_82470220` rebuilds) and, for one, the quest
+// page's fill `sub_829BD4B0(h+0x1EC, quest)` (0x826D95DC; disc `sub_828D6890` 0x8258226C — the rewards,
+// description and conclusion as one SetText on `…CompletedQuestsPage.Contents.Quests.DescriptionValue`, the
+// name by SetTextFromTag on `…Contents.Title`), stated as screen 17's "row.quest" fill keyed by the id. Runs
+// for the screen's owner (OwnerScope: the list's inline local-player pick, 0x82470284 / disc 0x8283BE24).
+// Dropped: the child tick `sub_826D5D00`, the page switch (`sub_82990A98`, the jump table at 0x826D93C8,
+// `sub_82990D78`) and the book tick `sub_82990730` (Godot shows the row's page), the help and expression
+// page fills (0x826D95F4 / 0x826D9600; Godot's).
 REX_EXTERN(rex_lhGuiLogbookScreen_Update) {
   REX_FUNC_PROLOGUE();
+  OwnerScope owner(base, 17u, false);
+  const uint32_t h = ctx.r3.u32;
+  const Scratch s = Claim(ctx);
+  uint32_t type = 0u;
+  uint32_t id = 0u;
+  HighlightedRow(ctx, base, s.frame, s.data, s.data + 0x40u, &type, &id);
+  if (id != LoadU32(base, h + 0x64u)) {
+    if (type == 0x3Eu) {
+      const uint32_t quest = Call(ctx, base, s.frame, 0x829B8E58u, {h + 0x20u, id});
+      if (quest != 0u) {
+        refii::vfs::OpenPageFill(17u, "row.quest");
+        Call(ctx, base, s.frame, 0x829BD4B0u, {h + 0x1ECu, quest});
+        refii::vfs::ClosePageFill(id);
+      }
+    }
+    StoreU32(base, h + 0x64u, id);
+  }
   if (!g_logbook_update_said) {
     g_logbook_update_said = true;
-    Said("logbook (17)", "Update", ctx.r3.u32);
+    Said("logbook (17)", "Update", h, type, id);
   }
 }
 

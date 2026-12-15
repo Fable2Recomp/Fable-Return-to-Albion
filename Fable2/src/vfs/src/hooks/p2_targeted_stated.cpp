@@ -10,7 +10,7 @@
 // 0x82176F38 (disc `sub_8256CB40` at 0x82176D00) — record +0 entity, +4 name, +8 occupation, +0xC gift on,
 // +0x10 gift, +0x14 button, +0x18 slide set (axis + 1), +0x1C / +0x20 divorce, +0x24 / +0x28 marry.
 //
-// Here the pump keeps a block of its own, sets its target to hero two's focus target (`GetFocusTarget`
+// Here hero two's update keeps a block of its own, sets its target to hero two's focus target (`GetFocusTarget`
 // `sub_82843C40(component 77)`, disc `sub_8277A5A0`) and runs the driver inside player two's opinion scope
 // (mod_events.cpp WithPlayerTwoOpinion), which lends `players+108` to hero two and puts their own set in the
 // villager's component 47. `+8` is cleared first, so the driver never takes its opinion-only exit
@@ -83,8 +83,8 @@ void RunDriver(PPCContext& ctx, uint8_t* base, void*) {
 
 }  // namespace
 
-/// Once per pump tick while player two's HUD is stated (SamplePlayerTwoHud): player two's readout for `hero`
-/// (hero two), or none.
+/// From hero two's player update while player two's HUD is stated (p2_hud_stated.cpp): player two's readout
+/// for `hero` (hero two), or none.
 void DrivePlayerTwoTargeted(PPCContext& ctx, uint8_t* base, uint32_t hero) {
   const uint32_t frame = (ctx.r1.u32 - 0x200u) & ~0xFu;
   if (g_block == 0u) {

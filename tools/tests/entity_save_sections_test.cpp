@@ -75,11 +75,16 @@ int main() {
   }
 
   // The owner of a section: the save's own hero by role, player two's hero beside their own save (or
-  // to be sent), everything else this save's world by UniqueID.
+  // written whole on the online host), everything else this save's world by UniqueID.
   {
     static_assert(OwnerOf(kSaveHeroKey, false, true).hero && OwnerOf(kSaveHeroKey, false, true).player == 1);
     static_assert(OwnerOf(UniqueKey(44u, 2u), true, true).sink == Sink::kVisitorSave);
     static_assert(OwnerOf(UniqueKey(44u, 2u), true, false).sink == Sink::kSendBuffer);
+    // A hero two played on another machine is written whole; every other owner has its records taken out.
+    static_assert(!TakesOut(OwnerOf(UniqueKey(2u, 0u), true, false)));
+    static_assert(TakesOut(OwnerOf(UniqueKey(2u, 0u), true, true)));
+    static_assert(TakesOut(OwnerOf(kSaveHeroKey, false, false)));
+    static_assert(TakesOut(OwnerOf(UniqueKey(44u, 2u), false, false)));
     static_assert(!OwnerOf(UniqueKey(44u, 2u), false, true).hero);
     static_assert(OwnerOf(UniqueKey(44u, 2u), false, true).key == UniqueKey(44u, 2u));
     static_assert(WorldKey(true) != WorldKey(false) && HeroKey(true) != HeroKey(false));

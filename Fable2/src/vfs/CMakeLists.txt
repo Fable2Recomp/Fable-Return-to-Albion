@@ -36,6 +36,9 @@ set(REFII_VFS_RUNTIME_SOURCES
     # Each hero's owned properties as the guest's own calls state them, filled by
     # Fable2/src/hooks/src/property_list_hooks.cpp; read by the host bridge's RefiiHostGetProperties.
     ${REFII_VFS_ROOT}/src/core/property_list_state.cpp
+    # Each stats component's title record as the guest stored it: same rule, filled by the setter, load
+    # and constructor hooks in Fable2/src/vfs/src/hooks/mod_events.cpp.
+    ${REFII_VFS_ROOT}/src/core/title_record_state.cpp
     # Each renderable's stated appearance (alpha, tint, scale, drawable): same rule, filled by
     # Fable2/src/vfs/src/hooks/entity_appearance.cpp.
     ${REFII_VFS_ROOT}/src/core/entity_appearance_state.cpp
@@ -222,6 +225,7 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/ability_levels_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/hero_text_suffix_sample.cpp
     ${REFII_VFS_ROOT}/src/hooks/p2_targeted_stated.cpp
+    ${REFII_VFS_ROOT}/src/hooks/p2_hud_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/quest_log_sample.cpp
     # The renderer's deferred-release list, released on a co-op joiner too.
     ${REFII_VFS_ROOT}/src/hooks/deferred_release_hooks.cpp
@@ -257,6 +261,9 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     # The widened entity serializer pair: our per-entity sections beside the save the game writes.
     ${REFII_VFS_ROOT}/src/hooks/entity_save_sections.cpp
     ${REFII_VFS_ROOT}/src/hooks/entity_save_takeout.cpp
+    # A mod record is not handed to a system the game's own save writes (saving bits, expression, ability).
+    ${REFII_VFS_ROOT}/src/hooks/mod_record_refusal.cpp
+    ${REFII_VFS_ROOT}/src/hooks/mod_entity_unsaved.cpp
     # The host's queued helper calls and queries (Godot scripts), run in the guest tick.
     ${REFII_VFS_ROOT}/src/hooks/mod_commands.cpp
     # GDB hot reload: a remounted database read again by the guest's own loader, older copies synced.

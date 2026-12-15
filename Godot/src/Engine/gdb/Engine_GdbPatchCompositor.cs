@@ -134,6 +134,15 @@ public static class GdbPatchCompositor
         foreach (var (subPath, sources) in DiscoverTuFiles(installs))
         {
             GdbMulti? baseMulti = BaseFor(subPath, mounted);
+            if (baseMulti is null)
+            {
+                // Without the base an override of a game record cannot be told from an added one, and a game
+                // record stated as a mod's would be taken out of the save. Nothing is stated for this file.
+                LogWarning($"[gdb-patch] no base database for '{subPath}': its mods' added records are not stated, "
+                    + "so their items are written into the game's save as they are");
+                continue;
+            }
+
             foreach (GdbPatchSource source in sources)
             {
                 var refused = new List<string>();
@@ -144,6 +153,8 @@ public static class GdbPatchCompositor
                 }
                 catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
                 {
+                    LogWarning($"[gdb-patch] '{source.ModName}' {subPath} does not read ({e.Message}): its added records "
+                        + "are not stated, so their items are written into the game's save as they are");
                     continue;
                 }
 
@@ -155,7 +166,7 @@ public static class GdbPatchCompositor
 
                 foreach (GdbPatchEntry entry in db.Entries)
                 {
-                    if (baseMulti is null || !baseMulti.TryLookup(entry.Id, out GdbCursor at) || !at.Valid)
+                    if (!baseMulti.TryLookup(entry.Id, out GdbCursor at) || !at.Valid)
                     {
                         set.Add(entry.Id);
                     }

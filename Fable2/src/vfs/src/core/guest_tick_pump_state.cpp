@@ -378,10 +378,6 @@ namespace {
 refii::TracedMutex g_hero_mutex{"guest hero snapshot"};
 HeroDerived g_hero;
 
-std::mutex g_quest_mutex;
-QuestEntry g_quests[kMaxCompletedQuests];
-uint32_t g_quest_count = 0;
-
 }  // namespace
 
 extern "C" void refii_bridge_publish_hero_derived(const void* sampled) {
@@ -543,30 +539,6 @@ extern "C" uint32_t refii_bridge_list_fold_depth(uint32_t screen) {
   std::lock_guard<std::mutex> lock(g_fold_mutex);
   const auto found = g_fold_depth.find(screen);
   return found == g_fold_depth.end() ? 0u : found->second;
-}
-
-extern "C" void refii_bridge_publish_quests(const void* entries, uint32_t count) {
-  const QuestEntry* typed = static_cast<const QuestEntry*>(entries);
-  std::lock_guard<std::mutex> lock(g_quest_mutex);
-  g_quest_count = count < kMaxCompletedQuests ? count : kMaxCompletedQuests;
-  if (typed == nullptr) {
-    g_quest_count = 0;
-    return;
-  }
-  for (uint32_t i = 0; i < g_quest_count; ++i) {
-    g_quests[i] = typed[i];
-  }
-}
-
-uint32_t QuestSnapshot(QuestEntry* out, uint32_t capacity) {
-  std::lock_guard<std::mutex> lock(g_quest_mutex);
-  const uint32_t copied = capacity < g_quest_count ? capacity : g_quest_count;
-  for (uint32_t i = 0; i < copied; ++i) {
-    out[i] = g_quests[i];
-  }
-
-  // The total, not the copied count: a caller sizes its buffer from the first call.
-  return g_quest_count;
 }
 
 /// The screen the published capture belongs to. See `g_menu_screen_id`.

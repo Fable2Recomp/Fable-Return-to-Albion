@@ -829,9 +829,9 @@
 0x825BC650 = { size = 0x50 }
 0x825BC6A0 = { size = 0x188 }
 0x825BC828 = { size = 0x78 }
-0x825BC8A0 = { size = 0x9C }
+0x825BC8A0 = { name = "rex_CEntity_SetAsLevelSaving", size = 0x9C }
 0x825BC940 = { size = 0xA0 }
-0x825BC9E0 = { size = 0x9C }
+0x825BC9E0 = { name = "rex_CEntity_SetAsGameSaving", size = 0x9C }
 0x825BCA80 = { size = 0xA4 }
 0x825BCB28 = { size = 0xCC }
 0x825BCBF8 = { size = 0xD0 }
@@ -4557,6 +4557,7 @@
 0x823C38F0 = { name = "rex_Lua_Player_GetPositionOfCameraAssociatedWithPlayer" }
 0x823C3948 = { name = "rex_Lua_Player_GetForwardOfCameraAssociatedWithPlayer" }
 0x823CD340 = { name = "rex_CECPlayer_LookAtUpdate" }
+0x823CC9A8 = { name = "rex_CECPlayer_Update" }
 0x8263B110 = { name = "rex_Kaim_CEntityInfoFilterF2Visibility_Filter" }
 0x8263B360 = { name = "rex_Kaim_CEntityInfoFilterF2Sight_Filter" }
 0x82743E48 = { name = "rex_CInputProcessCharacterMovement_ProcessInput" }
@@ -10831,6 +10832,19 @@
 0x82618D98 = { name = "rex_CECInventory_Serialize" }
 0x8261E068 = { name = "rex_CECInventory_IndexOfItem" }
 0x8256F540 = { name = "rex_CECAppearanceModifiers_SerializeWorn" }
+# A mod record is not handed to a system the game's own save writes (Fable2/src/vfs/src/hooks/mod_record_refusal.cpp):
+# the performer's set-available leaf (r3 the performer, r4 a {record, entry} pair, r5 on) and the ability
+# component's record leaf (r3 the component, r4 the record). Entity.SetAsGameSaving/SetAsLevelSaving are named at
+# their own rows.
+0x823E75B0 = { name = "rex_ExpressionPerformer_SetExpressionAvailable", size = 0x2F4 }
+0x82737D40 = { name = "rex_PlayerAbility_SetAbilityRecord", size = 0xD0 }
+0x82491C48 = { name = "rex_CECWeaponSetManager_Serialize" }
+0x82393498 = { name = "rex_lhEntity_BuildFromRecord" }
+# The mod take-out's give-back (entity_save_takeout.cpp), plain calls: an inventory item's unit split onto an item
+# of its own (r3 a ref out, r4 the item, r5 the unit), and an instance of a registered type added to an item (r3 the
+# item, r4 the type; returns the instance), as the item reader adds one before its vf5 read.
+0x82741D88 = { name = "rex_CInventoryItem_SplitUnit" }
+0x827419F0 = { name = "rex_CInventoryItem_AddInstance" }
 0x8261AAD0 = { name = "rex_CECInventory_AddEntity" }
 0x8239E698 = { name = "rex_CECMoney_Modify" }
 0x822040D0 = { name = "rex_CECFaction_RelationTo" }
@@ -11574,7 +11588,6 @@
 0x828F3EC0 = { name = "rex_lhGuiWorldMapScreen_PopulateMenu" }
 0x828F54C0 = { name = "rex_lhGuiAbilitiesScreen_PopulateMenu" }
 0x828D1A28 = { name = "rex_lhGuiLogbookScreen_PopulateMenu" }
-0x828D3C40 = { name = "rex_lhGui_LogbookAttractivenessPage_UpdateMeter" }
 0x82A14C48 = { name = "rex_lhApp_IdleWaitForFlags" }
 0x82A3BAD0 = { name = "rex_lhBinkPlayer_SetTrackVolume" }
 0x82A3BB78 = { name = "rex_lhBinkPlayer_SetDestRect" }
@@ -15242,6 +15255,7 @@
 0x82607090 = { name = "rex_FastTravelManager_IsEnabled" }
 0x82753478 = { name = "rex_CECOnActionUse_Use" }
 0x8235F240 = { name = "rex_lhEntityManager_Add" }
+0x8235F780 = { name = "rex_lhEntityManager_ActivateLevel" }
 0x82392598 = { name = "rex_lhEntity_AddComponent" }
 0x82392348 = { name = "rex_lhEntity_RemoveComponent" }
 0x824202C0 = { name = "rex_lhEnvironmentThemeManager_BlendToTheme" }
@@ -15503,12 +15517,14 @@
 0x823552B8 = { name = "rex_lhFrontEndMode_Exit" }
 # B7 UI cut, world icons (Fable2/src/vfs/src/hooks/world_icon_hooks.cpp): the base Init (r3 icon, r4 descriptor)
 # and destructor, CWorldIcon3D SetType (r4 type) / SetText (r4 title, r5 amount), the base SetColour
-# (r4 four bytes) and the pooled icon's Update state every icon into the shared table.
+# (r4 four bytes), the pooled icon's Update and the anchor getter (r3 out, r4 icon) state every icon into
+# the shared table.
 0x827D2830 = { name = "rex_lhWorldIconBase_Init" }
 0x827D27C0 = { name = "rex_lhWorldIconBase_Destroy" }
 0x827D1208 = { name = "rex_lhWorldIcon3D_SetType" }
 0x827D1340 = { name = "rex_lhWorldIcon3D_SetText" }
 0x827D1738 = { name = "rex_lhWorldIconPooled_Update" }
+0x821DE960 = { name = "rex_lhWorldIconBase_GetAnchor" }
 # B7 UI cut, the co-op save picker's opener (r3 the screen): its first card stated after it
 # (gui_headless_presentation.cpp, @CoopPicker.Open).
 0x8247C328 = { name = "rex_lhGuiCoopScreen_OpenSavePicker" }
@@ -15846,6 +15862,41 @@ name = "RefiiCoopInlineLocalPlayer"
 address = 0x828F2B94
 registers = ["r4"]
 # decoration page sub_828F2B28
+
+# The logbook's completed quests (gui_screen_stub_logbook.cpp): the rows, the row's quest and the list they
+# both rebuild pick the local player inline; player two's book runs under OwnerScope.
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x828D1F54
+registers = ["r4"]
+# logbook completed-quest rows sub_828D1EF8
+
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x828D229C
+registers = ["r4"]
+# logbook completed quest by row sub_828D2238
+
+[[midasm_hook]]
+name = "RefiiCoopInlineLocalPlayer"
+address = 0x8283BE24
+registers = ["r4"]
+# completed-quest list sub_8283BDC0
+
+# The stats component's title record as its own load and its constructor store it (mod_events.cpp, beside
+# rex_CECStats_SetTitleRecord): CECStats_vf9 after `stw r10,0x5C(r17)` / `stw r9,0x60(r17)` (r17 the stats,
+# r10 the record), and the constructor after `stw r30,0x5C(r31)` / `stw r30,0x60(r31)` (record 0).
+[[midasm_hook]]
+name = "RefiiStatsTitleRecordLoaded"
+address = 0x824A336C
+registers = ["r17", "r10"]
+# CECStats_vf9 sub_824A2868
+
+[[midasm_hook]]
+name = "RefiiStatsTitleRecordCleared"
+address = 0x8249C744
+registers = ["r31"]
+# CECStats constructor sub_8249C690
 
 # The received card's Equip now (gui_screen_stub_receive_items.cpp DispatchCard): the local player picked inline
 # where it looks the card's record up in that player's inventory.

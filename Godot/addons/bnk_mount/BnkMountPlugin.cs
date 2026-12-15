@@ -552,7 +552,20 @@ public partial class BnkMountPlugin : EditorPlugin, ISerializationListener
                 else
                 {
                     Refii.Gdb.GdbPatchCompositor.Apply(mounted, overlays, modsRoot);
-                    Refii.Gdb.SaveMapCompositor.Apply(mounted, overlays);
+                    // The game's mount refuses a layer-map placement of a mod's own record (Engine_GameAssets),
+                    // so the editor composes with the same records and shows the same refusal.
+                    var saveRefused = new List<string>();
+                    Refii.Gdb.SaveMapCompositor.Apply(
+                        mounted,
+                        overlays,
+                        Refii.Core.Engine_Title.Active.KeepsModRecordsOutOfSaves
+                            ? Refii.Gdb.GdbPatchCompositor.AddedRecordsByMod(mounted, overlays)
+                            : null,
+                        saveRefused);
+                    foreach (string refused in saveRefused)
+                    {
+                        GD.PushWarning($"[bnk_mount] {refused}");
+                    }
                 }
             }
             catch (Exception exception)

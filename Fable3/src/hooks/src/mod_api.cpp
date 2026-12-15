@@ -424,9 +424,9 @@ extern "C" int32_t refii_mod_coop_mode(uint8_t* base) {
 extern "C" int32_t refii_mod_opinion_scope_two(void) { return 0; }
 
 // Route: Refii.focus(p) (Targeting.GetTarget of player p's hero, living).
-extern "C" uint32_t refii_mod_focus(uint8_t* base, int32_t player) {
+extern "C" uint32_t refii_mod_focus(PPCContext* ctx, uint8_t* base, int32_t player) {
   Results r;
-  return Call(nullptr, base, "focus", {Num(player)}, r) ? AddressOf(r, 0) : 0u;
+  return Call(ctx, base, "focus", {Num(player)}, r) ? AddressOf(r, 0) : 0u;
 }
 
 // Route: mouselook::StateWheel(hero, 1) (this frame).
@@ -1378,12 +1378,12 @@ extern "C" void refii_mod_set_appearance_automatic(PPCContext* ctx, uint8_t* bas
 }
 
 // Route: glue _capi_inventory_stack (Refii.inventory: Inventory.GetItemByIndex's stacks, in order).
-extern "C" int32_t refii_mod_inventory_stack(uint8_t* base, uint32_t entity, int32_t index, uint32_t* out_definition,
-                                             int32_t* out_count) {
+extern "C" int32_t refii_mod_inventory_stack(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t index,
+                                             uint32_t* out_definition, int32_t* out_count) {
   Results r;
   double count = 0.0;
-  if (entity == 0u || index < 0 ||
-      !CallGlue(nullptr, base, "_capi_inventory_stack", {Handle(entity), Num(index)}, r) || !Number(r, 1, count)) {
+  if (ctx == nullptr || entity == 0u || index < 0 ||
+      !CallGlue(ctx, base, "_capi_inventory_stack", {Handle(entity), Num(index)}, r) || !Number(r, 1, count)) {
     return 0;
   }
   if (out_definition != nullptr) {

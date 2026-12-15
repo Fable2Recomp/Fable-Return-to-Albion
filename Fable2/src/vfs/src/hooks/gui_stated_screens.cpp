@@ -22,6 +22,8 @@
 #include "vfs_hooks_private.h"
 #include "core/guest_build.h"
 #include "core/payload_bridge_fable2.h"
+#include "core/refii_mod.h"
+#include "hooks/game_flow_stated.h"
 #include "hooks/ppc_externs.h"
 
 namespace {
@@ -40,27 +42,28 @@ thread_local bool t_menu_box_opened = false;
 std::atomic<uint32_t> g_pause_player_two{0u};
 
 constexpr uint32_t kAbilitiesAssignMode = 1u;
-constexpr uint32_t kFlowTopVtable = 2u;
+constexpr uint32_t kFlowTopType = 2u;
 constexpr uint32_t kFlowDepth = 3u;
 
-// The command list as its writer just left it: the count at `flow + 8`, the sentinel at
-// `flow + 4`, the top the sentinel's `+4` link and its command at `+8` (`lwz r11,4(r31);
-// lwz r10,4(r11); lwz r3,8(r10)` 0x82318740).
-void StateFlowTop(uint8_t* base, uint32_t flow) {
-    const uint32_t depth = refii::vfs::LoadGuestU32(base, flow + 8u);
-    uint32_t vtable = 0u;
-    if (depth != 0u) {
-        const uint32_t sentinel = refii::vfs::LoadGuestU32(base, flow + 4u);
-        const uint32_t command =
-            refii::vfs::LoadGuestU32(base, refii::vfs::LoadGuestU32(base, sentinel + 4u) + 8u);
-        vtable = refii::vfs::LoadGuestU32(base, command);
+// The flow's top after a push or pop, from the stack its own list writes state
+// (hooks/game_flow_stated.cpp), and that command's type id as the guest asks it: virtual slot 1,
+// the call the pop makes to pick what it removes (0x82318840 / disc 0x8233A2C0) and the one
+// GUI.IsFullCutscenePlaying tests against 7 (0x82306124 / disc 0x82907D4C). Every type id is
+// nonzero, so 0 is an empty stack.
+void StateFlowTop(PPCContext& ctx, uint8_t* base, uint32_t flow) {
+    const uint32_t depth = refii::vfs::StatedGameFlowCommands(flow, nullptr, 0u);
+    const uint32_t command = refii::vfs::StatedGameFlowTop(flow);
+    uint32_t type = 0u;
+    if (command != 0u) {
+        PPCContext call = refii::mods::Frame(ctx);
+        if (refii::mods::CallVirtual(call, base, command, 1u)) type = call.r3.u32;
     }
     static std::atomic<uint64_t> last{~0ull};
-    const uint64_t key = (static_cast<uint64_t>(flow) << 32) | vtable;
+    const uint64_t key = (static_cast<uint64_t>(flow) << 32) | type;
     if (last.exchange(key) != key) {
-        REXLOG_INFO("Refii game flow: stack {:08X} top vtable {:08X}, depth {}", flow, vtable, depth);
+        REXLOG_INFO("Refii game flow: stack {:08X} top type {}, depth {}", flow, type, depth);
     }
-    refii_bridge_stated_value(kFlowTopVtable, vtable);
+    refii_bridge_stated_value(kFlowTopType, type);
     refii_bridge_stated_value(kFlowDepth, depth);
 }
 
@@ -202,17 +205,17 @@ REX_EXTERN(rex_lhGuiAbilitiesScreen_ExitAssign) {
 
 // THE GAME-FLOW COMMAND STACK. `GameFlow_QueueCommand(flow, command)` (0x82318718, disc
 // 0x8233A198) pushes a command on top; `sub_82318800(flow, type)` (disc 0x8233A280) removes the
-// topmost command of that type. The top after either is stated.
+// topmost command of that type. The top's type and the depth after either are stated.
 REX_EXTERN(rex_GameFlow_QueueCommand) {
     REX_FUNC_PROLOGUE();
     const uint32_t flow = ctx.r3.u32;
     __imp__rex_GameFlow_QueueCommand(ctx, base);
-    StateFlowTop(base, flow);
+    StateFlowTop(ctx, base, flow);
 }
 
 REX_EXTERN(rex_GameFlow_PopCommand) {
     REX_FUNC_PROLOGUE();
     const uint32_t flow = ctx.r3.u32;
     __imp__rex_GameFlow_PopCommand(ctx, base);
-    StateFlowTop(base, flow);
+    StateFlowTop(ctx, base, flow);
 }

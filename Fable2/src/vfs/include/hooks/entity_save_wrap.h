@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 #include <rex/ppc/context.h>
 
@@ -43,12 +44,10 @@ bool GiveBack(PPCContext& ctx, uint8_t* base, uint32_t entity);
 using ComponentRead = uint32_t (*)(uint8_t* base, uint32_t entity, uint32_t component, uint32_t archive);
 void SetComponentRead(ComponentRead observer);
 
-/// While a capture is set, what the serializer takes goes there and nowhere else: a call of the
-/// serializer that WE make (a hero written into a record of ours) keeps its sections out of the save's.
-void SetCapture(Sections* into);
-
-/// Sections of player two's hero that belong to another machine (online), taken by the sender.
-Sections TakeSent();
+/// Hero two written into a record of ours (the visit record, hooks/visit_record.cpp): `write` runs with the
+/// parts' take around it as the serializer's call does, so what is ours stays out of the record, and what they
+/// took becomes hero two's section, written with player two's next hero package.
+void WriteHeroTwo(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::function<void()>& write);
 
 // ---------------------------------------------------------------- the save hooks (player_state_hooks.cpp)
 
@@ -60,8 +59,12 @@ void PackageWritten(int32_t player, bool fail_quest);
 void HeroPackageWritten(int32_t player);
 /// Player one's save is about to be read (its store just read): the sections of the file the game reads.
 void SaveLoading(bool fail_quest);
-/// Player two's hero was loaded from a save (its store just read): its hero section, given to hero two.
-void CoopHeroLoaded(PPCContext& ctx, uint8_t* base);
+/// Player two's hero was loaded from a save (its store just read): its hero section is read, to be given when
+/// the body is built (HeroTwoBuilt).
+void CoopHeroLoaded();
+/// SetupHenchman built hero two's body `entity` from player two's own save (hooks/coop_hero_seed.cpp): its hero
+/// section, given to it.
+void HeroTwoBuilt(PPCContext& ctx, uint8_t* base, uint32_t entity);
 /// The front end's New Game: no save's sections are player one's any more.
 void NewGame();
 

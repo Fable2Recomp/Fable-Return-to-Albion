@@ -12,25 +12,81 @@
 //     list of our nodes over the game's own items, in order, without the mod items.
 //   INDEX sub_824F4360 / sub_8261E068 (r3 the inventory, r4 a ref {item, unit}): 824F439C lwz r10,8(r11) /
 //     824F43A0 cmplw r10,r6 / 824F43A8 lwz r10,0xC(r10) / 824F43B0 add r8,r10,r8 / 824F43C4 add r3,r11,r8
-//     / 824F43CC li r3,-1; disc 8261E0A4..8261E0D4. Answered here with the mod items absent.
+//     / 824F43CC li r3,-1; disc 8261E0A4..8261E0D4. Answered here for the list the load rebuilds: a game item
+//     without the mod nodes before it, a mod unit at the index the give-back puts it at (IndexWithout). Its
+//     callers persist the index (the worn writer, Lua_CInventoryItemPtr_GetPersistData TU1 82825D98 / disc
+//     827EFBA0, CECInventoryItem_vf9 828B5788 / 828A9678), and the game resolves it at load (sub_824F1D50 /
+//     sub_8261BA38) after the owner's build has given the mod units back (core/entity_save_takeout_rule.h).
 //   WORN WRITER sub_824BE928 / sub_8256F540 (r3 the vector, r4, r5 the archive): 824BE940 lwz r31,4(r28) /
 //     824BE944 lwz r11,8(r28) begin and end, 824BE990 lwz r11,0(r31) / cmplwi / beq an entry without an
 //     item is skipped, entries 24 bytes; disc 8256F558, 8256F5A8. Called from
 //     CECAppearanceModifierManager_vf9 with comp15+0xC and comp15+0x1C (824BE578 / 824BE5A4, disc
 //     8256F190 / 8256F1BC). Handed a vector of ours without the mod items' entries.
-//   GIVE-BACK CECInventory_AddOneOfRecord 0x824F0820 / 0x8261A508 (r3 a ref out, r4 the inventory, r5 the
-//     record id, r6 notify): one unit per call; CECAppearanceModifiers_WearItemByDefHash 0x824BF068 /
-//     0x8256FC80 (r3 comp15, r4 the record id).
+//   WEAPON SET WRITER CECWeaponSetManager vf9 0x824A92F8 / 0x82491C48 (r3 the manager, mr r20,r3; r6 the write
+//     flag): LastMelee/LastRanged/LastSecondary/LastDisarmed WeaponID, u32 record ids at +0x54/+0x58/+0x5C/+0x60,
+//     each through the u32 writer (824A9344 addi r5,r20,0x54 / 824A934C bl sub_82390088, then 824A9380,
+//     824A93BC, 824A93F8; disc 82491C94 / 82491C9C bl sub_82395BE0, 82491CD0, 82491D0C, 82491D48). +0x60 is
+//     also stored by the disarm handler (824A7BAC / 824904FC stw r29,0x54(r28), r28 = the manager + 0xC). 0 is
+//     the game's "none" (the constructor stores it; every reader skips 0), and the read path only copies the
+//     values back (824A9AC8 / 82492418 stb r30,0x7C(r20) skips the reselection). Written with a mod record as 0.
+//   ITEM (the per-item writer TU1 sub_82763F60 / disc sub_82740D78, r29 the item): Viewed the byte at +0x14
+//     (82763FD0 addi r5,r29,0x14 / 82740DE8); the instance vector at +0x18 (begin +0x1C, end +0x20, 8-byte
+//     elements {object, control}); per element, inside "InstanceData", InstanceType = the object's vf1
+//     (827640D0 lwz r7,4(r8) / 82740EE8) and the object's own vf5(object, archive, flag) (8276414C lwz
+//     r7,0x14(r8) / 82740F64, r5 = r22 the flag). Its read creates by type and reads the same vf5:
+//     8276427C bl sub_82764BD8 (r3 the item, r4 the type) / 82764294 lwz r10,0x14(r11), r5 = r22; disc
+//     82741094 bl sub_827419F0 / 827410AC.
+//   GIVE-BACK, per node and unit:
+//     CECInventory_AddOneOfRecord 0x824F0820 / 0x8261A508 (r3 a ref out, r4 the inventory, r5 the record id,
+//       r6 notify): one unit, stacked or appended (core/entity_save_takeout_rule.h);
+//     SplitUnit sub_82764F70 / sub_82741D88 (r3 a ref out, r4 the item, r5 the unit): for a node with instance
+//       data, the unit onto an item of its own; the unit's handle refs follow it (`*v18 = v20; v18[1] = 0`);
+//     AddInstance sub_82764BD8 / sub_827419F0 (r3 the item, r4 the type): the registered type's object,
+//       pushed; then its vf5 with the read flag over the bytes its vf5 wrote at the take;
+//     AddAndReplaceItem 0x824BECF8 / 0x8256F910 (r3 comp15, r4 the unit's ref): a unit of the +0x0C list worn
+//       (the game's own call; WearItemByDefHash wears FindItemByRecordHash's first match instead).
+//   CARRIED (comp24, the held items; the part MODC, core/entity_save_takeout_rule.h): slots at +0x10..+0x14,
+//     12-byte entries {slot index, handle, holder}, the entity *(holder) (CECCarrying_vf9 824F9364 lwz
+//     r29,0x10(r27) / 824F9390 lwz r11,8(r29) / 824F93A0 lwz r10,0(r11) / 824F93B8 lbz r11,0x90(r31) alive /
+//     824F9484 addi r29,r29,0xC; disc 824FEB2C / 824FEB58 / 824FEB68 / 824FEB80 / 824FEC4C); the slot's name
+//     sub_824F9250 / sub_824FEA18 (r3 comp24, r4 the entry's +0, an LHString* back: 824F93F8 / 824FEBC0).
+//   RE-EQUIP, when the level activation sub_823640E0 / sub_8235F780 returns (rex_lhEntityManager_ActivateLevel;
+//     its only caller is the world start sub_82350F80 / sub_8234AF28, from CmdLoadSaveGame_Update
+//     823D7920 / 8245EF00 after SaveGame_LoadFromDevice, and CmdLevelChange_Update 823D6210 / 8245D7F0): it
+//     sets +0xA8 = 1 (82364104 li r10,1 / 8236410C stb r10,0xA8(r25); disc 8235F7A4 / 8235F7AC), then calls the
+//     post-load step sub_8238D7A0 / sub_82392F70 on each entity of its list (823642E0 lwz r3,8(r31) / 823642E4
+//     bl; disc 8235F980 / 8235F984), which runs every enabled component's vf12 (8238D7E4 lwz r11,0(r3) /
+//     8238D7E8 lwz r10,0x30(r11) / bctrl; disc 82392FB4 / 82392FB8). So every loaded entity's CECCarrying_vf12
+//     (824F9760 / 824FEF28, the saved SlotEntity attaches) and weapon-set vf12 (824A9CF8 / 82492648) have run.
+//     After it, not inside the walk: an entity made once +0xA8 is 1 runs the step itself (sub_8238B860 8238B98C
+//     lbz r11,0xA8(r11) / 8238B99C bl sub_8238D7A0; disc 8239115C / 8239116C), so an equip inside would add the
+//     weapon to the list being walked.
+//     CECWeaponSet_EquipWeaponByRecord 0x824ABA28 / 0x82494378 (r3 comp28, r4 the record, r5 0): an entity with
+//       no component 33 takes the queued action path (SheatheWeaponFullBody) whatever r5 is (824ABA48 lwz
+//       r10,0x28(r6) / extrwi r9,r10,1,30 / beq 824ABB3C, 824ABB48 beq; disc 82494398 / 824943A4 / 82494498); the
+//       hero has it, and comp33+0x7C bit 0 forces the direct path (824ABB4C..58 / 8249449C..A8). With r5 0
+//       (824ABB88 clrlwi r11,r5,24 / 824ABB90 bne past it; disc 824944D8 / 824944E0) it takes the slot of the
+//       record's WeaponType (824ABCA4 bl CECWeaponSet_GetSlotNameForRecord, a sheath slot: sub_824AC820's map,
+//       default ".SheathWeaponBack"), InstantiateHeldRecord(comp13, record, "Weapon") 824ABF10, AttachItemToSlot
+//       824ABF58, RecordDrawnItem 824AC07C (LastMelee/LastRanged), PlayWeaponDrawEffect 824AC088; disc
+//       824945F4, 82494860, 824948A8, 824949CC, 824949D8.
+//     A slot other than that one (".Hand.Right", drawn) is reached as Lua_Carrying_PutWeaponInSheatheSlot
+//       (824FB450 / 82500C18) moves a weapon: release by entity sub_824FDA98 / sub_82503260 (r3 comp24, r4 the
+//       entity), then CECHeldItems_AttachItemToSlot(comp24, slot, entity), the call CECCarrying_vf12 makes for a
+//       SlotEntity (824F9858 / 824FF020).
 //
 // ACTIVE ONLY WHILE A SAVE IS WRITTEN: for the length of one serializer call of an entity that holds a
 // mod item (the part's take/after), and for the length of the game's WritePackage (SaveWindow, so the
 // Lua item persist's index numbers the same list). Outside both, each hook is the game's call.
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <string>
 #include <mutex>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <rex/logging.h>
@@ -48,31 +104,72 @@
 PPC_EXTERN_FUNC(__imp__rex_CECInventory_Serialize);
 PPC_EXTERN_FUNC(__imp__rex_CECInventory_IndexOfItem);
 PPC_EXTERN_FUNC(__imp__rex_CECAppearanceModifiers_SerializeWorn);
-PPC_EXTERN_FUNC(rex_CECInventory_AddOneOfRecord);
-PPC_EXTERN_FUNC(rex_CECAppearanceModifiers_WearItemByDefHash);
+PPC_EXTERN_FUNC(__imp__rex_CECWeaponSetManager_Serialize);
+PPC_EXTERN_FUNC(__imp__rex_CECInventory_AddOneOfRecord);
+PPC_EXTERN_FUNC(__imp__rex_CECAppearanceModifiers_AddAndReplaceItem);
+PPC_EXTERN_FUNC(rex_CInventoryItem_SplitUnit);
+PPC_EXTERN_FUNC(rex_CInventoryItem_AddInstance);
 PPC_EXTERN_FUNC(rex_lhTrackedObject_RemoveHandleRef);
+PPC_EXTERN_FUNC(rex_CECWeaponSet_EquipWeaponByRecord);
+PPC_EXTERN_FUNC(rex_CECHeldItems_AttachItemToSlot);
+PPC_EXTERN_FUNC(__imp__rex_lhEntityManager_ActivateLevel);
+
+extern "C" int32_t RefiiCoopIsJoiner(uint8_t* base);
 
 namespace refii::saves {
 namespace {
 
+using refii::mods::CallVirtual;
+using refii::mods::Frame;
 using refii::mods::LoadU32;
+using refii::mods::LoadU8;
 using refii::mods::StoreU32;
+using refii::mods::StoreU8;
 namespace to = refii::saves::takeout;
 
 constexpr uint32_t kInventory = 13u;
 constexpr uint32_t kModifiers = 15u;
-constexpr uint32_t kWornLists[] = {0x0Cu, 0x1Cu};
+constexpr uint32_t kCarrying = 24u;
+constexpr uint32_t kWeaponSet = 28u;
+constexpr uint32_t kSlotEntryBytes = 12u;
+constexpr uint32_t kSlotCap = 64u;
+constexpr uint32_t kSlotNameOf = 0x824F9250u;      // (r3 comp24, r4 slot index) -> LHString*
+constexpr uint32_t kReleaseEntity = 0x824FDA98u;   // (r3 comp24, r4 the entity)
+constexpr uint32_t kEntityFlags = 0x90u;           // 0x40 alive
+constexpr uint32_t kEntityRecord = 0x1Cu;
+constexpr uint32_t kWornLists[] = {to::kWornList, to::kSwimList};
 constexpr uint32_t kEntryBytes = 24u;
 constexpr uint32_t kListCap = 4096u;
+constexpr uint32_t kInstanceCap = 16u;
+constexpr uint32_t kTypeSlot = 1u;       // the instance's vf1: its InstanceType
+constexpr uint32_t kSerializeSlot = 5u;  // the instance's vf5(object, archive, flag)
+constexpr char kInstanceTop[] = "RefiiItemInstance";
 
 thread_local int t_entity_window = 0;
 thread_local int t_save_window = 0;
 thread_local std::vector<bool> t_opened;
+/// The stated answers, held while a window is open: the setting table does not change inside one write.
+thread_local std::unordered_map<uint32_t, bool> t_answers;
+thread_local int t_any = -1;
+
+bool Windowed() { return t_entity_window > 0 || t_save_window > 0; }
+
+void WindowClosed() {
+  if (!Windowed()) {
+    t_answers.clear();
+    t_any = -1;
+  }
+}
 
 struct Kept {
   std::mutex mutex;
   /// Records of an entity's section whose mod is off now, by UniqueID key: given nothing, written again.
   std::map<uint64_t, to::Taken> by_key;
+  /// Carried entries of an entity's section whose record was not given back, by UniqueID key: written again.
+  std::map<uint64_t, std::vector<to::Carried>> carried_kept;
+  /// Player one's hero as the load built it, and what it carried; taken by the next level activation.
+  uint32_t reequip_entity = 0;
+  std::vector<to::Carried> reequip;
 };
 
 Kept& K() {
@@ -82,19 +179,59 @@ Kept& K() {
 
 bool Plausible(uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; }
 
-bool AnyModRecord() { return refii_bridge_mod_setting_f32(to::kCountKey, std::strlen(to::kCountKey), 0.0f) >= 1.0f; }
+bool StatedAny() { return refii_bridge_mod_setting_f32(to::kCountKey, std::strlen(to::kCountKey), 0.0f) >= 1.0f; }
+
+bool AnyModRecord() {
+  if (!Windowed()) {
+    return StatedAny();
+  }
+  if (t_any < 0) {
+    t_any = StatedAny() ? 1 : 0;
+  }
+  return t_any != 0;
+}
+
+/// The stated rule, the one place it is written: a record Godot states 0.5 or more is a mod record (1 a
+/// mounted mod's, 0.5 a dropped mod's whose items are still live).
+bool StatedRecord(uint32_t record) {
+  const std::string key = to::RecordKey(record);
+  return refii_bridge_mod_setting_f32(key.data(), key.size(), 0.0f) >= 0.5f;
+}
 
 bool IsModRecord(uint32_t record) {
   if (record == 0u) {
     return false;
   }
-  const std::string key = to::RecordKey(record);
-  return refii_bridge_mod_setting_f32(key.data(), key.size(), 0.0f) >= 0.5f;
+  if (Windowed()) {
+    if (const auto known = t_answers.find(record); known != t_answers.end()) {
+      return known->second;
+    }
+  }
+  const bool stated = StatedRecord(record);
+  if (Windowed()) {
+    t_answers.emplace(record, stated);
+  }
+  return stated;
 }
 
-bool Active() { return (t_entity_window > 0 || t_save_window > 0) && AnyModRecord(); }
+bool Active() { return Windowed() && AnyModRecord(); }
+
+/// A mod record a mounted mod still adds (stated 1); one stated 0.5 is a dropped mod's, kept rather than given back.
+bool IsGivenRecord(uint32_t record) {
+  if (record == 0u) {
+    return false;
+  }
+  const std::string key = to::RecordKey(record);
+  return refii_bridge_mod_setting_f32(key.data(), key.size(), 0.0f) >= 1.0f;
+}
 
 bool IsModItem(uint8_t* base, uint32_t item) { return Plausible(item) && IsModRecord(LoadU32(base, item + 4u)); }
+
+/// The item's instance vector is non-empty, as AddOneOfRecord tests it before stacking.
+bool Instanced(uint8_t* base, uint32_t item) {
+  const uint32_t begin = LoadU32(base, item + 0x1Cu);
+  return begin != 0u && LoadU32(base, item + 0x20u) > begin;
+}
 
 /// The inventory list's nodes in order (head *(inv+0x10), node {next, prev, item}).
 std::vector<uint32_t> Nodes(uint8_t* base, uint32_t inventory) {
@@ -114,21 +251,93 @@ std::vector<to::Node> Rule(uint8_t* base, uint32_t inventory) {
   std::vector<to::Node> out;
   for (uint32_t node : Nodes(base, inventory)) {
     const uint32_t item = LoadU32(base, node + 8u);
-    out.push_back(to::Node{item, Plausible(item) ? LoadU32(base, item + 0xCu) : 0u, IsModItem(base, item)});
+    const bool mod = IsModItem(base, item);
+    out.push_back(to::Node{item, Plausible(item) ? LoadU32(base, item + 0xCu) : 0u, mod,
+                           mod ? LoadU32(base, item + 4u) : 0u, mod && Instanced(base, item)});
   }
   return out;
 }
 
-/// The live mod items of `entity`: inventory in list order, then the worn records.
-to::Taken Live(uint8_t* base, uint32_t entity) {
+/// An item's instances, each as its type and the bytes its own vf5 writes into a guest archive of ours, as
+/// the item writer runs it. An instance whose bytes could not be written keeps its type (the give-back still
+/// gives the unit its own node, and the instance its defaults).
+std::vector<to::Instance> Instances(PPCContext& ctx, uint8_t* base, uint32_t item) {
+  std::vector<to::Instance> out;
+  const uint32_t begin = LoadU32(base, item + 0x1Cu);
+  const uint32_t end = LoadU32(base, item + 0x20u);
+  if (!Plausible(begin) || end <= begin || (end - begin) / 8u > kInstanceCap) {
+    return out;
+  }
+  for (uint32_t at = begin; at + 8u <= end; at += 8u) {
+    const uint32_t object = LoadU32(base, at);
+    PPCContext type = Frame(ctx);
+    if (!Plausible(object) || !CallVirtual(type, base, object, kTypeSlot)) {
+      continue;
+    }
+    to::Instance instance;
+    instance.type = type.r3.u32;
+    instance.bytes = refii::vfs::GuestArchiveSave(ctx, base, kInstanceTop, [&](const refii::vfs::GuestArchive& a) {
+      PPCContext write = a.frame;
+      write.r4.u64 = a.archive;
+      write.r5.u64 = 1u;
+      CallVirtual(write, base, object, kSerializeSlot);
+    });
+    if (instance.bytes.empty()) {
+      REXLOG_WARN("Refii save sections: instance type {} of item 0x{:08X} was not written; it comes back with its "
+                  "defaults", instance.type, item);
+    }
+    out.push_back(std::move(instance));
+  }
+  return out;
+}
+
+/// The text of the guest LHString at `string` (two hops to the characters), empty past the slot-name cap.
+std::string LhText(uint8_t* base, uint32_t string) {
+  std::string text = refii::vfs::ReadGuestLhString(base, string);
+  return text.size() <= to::kSlotNameCap ? text : std::string();
+}
+
+/// Each live entity in comp24's slots, with the entry's slot index, as the Carrying writer walks them.
+template <class Visit>
+void Slots(uint8_t* base, uint32_t carrying, Visit&& visit) {
+  const uint32_t begin = LoadU32(base, carrying + 0x10u);
+  const uint32_t end = LoadU32(base, carrying + 0x14u);
+  if (!Plausible(begin) || end < begin || (end - begin) / kSlotEntryBytes > kSlotCap) {
+    return;
+  }
+  for (uint32_t at = begin; at + kSlotEntryBytes <= end; at += kSlotEntryBytes) {
+    const uint32_t holder = LoadU32(base, at + 8u);
+    const uint32_t thing = Plausible(holder) ? LoadU32(base, holder) : 0u;
+    if (Plausible(thing) && (LoadU8(base, thing + kEntityFlags) & 0x40u) != 0u) {
+      visit(LoadU32(base, at), thing);
+    }
+  }
+}
+
+/// The name of comp24's slot `index`, through the game's own lookup (the one its Carrying writer calls).
+std::string SlotName(PPCContext& ctx, uint8_t* base, uint32_t carrying, uint32_t index) {
+  PPCContext call = Frame(ctx);
+  call.r3.u64 = carrying;
+  call.r4.u64 = index;
+  if (!refii::mods::CallGuest(call, base, refii::guest::Address(kSlotNameOf))) {
+    return {};
+  }
+  return LhText(base, call.r3.u32);
+}
+
+/// The live mod nodes of `entity` in list order, and the worn entries that name one of them.
+to::Taken Live(PPCContext& ctx, uint8_t* base, uint32_t entity) {
   to::Taken taken;
   if (!AnyModRecord()) {
     return taken;
   }
+  std::vector<uint32_t> items;
   if (const uint32_t inventory = refii::fable2::EntityComponentAt(base, entity, kInventory)) {
     for (const to::Node& node : Rule(base, inventory)) {
       if (node.mod) {
-        taken.items.push_back(to::Held{LoadU32(base, node.item + 4u), node.units});
+        items.push_back(node.item);
+        taken.items.push_back(to::Held{node.record, node.units, LoadU8(base, node.item + 0x14u) != 0u ? to::kViewed : 0u,
+                                       node.instanced ? Instances(ctx, base, node.item) : std::vector<to::Instance>{}});
       }
     }
   }
@@ -140,9 +349,9 @@ to::Taken Live(uint8_t* base, uint32_t entity) {
         continue;
       }
       for (uint32_t at = begin; at + kEntryBytes <= end; at += kEntryBytes) {
-        const uint32_t item = LoadU32(base, at);
-        if (IsModItem(base, item)) {
-          taken.worn.push_back(LoadU32(base, item + 4u));
+        const auto found = std::find(items.begin(), items.end(), LoadU32(base, at));
+        if (found != items.end()) {
+          taken.worn.push_back(to::Worn{list, static_cast<uint32_t>(found - items.begin()), LoadU32(base, at + 4u)});
         }
       }
     }
@@ -150,8 +359,8 @@ to::Taken Live(uint8_t* base, uint32_t entity) {
   return taken;
 }
 
-Bytes Take(PPCContext&, uint8_t* base, uint32_t entity) {
-  const to::Taken live = Live(base, entity);
+Bytes Take(PPCContext& ctx, uint8_t* base, uint32_t entity) {
+  const to::Taken live = Live(ctx, base, entity);
   t_opened.push_back(!live.items.empty() || !live.worn.empty());
   if (t_opened.back()) {
     ++t_entity_window;
@@ -170,6 +379,43 @@ void After(PPCContext&, uint8_t*, uint32_t) {
     --t_entity_window;
   }
   t_opened.pop_back();
+  WindowClosed();
+}
+
+/// A guest call with the give-back's frame and r3..r6.
+void Call(PPCContext& ctx, uint8_t* base, uint32_t frame, void (*fn)(PPCContext&, uint8_t*), uint32_t r3,
+          uint32_t r4 = 0u, uint32_t r5 = 0u, uint32_t r6 = 0u) {
+  PPCContext work = ctx;
+  work.r1.u32 = frame;
+  work.r3.u64 = r3;
+  work.r4.u64 = r4;
+  work.r5.u64 = r5;
+  work.r6.u64 = r6;
+  fn(work, base);
+  ctx.r3 = work.r3;
+}
+
+void ZeroRef(uint8_t* base, uint32_t ref) {
+  for (uint32_t i = 0; i < 4u; ++i) StoreU32(base, ref + 4u * i, 0u);
+}
+
+/// Gives `item` the instance `instance`: the registered type's object through AddInstance, read through its
+/// own vf5 from the bytes its vf5 wrote, as the item reader does.
+void GiveInstance(PPCContext& ctx, uint8_t* base, uint32_t frame, uint32_t item, const to::Instance& instance) {
+  if (!to::Applies(instance.type)) {
+    return;
+  }
+  Call(ctx, base, frame, rex_CInventoryItem_AddInstance, item, instance.type);
+  const uint32_t object = ctx.r3.u32;
+  if (!Plausible(object) || instance.bytes.empty()) {
+    return;
+  }
+  refii::vfs::GuestArchiveLoad(ctx, base, kInstanceTop, instance.bytes, [&](const refii::vfs::GuestArchive& a) {
+    PPCContext read = a.frame;
+    read.r4.u64 = a.archive;
+    read.r5.u64 = 0u;
+    CallVirtual(read, base, object, kSerializeSlot);
+  });
 }
 
 void Give(PPCContext& ctx, uint8_t* base, uint32_t entity, const Bytes& bytes) {
@@ -179,7 +425,68 @@ void Give(PPCContext& ctx, uint8_t* base, uint32_t entity, const Bytes& bytes) {
   }
   to::Taken given;
   to::Taken kept;
-  to::Split(taken, IsModRecord, given, kept);
+  to::Split(taken, IsGivenRecord, given, kept);
+  const uint32_t inventory = refii::fable2::EntityComponentAt(base, entity, kInventory);
+  const uint32_t modifiers = refii::fable2::EntityComponentAt(base, entity, kModifiers);
+  const uint32_t frame = (ctx.r1.u32 - 0x100u) & ~0xFu;
+  const uint32_t ref = frame + 0x60u;  // AddOneOfRecord's ref
+  const uint32_t own = frame + 0x70u;  // SplitUnit's ref
+  uint32_t units = 0u;
+  uint32_t worn = 0u;
+  for (uint32_t n = 0; n < given.items.size(); ++n) {
+    const to::Held& held = given.items[n];
+    uint32_t added = 0u;
+    for (uint32_t u = 0; inventory != 0u && u < held.units && u < 999u; ++u) {
+      ZeroRef(base, ref);
+      // The game's own add, not our hooked one: a give-back is not a pickup, and raises no ItemAdded.
+      Call(ctx, base, frame, __imp__rex_CECInventory_AddOneOfRecord, ref, inventory, held.record, 0u);
+      uint32_t item = LoadU32(base, ref);
+      if (item == 0u) {
+        break;
+      }
+      uint32_t holder = ref;
+      if (!held.instances.empty()) {
+        ZeroRef(base, own);
+        Call(ctx, base, frame, rex_CInventoryItem_SplitUnit, own, item, LoadU32(base, ref + 4u));
+        // The split moved the unit's handle refs, ours among them, onto the unit's own item.
+        if (const uint32_t moved = LoadU32(base, ref); moved != 0u) {
+          Call(ctx, base, frame, rex_lhTrackedObject_RemoveHandleRef, moved, ref);
+        }
+        holder = own;
+        item = LoadU32(base, own);
+        for (const to::Instance& instance : held.instances) {
+          if (item != 0u) {
+            GiveInstance(ctx, base, frame, item, instance);
+          }
+        }
+      }
+      if (item != 0u && (held.flags & to::kViewed) != 0u) {
+        StoreU8(base, item + 0x14u, 1u);  // the item reader's own store (TU1 82763FD0 / disc 82740DE8); no setter
+      }
+      for (const to::Worn& entry : given.worn) {
+        if (item != 0u && modifiers != 0u && entry.node == n && entry.unit == u && entry.list == to::kWornList) {
+          // The game's own wear, not our hooked one: a give-back raises no clothing_worn.
+          Call(ctx, base, frame, __imp__rex_CECAppearanceModifiers_AddAndReplaceItem, modifiers, holder);
+          ++worn;
+        }
+      }
+      if (item != 0u) {
+        Call(ctx, base, frame, rex_lhTrackedObject_RemoveHandleRef, item, holder);
+      }
+      ++added;
+    }
+    units += added;
+    if (added < held.units) {
+      // No item made (no inventory, or AddOneOfRecord's allocation failed): kept, so the next save carries it.
+      const uint32_t node = static_cast<uint32_t>(kept.items.size());
+      kept.items.push_back(to::Held{held.record, held.units - added, held.flags, held.instances});
+      for (const to::Worn& entry : given.worn) {
+        if (entry.node == n && entry.unit >= added) {
+          kept.worn.push_back(to::Worn{entry.list, node, entry.unit - added});
+        }
+      }
+    }
+  }
   {
     const uint64_t key = OwnerOfEntity(base, entity).key;
     std::lock_guard lock(K().mutex);
@@ -189,45 +496,95 @@ void Give(PPCContext& ctx, uint8_t* base, uint32_t entity, const Bytes& bytes) {
       K().by_key[key] = kept;
     }
   }
-  const uint32_t inventory = refii::fable2::EntityComponentAt(base, entity, kInventory);
-  const uint32_t modifiers = refii::fable2::EntityComponentAt(base, entity, kModifiers);
-  const uint32_t frame = (ctx.r1.u32 - 0x100u) & ~0xFu;
-  const uint32_t ref = frame + 0x60u;
-  uint32_t units = 0u;
-  for (const to::Held& held : given.items) {
-    for (uint32_t n = 0; inventory != 0u && n < held.units && n < 999u; ++n) {
-      for (uint32_t i = 0; i < 4u; ++i) StoreU32(base, ref + 4u * i, 0u);
-      PPCContext add = ctx;
-      add.r1.u32 = frame;
-      add.r3.u32 = ref;
-      add.r4.u32 = inventory;
-      add.r5.u32 = held.record;
-      add.r6.u32 = 0u;
-      rex_CECInventory_AddOneOfRecord(add, base);
-      const uint32_t item = LoadU32(base, ref);
-      if (item != 0u) {
-        PPCContext release = ctx;
-        release.r1.u32 = frame;
-        release.r3.u32 = item;
-        release.r4.u32 = ref;
-        rex_lhTrackedObject_RemoveHandleRef(release, base);
-        ++units;
+  REXLOG_INFO("Refii save sections: mod take-out gave entity 0x{:08X} {} unit(s) of {} mod node(s), wore {}; "
+              "{} node(s) kept for the next save (a mod that is off, or no item made)",
+              entity, units, given.items.size(), worn, kept.items.size());
+}
+
+/// The records of `entity`'s mod nodes in its inventory.
+std::vector<uint32_t> ModRecordsHeld(uint8_t* base, uint32_t entity) {
+  std::vector<uint32_t> records;
+  if (const uint32_t inventory = refii::fable2::EntityComponentAt(base, entity, kInventory)) {
+    for (const to::Node& node : Rule(base, inventory)) {
+      if (node.mod) {
+        records.push_back(node.record);
       }
     }
   }
-  for (uint32_t record : given.worn) {
-    if (modifiers == 0u) {
-      break;
+  return records;
+}
+
+bool Has(const std::vector<uint32_t>& records, uint32_t record) {
+  return std::find(records.begin(), records.end(), record) != records.end();
+}
+
+/// The carried part's take: each live weapon in `entity`'s comp24 slots whose record is a mod node of its
+/// inventory, with its slot's name, then the entries kept for its UniqueID.
+Bytes TakeCarried(PPCContext& ctx, uint8_t* base, uint32_t entity) {
+  std::vector<to::Carried> carried;
+  const std::vector<uint32_t> held = AnyModRecord() ? ModRecordsHeld(base, entity) : std::vector<uint32_t>{};
+  if (!held.empty()) {
+    if (const uint32_t carrying = refii::fable2::EntityComponentAt(base, entity, kCarrying); carrying != 0u) {
+      Slots(base, carrying, [&](uint32_t index, uint32_t thing) {
+        const uint32_t record = LoadU32(base, thing + kEntityRecord);
+        if (Has(held, record)) {
+          std::string slot = SlotName(ctx, base, carrying, index);
+          if (!slot.empty()) {
+            carried.push_back(to::Carried{record, std::move(slot)});
+          }
+        }
+      });
     }
-    PPCContext wear = ctx;
-    wear.r1.u32 = frame;
-    wear.r3.u32 = modifiers;
-    wear.r4.u32 = record;
-    rex_CECAppearanceModifiers_WearItemByDefHash(wear, base);
   }
-  REXLOG_INFO("Refii save sections: mod take-out gave entity 0x{:08X} {} unit(s) of {} mod record(s), wore {}; "
-              "{} record(s) of a mod that is off kept for the next save",
-              entity, units, given.items.size(), given.worn.size(), kept.items.size() + kept.worn.size());
+  const uint64_t key = OwnerOfEntity(base, entity).key;
+  std::lock_guard lock(K().mutex);
+  if (const auto kept = K().carried_kept.find(key); kept != K().carried_kept.end()) {
+    carried.insert(carried.end(), kept->second.begin(), kept->second.end());
+  }
+  return to::EncodeCarried(carried);
+}
+
+/// The carried part's give-back. The parts give in the order the sections' state registers them, the take-out
+/// first, so a record it gave back is a mod node of the inventory now. Player one's hero's given entries wait
+/// for the level activation (ReequipCarried); player two's weapons have one writer, the co-op kit
+/// (guest_tick_pump.cpp CoopArmPlayerTwo, from the pick kept in player two's store).
+void GiveCarried(PPCContext&, uint8_t* base, uint32_t entity, const Bytes& bytes) {
+  std::vector<to::Carried> carried;
+  if (!to::DecodeCarried(bytes, carried)) {
+    return;
+  }
+  const std::vector<uint32_t> made = ModRecordsHeld(base, entity);
+  std::vector<to::Carried> given;
+  std::vector<to::Carried> kept;
+  to::SplitCarried(carried, [&](uint32_t record) { return Has(made, record); }, given, kept);
+  const uint64_t key = OwnerOfEntity(base, entity).key;
+  const bool hero = key == kSaveHeroKey;
+  {
+    std::lock_guard lock(K().mutex);
+    if (kept.empty()) {
+      K().carried_kept.erase(key);
+    } else {
+      K().carried_kept[key] = kept;
+    }
+    if (hero && !given.empty()) {
+      K().reequip_entity = entity;
+      K().reequip = given;
+    }
+  }
+  REXLOG_INFO("Refii save sections: entity 0x{:08X} carried {} mod weapon(s); {} to put back at the level "
+              "activation, {} kept for the next save (not given back)",
+              entity, carried.size(), hero ? given.size() : 0u, kept.size());
+}
+
+/// The held entity of `record` in comp24's slots and its slot index, or {0, 0}.
+std::pair<uint32_t, uint32_t> HeldOfRecord(uint8_t* base, uint32_t carrying, uint32_t record) {
+  std::pair<uint32_t, uint32_t> found{0u, 0u};
+  Slots(base, carrying, [&](uint32_t index, uint32_t thing) {
+    if (found.first == 0u && LoadU32(base, thing + kEntityRecord) == record) {
+      found = {thing, index};
+    }
+  });
+  return found;
 }
 
 /// A guest block of `bytes`, or 0.
@@ -235,16 +592,110 @@ uint32_t Alloc(PPCContext& ctx, uint8_t* base, uint32_t bytes) {
   return refii::vfs::CallLhMalloc(ctx, base, bytes);
 }
 
+/// The mod weapons player one's hero carried when its save was written, put back on it after the level
+/// activation: the weapon set's EquipWeaponByRecord, then, for a slot other than the one that equip chooses,
+/// the game's release and attach into the saved slot. The queue is taken whole by every activation; nothing on
+/// a joiner.
+void ReequipCarried(PPCContext& ctx, uint8_t* base) {
+  uint32_t entity = 0u;
+  std::vector<to::Carried> carry;
+  {
+    std::lock_guard lock(K().mutex);
+    entity = std::exchange(K().reequip_entity, 0u);
+    carry = std::exchange(K().reequip, {});
+  }
+  if (carry.empty() || RefiiCoopIsJoiner(base) != 0) {
+    return;  // a joiner: the host arms the bodies it sees
+  }
+  // Still the hero Give queued: alive, UniqueID {1,0} (entity+0x14/+0x18, as OwnerOfEntity reads it).
+  if (!Plausible(entity) || (LoadU8(base, entity + kEntityFlags) & 0x40u) == 0u ||
+      UniqueKey(LoadU32(base, entity + 0x14u), LoadU32(base, entity + 0x18u)) != kSaveHeroKey) {
+    REXLOG_WARN("Refii save sections: {} carried mod weapon(s) not put back: entity 0x{:08X} is not player one's "
+                "hero at the level activation", carry.size(), entity);
+    return;
+  }
+  const uint32_t weapons = refii::fable2::EntityComponentAt(base, entity, kWeaponSet);
+  const uint32_t carrying = refii::fable2::EntityComponentAt(base, entity, kCarrying);
+  if (weapons == 0u || carrying == 0u) {
+    return;
+  }
+  const PPCContext saved = ctx;
+  const uint32_t frame = (saved.r1.u32 - 0x200u) & ~0xFu;
+  const auto call = [&](void (*fn)(PPCContext&, uint8_t*), uint32_t r3, uint32_t r4 = 0u, uint32_t r5 = 0u) {
+    PPCContext work = saved;
+    work.r1.u32 = frame;
+    work.r3.u64 = r3;
+    work.r4.u64 = r4;
+    work.r5.u64 = r5;
+    fn(work, base);
+    return work.r3.u32;
+  };
+  for (const to::Carried& entry : carry) {
+    if (HeldOfRecord(base, carrying, entry.record).first == 0u) {
+      call(rex_CECWeaponSet_EquipWeaponByRecord, weapons, entry.record, 0u);
+    }
+  }
+  for (const to::Carried& entry : carry) {
+    const auto [item, index] = HeldOfRecord(base, carrying, entry.record);
+    if (item == 0u) {
+      REXLOG_WARN("Refii save sections: mod weapon {:08X} was not put back on the hero (the equip made no item)",
+                  entry.record);
+      continue;
+    }
+    PPCContext work = saved;
+    work.r1.u32 = frame;
+    const std::string now = SlotName(work, base, carrying, index);
+    if (now != entry.slot) {
+      const uint32_t name = frame + 0x80u;
+      const uint32_t text = frame + 0xC0u;
+      std::memcpy(base + text, entry.slot.c_str(), entry.slot.size() + 1u);
+      call(rex_lhCharString_CtorFromCStr, name, text, 0xFFFFFFFFu);
+      PPCContext release = saved;
+      release.r1.u32 = frame;
+      release.r3.u64 = carrying;
+      release.r4.u64 = item;
+      refii::mods::CallGuest(release, base, refii::guest::Address(kReleaseEntity));
+      // A held_item handler can cancel the release (rex_CECHeldItems_ReleaseSlot honours e.cancel); attaching a
+      // weapon still in a slot would leave two entries for it.
+      if (HeldOfRecord(base, carrying, entry.record).first == 0u) {
+        call(rex_CECHeldItems_AttachItemToSlot, carrying, name, item);
+      } else {
+        REXLOG_WARN("Refii save sections: mod weapon {:08X} stays in '{}': its release was cancelled", entry.record,
+                    now);
+      }
+      call(rex_lhCharString_Dtor, name);
+    }
+    const auto [after, at] = HeldOfRecord(base, carrying, entry.record);
+    PPCContext check = saved;
+    check.r1.u32 = frame;
+    REXLOG_INFO("Refii save sections: mod weapon {:08X} put back on the hero in '{}' (it was saved in '{}')",
+                entry.record, after != 0u ? SlotName(check, base, carrying, at) : std::string("no slot"), entry.slot);
+  }
+  ctx = saved;
+}
+
 }  // namespace
 
 Part TakeOutPart() { return Part{to::kPartTag, &Take, &After, &Give}; }
 
-void SaveWindow(bool open) { t_save_window += open ? 1 : (t_save_window > 0 ? -1 : 0); }
+Part CarriedPart() { return Part{to::kCarriedTag, &TakeCarried, nullptr, &GiveCarried}; }
+
+void SaveWindow(bool open) {
+  t_save_window += open ? 1 : (t_save_window > 0 ? -1 : 0);
+  WindowClosed();
+}
 
 void ForgetKept() {
   std::lock_guard lock(K().mutex);
   K().by_key.clear();
+  K().carried_kept.clear();
+  K().reequip_entity = 0u;
+  K().reequip.clear();
 }
+
+bool ModRecordsStated() { return AnyModRecord(); }
+
+bool IsStatedModRecord(uint32_t record) { return record != 0u && AnyModRecord() && IsModRecord(record); }
 
 }  // namespace refii::saves
 
@@ -300,7 +751,8 @@ REX_EXTERN(rex_CECInventory_Serialize) {
   refii::vfs::CallLhFree(ctx, base, block);
 }
 
-// The index accessor: r3 the inventory, r4 a ref {item, unit}. TU1 0x824F4360 / disc 0x8261E068.
+// The index accessor: r3 the inventory, r4 a ref {item, unit}. TU1 0x824F4360 / disc 0x8261E068. A mod unit
+// answers its post-give-back index, never -1 (the resolver's signed compare binds -1 to the first item).
 REX_EXTERN(rex_CECInventory_IndexOfItem) {
   REX_FUNC_PROLOGUE();
   using namespace refii::saves;
@@ -359,4 +811,50 @@ REX_EXTERN(rex_CECAppearanceModifiers_SerializeWorn) {
   __imp__rex_CECAppearanceModifiers_SerializeWorn(write, base);
   ctx.r3 = write.r3;
   refii::vfs::CallLhFree(ctx, base, block);
+}
+
+// The weapon set writer: r3 the manager, r6 the write flag. TU1 0x824A92F8 / disc 0x82491C48. Its four last-weapon
+// record ids are fields with no setter, so a mod record among them is stated 0 for the length of the write and put
+// back after; nothing is given back at load, the next draw or switch states them again.
+REX_EXTERN(rex_CECWeaponSetManager_Serialize) {
+  REX_FUNC_PROLOGUE();
+  using namespace refii::saves;
+  const uint32_t manager = ctx.r3.u32;
+  if ((ctx.r6.u32 & 0xFFu) == 0u || !Plausible(manager) || !Active()) {
+    __imp__rex_CECWeaponSetManager_Serialize(ctx, base);
+    return;
+  }
+  constexpr uint32_t kLastWeapon[] = {0x54u, 0x58u, 0x5Cu, 0x60u};
+  uint32_t held[4] = {};
+  bool any = false;
+  for (int i = 0; i < 4; ++i) {
+    held[i] = LoadU32(base, manager + kLastWeapon[i]);
+    if (IsModRecord(held[i])) {
+      StoreU32(base, manager + kLastWeapon[i], 0u);
+      any = true;
+    } else {
+      held[i] = 0u;
+    }
+  }
+  __imp__rex_CECWeaponSetManager_Serialize(ctx, base);
+  if (!any) {
+    return;
+  }
+  for (int i = 0; i < 4; ++i) {
+    if (held[i] != 0u) {
+      StoreU32(base, manager + kLastWeapon[i], held[i]);
+    }
+  }
+  REXLOG_INFO("Refii save sections: the weapon set 0x{:08X} was written without its mod weapon record(s) "
+              "(melee {:08X} ranged {:08X} secondary {:08X} disarmed {:08X})",
+              manager, held[0], held[1], held[2], held[3]);
+}
+
+// The level activation: r3 the entity manager. TU1 0x823640E0 / disc 0x8235F780. When it returns every loaded
+// entity's components have run vf12 (sub_8238D7A0 / sub_82392F70, +0x30); the hero's carried mod weapons go
+// back on it then.
+REX_EXTERN(rex_lhEntityManager_ActivateLevel) {
+  REX_FUNC_PROLOGUE();
+  __imp__rex_lhEntityManager_ActivateLevel(ctx, base);
+  refii::saves::ReequipCarried(ctx, base);
 }

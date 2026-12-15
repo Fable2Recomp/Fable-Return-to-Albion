@@ -108,6 +108,7 @@ public partial class GameUi : Node, IGameTitleUi
 	private readonly Engine_UiWheelItems _wheelItems = new(line => GD.Print(line));
 	private readonly Engine_UiPauseMapKey _pauseMapKey = new();
 	private int _wheelItemsTexturesGeneration = -1;
+	private int _hudTexturesPlayer;
 
 	/// <summary>
 	/// The display boxes and counters as the guest's `GUI.*` calls stated them. Owned state, not
@@ -1560,7 +1561,7 @@ public partial class GameUi : Node, IGameTitleUi
 				Engine_UiExpandableMenu.Item? pageRow = _screenMenu?.Script.Highlighted;
 				pageBook.HostValues = Engine_UiDetailPages.Values(
 					state.ScreenId, pageRow,
-					default, default, new(), default, pageSliders,
+					default, default, default, pageSliders,
 					pageBook.Book?.Strings, optionsPageOpen: true);
 				// The page's placements, switches and slides follow the same row while the
 				// list is dormant — values alone left the picked page's contents where the
@@ -1700,7 +1701,6 @@ public partial class GameUi : Node, IGameTitleUi
 					_screenMenu?.Script.Highlighted,
 					vitals,
 					hero,
-					Fable2Bridge.GetCompletedQuests(),
 					Engine_UiCrimePage.Stated,
 					sliders,
 					abilityBook.Book?.Strings);
@@ -3063,9 +3063,9 @@ public partial class GameUi : Node, IGameTitleUi
 	private Engine_HudSlowTimeDial? _slowTimeDial;
 	private Engine_HudSlowTimeDial? _slowTimeDialTwo;
 
-	/// <summary>`GUI.PlayFullCutscene`'s game-flow state (`sub_82305FE8` builds it; its type
-	/// slot is `li r3,7`).</summary>
-	private const uint FullCutsceneStateVtable = 0x820AED30u;
+	/// <summary>The type id of `GUI.PlayFullCutscene`'s game-flow command: its slot 1 is `li r3,7`
+	/// (TU1 0x8286B838 / disc 0x8269B5D0), and `GUI.StopFullCutscene` pops type 7.</summary>
+	private const uint FullCutsceneType = 7u;
 
 	/// <summary>The guest's letterbox bars: rows 0..100 and H−100..H of its 720-line backbuffer
 	/// (`sub_82296368` 0x822964a4), stated here as a fraction of the height.</summary>
@@ -3185,7 +3185,7 @@ public partial class GameUi : Node, IGameTitleUi
 	/// <summary>True while the top game-flow command is the full cutscene, as the stack's own
 	/// push and pop state it.</summary>
 	internal static bool FullCutscenePlaying() =>
-		HostBridge.GuestAddressToTu1(HostBridge.Stated(HostBridge.StatedValue.FlowTopVtable)) == FullCutsceneStateVtable;
+		HostBridge.Stated(HostBridge.StatedValue.FlowTopType) == FullCutsceneType;
 
 	/// <summary>
 	/// THE FULL CUTSCENE REPLACES THE WHOLE GUI. `sub_82296368` tests the top game-flow state's
@@ -3686,7 +3686,6 @@ public partial class GameUi : Node, IGameTitleUi
 	private bool _worldSpritesTwoFed;
 	private bool _worldSpritesBuiltOnce;
 	private readonly Engine_HudAnchorTracker _pooledAnchorTracker = new();
-	private ulong _lastWorldIconStandGen = ulong.MaxValue;
 
 	private System.Func<Vector3, float?>? _markerDistanceOne;
 	private System.Func<Vector3, float?>? _markerDistanceTwo;
@@ -4284,8 +4283,6 @@ public partial class GameUi : Node, IGameTitleUi
 		}
 	}
 
-	private int _worldIconTick;
-
 	/// <summary>
 	/// A scratch buffer at least <paramref name="length"/> long, grown in place.
 	///
@@ -4314,20 +4311,13 @@ public partial class GameUi : Node, IGameTitleUi
 
 	/// <summary>
 	/// Feeds the world icons: positions every frame (the guest restates them every frame),
-	/// the lit set, titles and art at the registry sampling cadence.
+	/// the lit set, titles and art on every pass of the HUD stand.
 	///
 	/// AND THE REBUILT HUD'S GATE, WHICH IS PER FRAME AND WAS NOT. Whether a HUD piece is dark is
 	/// a per-frame fact — the guest lights a spell charge, parks a quick slot, fades the whole
 	/// layer for a cutscene — and its VALUES are already sampled every frame in
-	/// `Engine_HudView._Process`. Only the gate rode the world icons' registry cadence, because
-	/// it was written into this method to share one element read, so the HUD drew fresh numbers
-	/// through visibility up to thirty frames old: a bar that pops in half a second after the
-	/// menu closes, and a charge that lights and dies between two samples never drawn at all.
-	///
-	/// THE SPLIT IS BY HOW OFTEN THE ANSWER CHANGES, not by what is cheap. Active bits, slides
-	/// and opacity move every frame and are read every frame; which TEXTURE a slot carries
-	/// changes when the player equips something, and stays on the icons' cadence with the lit
-	/// set and the titles.
+	/// `Engine_HudView._Process`. The stand changes only on a guest frame, so it is fed then, and
+	/// on the frames the pointer, the blade or a mod override needs it.
 	/// </summary>
 	private void DriveWorldIcons(bool guestFrame = true, double delta = 0.0)
 	{
@@ -4362,21 +4352,6 @@ public partial class GameUi : Node, IGameTitleUi
 			return;
 		}
 
-		// THE WHEEL IS A ONE-FRAME STATEMENT, so the ordinary cadence cannot serve it.
-		// `sub_826AB1F8` writes all eight sectors' icons and titles in the single frame
-		// `sub_826A9A60` opens the ring, sets the populated flag at `wheel+30` after the
-		// populate returns, and never restates them — there is no per-frame update on that
-		// class. Sampling on the 30-frame cadence therefore catches whatever fraction of the
-		// ring existed at the last multiple of 30, which at the ~19fps one run measured is
-		// most of a second of half-dressed wheel: a widget the player is driving directly has to
-		// sample at the rate they drive it.
-		//
-		// The increment stays on the left so it runs every frame regardless — this is an
-		// EXTRA sampling window, not a replacement clock. It costs the texture-hash walk per
-		// frame for as long as the ring is held, and only then.
-		bool cadence = ++_worldIconTick % WorldIconSampleFrames == 0 ||
-			Fable2Input.QuickWheelHeld;
-
 		// THE GATE RUNS EVERY FRAME AGAIN, because the read it was rationing is no longer a
 		// read. It went 30-frame -> per-frame -> every third frame, and each move was the right
 		// call for the cost at the time: per-frame cost 8.4ms, all of it marshalling 3,431
@@ -4394,10 +4369,10 @@ public partial class GameUi : Node, IGameTitleUi
 		// reads are cached rather than retired with them, because "the cache made it free" is
 		// exactly the kind of claim this project has been caught asserting. The number is what
 		// says the seed is holding; a gate that climbs back towards its old cost means something
-		// is marking the HUD stale every frame. Averaged over the cadence, so the line is one
-		// number a second rather than noise.
+		// is marking the HUD stale every frame. Averaged over 1800 fed frames, so the line is one
+		// number rather than noise.
 		bool hudValid = _hud is not null && GodotObject.IsInstanceValid(_hud);
-		bool needHudFeed = guestFrame || cadence || Fable2Input.QuickWheelHeld ||
+		bool needHudFeed = guestFrame || Fable2Input.QuickWheelHeld ||
 			Fable2Input.SpellsMenuHeld ||
 			_hudOverrideGeneration != Engine_UiHudOverrides.Generation || (hudValid && _hud!.ElementActive is null);
 		long began = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -4453,17 +4428,33 @@ public partial class GameUi : Node, IGameTitleUi
 			_hudResolve.Apply(slides, active, statedOpacity, _hudStand.SwitchedOn);
 			_hudResolveTicks += System.Diagnostics.Stopwatch.GetTimestamp() - resolveBegan;
 
-			if (cadence || _hudStand.Generation != _lastWorldIconStandGen ||
-				_worldIcons.HasDeferredBuild || (_worldIconsTwo?.HasDeferredBuild ?? false))
+			// THE ART: the textures told to the HUD's elements, under a mod's icon overrides, refilled
+			// when one of its inputs moved.
+			bool texturesStale = _hudTextures is null || _hudTextures.Length != _hudStand.Count ||
+				_hudTexturesGeneration != _hudStand.Generation ||
+				_hudOverrideGeneration != Engine_UiHudOverrides.Generation ||
+				_wheelItemsTexturesGeneration != _wheelItems.Generation ||
+				_hudTexturesPlayer != HudLocalPlayer ||
+				(hudValid && (_hud!.LiveTextures is null ||
+					_hudRegistryTexturesGeneration != _hud.Values.RegistryGeneration || ModWheelIconsStale));
+			uint[] iconTextures = texturesStale ? HudTextures(_hudStand) : _hudTextures!;
+			if (texturesStale)
 			{
-				_lastWorldIconStandGen = _hudStand.Generation;
-				uint[]? iconTextures = HudTextures(_hudStand);
-				_worldIcons.Sample(_hudResolve.Drawn, _hudStand.Texts, iconTextures);
-				if ((Engine_Views.Split || _holdPromptTwo is not null) &&
-					_worldIconsTwo is not null && GodotObject.IsInstanceValid(_worldIconsTwo))
+				// The overrides are per player: a co-op client-role flip refills them.
+				_hudTexturesPlayer = HudLocalPlayer;
+				if (!hudValid)
 				{
-					_worldIconsTwo.Sample(_hudResolve.Drawn, _hudStand.Texts, iconTextures);
+					_wheelItemsTexturesGeneration = _wheelItems.Generation;
 				}
+			}
+
+			// THE LIT SET IS THE RESOLVED DRAW GATE, which moves on told `active` writes and slides
+			// as well as on texts and textures, so the icons take it on every stand pass.
+			_worldIcons.Sample(_hudResolve.Drawn, _hudStand.Texts, iconTextures);
+			if ((Engine_Views.Split || _holdPromptTwo is not null) &&
+				_worldIconsTwo is not null && GodotObject.IsInstanceValid(_worldIconsTwo))
+			{
+				_worldIconsTwo.Sample(_hudResolve.Drawn, _hudStand.Texts, iconTextures);
 			}
 
 			if (hudValid)
@@ -4476,15 +4467,12 @@ public partial class GameUi : Node, IGameTitleUi
 				_hud.ActiveInputs = active;
 				_hud.StatedOpacity = statedOpacity;
 
-				// THE ART: the textures told to the HUD's elements, under a mod's icon overrides.
-				if (cadence || _hud.LiveTextures is null || _hudTexturesGeneration != _hudStand.Generation ||
-					_hudOverrideGeneration != Engine_UiHudOverrides.Generation ||
-					_hudRegistryTexturesGeneration != _hud.Values.RegistryGeneration || ModWheelIconsStale ||
-					_wheelItemsTexturesGeneration != _wheelItems.Generation)
+				// The art, with the mod wheel's icons on its wedges.
+				if (texturesStale)
 				{
 					_hudRegistryTexturesGeneration = _hud.Values.RegistryGeneration;
 					_wheelItemsTexturesGeneration = _wheelItems.Generation;
-					_hud.LiveTextures = ModWheelIcons(doc, HudTextures(_hudStand));
+					_hud.LiveTextures = ModWheelIcons(doc, iconTextures);
 				}
 
 				// AND THE TRANSFORMS: the stand's tracks and told writes — a meter's bar scale is its
@@ -4515,7 +4503,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 			_hudFeedTicks += System.Diagnostics.Stopwatch.GetTimestamp() - began;
 			++_hudFeedFrames;
-			if (cadence && _hudFeedFrames >= 1800)
+			if (_hudFeedFrames >= 1800)
 			{
 				double ms = _hudFeedTicks * 1000.0
 					/ System.Diagnostics.Stopwatch.Frequency / _hudFeedFrames;
@@ -5980,7 +5968,7 @@ public partial class GameUi : Node, IGameTitleUi
 			: null;
 		book.HostValues = Engine_UiDetailPages.Values(
 			upId, row,
-			default, default, new(), default, default,
+			default, default, default, default,
 			book.Book?.Strings, optionsPageOpen: false);
 		book.HostActive = Engine_UiDetailPages.Active(upId, row);
 		book.HostOpacity = Engine_UiDetailPages.Opacities(upId, row);
@@ -9700,7 +9688,7 @@ public partial class GameUi : Node, IGameTitleUi
 				: string.Empty));
 	}
 
-	/// <summary>The HUD's texture hashes, one exactly-sized array refilled in place per cadence.</summary>
+	/// <summary>The HUD's texture hashes, one exactly-sized array refilled in place when its inputs move.</summary>
 	private uint[]? _hudTextures;
 
 	/// <summary>
@@ -10412,9 +10400,6 @@ public partial class GameUi : Node, IGameTitleUi
 	/// widget names no population script.
 	/// </summary>
 	private System.Collections.Generic.IReadOnlyDictionary<uint, int>? _screenOwners;
-
-	/// <summary>Frames between world-icon texture samples outside a held wheel.</summary>
-	private const int WorldIconSampleFrames = 30;
 
 	/// <summary>
 	/// WHAT A FOLLOW READS, each as the count or value that moves when it does: the stated live

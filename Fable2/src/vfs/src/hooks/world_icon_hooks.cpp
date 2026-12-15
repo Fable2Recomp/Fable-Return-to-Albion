@@ -32,15 +32,19 @@
 //     and 39 get no title. The pooled `sub_828253F8` writes its elements' texts (element hooks).
 //   - Timed or persistent: the Init's own `sub_821AB450(type)` — timed types get +48 = 5 s and
 //     +52 = 0 (0x828204dc..0x828204f4).
+//   - The anchor: the icon's own getter `sub_821DEDA0` / `sub_821DE960` (r3 the out vector, r4 the
+//     icon) recomputes it when the dirty bit +72 is set (offset +32 plus head height and stacking,
+//     `stvx128 v127, r28, r26`, r26 = 112, at 0x821df0dc / 0x821dec9c) and returns it in *out
+//     (`stvx128 v0, r0, r27` at 0x821df0f0 / 0x821decb0). Every tick lhPromptManager_Update asks
+//     each icon whether it lives (vf +20, CWorldIconBase_vf5 `sub_821C3120` / `sub_821C3320`, which
+//     calls the getter at 0x821c31d0 / 0x821c33d0 before answering yes) and Updates it only then
+//     (vf +16, 0x821c5e00 / 0x821c5e70); the pooled Update calls it too (0x82824de8 / 0x827d17c0).
 // THE END: every icon class ends in the base destructor `sub_82820348` / `sub_827D27C0`
 // (CWorldIcon3D 0x828245b0, the pooled `sub_82824B38` 0x82824bb4): the manager's erase
 // `sub_823DDDD8` (Remove 0x821bd8c0, the update 0x821c5e34, the clear `sub_823DD918` 0x823dd9c8)
 // drops the vector's reference and the last one destroys it.
 //
-// WHAT NO CALL STATES — READ, not stated. Each tick lhPromptManager_Update asks every icon whether
-// it lives (vf +20, CWorldIconBase_vf5 `sub_821C3120`, which resolves the anchor through
-// `sub_821DEDA0`: +112 = the descriptor's offset plus head height and stacking, `stvx128` with
-// r26 = 112) and Updates it (vf +16, 0x821c5e00). The Update moves the icon's own state: CWorldIcon3D's
+// WHAT NO CALL STATES — READ, not stated. The Update (vf +16) moves the icon's own state: CWorldIcon3D's
 // lhWorldIcon_Update (`sub_82241AD8` / `sub_82241AE0`) — seconds left +48, age +68, the opacity
 // tween +160 between +156 and +164 (its targets: fade out from age 4 s for a timed type,
 // 0x82241c58; in or out across the type's distance gate `sub_822D77A0`), the hero distance² +132,
@@ -73,6 +77,7 @@ PPC_EXTERN_FUNC(__imp__rex_lhWorldIconBase_SetColour);
 PPC_EXTERN_FUNC(__imp__rex_lhWorldIcon3D_SetType);
 PPC_EXTERN_FUNC(__imp__rex_lhWorldIcon3D_SetText);
 PPC_EXTERN_FUNC(__imp__rex_lhWorldIconPooled_Update);
+PPC_EXTERN_FUNC(__imp__rex_lhWorldIconBase_GetAnchor);
 
 namespace {
 
@@ -100,6 +105,7 @@ struct Stated {
   std::string key;
   std::string title;
   std::string amount;
+  float anchor[3]{};  // the anchor getter's last return
 };
 
 std::mutex g_lock;
@@ -176,8 +182,9 @@ float GuestSize(const PPCContext& ctx, uint8_t* base, uint32_t icon) {
                                                                                : 0.0f;
 }
 
-/// Writes the icon into the shared table: the stated fields, and — after an Update — the fields its
-/// Update moved (`updated`; read, see the file note). `visible` as refii_bridge_world_icon_stated.
+/// Writes the icon into the shared table: the stated fields, and — after an Update — its stated
+/// anchor and the fields its Update moved (`updated`; read, see the file note). `visible` as
+/// refii_bridge_world_icon_stated.
 void Publish(const PPCContext& ctx, uint8_t* base, uint32_t icon, const Stated& stated, bool updated,
              int32_t visible) {
   const bool pooled = stated.kind == REFII_WORLD_ICON_CLASS_HUD_ELEMENT;
@@ -196,9 +203,9 @@ void Publish(const PPCContext& ctx, uint8_t* base, uint32_t icon, const Stated& 
 
   uint32_t alpha = 0u;
   if (updated) {
-    values[0] = LoadF32(base, icon + 112u);
-    values[1] = LoadF32(base, icon + 116u);
-    values[2] = LoadF32(base, icon + 120u);
+    values[0] = stated.anchor[0];
+    values[1] = stated.anchor[1];
+    values[2] = stated.anchor[2];
     if (pooled) {
       values[0] += LoadF32(base, icon + 144u);
       values[1] += LoadF32(base, icon + 148u);
@@ -365,9 +372,28 @@ REX_EXTERN(rex_lhWorldIconBase_Destroy) {
   }
 }
 
+// The anchor getter (TU1 `sub_821DEDA0`, disc `sub_821DE960`): r3 the out vector, r4 the icon; it
+// returns the out vector holding the anchor. Kept on the icon's record when an Init stated it.
+REX_EXTERN(rex_lhWorldIconBase_GetAnchor) {
+  REX_FUNC_PROLOGUE();
+  const uint32_t icon = ctx.r4.u32;
+  __imp__rex_lhWorldIconBase_GetAnchor(ctx, base);
+  const uint32_t out = ctx.r3.u32;
+  if (!Plausible(icon) || !Plausible(out)) {
+    return;
+  }
+  const float anchor[3] = {LoadF32(base, out), LoadF32(base, out + 4u), LoadF32(base, out + 8u)};
+  std::lock_guard<std::mutex> guard(g_lock);
+  auto& table = StatedIcons();
+  const auto it = table.find(icon);
+  if (it != table.end() && it->second.kind != 0u) {
+    std::memcpy(it->second.anchor, anchor, sizeof anchor);
+  }
+}
+
 // The pooled icon's Update, vf +16 (TU1 `sub_82824D60`, disc `sub_827D1738`): r3 the icon. Drawn
-// once its first placement ran (+160 cleared at 0x82825210 / 0x827D1BE8); the anchor is +112 plus
-// the lift +144 (`vaddfp128` 0x8282509c).
+// once its first placement ran (+160 cleared at 0x82825210 / 0x827D1BE8); the anchor is the
+// getter's (called at 0x82824de8 / 0x827d17c0) plus the lift +144 (`vaddfp128` 0x8282509c).
 REX_EXTERN(rex_lhWorldIconPooled_Update) {
   REX_FUNC_PROLOGUE();
   const uint32_t icon = ctx.r3.u32;

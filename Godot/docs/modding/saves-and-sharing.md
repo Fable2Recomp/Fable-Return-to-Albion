@@ -1,7 +1,7 @@
 # Saves, sharing and co-op sync
 
-How a mod travels to players, how two co-op players agree on their mods, and how mods fuse into a
-save without breaking it.
+How a mod travels to players, how two co-op players agree on their mods, and how a mod's items are
+kept with a save without breaking it.
 
 ## Contents
 
@@ -16,7 +16,9 @@ save without breaking it.
   - [The save's layers](#the-saves-layers)
   - [When a save is stamped](#when-a-save-is-stamped)
   - [When a save is loaded](#when-a-save-is-loaded)
+  - [Co-op: player two's and a joiner's items](#co-op-player-twos-and-a-joiners-items)
   - [On an Xbox 360 or in Xenia](#on-an-xbox-360-or-in-xenia)
+  - [What is not kept yet](#what-is-not-kept-yet)
   - [For a mod author](#for-a-mod-author)
   - [Snapshots: a quicksave and a quickload](#snapshots-a-quicksave-and-a-quickload)
 
@@ -121,23 +123,23 @@ Archon's Toolbox and relaunch").
 
 ## Mods and saves
 
-Mods fuse into a save: a mod's items and equipment are record ids in the game's own inventory
-data, a mod's player values live in the player store beside the save, and `RefiiModSave` is in
-the save's Lua table. Refii stamps every save with the mod set it was written under, tells the
-player before a save made with mods that are now missing loads, and holds those mods' player values
-beside it until they are enabled again. The game's own files are written and read by the game alone,
-exactly as on a console: a Refii save stays the console game's format.
+A save made under mods stays a save the unmodded game can read, apart from the cases under
+[What is not kept yet](#what-is-not-kept-yet). A mod's items are kept out of the game's own files
+and stored in Refii's files beside the save. A mod's player values live in the player store beside
+the save, and `RefiiModSave` is in the save's Lua table. Refii stamps every save with the mod set
+it was written under. Before a save made with mods that are now missing loads, it tells the player.
+It holds those mods' items and player values beside the save until the mods are enabled again.
 
 ### The save's layers
 
 A save is the folder `user_data_root/<xuid>/4D5307F1/00000001/<name>/` — Xenia's content layout —
-holding the game's seven files byte for byte as the console writes them. Refii's own files beside
-them form layers that apply only when present; the game reads none of them.
+holding the game's seven files in the console's own format. Refii's own files beside them form
+layers that apply only when present; the game reads none of them.
 
 | Layer | File(s) | Present | Holds |
 |---|---|---|---|
-| base | the game's seven files | always | the save, as a 360 or Xenia reads it |
-| `refii` | `refii_save.json` → `"refii"`; `refii_player.txt`, `refii_blob_*.bin` | a save written by Refii | the build, when, and the player store's saved values |
+| base | the game's seven files | always | the save, as a 360 or Xenia reads it, with no mod item in it apart from the cases under [What is not kept yet](#what-is-not-kept-yet) |
+| `refii` | `refii_save.json` → `"refii"`; `refii_player.txt`, `refii_blob_*.bin` | a save written by Refii | the build, when, the player store's saved values, and the mod items kept out of the game's files: `refii_blob_refii.mods.main.bin` and `refii_blob_refii.mods.failquest.bin` for the world, `refii_blob_refii.hero.mods.bin` and `refii_blob_refii.hero.mods.failquest.bin` for the hero (the second of each pair goes with the game's fail-quest save). Player two's hero has `refii_blob_refii.hero.mods.bin` only, kept with player two's own save; there is no fail-quest file for player two |
 | `mods` | `refii_save.json` → `"mods"` | a save written under at least one mod, or holding something for one | the stamp and what is held |
 | `archon` | `refii_save.json` → `"archon"` | a save written with Archon's Toolbox installed | the toolbox's bank hash, runner version and enabled mods |
 
@@ -171,20 +173,33 @@ them form layers that apply only when present; the game reads none of them.
   `session` (applied for a co-op session only: it never fuses, and its absence raises no box),
   `records` (the GDB record ids the mod's patch ADDS) and `keys` (the save-key prefixes the mod
   owns: its name and a dot).
-- `held` is what is kept for a mod beside the save: the player store's lines under a missing mod's
-  prefixes (held at a load, put back when the mod is enabled again), and the inventory items, worn
-  modifiers and weapon ids an earlier build took out of the game's files. Those records are in no
-  game file; they stay here as they are and are never dropped.
+- `held` is what is kept for a missing mod in the JSON: the player store's lines under its
+  prefixes (held at a load, put back when the mod is enabled again). Its item lists — `inventory`,
+  `worn`, `melee`, `ranged` and `entities`, and the same lists under `failquestsave` — are only in
+  saves an earlier Refii build wrote; they stay as they are and are never dropped. Mod items in
+  saves written now are in the `refii_blob_*.bin` files above.
 - Archon's Toolbox mods are listed on the "Mods in this save" page under their own heading, and
   nothing of theirs is filtered: their state lives inside the save's script table, which cannot be
   cut apart safely, so it stays verbatim and the toolbox's own runner deals with a missing mod.
 
 ### When a save is stamped
 
-After the game writes a save — manual, autosave, checkpoint, player one's and player two's, an
-online joiner's own — the sidecar is written: the running set, the `refii` layer, and everything
-held. A mod the save never saw is safe to add: no box, and the next save stamps it. The game's own
-files are written by the game alone; Refii never opens one for writing.
+When the game writes a save — manual, autosave, checkpoint — every item made from a record your
+patch adds is left out of what it writes:
+
+- the item in the hero's inventory, a chest's, a shop's, another character's or the dog's;
+- the item when it is worn;
+- the weapon set's memory of the last melee, ranged, secondary and disarmed weapon, when that
+  weapon is your item. The game saves "no last weapon" there instead.
+
+Nothing is taken from the running game. The items stay where they were, and the game writes its
+files as if they had never been given. What was left out — each item's record and how many — is
+kept in the `refii_blob_*.bin` files beside the save. Player two's and an online joiner's saves
+follow the same rule for their own hero; see
+[Co-op: player two's and a joiner's items](#co-op-player-twos-and-a-joiners-items).
+
+The sidecar is then written: the running set, the `refii` layer, and everything held. A mod the
+save never saw is safe to add: no box, and the next save stamps it.
 
 ### When a save is loaded
 
@@ -198,30 +213,111 @@ Presence is by NAME: a mod present at another version is not missing.
   it; **Cancel** leaves the front end on the save list.
 - Held keys of a mod enabled again are put back into the player store before the game reads the save.
 
-The game's files are read as they are. A missing mod's item in them is read by the game as an
-unresolved entry (the game tolerates one: a dead inventory entry, a worn modifier that adds nothing),
-and it is a whole item again once the mod is enabled. Once the save's Lua table is loaded
-(`save_loaded`), the missing mods' `RefiiModSave` keys are dropped. Player two's kit read off a save
-leaves a missing mod's records out; online, a joiner's own save is checked on the joiner's machine.
+The game reads its own files, which hold none of your items. As each character, chest or shop is
+built, Refii gives its kept items back through the game's own "add one item" call and wears again
+what was worn. A give-back is not a pickup: no `item_added` event is raised for it. Wearing a kept
+item again is the game's own "wear" call, so `clothing_worn` IS raised for each item worn again.
+Do not cancel it while a save loads: a cancelled one leaves the item in the inventory, not worn,
+and the next save keeps it that way.
+
+- **Your mod is enabled:** the items come back where they were.
+- **A weapon of yours that player one's hero carried** goes back on the hero once the game has
+  set up every character of the loaded level: the game's own "equip weapon" call puts it in its
+  sheath slot, and if it was drawn it is moved into the hand, as the game does for its own weapons.
+  That equip raises `weapon_equipped` once for it and plays the game's draw shimmer. Player two's
+  weapon comes back through the co-op kit's weapon pick instead, in its sheath slot. An older
+  Refii build reading the save gives the item back to the inventory, not to the slot.
+- **Your mod is missing:** its items are not given, and stay kept beside the save, with the slot a
+  carried weapon was in. The next save carries them again, and they come back on the first load
+  with the mod enabled.
+- **An item the game cannot make** (for example, your patch no longer adds that record): it is
+  kept the same way, never dropped.
+- **Your mod is switched off while the game runs:** its items are still in the world, and they are
+  still left out of every save for as long as the game keeps running.
+
+Once the save's Lua table is loaded (`save_loaded`), the missing mods' `RefiiModSave` keys are
+dropped. Player two's kit read off a save leaves a missing mod's records out; online, a joiner's
+own save is checked on the joiner's machine.
+
+### Co-op: player two's and a joiner's items
+
+The second hero follows the same rule as player one's: its mod items are kept out of the game's
+files and kept in Refii's own file beside that player's save.
+
+- **Couch co-op.** When player two's save is written, the hero's mod items are left out of it and
+  kept in player two's `refii_blob_refii.hero.mods.bin`. When player two joins and the hero is
+  made, those items are given back once, the same way as player one's. If player one loads a
+  save while player two is in, player two's kept items are not lost: they are given back when
+  player two's hero is made again.
+- **Online, on the joiner's machine.** The joiner's own hero is handled the same way: its mod
+  items are kept out of the joiner's own save and kept beside it, on the joiner's machine.
+- **Online, on the host's machine.** The joiner's hero is not the host's to keep. Nothing is taken
+  out of it on the host, and the host's save holds nothing of the joiner's hero.
+
+**Not yet proven in a run:** all of the co-op handling above is in the build but has not yet been
+checked in a running game. In particular, it is not yet known whether the host sees an item that
+was given back to an online joiner's hero on the joiner's machine. Until those runs are done, do
+not rely on a co-op partner's mod items coming back.
 
 ### On an Xbox 360 or in Xenia
 
 A Refii save folder copied into a Xenia profile's `4D5307F1/00000001/` loads there; a real 360
 takes the same files wrapped into a console-signed package (Refii does not sign one). Copy the
-game's seven files; Refii's own files beside them stay behind. No bundled mod puts a record of
-its own into a save. An item a third-party mod adds is, for now, written by the game into its own
-files like any item, and a stock game shows it as an unknown entry.
+game's seven files; Refii's own files beside them stay behind. Because the game's files hold no
+mod items, a stock game loads the save without them, as though they had never been picked up,
+apart from the cases under [What is not kept yet](#what-is-not-kept-yet). The items stay in
+Refii's own files, in the save folder Refii keeps. A mod record that does reach the game's files
+that way shows to a stock game as an unknown entry.
+
+### What is not kept yet
+
+These are current limits. Plan your mod around them:
+
+- **A saved reference to your item resolves to nothing in a game without your mod.** The game keeps
+  a few references to a single item by its place in the owner's inventory: an item pointer
+  (`CInventoryItemPtr`) kept in the saved script state, and the link from an entity made from an
+  inventory item back to that item. Refii saves your item's place as the one it has after the load
+  gives it back, so under Refii the reference finds your item again. A stock game or Xenia, which
+  gives nothing back, finds no item at that place.
+- **Your item comes back unworn if the hero had taken it off to swim.** While the hero swims, the
+  game takes some worn items off and remembers them to put back on. A save made then keeps your
+  item in the inventory, not worn.
+- **An entity made from your record is not saved.** The game never writes it, whatever its type: a
+  spawned creature, chest or door is gone after a load (spawn it again from your script after
+  `save_loaded`). A weapon of yours that player one's hero carried is the exception: Refii keeps
+  the slot it was in and puts it back there after the load (see
+  [When a save is loaded](#when-a-save-is-loaded)). A stock game or Xenia, which gives nothing back,
+  loads the hero with that slot empty.
+- **Your record inside some other game systems is not left out.** An augment, a shop's restock list
+  or a bullet type that is your record, put into the game's own data, is written into the game's
+  files as it is. Titles, expressions, abilities and gifts of your record are refused instead (see
+  [What a mod record is refused](reference-calls.md#what-a-mod-record-is-refused)). Keep your
+  records to items the player carries or wears.
+- **If the game's base database cannot be read,** nothing is left out (see
+  [For a mod author](#for-a-mod-author)).
 
 ### For a mod author
 
-- **Declare the records you add in your patch.** The stamp's `records` are what your `.gdb.tu` /
-  `.gdb.csv` adds; an item given any other way is not known as yours when your mod is missing.
+- **Add your items as new records in your patch.** Only a record your `.gdb.tu` / `.gdb.csv` ADDS
+  is kept out of the game's files and listed in the stamp's `records`. An item made by overriding a
+  game record is still the game's item and is saved like one. Kept items come back by the record
+  id they were kept under, so keep that id stable (below).
+- **If the game's base database cannot be read,** your records cannot be told from the game's own,
+  nothing is left out, and your items are written into the game's files. The log says so with a
+  `[gdb-patch]` warning naming the file.
 - **Namespace your save keys.** Player store keys and `RefiiModSave` keys must start with your
   mod's folder name and a dot (`souls_combat.level`): that prefix is what is held and put back.
 - **Keep ability levels in the player store** (`levelKey` in `ui/abilities.json`), never in the
   game's `HeroAbility` stats: the game's loader has no bound on that index.
 - **Keep record ids stable across versions.** A new version is not a missing mod: a save stamped
   with 0.1.0 loads under 0.2.0 as it is and is re-stamped on the next save.
+- **A new placement made in the level editor never reaches the game.** The editor gives every new
+  placement, a duplicated node too, a record of its own: your level `.gdb.tu` adds it, and
+  `<level>.save.tu` places it. The game's save would write that record, and a game without your mod
+  has none, so the mount refuses every such placement, in the game and in the editor alike, with a
+  warning that names the mod, the file and the records. A level mod keeps its moves and removals of
+  the game's own entities and its layer and load-state changes. A whole `<level>.save` you ship is
+  not filtered; ship a `.save.tu`.
 
 ### Snapshots: a quicksave and a quickload
 

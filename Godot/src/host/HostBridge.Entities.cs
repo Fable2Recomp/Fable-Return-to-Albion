@@ -1298,19 +1298,16 @@ public static partial class HostBridge
 	}
 
 	/// <summary>
-	/// The hero's DERIVED state — the guest accessors' own answers, which add GDB script
-	/// constants, real-estate and worship terms and a renown modifier to the base values
-	/// <see cref="HeroVitals"/> carries. The logbook's personality bands are tested at 0.375 and
-	/// 0.625 of the normalised range, so the base names the wrong title near every threshold.
-	/// Sampled by the pump on the guest's own thread, the only one allowed to call them.
+	/// The hero's DERIVED state the pump samples on the guest's own thread: the displayed renown
+	/// (`lhHeroStats_GetRenown`, which adds modifier 10 to the field), the worn title's record as the
+	/// stats setter stated it (`Lua_Stats_SetTitleRecord`, 0 when none was stated), the dog and the
+	/// spell damage. The morality, purity, title text and attractiveness pages are the guest's own
+	/// fills (`@PageFill 17 pages`, `@Slider.Set`).
 	/// </summary>
 	public readonly record struct HeroDerived(
 		bool Known,
-		float Morality, float MoralityMin, float MoralityMax,
-		float Purity, float PurityFraction,
 		int Renown,
-		string TitleTag,
-		float[] Attractiveness, float AttractivenessFraction,
+		uint TitleRecord,
 		bool DogKnown, int DogCombat, int DogSearching, int DogState, string DogName,
 		uint DogNameKey,
 		uint[] DogTrickIds,
@@ -1318,9 +1315,6 @@ public static partial class HostBridge
 		uint DogDefinition = 0u,
 		uint DogEntity = 0u)
 	{
-		/// <summary>Morality as a 0..1 position in its own range — what the bands are tested on.</summary>
-		public float MoralityFraction => Span(Morality, MoralityMin, MoralityMax);
-
 		/// <summary>
 		/// Whether the dog has learned the trick with this GDB record id — a RECORD ID, not a
 		/// name hash: the guest runs `FNV1(name)` through its hash-to-id table before storing.
@@ -1342,12 +1336,6 @@ public static partial class HostBridge
 
 			return false;
 		}
-
-		/// <summary>
-		/// A degenerate range answers 0.5, not a divide-by-zero.
-		/// </summary>
-		private static float Span(float value, float min, float max) =>
-			max - min <= float.Epsilon ? 0.5f : (value - min) / (max - min);
 	}
 
 	/// <summary>Reads the hero's vitals. See <see cref="HeroVitals"/>.</summary>

@@ -108,17 +108,15 @@ public static partial class Fable2Bridge
 		// Twelve words: the bridge fills slots 0..11 and clamps to the capacity given, so a
 		// shorter buffer silently drops the trick count and the flags read below.
 		var words = new uint[12];
-		var values = new float[26];
-		var title = new byte[64];
+		var spell = new float[6];
 		var dog = new byte[64];
 		var tricks = new uint[32];
 		int known;
 		try
 		{
 			known = RefiiHostGetHeroDerived(
-				words, (uint)words.Length, values, (uint)values.Length,
-				title, (uint)title.Length, dog, (uint)dog.Length,
-				tricks, (uint)tricks.Length);
+				words, (uint)words.Length, spell, (uint)spell.Length,
+				dog, (uint)dog.Length, tricks, (uint)tricks.Length);
 		}
 		catch (EntryPointNotFoundException)
 		{
@@ -130,19 +128,10 @@ public static partial class Fable2Bridge
 			return default;
 		}
 
-		var attractiveness = new float[11];
-		System.Array.Copy(values, 6, attractiveness, 0, 11);
-
-		var spell = new float[6];
-		System.Array.Copy(values, 20, spell, 0, 6);
-
 		return new HeroDerived(
 			true,
-			values[0], values[1], values[2],
-			values[3], values[4],
 			unchecked((int)words[1]),
-			Utf8(title),
-			attractiveness, values[17],
+			words[4],
 			words[2] != 0u,
 			unchecked((int)words[5]), unchecked((int)words[6]),
 			unchecked((int)words[3]), Utf8(dog), words[9],
@@ -244,11 +233,6 @@ public static partial class Fable2Bridge
 	private static extern uint RefiiHostGetPauseTokens([Out] float[] outFloats, uint capacity, out uint dogEntity);
 
 	[DllImport(Library)]
-	private static extern uint RefiiHostGetCompletedQuests(
-		uint index, out uint outRecord, out int outMoney, out int outRenown,
-		byte[] outConclusion, uint conclusionCapacity);
-
-	[DllImport(Library)]
 	private static extern int RefiiHostConsentTake(out uint ticket, out int kind, out int asker, out int detail,
 		[Out] byte[] text, uint capacity);
 
@@ -257,9 +241,8 @@ public static partial class Fable2Bridge
 
 	[DllImport(Library)]
 	private static extern int RefiiHostGetHeroDerived(
-		uint[] words, uint wordCapacity, float[] values, uint valueCapacity,
-		byte[] titleTag, uint titleCapacity, byte[] dogName, uint dogCapacity,
-		uint[] trickIds, uint trickCapacity);
+		uint[] words, uint wordCapacity, float[] spellDamage, uint spellCapacity,
+		byte[] dogName, uint dogCapacity, uint[] trickIds, uint trickCapacity);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostGetHeroInventoryItems(uint[]? outWords, uint wordCapacity);

@@ -378,7 +378,6 @@ const bool g_fable2_registered = [] {
     callbacks.read_hud_pulser_states = &Fable2GetHudPulserStates;
     callbacks.read_screen_fade = nullptr;
     callbacks.read_options_sliders = &Fable2GetOptionsSliders;
-    callbacks.read_languages = &Fable2GetLanguages;
     callbacks.find_component = &Fable2FindComponent;
     callbacks.read_skeleton_key = &Fable2SkeletonKey;
     callbacks.entity_uid_offset = 20u;

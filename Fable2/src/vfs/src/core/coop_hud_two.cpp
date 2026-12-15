@@ -1,6 +1,6 @@
-// refii — PLAYER TWO'S SPLIT-SCREEN HUD: their targeted readout and d-pad icons, as the pump states
-// them from the guest's own builders and driver called for hero two (hooks/guest_tick_pump.cpp,
-// SamplePlayerTwoHud; hooks/p2_targeted_stated.cpp), read by the host bridge. Here, in refii_vfs,
+// refii — PLAYER TWO'S SPLIT-SCREEN HUD: their targeted readout and d-pad icons, as hero two's own
+// player update states them from the guest's own builders and driver called for hero two
+// (hooks/p2_hud_stated.cpp; hooks/p2_targeted_stated.cpp), read by the host bridge. Here, in refii_vfs,
 // because both link it.
 
 #include <cstdint>

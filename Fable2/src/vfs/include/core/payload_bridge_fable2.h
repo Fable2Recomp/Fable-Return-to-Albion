@@ -272,7 +272,14 @@ uint32_t refii_bridge_hero_inventory_items_snapshot(uint32_t* out, uint32_t word
 /// record count, 0 for any other player, and copies as many whole records as fit.
 void refii_bridge_publish_player_inventory(int32_t player, const uint32_t* words, uint32_t count);
 uint32_t refii_bridge_player_inventory_snapshot(int32_t player, uint32_t* out, uint32_t word_capacity);
-void refii_bridge_publish_quests(const void* entries, uint32_t count);
+/// THE TITLE RECORD a stats component holds, as the guest stored it at c57+0x5C. Three writers, each stated
+/// by its hook (mod_events.cpp): the setter `Lua_Stats_SetTitleRecord(c57, &name)` (TU1 0x824D8568 / disc
+/// 0x8249F6E0; `std r26,0x5C(r30)` 0x824D8608 / 0x8249F780, only for a title the hero has unlocked; called
+/// by the title deed 0x8296CD98 / 0x828E9480 and from Lua), the stats' own load CECStats_vf9 (`stw
+/// r10,0x5C(r17)` 0x824DCAD0 / 0x824A3360) and the stats constructor (`stw r30,0x5C(r31)` with r30 = 0,
+/// 0x824D5594 / 0x8249C73C). `refii_bridge_title_record` answers 0 for a component never stated.
+void refii_bridge_state_title_record(uint32_t stats, uint32_t record);
+uint32_t refii_bridge_title_record(uint32_t stats);
 
 /// 1 while a captured menu row stands for the inventory item `item` (its guest address), else 0
 /// (guest_tick_pump_state.cpp; refii::vfs::MenuRowsHoldItem).

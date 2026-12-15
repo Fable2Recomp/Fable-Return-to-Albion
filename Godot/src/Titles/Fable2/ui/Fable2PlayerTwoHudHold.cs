@@ -6,7 +6,7 @@ namespace Refii.Titles.Fable2;
 /// </summary>
 /// <remarks>
 /// <para>The guest's builders state hero two's d-pad and title while the guest is told the screen
-/// is split (guest_tick_pump.cpp SamplePlayerTwoHud asks RefiiCoopSplitScreen, which follows
+/// is split (p2_hud_stated.cpp asks RefiiCoopSplitScreen, which follows
 /// <c>CoopSplitScreen:</c>, GameSplitView.GuestSplit), or a hero player two shares it. Hybrid's swap draws player two's half for up
 /// to Engine_CameraScreens.SwapSeconds on either side of that: at the rejoin the guest is told
 /// "shared" at once while the half runs back into the shared picture, and at the split the half is

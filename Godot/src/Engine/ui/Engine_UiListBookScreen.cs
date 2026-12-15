@@ -185,7 +185,7 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 		Engine_UiExpandableMenu.Item? row = _menu?.Highlighted;
 		System.Collections.Generic.IReadOnlyDictionary<string, string> values = Engine_UiDetailPages.Values(
 			screenId, row,
-			default, default, EmptyQuests, default, default,
+			default, default, default, default,
 			_book!.Book?.Strings);
 		_page?.Fill(values, Engine_UiDetailPages.Textures(screenId, row));
 
@@ -315,7 +315,4 @@ public sealed class Engine_UiListBookScreen(uint screenId, string menuName, stri
 	private Vector3 _anchor = Engine_FrontEndMenuView.CanvasAnchor;
 
 	private bool[]? _drawn;
-
-	private static readonly System.Collections.Generic.List<Refii.Host.HostBridge.CompletedQuest>
-		EmptyQuests = new();
 }

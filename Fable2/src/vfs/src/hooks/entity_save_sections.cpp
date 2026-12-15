@@ -25,14 +25,15 @@
 //     823934B0, 823934BC, 82393FF8, 823940B8 .. 823940E4, the same. The midasm hook RefiiEntityComponentRead runs
 //     before 8238E8F8 / 823940C8, where r4 is the read's archive alone.
 //
-// THE PARTS: the mod take-out (hooks/entity_save_takeout.cpp), registered with the state. It takes nothing
-// while no mod record is stated (core/entity_save_takeout_rule.h): then the serializer hook calls the game's
-// serializer with the context it was given, the deserializer hook gives nothing, and the component-read
-// hook calls no observer. The sections read from a save are kept as they are and written back
-// (core/entity_save_sections.h Capture).
+// THE PARTS: the mod take-out and the carried weapons (hooks/entity_save_takeout.cpp), registered with the
+// state, in that order (GiveBack runs them in it). They take nothing while no mod record is stated
+// (core/entity_save_takeout_rule.h): then the serializer hook calls the game's serializer with the context it
+// was given, the deserializer hook gives nothing, and the component-read hook calls no observer. The sections
+// read from a save are kept as they are and written back (core/entity_save_sections.h Capture).
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -60,9 +61,11 @@ namespace {
 
 struct State {
   State() {
-    const Part takeout = TakeOutPart();
-    parts.push_back(takeout);
-    tags.insert(takeout.tag);
+    // In this order: the carried part's give-back reads what the take-out's gave.
+    for (const Part& part : {TakeOutPart(), CarriedPart()}) {
+      parts.push_back(part);
+      tags.insert(part.tag);
+    }
   }
   std::mutex mutex;
   std::vector<Part> parts;
@@ -75,8 +78,6 @@ struct State {
   /// A blob that did not read is left as it is in the store, never rewritten from a partial read.
   bool world_unread = false;
   bool hero_unread[2] = {false, false};
-  Sections sent;
-  Sections* capture = nullptr;
   GivenMarks given;
   std::atomic<ComponentRead> component_read{nullptr};
   /// Since the last full package: serializer calls that wrote, and how many of them kept a section.
@@ -123,31 +124,46 @@ void PutHero(State& s, int32_t player, std::string_view key) {
   SetBlob(player, key, &bytes);
 }
 
-/// What the parts took for `owner`'s entity, kept where it belongs.
+/// What the parts took for `owner`'s entity (an owner they take out of: TakesOut), kept where it belongs.
+/// Called with the lock held.
 void Keep(State& s, const Owner& owner, const Section& taken) {
-  std::lock_guard lock(s.mutex);
-  ++s.written;
   Section* held = nullptr;
-  if (s.capture != nullptr) {
-    held = &(*s.capture)[owner.key];
-  } else if (owner.hero && owner.sink != Sink::kSendBuffer) {
+  if (owner.hero) {
     std::optional<Section>& hero = s.hero[owner.player - 1];
     if (!hero) {
       hero.emplace();
     }
     held = &*hero;
-  } else if (owner.sink == Sink::kSendBuffer) {
-    held = &s.sent[owner.key];
   } else {
     held = &s.world[owner.key];
   }
   Capture(*held, taken, s.tags);
-  if (!taken.empty()) {
-    ++s.diverted;
-  }
-  if (s.capture == nullptr && !owner.hero && held->empty()) {
+  if (!owner.hero && held->empty()) {
     s.world.erase(owner.key);
   }
+}
+
+/// The parts' take around `call`, for `entity`: what they took.
+Section TakeAround(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::vector<Part>& parts,
+                   const std::function<void()>& call) {
+  return WrapWrite(
+      parts.size(),
+      [&](size_t i, Section& out) {
+        if (parts[i].take != nullptr) {
+          PPCContext work = ctx;
+          Bytes bytes = parts[i].take(work, base, entity);
+          if (!bytes.empty()) {
+            out[parts[i].tag] = std::move(bytes);
+          }
+        }
+      },
+      call,
+      [&](size_t i) {
+        if (parts[i].after != nullptr) {
+          PPCContext work = ctx;
+          parts[i].after(work, base, entity);
+        }
+      });
 }
 
 }  // namespace
@@ -202,18 +218,21 @@ bool GiveBack(PPCContext& ctx, uint8_t* base, uint32_t entity) {
 
 void SetComponentRead(ComponentRead observer) { S().component_read.store(observer, std::memory_order_release); }
 
-void SetCapture(Sections* into) {
+void WriteHeroTwo(PPCContext& ctx, uint8_t* base, uint32_t entity, const std::function<void()>& write) {
   State& s = S();
+  std::vector<Part> parts;
+  {
+    std::lock_guard lock(s.mutex);
+    parts = s.parts;
+  }
+  const Owner owner = OwnerOfEntity(base, entity);
+  if (parts.empty() || !Plausible(entity) || !owner.hero || owner.player != 2 || !TakesOut(owner)) {
+    write();
+    return;
+  }
+  const Section taken = TakeAround(ctx, base, entity, parts, write);
   std::lock_guard lock(s.mutex);
-  s.capture = into;
-}
-
-Sections TakeSent() {
-  State& s = S();
-  std::lock_guard lock(s.mutex);
-  Sections out;
-  out.swap(s.sent);
-  return out;
+  Keep(s, owner, taken);
 }
 
 void PackageWritten(int32_t player, bool fail_quest) {
@@ -253,6 +272,9 @@ void HeroPackageWritten(int32_t player) {
   PutHero(s, player, HeroKey(false));
 }
 
+// Every kept record goes, hero two's too: no hero two outlives this load (the entity manager is replaced before
+// the load reads, see HeroTwoBuilt), and hero[1], which holds hero two's kept records (the take writes them
+// back with the live ones), is given again to the next body built from player two's save.
 void SaveLoading(bool fail_quest) {
   ForgetKept();
   State& s = S();
@@ -280,31 +302,39 @@ void SaveLoading(bool fail_quest) {
   s.given.NewEpoch();
 }
 
-void CoopHeroLoaded(PPCContext& ctx, uint8_t* base) {
+void CoopHeroLoaded() {
   State& s = S();
-  uint32_t two = 0;
+  std::lock_guard lock(s.mutex);
+  s.hero[1].reset();
+  s.hero_unread[1] = false;
+  const Bytes hero = BlobOf(2, HeroKey(false));
+  if (!hero.empty()) {
+    Section section;
+    if (DecodeHero(hero.data(), hero.size(), section)) {
+      s.hero[1] = std::move(section);
+    } else {
+      s.hero_unread[1] = true;
+      REXLOG_WARN("Refii save sections: player two's '{}' does not read; it is left as it is", HeroKey(false));
+    }
+  }
+}
+
+// The pick (LoadCoopHero, from the co-op screen's commit TU1 0x8243AF50 / disc 0x8247C208) runs before the body
+// exists; SetupHenchman makes it after (the screen's Update TU1 0x824365DC / disc 0x824777FC), and its creation
+// adds {2,0} to the manager before the builder runs (TU1 0x8238B8DC `bl lhEntityManager_Add` then 0x8238B8FC
+// `bl sub_8238DCC8`; disc 0x823910AC / 0x823910CC). So hero two's section is given here, at the build. A
+// player-one load replaces the entity manager before it reads (Game_InitDatabases TU1 0x82311238 /
+// disc 0x8233B7D0 `stw r31,0x58(r27)` then lhGameInit_CreateGameSystems), so the next body is a new build too.
+void HeroTwoBuilt(PPCContext& ctx, uint8_t* base, uint32_t entity) {
+  State& s = S();
   {
     std::lock_guard lock(s.mutex);
-    s.hero[1].reset();
-    s.hero_unread[1] = false;
-    const Bytes hero = BlobOf(2, HeroKey(false));
-    if (!hero.empty()) {
-      Section section;
-      if (DecodeHero(hero.data(), hero.size(), section)) {
-        s.hero[1] = std::move(section);
-      } else {
-        s.hero_unread[1] = true;
-        REXLOG_WARN("Refii save sections: player two's '{}' does not read; it is left as it is", HeroKey(false));
-      }
+    if (s.parts.empty() || !Plausible(entity)) {
+      return;
     }
-    two = refii_mod_player_hero(base, 2);
-    if (two != 0u) {
-      s.given.Rebuilt(two);
-    }
+    s.given.Rebuilt(entity);
   }
-  if (two != 0u) {
-    GiveBack(ctx, base, two);
-  }
+  GiveBack(ctx, base, entity);
 }
 
 void NewGame() {
@@ -341,24 +371,20 @@ REX_EXTERN(rex_lhEntity_Serialize) {
     return;
   }
   const Owner owner = OwnerOfEntity(base, entity);
-  const Section taken = WrapWrite(
-      parts.size(),
-      [&](size_t i, Section& out) {
-        if (parts[i].take != nullptr) {
-          PPCContext work = ctx;
-          Bytes bytes = parts[i].take(work, base, entity);
-          if (!bytes.empty()) {
-            out[parts[i].tag] = std::move(bytes);
-          }
-        }
-      },
-      [&] { __imp__rex_lhEntity_Serialize(ctx, base); },
-      [&](size_t i) {
-        if (parts[i].after != nullptr) {
-          PPCContext work = ctx;
-          parts[i].after(work, base, entity);
-        }
-      });
+  if (!TakesOut(owner)) {
+    {
+      std::lock_guard lock(s.mutex);
+      ++s.written;
+    }
+    __imp__rex_lhEntity_Serialize(ctx, base);
+    return;
+  }
+  const Section taken = TakeAround(ctx, base, entity, parts, [&] { __imp__rex_lhEntity_Serialize(ctx, base); });
+  std::lock_guard lock(s.mutex);
+  ++s.written;
+  if (!taken.empty()) {
+    ++s.diverted;
+  }
   Keep(s, owner, taken);
 }
 

@@ -14,8 +14,6 @@ public readonly struct Engine_UiPageContext
 
 	public required Refii.Host.HostBridge.HeroDerived Hero { get; init; }
 
-	public required List<Refii.Host.HostBridge.CompletedQuest> Quests { get; init; }
-
 	public required Refii.Host.HostBridge.CrimeScreen Crime { get; init; }
 
 	public required Refii.Host.HostBridge.OptionSliders Sliders { get; init; }

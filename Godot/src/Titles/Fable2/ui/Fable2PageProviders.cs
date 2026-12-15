@@ -459,7 +459,7 @@ public static class Fable2PageProviders
 	{
 		public IReadOnlyDictionary<string, string> Values(in Engine_UiPageContext page) =>
 			Engine_UiLogbookPage.Values(
-				page.Row, page.Hero, page.Quests, page.Strings, Engine_UiLogbookPage.OtherPlayer);
+				page.Row, page.Hero, page.Strings, Engine_UiLogbookPage.OtherPlayer);
 
 		public IReadOnlyDictionary<string, bool> Active(in Engine_UiPageContext page) =>
 			Engine_UiLogbookPage.Active(page.Row);

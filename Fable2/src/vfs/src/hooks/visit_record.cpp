@@ -19,6 +19,9 @@
 //     (0x8238C81C); disc 0x82391FEC .. 0x823920E4, the same at the same offsets (`sub_82391C90`, 0x484 both). The
 //     record is written the same way, by the same calls, for the seeded components only, into the guest archive
 //     household_persist.cpp keeps other state in (GuestArchiveSave).
+//   THE MOD TAKE-OUT: the inventory and worn writers the components' slot 9 reaches are hooked
+//     (hooks/entity_save_takeout.cpp) and leave a mod record out inside an entity window; the record's writes run
+//     inside one (refii::saves::WriteHeroTwo), so hero two's mod records go to its section, not the record.
 //   PLAYER ONE'S SAVE LOAD (L1) builds hero one {1,0} inside `SaveGame_LoadFromDevice`: hooks/coop_hero_seed.cpp
 //     hands that build the record's reader for the seeded components.
 //   PLAYER ONE'S FULL PACKAGE (W1) writes hero one whole into the game's own mainsave.bin: a record read into
@@ -37,6 +40,7 @@
 #include "core/refii_mod.h"
 #include "core/visit_record_rule.h"
 #include "hooks/coop_hero_seed.h"
+#include "hooks/entity_save_wrap.h"
 #include "hooks/visit_record.h"
 #include "vfs_hooks_private.h"
 
@@ -143,24 +147,28 @@ void VisitHeroPackageWritten(PPCContext& ctx, uint8_t* base, const std::string& 
     return;
   }
   uint32_t written = 0u;
-  const std::vector<uint8_t> archive =
-      refii::vfs::GuestArchiveSave(ctx, base, refii::visit::kTop, [&](const refii::vfs::GuestArchive& a) {
-        const Names names = Write(a, base);
-        Slot(a, base, a.archive, kEnter, names.components);
-        for (const refii::coopseed::Kind& kind : refii::coopseed::kKinds) {
-          const uint32_t component = refii_mod_component(base, two, kind.id);
-          if (component == 0u) {
-            continue;
-          }
-          Slot(a, base, a.archive, kEnter, names.ec);
-          StoreU32(base, names.value, kind.hash);
-          Slot(a, base, a.archive, kAttribute, names.hash, names.value);
-          Slot(a, base, component, kSerialize, a.archive, kSaveMode, kWrite);
-          Slot(a, base, a.archive, kLeave);
-          ++written;
+  std::vector<uint8_t> archive;
+  // Hero two's mod records stay out of the record, as out of a save: what the take-out takes is hero two's
+  // section, written into player two's store with this hero package (refii.hero.mods).
+  refii::saves::WriteHeroTwo(ctx, base, two, [&] {
+    archive = refii::vfs::GuestArchiveSave(ctx, base, refii::visit::kTop, [&](const refii::vfs::GuestArchive& a) {
+      const Names names = Write(a, base);
+      Slot(a, base, a.archive, kEnter, names.components);
+      for (const refii::coopseed::Kind& kind : refii::coopseed::kKinds) {
+        const uint32_t component = refii_mod_component(base, two, kind.id);
+        if (component == 0u) {
+          continue;
         }
+        Slot(a, base, a.archive, kEnter, names.ec);
+        StoreU32(base, names.value, kind.hash);
+        Slot(a, base, a.archive, kAttribute, names.hash, names.value);
+        Slot(a, base, component, kSerialize, a.archive, kSaveMode, kWrite);
         Slot(a, base, a.archive, kLeave);
-      });
+        ++written;
+      }
+      Slot(a, base, a.archive, kLeave);
+    });
+  });
   if (archive.empty() || written == 0u) {
     REXLOG_WARN("Refii visit record: hero two's parts did not write; the record beside save '{}' is left as it is",
                 save);

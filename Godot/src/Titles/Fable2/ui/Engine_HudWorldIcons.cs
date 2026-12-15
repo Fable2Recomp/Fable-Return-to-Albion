@@ -134,9 +134,6 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 	/// <summary>Monotonically increments whenever any world icon's visibility, art, text, position, or meter changes.</summary>
 	public ulong VisualGeneration { get; private set; }
 
-	/// <summary>True when at least one cold icon slot build was deferred to protect frame pacing.</summary>
-	public bool HasDeferredBuild { get; private set; }
-
 	/// <summary>Returns true when cold icon slot mesh/texture builds should defer to a later frame.</summary>
 	public static bool ShouldDeferColdSlotBuild(int builtThisFrame, bool loadCoverHeld, int maxPerFrame = 2) =>
 		!loadCoverHeld && builtThisFrame >= maxPerFrame;
@@ -421,7 +418,6 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 		Lit = 0;
 		bool loadCoverHeld = Refii.Core.Engine_ServerSyncs.LoadCoverActive;
 		int coldBuiltThisFrame = 0;
-		HasDeferredBuild = false;
 		bool fillStated = false;
 		foreach (Slot slot in _slots)
 		{
@@ -443,7 +439,6 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 			if (slot.Node is null && ShouldDeferColdSlotBuild(coldBuiltThisFrame, loadCoverHeld))
 			{
 				slot.Lit = false;
-				HasDeferredBuild = true;
 				continue;
 			}
 

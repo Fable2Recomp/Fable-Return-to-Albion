@@ -2535,7 +2535,7 @@ REFII_LUA_NATIVE(NativeWorldHere) {
 
 // Refii.focus(p): the living entity player p's hero is focused on, or nil.
 REFII_LUA_NATIVE(NativeFocus) {
-  lua.PushHandle(refii_mod_focus(lua.base, lua.Int(1)));
+  lua.PushHandle(refii_mod_focus(&lua.ctx, lua.base, lua.Int(1)));
   RESULTS(1);
 }
 
