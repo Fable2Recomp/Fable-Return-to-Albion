@@ -1236,6 +1236,9 @@ bool DispatchSpellAssign(PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t
 bool DispatchMenuEventDirect(PPCContext& ctx, uint8_t* base, const std::string& name,
                              uint32_t type, uint32_t id);
 
+/// The bus re-reads which kinds have a Lua handler (mod_events.cpp).
+void NoteLuaHandlersChanged(PPCContext& ctx, uint8_t* base);
+
 /// Runs one Lua source chunk in the GAME script VM — the state the startup scripts, the camera
 /// among them, run in. False when there is no game VM. Not the GUI's: Gameface links a second
 /// Lua build with its own states and a different `lua_State` layout (`luaD_pcall` reads
@@ -2000,12 +2003,19 @@ bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& 
 /// guest's row answer makes after a weapon (0x826D1C08 / disc 0x8257D654), here after every use so a count
 /// the use changed and a stack it emptied are stated again (the remaster's live list; the guest's own
 /// populate states every row). Under the listed hero (ListedHeroScope). Nothing while screen 15 is not up.
-void RestateItemsList(PPCContext& ctx, uint8_t* base) {
-  const uint32_t screen = InGameScreenHandler(ctx, base, 15u);
-  if (screen == 0u || refii_bridge_stated_screen_now() != 15u) {
+/// The clothing book's rows restated after a direct wear, outfit or remove (the joiner's, and any lever
+/// DispatchClothing did not take): its list's own populate, h+24 vf+4 (vt 0x820EE0D4 / disc 0x820E1D88,
+/// stored by the ctor `stw r8,0x18(r31)` 0x826D294C / 0x8257E384: `sub_829B1E78` / `sub_828CAF98`, the
+/// call OnEnter makes, 0x826D2D58..0x826D2D6C), whose rows state their worn mark through `sub_826D0890`
+/// and the None rows theirs through `sub_829B3340`. The guest's own wear marks only the HIGHLIGHTED row
+/// (`sub_826D48F0`: `lhGuiMenu_GetHighlightedItemData` then `sub_826C1A50(.., 1)`), not the row a
+/// lever names. Nothing while screen 16 is not up.
+void RestateBookList(PPCContext& ctx, uint8_t* base, uint32_t screen_id) {
+  const uint32_t screen = InGameScreenHandler(ctx, base, screen_id);
+  if (screen == 0u || refii_bridge_stated_screen_now() != screen_id) {
     return;
   }
-  ListedHeroScope listed(base, 15u);
+  ListedHeroScope listed(base, screen_id);
   const PPCContext saved = ctx;
   const uint32_t list = screen + 24u;
   const uint32_t vtable = LoadGuestU32(base, list);
@@ -2025,7 +2035,13 @@ bool DispatchItemLever(PPCContext& ctx, uint8_t* base, bool clothing, uint32_t p
   if (clothing && !IsCoopJoiner(base) && refii::vfs::DispatchClothing(ctx, base, player, verb, ticket, value)) {
     return true;
   }
-  return DispatchInventoryAction(ctx, base, direct, 0, ticket);
+  const bool ran = DispatchInventoryAction(ctx, base, direct, 0, ticket);
+  // Only the worn-state verbs: `dye2` is a dye-mode lever (h+220 == 5), whose rows are the populate
+  // plus the dye targets `sub_829B2168(h+24)` (OnEnter 0x826D2DA4); the populate alone would drop them.
+  if (clothing && verb != "dye2") {
+    RestateBookList(ctx, base, 16u);
+  }
+  return ran;
 }
 
 extern "C" int32_t RefiiFurnitureUpgrade(PPCContext* ctx, uint8_t* base, int32_t level, int32_t player);
@@ -4102,7 +4118,8 @@ std::atomic<bool> g_saved_pick_pending{false};
 /// PLAYER TWO'S PICK, ON THIS HOST: the one writer of their weapon slots here (EquipRecord: the slot's
 /// old item and every other of the class released and destroyed before the attach), and the pick
 /// becomes their record — a later re-arm draws it, not the save's. Every host-side source of a weapon
-/// change for player two comes here: the book's and the received card's `Inventory:equip`, the quick slot.
+/// change for player two comes here: the book's and the received card's `Inventory:equip`, the quick slot;
+/// the one exception is a load's put-back of a carried mod weapon (entity_save_takeout.cpp Reequip).
 bool CoopArmPlayerTwo(PPCContext& ctx, uint8_t* base, uint32_t hero, uint32_t record, std::string& report) {
   if (!EquipRecord(ctx, base, hero, record, report)) {
     return false;
@@ -6869,6 +6886,8 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, DrainPass pass) {
       // live. It answers one bit: whether the chunk ran without error -- so
       // `assert(SoulsCombat.LockLatched)` reads a value out.
       const bool luaRan = RunGameLua(ctx, base, name.substr(std::strlen("debug-gamelua:")));
+      // A chunk may register a handler (Refii.on): the bus reads the mask now, not at its 1 s dirty poll.
+      NoteLuaHandlersChanged(ctx, base);
       NoteDebugCallResult(0, luaRan ? 1u : 0u,
                           luaRan ? "ok" : "error, false assertion, or no game VM");
       ran = true;
@@ -7069,7 +7088,7 @@ void DrainOnGuestThread(PPCContext& ctx, uint8_t* base, DrainPass pass) {
       ran = DispatchItemLever(ctx, base, clothing, player, verb, static_cast<uint32_t>(ticket),
                               static_cast<uint32_t>(value));
       if (!clothing) {
-        RestateItemsList(ctx, base);
+        RestateBookList(ctx, base, 15u);
       }
       refii_bridge_ui_data_changed();
     } else if (name.rfind(kActionInventoryForPrefix, 0) == 0) {
@@ -7734,15 +7753,16 @@ std::atomic<uint32_t> g_finished_loading_screen{0};
 ///
 /// DELIBERATE REPLACEMENT, with its writes: the take-down is inline in the screen's render update
 /// `sub_8235E5A0` (0x8235E7C4..0x8235E7D4, disc `sub_8235ABA0`), and no other guest function makes it. That
-/// update can tick headless (its DrawTip lines log); whichever of it and the host takes the stated request
-/// first (RefiiLoadingScreenTakenDown, the one atomic take) signals, the other does not.
+/// update can tick headless (its DrawTip lines log); whichever of it and the host step takes the stated
+/// request first (RefiiLoadingScreenTakenDown, the one atomic take) sets the event, the other does not.
+/// This pump never takes a request and never sets the event.
 ///
 /// Nothing presents in this headless mode, so after an in-game level load the guest never runs
 /// the render tick that fades its loading screen out and releases the game thread; it sits at
 /// `fade=1 requested=0` with the loading music playing. This runs from the in-game tick
 /// (`sub_82276D10` -> the pump), gated on the game world being active so it can only touch an
 /// in-game screen.
-void MaybeFinishInGameLoadingScreen(PPCContext& ctx, uint8_t* base) {
+void MaybeFinishInGameLoadingScreen(uint8_t* base) {
   if (base == nullptr) {
     return;
   }
@@ -7760,34 +7780,36 @@ void MaybeFinishInGameLoadingScreen(PPCContext& ctx, uint8_t* base) {
     g_finished_loading_screen.store(0, std::memory_order_relaxed);
     return;
   }
-  // The take-down request `sub_82361458` stated (hooks/loading_request_stated.cpp), taken once: this
-  // pump, the host step finisher and the guest's own take-down share it, so the screen's event is set
-  // once per request.
-  if (refii_bridge_take_loading_screen_request(screen) == 0) {
-    // THE CO-OP JOINER NEVER ASKS, and its screen stays at a full cover for ever.
-    //
-    // Measured over three runs: a joining client sits at `fade=1 requested=False done=False`
-    // with the world BUILT behind it — level construction finished, entities live, the camera
-    // driven, frames presenting — and the only thing on screen is this screen's own black. One
-    // run did request it and came down normally, so it is a RACE on the guest's side, not a
-    // path that never runs.
-    //
-    // The joiner gets a second trigger, narrow enough not to touch the ordinary path: we are the
-    // joiner, the level is up (`InGameWorldActive`, checked above), and the screen is still
-    // covering outright. A level that is not yet ready fails the first test, so this cannot
-    // uncover an unfinished level.
-    if (!IsCoopJoiner(base) || fade < 0.999f) {
-      g_finished_loading_screen.store(0, std::memory_order_relaxed);
-      return;
-    }
-    if (g_finished_loading_screen.load(std::memory_order_relaxed) == screen) {
-      return;
-    }
-
-    REXLOG_INFO("Refii in-game loading screen: the co-op joiner never requested a shutdown and "
-                "the world is up behind a full cover — finishing it here (screen=0x{:08X})",
-                screen);
+  // The take-down request `sub_82361458` stated (hooks/loading_request_stated.cpp) is the host step's
+  // or the guest's own take-down's (FinishStuckInGameLoadingScreenFromHost): its thread is parked on the
+  // event, and only a set releases it.
+  if (refii_bridge_loading_screen_request_pending(screen) != 0) {
+    return;
   }
+
+  // THE CO-OP JOINER NEVER ASKS, and its screen stays at a full cover for ever.
+  //
+  // Measured over three runs: a joining client sits at `fade=1 requested=False done=False`
+  // with the world BUILT behind it — level construction finished, entities live, the camera
+  // driven, frames presenting — and the only thing on screen is this screen's own black. One
+  // run did request it and came down normally, so it is a RACE on the guest's side, not a
+  // path that never runs.
+  //
+  // The joiner gets a second trigger, narrow enough not to touch the ordinary path: we are the
+  // joiner, the level is up (`InGameWorldActive`, checked above), and the screen is still
+  // covering outright. A level that is not yet ready fails the first test, so this cannot
+  // uncover an unfinished level.
+  if (!IsCoopJoiner(base) || fade < 0.999f) {
+    g_finished_loading_screen.store(0, std::memory_order_relaxed);
+    return;
+  }
+  if (g_finished_loading_screen.load(std::memory_order_relaxed) == screen) {
+    return;
+  }
+
+  REXLOG_INFO("Refii in-game loading screen: the co-op joiner never requested a shutdown and "
+              "the world is up behind a full cover — finishing it here (screen=0x{:08X})",
+              screen);
 
   if (LoadGuestU32(base, screen + 168u) < 10u) {
     StoreGuestU32(base, screen + 168u, 10u);
@@ -7804,17 +7826,12 @@ void MaybeFinishInGameLoadingScreen(PPCContext& ctx, uint8_t* base) {
   // with no GPU to drain the ring. The game thread then waits for ever, the 15 Hz tick stops
   // and `dword_83319650` freezes, which also freezes the world update and the camera.
   //
-  // Do the teardown by hand instead: latch `done` and pulse the event `sub_82361458` blocks on.
-  // Pure memory writes plus one event signal, no renderer lock.
+  // Do the teardown by hand instead: latch `done`. Pure memory writes, no renderer lock, no event:
+  // nothing waits yet. The guest's later request is the host step's to answer at once
+  // (refii_bridge_loading_screen_latched): its own take-down returns on `done`.
   StoreGuestU8(base, screen + 176u, 0u);
   StoreGuestU8(base, screen + 177u, 1u);
-  const uint32_t event = LoadGuestU32(base, screen + 180u);
-  if (LooksLikeGuestPointer(event)) {
-    PPCContext signal_ctx = ctx;
-    signal_ctx.r3.u32 = event;
-    signal_ctx.lr = refii::guest::Address(0x8235E7D8u);
-    ::__imp__rex_SetEvent(signal_ctx, base);
-  }
+  refii_bridge_loading_screen_latched(screen);
 
   refii_bridge_loading_screen_updated(screen, 0.0f, 0, 1);
   g_finished_loading_screen.store(screen, std::memory_order_relaxed);
@@ -7991,7 +8008,7 @@ void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   // The present loop that would normally fade the in-game loading screen out is off in this
   // headless mode, so the guest never releases the game thread from it. Do it here, from the
   // in-game tick, once the world it was loading is up.
-  MaybeFinishInGameLoadingScreen(ctx, base);
+  MaybeFinishInGameLoadingScreen(base);
   MaybeFadeInCoopScreen(ctx, base);
   MaybeExitJoinerCoopPause(ctx, base);
   ++g_coop_ticks;

@@ -303,6 +303,7 @@ void SaveLoading(bool fail_quest) {
 }
 
 void CoopHeroLoaded() {
+  ForgetHeroTwo();
   State& s = S();
   std::lock_guard lock(s.mutex);
   s.hero[1].reset();
@@ -335,6 +336,7 @@ void HeroTwoBuilt(PPCContext& ctx, uint8_t* base, uint32_t entity) {
     s.given.Rebuilt(entity);
   }
   GiveBack(ctx, base, entity);
+  HeroTwoCarried(ctx, base, entity);
 }
 
 void NewGame() {

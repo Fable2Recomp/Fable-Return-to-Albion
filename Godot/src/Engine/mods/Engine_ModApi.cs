@@ -1211,7 +1211,7 @@ public static class ModApi
 				F("count", "int32_t", "units this removal took: 1"),
 				F("remaining", "int32_t", "how many of the definition the inventory still holds"),
 			}),
-		new ModApiEvent("ExpressionWheel", "expression_wheel", 107, "rex_lhGuiManager_OpenExpressionWheel (r3 the quick menu, r4 the player record), after it / rex_lhGuiManager_CloseExpressionWheel (r3 the quick menu), before it; the highlight polled each guest tick while the wheel is up (the HUD's own reader)",
+		new ModApiEvent("ExpressionWheel", "expression_wheel", 107, "rex_lhGuiManager_OpenExpressionWheel (r3 the quick menu, r4 the player record), after it / rex_lhGuiManager_CloseExpressionWheel (r3 the quick menu), before it; the highlight from rex_lhGuiExpressionWheel_SetHoverPrompts (r3 the wheel, r4 the hovered slot), after it, while the wheel is up",
 			"A player's expression wheel opened, closed, or highlighted a different expression. Open and close are the game's own calls; while the wheel is up each change of highlight is one event with open true. Read-only.",
 			string.Empty,
 			new[]

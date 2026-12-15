@@ -11493,6 +11493,7 @@
 0x8258D970 = { name = "rex_lhGuiExpressionWheel_Accept" }
 0x8258DC50 = { name = "rex_lhGuiExpressionWheel_Back" }
 0x8258DD18 = { name = "rex_lhGuiExpressionWheel_EndHeldExpression" }
+0x82590998 = { name = "rex_lhGuiExpressionWheel_SetHoverPrompts" }
 0x825927F0 = { name = "rex_lhGuiShopScreen_Update", size = 0x2F0 }
 0x82592AE0 = { name = "rex_lhGuiShopScreen_OnMenuEvent" }
 0x82592C80 = { name = "rex_lhGuiShopScreen_OnScreenAction", size = 0x84 }
@@ -17821,7 +17822,7 @@ address = 0x8235DAF0
 registers = ["r8"]
 after_instruction = true
 
-# lhLoadingScreen_UpdateAndRender's own take-down, `bl PulseEvent` after its `+0xB0`/`+0xB1` stores, r31 the screen (loading_request_stated.cpp).
+# lhLoadingScreen_UpdateAndRender's own take-down, `bl SetEvent` (IDA: PulseEvent) after its `+0xB0`/`+0xB1` stores, r31 the screen (loading_request_stated.cpp).
 [[midasm_hook]]
 name = "RefiiLoadingScreenTakenDown"
 address = 0x8235ADD4

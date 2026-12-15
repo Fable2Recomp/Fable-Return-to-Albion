@@ -74,6 +74,22 @@
 //       (824FB450 / 82500C18) moves a weapon: release by entity sub_824FDA98 / sub_82503260 (r3 comp24, r4 the
 //       entity), then CECHeldItems_AttachItemToSlot(comp24, slot, entity), the call CECCarrying_vf12 makes for a
 //       SlotEntity (824F9858 / 824FF020).
+//   HERO TWO'S RE-EQUIP, when lhNetManager_SetupHenchman 0x8233D090 / 0x8231FA68 returns having built it
+//     (refii::saves::HeroTwoBuilt, from the SetupHenchman wrap). Its build is the create `bl sub_82315030` 0x8233D270
+//     (disc `bl sub_82351390` 0x8231FC48) → `bl sub_823176C8` 0x82315108 (disc `bl sub_82353A28` 0x82351468) →
+//     `bl sub_8238B9C8` 0x823176EC (disc `bl sub_82391198` 0x82353A4C) → `bl sub_8238B860` 0x8238BA7C / 0x8238BA9C
+//     (disc `bl sub_82391030` 0x8239124C / 0x8239126C), which ends `bl lhEntity_Activate` 8238B984 / `lwz
+//     r11,dword_83496B28` 8238B988 / `lbz r11,0xA8(r11)` 8238B98C / `beq` / `bl sub_8238D7A0` 8238B99C (disc
+//     82391154 / 82391158 dword_83496954 / 8239115C / 8239116C bl sub_82392F70): with the level byte set, hero two's
+//     post-load step has run when SetupHenchman returns; without it, the level activation runs it. The load builds
+//     hero two after the activation: CmdLoadSaveGame_Update `bl sub_82350F80` 823D7920 (the world start, the
+//     activation) then `bl sub_823276D0` 823D7938, whose `bl lhNetManager_SetupHenchman` (TU1 0x82327734) makes it
+//     (disc 8245EF00 / 8245EF18 / 0x8230A354).
+//     The equip's direct path wants component 33 (`lwz r6,4(r27)` / `lwz r10,0x28(r6)` / `extrwi r9,r10,1,30` /
+//     `beq` 824ABA44..824ABA54, disc 82494394..824943A4: no component 33 is the queued action path); with it and
+//     r5 0 the path is the direct one (824ABB4C..824ABB90 / 8249449C..824944E0).
+//     On an online joiner the host arms hero two: each weapon goes to the co-op kit as the joiner's pick
+//     (REFII_MOD_HOST_HERO_KIND, the route the joiner's weapons book and quick slots take).
 //
 // ACTIVE ONLY WHILE A SAVE IS WRITTEN: for the length of one serializer call of an entity that holds a
 // mod item (the part's take/after), and for the length of the game's WritePackage (SaveWindow, so the
@@ -81,6 +97,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
@@ -94,8 +111,10 @@
 #include "core/entity_component.h"
 #include "core/entity_save_takeout_rule.h"
 #include "core/guest_state.h"
+#include "core/mod_values.h"
 #include "core/payload_bridge.h"
 #include "core/refii_mod.h"
+#include "core/refii_mod_events.h"
 #include "hooks/entity_save_takeout.h"
 #include "hooks/entity_save_wrap.h"
 #include "hooks/ppc_externs.h"
@@ -131,6 +150,10 @@ constexpr uint32_t kInventory = 13u;
 constexpr uint32_t kModifiers = 15u;
 constexpr uint32_t kCarrying = 24u;
 constexpr uint32_t kWeaponSet = 28u;
+constexpr uint32_t kEquipDirect = 33u;               // EquipWeaponByRecord's direct path wants it (824ABA54 / 824943A4)
+constexpr uint32_t kEntityManager = 0x83496B28u;     // the entity manager (8238B988 / disc 0x83496954)
+constexpr uint32_t kLevelActive = 0xA8u;             // its level byte (8238B98C / 8239115C)
+constexpr uint64_t kHeroTwoKey = UniqueKey(2u, 0u);  // hero two's UniqueID {2,0}
 constexpr uint32_t kSlotEntryBytes = 12u;
 constexpr uint32_t kSlotCap = 64u;
 constexpr uint32_t kSlotNameOf = 0x824F9250u;      // (r3 comp24, r4 slot index) -> LHString*
@@ -167,9 +190,13 @@ struct Kept {
   std::map<uint64_t, to::Taken> by_key;
   /// Carried entries of an entity's section whose record was not given back, by UniqueID key: written again.
   std::map<uint64_t, std::vector<to::Carried>> carried_kept;
-  /// Player one's hero as the load built it, and what it carried; taken by the next level activation.
-  uint32_t reequip_entity = 0;
-  std::vector<to::Carried> reequip;
+  /// A hero as the load or the join built it, and what it carried: taken by its re-equip.
+  struct Queued {
+    uint32_t entity = 0;
+    std::vector<to::Carried> carried;
+  };
+  /// By the hero's UniqueID key ({1,0} player one, {2,0} player two).
+  std::map<uint64_t, Queued> reequip;
 };
 
 Kept& K() {
@@ -539,15 +566,18 @@ Bytes TakeCarried(PPCContext& ctx, uint8_t* base, uint32_t entity) {
   const uint64_t key = OwnerOfEntity(base, entity).key;
   std::lock_guard lock(K().mutex);
   if (const auto kept = K().carried_kept.find(key); kept != K().carried_kept.end()) {
-    carried.insert(carried.end(), kept->second.begin(), kept->second.end());
+    // A kept entry carried again is put back: it stops being kept, so a later unequip is saved as one.
+    std::erase_if(kept->second, [&](const to::Carried& e) {
+      return std::any_of(carried.begin(), carried.end(), [&](const to::Carried& c) { return c.record == e.record; });
+    });
+    carried = to::WithKeptCarried(std::move(carried), kept->second);
   }
   return to::EncodeCarried(carried);
 }
 
 /// The carried part's give-back. The parts give in the order the sections' state registers them, the take-out
-/// first, so a record it gave back is a mod node of the inventory now. Player one's hero's given entries wait
-/// for the level activation (ReequipCarried); player two's weapons have one writer, the co-op kit
-/// (guest_tick_pump.cpp CoopArmPlayerTwo, from the pick kept in player two's store).
+/// first, so a record it gave back is a mod node of the inventory now. A hero's given entries wait for its
+/// re-equip: player one's for the level activation, player two's for its build's end (HeroTwoCarried).
 void GiveCarried(PPCContext&, uint8_t* base, uint32_t entity, const Bytes& bytes) {
   std::vector<to::Carried> carried;
   if (!to::DecodeCarried(bytes, carried)) {
@@ -557,8 +587,9 @@ void GiveCarried(PPCContext&, uint8_t* base, uint32_t entity, const Bytes& bytes
   std::vector<to::Carried> given;
   std::vector<to::Carried> kept;
   to::SplitCarried(carried, [&](uint32_t record) { return Has(made, record); }, given, kept);
-  const uint64_t key = OwnerOfEntity(base, entity).key;
-  const bool hero = key == kSaveHeroKey;
+  const Owner owner = OwnerOfEntity(base, entity);
+  const uint64_t key = owner.key;
+  const bool hero = owner.hero && TakesOut(owner);
   {
     std::lock_guard lock(K().mutex);
     if (kept.empty()) {
@@ -567,13 +598,24 @@ void GiveCarried(PPCContext&, uint8_t* base, uint32_t entity, const Bytes& bytes
       K().carried_kept[key] = kept;
     }
     if (hero && !given.empty()) {
-      K().reequip_entity = entity;
-      K().reequip = given;
+      K().reequip[key] = Kept::Queued{entity, given};
     }
   }
-  REXLOG_INFO("Refii save sections: entity 0x{:08X} carried {} mod weapon(s); {} to put back at the level "
-              "activation, {} kept for the next save (not given back)",
-              entity, carried.size(), hero ? given.size() : 0u, kept.size());
+  REXLOG_INFO("Refii save sections: entity 0x{:08X} carried {} mod weapon(s); {} to put back on {}, {} kept for "
+              "the next save (not given back)",
+              entity, carried.size(), hero ? given.size() : 0u,
+              owner.player == 2 ? "player two's hero when its build ends" : "the hero at the level activation",
+              kept.size());
+}
+
+/// Entries of hero `key` that were not put back: kept for its next save.
+void KeepCarried(uint64_t key, const std::vector<to::Carried>& entries) {
+  if (entries.empty()) {
+    return;
+  }
+  std::lock_guard lock(K().mutex);
+  std::vector<to::Carried>& kept = K().carried_kept[key];
+  kept = to::WithKeptCarried(std::move(kept), entries);
 }
 
 /// The held entity of `record` in comp24's slots and its slot index, or {0, 0}.
@@ -592,31 +634,43 @@ uint32_t Alloc(PPCContext& ctx, uint8_t* base, uint32_t bytes) {
   return refii::vfs::CallLhMalloc(ctx, base, bytes);
 }
 
-/// The mod weapons player one's hero carried when its save was written, put back on it after the level
-/// activation: the weapon set's EquipWeaponByRecord, then, for a slot other than the one that equip chooses,
-/// the game's release and attach into the saved slot. The queue is taken whole by every activation; nothing on
-/// a joiner.
-void ReequipCarried(PPCContext& ctx, uint8_t* base) {
-  uint32_t entity = 0u;
-  std::vector<to::Carried> carry;
-  {
-    std::lock_guard lock(K().mutex);
-    entity = std::exchange(K().reequip_entity, 0u);
-    carry = std::exchange(K().reequip, {});
+/// The mod weapons hero `key` carried when its save was written, put back on `entity` once its post-load step
+/// has run: the weapon set's EquipWeaponByRecord, then, for a slot other than the one that equip chooses, the
+/// game's release and attach into the saved slot. An entry not put back is kept for the hero's next save. On an
+/// online joiner hero two's go to the co-op kit as the joiner's pick (the host arms the body); nothing else.
+void Reequip(PPCContext& ctx, uint8_t* base, uint64_t key, uint32_t entity, const std::vector<to::Carried>& carry) {
+  if (carry.empty()) {
+    return;
   }
-  if (carry.empty() || RefiiCoopIsJoiner(base) != 0) {
-    return;  // a joiner: the host arms the bodies it sees
+  const char* const who = key == kHeroTwoKey ? "player two's hero" : "the hero";
+  if (RefiiCoopIsJoiner(base) != 0) {
+    if (key != kHeroTwoKey) {
+      return;
+    }
+    for (const to::Carried& entry : carry) {
+      char fields[64];
+      std::snprintf(fields, sizeof(fields), "player=2,op='weapon',record='0x%08x'", entry.record);
+      refii::mods::PostEvent(REFII_MOD_HOST_HERO_KIND, fields);
+      REXLOG_INFO("Refii save sections: mod weapon {:08X} of player two's hero goes to the co-op kit; the host "
+                  "arms it (it was saved in '{}')", entry.record, entry.slot);
+    }
+    KeepCarried(key, carry);  // written again until the host's replica carries it (WithKeptCarried dedupes)
+    return;
   }
-  // Still the hero Give queued: alive, UniqueID {1,0} (entity+0x14/+0x18, as OwnerOfEntity reads it).
+  // Still the hero GiveCarried queued: alive, its UniqueID (entity+0x14/+0x18, as OwnerOfEntity reads it).
   if (!Plausible(entity) || (LoadU8(base, entity + kEntityFlags) & 0x40u) == 0u ||
-      UniqueKey(LoadU32(base, entity + 0x14u), LoadU32(base, entity + 0x18u)) != kSaveHeroKey) {
-    REXLOG_WARN("Refii save sections: {} carried mod weapon(s) not put back: entity 0x{:08X} is not player one's "
-                "hero at the level activation", carry.size(), entity);
+      UniqueKey(LoadU32(base, entity + 0x14u), LoadU32(base, entity + 0x18u)) != key) {
+    REXLOG_WARN("Refii save sections: {} carried mod weapon(s) not put back: entity 0x{:08X} is not {} now; kept for "
+                "the next save", carry.size(), entity, who);
+    KeepCarried(key, carry);
     return;
   }
   const uint32_t weapons = refii::fable2::EntityComponentAt(base, entity, kWeaponSet);
   const uint32_t carrying = refii::fable2::EntityComponentAt(base, entity, kCarrying);
-  if (weapons == 0u || carrying == 0u) {
+  if (weapons == 0u || carrying == 0u || refii::fable2::EntityComponentAt(base, entity, kEquipDirect) == 0u) {
+    REXLOG_WARN("Refii save sections: {} carried mod weapon(s) not put back on {} 0x{:08X}: no weapon set, held "
+                "items or component 33; kept for the next save", carry.size(), who, entity);
+    KeepCarried(key, carry);
     return;
   }
   const PPCContext saved = ctx;
@@ -635,11 +689,13 @@ void ReequipCarried(PPCContext& ctx, uint8_t* base) {
       call(rex_CECWeaponSet_EquipWeaponByRecord, weapons, entry.record, 0u);
     }
   }
+  std::vector<to::Carried> missed;
   for (const to::Carried& entry : carry) {
     const auto [item, index] = HeldOfRecord(base, carrying, entry.record);
     if (item == 0u) {
-      REXLOG_WARN("Refii save sections: mod weapon {:08X} was not put back on the hero (the equip made no item)",
-                  entry.record);
+      REXLOG_WARN("Refii save sections: mod weapon {:08X} was not put back on {} (the equip made no item); kept for "
+                  "the next save", entry.record, who);
+      missed.push_back(entry);
       continue;
     }
     PPCContext work = saved;
@@ -668,10 +724,23 @@ void ReequipCarried(PPCContext& ctx, uint8_t* base) {
     const auto [after, at] = HeldOfRecord(base, carrying, entry.record);
     PPCContext check = saved;
     check.r1.u32 = frame;
-    REXLOG_INFO("Refii save sections: mod weapon {:08X} put back on the hero in '{}' (it was saved in '{}')",
-                entry.record, after != 0u ? SlotName(check, base, carrying, at) : std::string("no slot"), entry.slot);
+    REXLOG_INFO("Refii save sections: mod weapon {:08X} put back on {} in '{}' (it was saved in '{}')", entry.record,
+                who, after != 0u ? SlotName(check, base, carrying, at) : std::string("no slot"), entry.slot);
   }
+  KeepCarried(key, missed);
   ctx = saved;
+}
+
+/// The level activation: every hero queued is taken, applied or not.
+void ReequipCarried(PPCContext& ctx, uint8_t* base) {
+  std::map<uint64_t, Kept::Queued> queued;
+  {
+    std::lock_guard lock(K().mutex);
+    queued = std::exchange(K().reequip, {});
+  }
+  for (const auto& [key, hero] : queued) {
+    Reequip(ctx, base, key, hero.entity, hero.carried);
+  }
 }
 
 }  // namespace
@@ -689,8 +758,34 @@ void ForgetKept() {
   std::lock_guard lock(K().mutex);
   K().by_key.clear();
   K().carried_kept.clear();
-  K().reequip_entity = 0u;
   K().reequip.clear();
+}
+
+void ForgetHeroTwo() {
+  std::lock_guard lock(K().mutex);
+  K().by_key.erase(kHeroTwoKey);
+  K().carried_kept.erase(kHeroTwoKey);
+  K().reequip.erase(kHeroTwoKey);
+}
+
+void HeroTwoCarried(PPCContext& ctx, uint8_t* base, uint32_t entity) {
+  Kept::Queued hero;
+  {
+    std::lock_guard lock(K().mutex);
+    const auto queued = K().reequip.find(kHeroTwoKey);
+    if (queued == K().reequip.end() || queued->second.entity != entity) {
+      return;
+    }
+    // The create ran the post-load step itself only with the level byte set (8238B98C / 8239115C); otherwise the
+    // level activation runs it, and takes the queue then. A joiner hands the weapons to the kit either way.
+    const uint32_t manager = LoadU32(base, refii::guest::Address(kEntityManager));
+    if (RefiiCoopIsJoiner(base) == 0 && (!Plausible(manager) || LoadU8(base, manager + kLevelActive) == 0u)) {
+      return;
+    }
+    hero = std::move(queued->second);
+    K().reequip.erase(queued);
+  }
+  Reequip(ctx, base, kHeroTwoKey, hero.entity, hero.carried);
 }
 
 bool ModRecordsStated() { return AnyModRecord(); }

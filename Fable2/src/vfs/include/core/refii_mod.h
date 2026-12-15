@@ -1242,9 +1242,10 @@ extern "C" int32_t refii_mod_spells_known(uint8_t* base, int32_t player, uint32_
 extern "C" int32_t refii_mod_charge_spell(PPCContext* ctx, uint8_t* base, int32_t player, int32_t type, int32_t held);
 
 /// The expression the wheel highlights while player `player`'s expression wheel is up: the wheel at
-/// *(*(GUI + 32) + 60) — open flag +0, its player +24, cursor +20, entries +52..+56 of 12 bytes
-/// {record, flags, _} — read and validated as the HUD's own reader validates it. The record hash,
-/// or 0 with no wheel up for that player.
+/// *(*(GUI + 32) + 60) — open flag +0, its player +24, on a group page (byte +13 set) the cursor +20
+/// over the entries +52..+56 of 12 bytes {record, flags, _} — read and validated as the HUD's own
+/// reader validates it. The record hash, or 0 with no wheel up for that player, on the top ring (its
+/// cursor +16 names a group, not an expression) or with nothing hovered.
 extern "C" uint32_t refii_mod_selected_expression(uint8_t* base, int32_t player);
 
 /// refii_mod_quick_action's `flags`.

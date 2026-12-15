@@ -1751,8 +1751,9 @@ public class ModApiTests
         }
 
         // The seams: the removal tail, the wheel's open and close and the locomotion load hooked by
-        // their config names (both builds), the highlight polled, the parry restated on a new hero.
-        foreach (string seam in new[] { "rex_CECInventory_RefreshRecordRefs", "rex_lhGuiManager_OpenExpressionWheel", "rex_lhGuiManager_CloseExpressionWheel", "rex_CECLocomotion_LoadData" })
+        // their config names (both builds), the highlight from the wheel's hover writer (no per-tick
+        // poll), the parry restated on a new hero.
+        foreach (string seam in new[] { "rex_CECInventory_RefreshRecordRefs", "rex_lhGuiManager_OpenExpressionWheel", "rex_lhGuiManager_CloseExpressionWheel", "rex_lhGuiExpressionWheel_SetHoverPrompts", "rex_CECLocomotion_LoadData" })
         {
             AssertThat(bus.Contains("REX_EXTERN(" + seam + ")", StringComparison.Ordinal)).OverrideFailureMessage("hook " + seam).IsTrue();
             foreach (string build in new[] { "Fable2", "Fable2TU1" })
@@ -1761,7 +1762,8 @@ public class ModApiTests
                 AssertThat(config.Contains("\"" + seam + "\"", StringComparison.Ordinal)).OverrideFailureMessage(build + " " + seam).IsTrue();
             }
         }
-        AssertThat(bus.Contains("DispatchWheelHighlight(ctx, base);", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bus.Contains("DispatchWheelHighlight(entry, base, refii::vfs::WheelExpressionAt(base, wheel, slot));", StringComparison.Ordinal)).IsTrue();
+        AssertThat(bus.Contains("DispatchWheelHighlight(ctx, base);", StringComparison.Ordinal)).IsFalse();
         AssertThat(bus.Contains("refii::vfs::ReapplyHeldParry(ctx, base, p);", StringComparison.Ordinal)).IsTrue();
 
         // The guest functions the helpers call by TU1 address, each with its disc row.

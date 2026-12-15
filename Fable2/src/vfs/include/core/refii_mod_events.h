@@ -1871,9 +1871,10 @@ struct ItemRemovedEvent : Event {
 /// rex_lhGuiManager_OpenExpressionWheel (r3 the quick menu, r4 the player record; the wheel's
 /// player is `*(r4 + 36)`, handed to `sub_826A9A60` after `stb 1` to the menu's +35) — after it,
 /// when +35 went 0 -> 1; the close rex_lhGuiManager_CloseExpressionWheel (r3 the menu; +35 cleared,
-/// `sub_826A9E58`) — before it, while +35 is set, for the wheel's player (+24). The highlight is
-/// polled each guest tick while the wheel is up (refii_mod_selected_expression, the HUD's own
-/// reader): one event with `open` true each time it names a different expression. Read-only.
+/// `sub_826A9E58`) — before it, while +35 is set, for the wheel's player (+24). The highlight: the
+/// wheel's hover writer rex_lhGuiExpressionWheel_SetHoverPrompts (r3 the wheel, r4 the hovered slot,
+/// -1 none), after it, while the wheel is up: one event with `open` true each time the slot names a
+/// different expression on a group page (0 on the top ring or with nothing hovered). Read-only.
 struct ExpressionWheelEvent : Event {
   static constexpr int32_t kKind = REFII_EVENT_EXPRESSION_WHEEL;
   int32_t player;

@@ -156,9 +156,15 @@ std::atomic<uint32_t> g_entity_manager{0u};
 std::atomic<uint32_t> g_level_active_manager{0u};
 
 /// The screen whose take-down `sub_82361458` (disc `sub_8235DA58`) asked for (`+0xAC` = 1.0, `+0xB0` = 1)
-/// and that no finisher has taken yet: this pump, the host step below, or the guest's own take-down in
-/// lhLoadingScreen_UpdateAndRender. Each takes it once, so the screen's event is signalled once.
+/// and that no finisher has taken yet: the host step below, or the guest's own take-down in
+/// lhLoadingScreen_UpdateAndRender. Each takes it once, so the screen's event is set once.
 std::atomic<uint32_t> g_loading_request{0u};
+
+/// The screen the pump latched done (`+0xB1` = 1) without a request: the joiner's finish
+/// (guest_tick_pump.cpp MaybeFinishInGameLoadingScreen). The guest's own take-down returns at once on
+/// it — `lbz r11,0xB1(r31)` / `bne` 0x8235E5B8..0x8235E5C0 (disc 0x8235ABB8..0x8235ABC0) — so its
+/// later request is the host step's alone.
+std::atomic<uint32_t> g_loading_latched{0u};
 
 void ClearIf(std::atomic<uint32_t>& slot, uint32_t value) {
   uint32_t expected = value;
@@ -212,6 +218,14 @@ extern "C" int32_t refii_bridge_take_loading_screen_request(uint32_t screen) {
              : 0;
 }
 
+extern "C" int32_t refii_bridge_loading_screen_request_pending(uint32_t screen) {
+  return screen != 0u && g_loading_request.load(std::memory_order_acquire) == screen ? 1 : 0;
+}
+
+extern "C" void refii_bridge_loading_screen_latched(uint32_t screen) {
+  g_loading_latched.store(screen, std::memory_order_release);
+}
+
 /// DELIBERATE REPLACEMENT, with its writes: the take-down `sub_8235E5A0` makes inline at
 /// 0x8235E7C4 (disc `sub_8235ABA0` 0x8235ADC4); it may also run headless, and only the first taker signals.
 void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
@@ -249,7 +263,9 @@ void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   // screen's fade-out, which only its present loop ticks — off in this headless build —
   // so the level change that would activate the world can never advance while the block
   // holds. Waiting for the world before breaking the wait is the deadlock, not a guard.
-  // Stuck = a take-down requested and untaken for 30 host steps.
+  // Stuck = a take-down requested and untaken for 30 host steps: the guest's own take-down
+  // (`sub_8235E5A0` 0x8235E7C4, disc `sub_8235ABA0` 0x8235ADC4) has its turn first. A screen the
+  // pump latched done gets no wait: that take-down returns on `+0xB1` (g_loading_latched).
   if (screen == 0u) {
     watched = 0;
     stuck_steps = 0;
@@ -262,7 +278,8 @@ void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   }
 
   constexpr uint32_t kStuckSteps = 30u;
-  if (stuck_steps < kStuckSteps) {
+  const bool latched = g_loading_latched.load(std::memory_order_acquire) == screen;
+  if (!latched && stuck_steps < kStuckSteps) {
     ++stuck_steps;
     return;
   }
@@ -272,6 +289,7 @@ void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   if (refii_bridge_take_loading_screen_request(screen) == 0) {
     return;
   }
+  ClearIf(g_loading_latched, screen);
 
   if (ReadU32(base, screen + 168u) < 10u) {
     WriteU32(base, screen + 168u, 10u);
@@ -282,9 +300,9 @@ void FinishStuckInGameLoadingScreenFromHost(uint8_t* base) {
   refii_bridge_loading_screen_updated(screen, 0.0f, 0, 1);
 
   // The take-down `sub_8235E5A0` performs at 0x8235E7C4: clear requested, latch done, release
-  // the game thread parked in `sub_82361458`'s WaitForSingleObjectEx(+180, INFINITE). Set
-  // rather than pulse — the wait need not be entered yet, and an auto-reset event holds a set
-  // where the guest's PulseEvent would drop it.
+  // the game thread parked in `sub_82361458`'s WaitForSingleObjectEx(+180, INFINITE). A set, as
+  // the guest's own (`bl` TU1 0x822C9388 / disc 0x822C9380: `li r4,0` + `bl NtSetEvent`): the
+  // event is auto-reset, so a set made before the wait is entered is held for it.
   const uint32_t event = ReadU32(base, screen + 180u);
   if (event != 0u) {
     rex::kernel::xboxkrnl::xeNtSetEvent(event, nullptr);

@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
@@ -183,39 +184,22 @@ uint32_t KeyOf(uint32_t manager) {
   return 0u;
 }
 
+/// The block each live manager's getter last built, by manager. One entry per manager the getter has run
+/// for, erased by the manager's destructor (RefiiCameraManagerDestroyed), so it holds exactly the live
+/// managers. Not a fixed count: Players are pushed onto the scene's player vector without a cap
+/// (lhScene_AddNode TU1 0x82314D90 / disc 0x823510F0 `bl` the vector push, keyed by Player+0x24), and
+/// each Player builds one manager (lhCameraManager_Create, the Player constructor's one call).
 std::mutex g_block_mutex;
-struct LastBlock {
-  uint32_t manager = 0;
-  std::array<uint8_t, kBlockBytes> bytes{};
-};
-std::array<LastBlock, 4> g_last_blocks{};
+std::unordered_map<uint32_t, std::array<uint8_t, kBlockBytes>> g_last_blocks;
 
 /// True when `bytes` differs from what `manager` last stated (and remembers it).
 bool BlockChanged(uint32_t manager, const uint8_t* bytes) {
   std::lock_guard<std::mutex> lock(g_block_mutex);
-  LastBlock* slot = nullptr;
-  for (LastBlock& last : g_last_blocks) {
-    if (last.manager == manager) {
-      slot = &last;
-      break;
-    }
-  }
-  if (slot == nullptr) {
-    for (LastBlock& last : g_last_blocks) {
-      if (last.manager == 0u) {
-        slot = &last;
-        break;
-      }
-    }
-  }
-  if (slot == nullptr) {
-    slot = &g_last_blocks[manager % g_last_blocks.size()];
-  }
-  if (slot->manager == manager && std::memcmp(slot->bytes.data(), bytes, kBlockBytes) == 0) {
+  const auto [last, first] = g_last_blocks.try_emplace(manager);
+  if (!first && std::memcmp(last->second.data(), bytes, kBlockBytes) == 0) {
     return false;
   }
-  slot->manager = manager;
-  std::memcpy(slot->bytes.data(), bytes, kBlockBytes);
+  std::memcpy(last->second.data(), bytes, kBlockBytes);
   return true;
 }
 
@@ -435,13 +419,12 @@ extern "C" uint32_t RefiiCameraManagerOfKey(uint32_t key) {
 /// position, up, forward, FOV and cut byte, `kBlockBytes` of them into `out`. False before its first. Any thread.
 extern "C" int RefiiCameraManagerLastBlock(uint32_t manager, uint8_t* out) {
   std::lock_guard<std::mutex> lock(g_block_mutex);
-  for (const LastBlock& last : g_last_blocks) {
-    if (manager != 0u && last.manager == manager) {
-      std::memcpy(out, last.bytes.data(), kBlockBytes);
-      return 1;
-    }
+  const auto last = g_last_blocks.find(manager);
+  if (manager == 0u || last == g_last_blocks.end()) {
+    return 0;
   }
-  return 0;
+  std::memcpy(out, last->second.data(), kBlockBytes);
+  return 1;
 }
 
 /// The manager's destructor is about to run (coop_hero_hooks.cpp owns the hook): the shell drops the
@@ -461,11 +444,7 @@ extern "C" void RefiiCameraManagerDestroyed(uint32_t manager) {
   }
   {
     std::lock_guard<std::mutex> lock(g_block_mutex);
-    for (LastBlock& last : g_last_blocks) {
-      if (last.manager == manager) {
-        last = LastBlock{};
-      }
-    }
+    g_last_blocks.erase(manager);
   }
   cam::Statement statement(cam::kDestroy, 0u);
   statement.Manager(manager);

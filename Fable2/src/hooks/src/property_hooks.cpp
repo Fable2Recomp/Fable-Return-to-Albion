@@ -202,6 +202,18 @@ void PayPartner(const PPCContext& ctx, uint8_t* base, uint64_t partner, int32_t 
 /// Whether this machine keeps the world's books (player one is played here).
 bool KeepsBooks() { return refii_mod_player_here(1) != 0; }
 
+/// A record's rent per drop as the payout states it: the guest's only call of RecordIncome is the
+/// payout's, once per paying record, after the pays test and summed × drops
+/// (TU1 0x828CF7B0 `bl CECPlayerProperties_RecordIncome` / 0x828CF7B4 `mullw r11,r3,r24` /
+/// 0x828CF7BC `add r16,r11,r16`; disc 0x828AEE00 / 0x828AEE04 / 0x828AEE0C).
+struct StatedRent {
+  uint64_t uid;
+  int32_t income;
+};
+
+/// The rents the payout in progress on this thread has stated, null outside one.
+thread_local std::vector<StatedRent>* t_payout_rents = nullptr;
+
 }  // namespace
 
 // The rent payout (`sub_828CF680`: r3 the owner's CECPlayerProperties, r4 the drops, r5 1 when it
@@ -238,8 +250,19 @@ REX_EXTERN(rex_CECPlayerProperties_PayIncome) {
       }
     }
   }
+  std::vector<StatedRent> rents;
+  std::vector<StatedRent>* const outer = t_payout_rents;
+  t_payout_rents = &rents;
   __imp__rex_CECPlayerProperties_PayIncome(ctx, base);
-  const int32_t paid = static_cast<int32_t>(ctx.r3.u32);
+  t_payout_rents = outer;
+  // The payout's total is the stated rents × drops (its r16). It answers that total only for the
+  // catch-up; in the game it pays it to the owner's purse and answers 0 (TU1 0x828CFC90
+  // `CECMoney_Modify(r4 = r16)` then 0x828CFCCC `mr r16,r17`, r17 = 0; disc 0x828AF2E0 / 0x828AF31C).
+  uint32_t total = 0u;
+  for (const StatedRent& rent : rents) {
+    total += static_cast<uint32_t>(rent.income) * static_cast<uint32_t>(drops);
+  }
+  const int32_t paid = out_of_game ? static_cast<int32_t>(ctx.r3.u32) : static_cast<int32_t>(total);
   const uint32_t owner = Heap(props) ? Load32(base, props + 4u) : 0u;
   const int32_t player = owner != 0u ? refii_mod_player_of(base, owner) : 0;
   if (paid > 0 && owner != 0u && KeepsBooks()) {
@@ -249,26 +272,14 @@ REX_EXTERN(rex_CECPlayerProperties_PayIncome) {
   if (player == 0 || paid <= 0 || drops <= 0 || drops >= 100000 || !KeepsBooks()) {
     return;
   }
-  // Each shared record's rent this payout (`sub_828CDD88` × drops, the payout's own sum; a record
-  // pays when `sub_828CD8B8` or `sub_828CD6E8` holds or it is a dungeon, +14): half is the partner's.
-  const uint32_t head = Load32(base, props + 28u);
-  uint32_t node = Heap(head) ? Load32(base, head) : 0u;
+  // Each shared record's rent this payout, as the payout stated it: half is the partner's.
   int32_t moved = 0;
-  for (uint32_t n = 0; Heap(node) && node != head && n < 256u; ++n, node = Load32(base, node)) {
-    const uint32_t record = Load32(base, node + 8u);
-    const uint64_t partner = Heap(record) ? SharedWith(player, Uid(base, record)) : 0u;
+  for (const StatedRent& rent : rents) {
+    const uint64_t partner = SharedWith(player, rent.uid);
     if (partner == 0u) {
       continue;
     }
-    const auto ask = [&](uint32_t address) {
-      PPCContext work = refii::mods::Frame(entry);
-      work.r3.u64 = record;
-      return refii::mods::CallGuest(work, base, refii::guest::Address(address)) ? work.r3.u32 : 0u;
-    };
-    if ((ask(0x828CD8B8u) & 0xFFu) == 0u && (ask(0x828CD6E8u) & 0xFFu) == 0u && base[record + 14u] == 0u) {
-      continue;
-    }
-    const int32_t half = static_cast<int32_t>(ask(0x828CDD88u)) * drops / 2;
+    const int32_t half = rent.income * drops / 2;
     if (half <= 0 || moved + half > paid) {
       continue;
     }
@@ -295,6 +306,9 @@ REX_EXTERN(rex_CECPlayerProperties_RecordIncome) {
   refii_bridge_property_list_record_field(record, REFII_PROPERTY_FIELD_INCOME, static_cast<int32_t>(ctx.r3.u32));
   if (Heap(record) && base[record + 15u] != 0u && RefiiPropertyCondition(Uid(base, record)) <= 0.0f) {
     ctx.r3.u64 = 0u;
+  }
+  if (t_payout_rents != nullptr && Heap(record)) {
+    t_payout_rents->push_back({Uid(base, record), static_cast<int32_t>(ctx.r3.u32)});
   }
 }
 
