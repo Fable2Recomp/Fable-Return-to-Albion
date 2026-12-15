@@ -74,14 +74,13 @@ public static class Engine_UiDetailPages
 		Engine_UiExpandableMenu.Item? row,
 		Refii.Host.HostBridge.HeroVitals vitals,
 		Refii.Host.HostBridge.HeroDerived hero,
-		List<Refii.Host.HostBridge.CompletedQuest> quests,
 		Refii.Host.HostBridge.CrimeScreen crime,
 		Refii.Host.HostBridge.OptionSliders sliders,
 		Refii.Text.Engine_BabelDatabase? strings,
 		bool optionsPageOpen = false)
 	{
 		Engine_UiPageContext page = Context(
-			screenId, row, vitals, hero, quests, crime, sliders, strings,
+			screenId, row, vitals, hero, crime, sliders, strings,
 			optionsPageOpen, false);
 		return Provider(screenId)?.Values(page) ?? Engine_UiPageProviders.NoValues;
 	}
@@ -217,7 +216,7 @@ public static class Engine_UiDetailPages
 	/// <summary>A context carrying only what the row-keyed questions need.</summary>
 	private static Engine_UiPageContext Row(uint screenId, Engine_UiExpandableMenu.Item? row) =>
 		Context(
-			screenId, row, default, default, EmptyQuests, default, default,
+			screenId, row, default, default, default, default,
 			null, false, false);
 
 	private static Engine_UiPageContext Context(
@@ -225,7 +224,6 @@ public static class Engine_UiDetailPages
 		Engine_UiExpandableMenu.Item? row,
 		Refii.Host.HostBridge.HeroVitals vitals,
 		Refii.Host.HostBridge.HeroDerived hero,
-		List<Refii.Host.HostBridge.CompletedQuest> quests,
 		Refii.Host.HostBridge.CrimeScreen crime,
 		Refii.Host.HostBridge.OptionSliders sliders,
 		Refii.Text.Engine_BabelDatabase? strings,
@@ -237,13 +235,10 @@ public static class Engine_UiDetailPages
 			Row = row,
 			Vitals = vitals,
 			Hero = hero,
-			Quests = quests,
 			Crime = crime,
 			Sliders = sliders,
 			Strings = strings,
 			OptionsPageOpen = optionsPageOpen,
 			HostRows = hostRows,
 		};
-
-	private static readonly List<Refii.Host.HostBridge.CompletedQuest> EmptyQuests = new();
 }

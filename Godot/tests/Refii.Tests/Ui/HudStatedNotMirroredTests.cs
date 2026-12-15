@@ -46,7 +46,9 @@ public class HudStatedNotMirroredTests
 		AssertThat(entities).Contains("RefiiHostGetLocalHero()");
 
 		string pump = Read("Fable2", "src", "vfs", "src", "hooks", "guest_tick_pump.cpp");
-		AssertThat(pump).Contains("DrivePlayerTwoTargeted(ctx, base, hero);");
+		AssertThat(pump.Contains("SamplePlayerTwoHud", StringComparison.Ordinal)).IsFalse();
+		string twoHud = Read("Fable2", "src", "vfs", "src", "hooks", "p2_hud_stated.cpp");
+		AssertThat(twoHud).Contains("DrivePlayerTwoTargeted(ctx, base, hero);");
 
 		string coop = Read("Fable2", "src", "hostbridge", "src", "coop_feed.cpp");
 		AssertThat(coop).Contains("refii_bridge_player_two_targeted(out_words, capacity)");

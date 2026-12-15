@@ -13,6 +13,7 @@ search box, generated from the catalog.
   - [Members and signals](#members-and-signals)
   - [Helper calls](#helper-calls)
 - [Native: guest memory](#native-guest-memory)
+- [What a mod record is refused](#what-a-mod-record-is-refused)
 
 ## Lua and Godot side by side
 
@@ -237,7 +238,7 @@ hashes are `"0x…"` strings. The title screen's `mod/frontend.lua` has a smalle
 | `Refii.record_string(def, field)` | a GDB record's string property, inherited, through the game's own getter — `Refii.record_string(def, "NameTag")`, `Refii.record_string(def, "IconGraphic")`; nil for a record the database lacks or a property it has not got |
 | `Refii.near(x, y, z, r [, creatures_only])` | handles within a radius, nearest first (at most 2048) |
 | `Refii.line_of_sight(x1, y1, z1, x2, y2, z2)` | true when the game's physics sees nothing between |
-| `Refii.spawn(def, x, y, z)` | a new entity through the game's own CreateEntityFromIDAtPosition: its handle, or nil |
+| `Refii.spawn(def, x, y, z)` | a new entity through the game's own CreateEntityFromIDAtPosition: its handle, or nil. An entity of the mod's own record is never made saving by `SetAsGameSaving` / `SetAsLevelSaving` (see [What a mod record is refused](#what-a-mod-record-is-refused)). An entity made from a mod record is never written by the game's save, whatever its type: spawn it again after `save_loaded` |
 | `Refii.entity(handle)` · `Refii.handle(entity)` | the game's own Entity userdata for a handle — what the shipped scripts and the game's natives take — and back |
 | `Refii.play_fx(name, x, y, z [, options])` · `Refii.play_fx_on(e, name [, options])` | an effect of the particle bank or of an enabled mod's `fx/effects/`, drawn by Godot at a world position (the guest's axes) or riding an entity handle in that entity's own frame (it turns with it; `offset` is along its axes); `options = { duration = s, scale = n, tint = {r, g, b}, intensity = n, loop = false, offset = {x, y, z}, at = "Weapon.Weapon.Top" }` — `at` names a helper point of the entity's model (see [play_fx](effects.md#play_fx)); returns the id, or nil |
 | `Refii.stop_fx(id)` | stops a played effect by any surface's id (native, Lua or Godot) |
@@ -292,7 +293,7 @@ Objects are addresses natively.
   `refii_mod_world_here(base)` (this machine runs the shared world: alone, local co-op, the online
   host), `refii_mod_menu_player(base)` (whose book is open, 1 or 2), `refii_mod_component(base, entity, id)`,
   `refii_mod_opinion(base, villager, player, out[5])` (the villager's current axes for that hero),
-  `refii_mod_focus(base, player)` (the living entity that hero is focused on, or 0),
+  `refii_mod_focus(ctx, base, player)` (the living entity that hero is focused on, or 0),
   `refii_mod_wheel_switches_target(base, hero)` (that hero's target lock switches by the mouse
   wheel this tick, not by a mouse flick — state it each tick the lock holds; `Refii.wheel_switches_target`),
   `refii_mod_wheel_switches_target_sticky(ctx, base, hero, on)` (the same, restated by the tick until off or the lock ends),
@@ -364,7 +365,7 @@ Objects are addresses natively.
   `refii_mod_can_save(ctx, base, player)` / `refii_mod_save_game(ctx, base, player)` (the game's own save),
   `refii_mod_modify_renown(ctx, base, entity, delta)` / `refii_mod_modify_morality` /
   `refii_mod_modify_purity(ctx, base, entity, float delta)` (the game's own Stats.Modify*),
-  `refii_mod_physique`, `refii_mod_age`, `refii_mod_inventory_stack(base, entity, index, &def,
+  `refii_mod_physique`, `refii_mod_age`, `refii_mod_inventory_stack(ctx, base, entity, index, &def,
   &count)`, `refii_mod_equipped(base, entity, &melee, &ranged)`.
 - Murgo's Mirror: `refii_mod_appearance(ctx, base, player, &look)` (`refii_mod_appearance_t { automatic,
   tan, fat, height, strength, skill, will, morality, purity, age }`), `refii_mod_set_appearance(ctx, base,
@@ -613,3 +614,30 @@ whose first word is the text), +0x90 bit 0x40 in world.
 
 Hit record: +0x18 knockdown, +0x19 unblockable, +0x38 damage, +0x44 serial, +0x48 level, +0x54
 spell type (-1 melee). Spell object: +0x40 level, +0x44 serial.
+
+## What a mod record is refused
+
+A record your mod's `.gdb.tu` or `.gdb.csv` **adds** (one the game's database lacks) is a mod record. The
+game's own save would write it into the player's save, and a game without your mod, or the stock game or
+Xenia, has no such record. So the calls that would hand a mod record to a system the save writes are
+refused, from every surface alike: the game's natives your Lua calls in the game VM, `Refii.*`, a Godot
+script's `run_lua`, a native mod's `refii_mod_run_game_lua`, and the game's own callers. The call does
+nothing and returns nothing. A mod error says which record and which system, once per record and system:
+`mod record 00ab12cd refused as a title: …`.
+
+| What is refused | The game's call |
+|---|---|
+| making an entity of a mod record saving | `e:SetAsGameSaving()` · `e:SetAsLevelSaving()` |
+| unlocking a mod record's title | `Stats.AddUnlockedTitle(name)` (the shop's title purchase too: a shop that sells a mod title takes the sale and grants nothing) |
+| making a mod record's expression available | `ExpressionPerformer.SetExpressionAsAvailable`, the `SetExpressionRecordAsAvailable` method, and the reward giver's |
+| setting a mod record as an ability | `PlayerAbility.SetAbilityRecord(name)` |
+| giving an item of a mod record as a gift | the player's Gift action (`lhGiftComponent`), the co-op partner's too |
+| placing a mod record in a level's layer map | an upsert in a `<level>.save.tu`: refused at mount, in the game and in the level editor alike; a `[mods]` (game) or `[bnk_mount]` (editor) warning names the mod, the file and the records. **Every new placement made in the level editor is one**: the editor gives each new placement, a duplicated node too, a record of its own that the level's `.gdb.tu` adds, so new placements never reach the game. Moves and removals of the game's entities and layer changes are kept (see [Saves and sharing](saves-and-sharing.md#for-a-mod-author)) |
+
+Giving a mod item to the inventory (`Refii.add_item`), equipping it and wearing it are not refused: the
+save takes those out and gives them back (see [Saves and sharing](saves-and-sharing.md)).
+
+Not refused, and so still written by the game's save:
+
+- **A whole `<level>.save` your mod ships.** It replaces the game's file as it is; only the upserts of a
+  `<level>.save.tu` are filtered. Ship a `.save.tu`.

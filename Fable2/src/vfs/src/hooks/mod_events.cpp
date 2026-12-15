@@ -41,6 +41,7 @@
 #include "core/guest_state.h"
 #include "core/mod_values.h"
 #include "core/payload_bridge.h"
+#include "core/payload_bridge_fable2.h"
 #include "core/players_state.h"
 #include "core/player_store_rule.h"
 #include "core/refii_mod.h"
@@ -49,8 +50,10 @@
 #include "core/refii_mod_events.h"
 #include "core/stated_pose_bridge.h"
 #include "core/fable2_entity_walk.h"
+#include "hooks/entity_save_takeout.h"
 #include "hooks/gui_screen_stub_support.h"
 #include "hooks/gui_screen_stubs.h"
+#include "hooks/mod_record_refusal.h"
 #include "hooks/ppc_externs.h"
 #include "hooks/wheel_open_stated.h"
 #include "hooks/world_frame_stated.h"
@@ -6661,7 +6664,7 @@ REX_EXTERN(rex_lhInteraction_Suggestions) {
     return;
   }
   PPCContext entry = ctx;
-  OpinionHeroScope scope(entry, base, OpinionOf(base, refii_mod_focus(base, 2)), refii_mod_player_hero(base, 2));
+  OpinionHeroScope scope(entry, base, OpinionOf(base, refii_mod_focus(&entry, base, 2)), refii_mod_player_hero(base, 2));
   __imp__rex_lhInteraction_Suggestions(ctx, base);
 }
 
@@ -7732,9 +7735,20 @@ REX_EXTERN(rex_CECStats_ModifyTrackedStat) {
   __imp__rex_CECStats_ModifyTrackedStat(ctx, base);
 }
 
-// TU1 0x823F2718.
+// TU1 0x823F2718 / disc 0x823D1140 (r3 the gift component, r4 the item's handle). The given item's record goes
+// into TransitoryGifts at +0x104, which the save writes: `mr r26,r4; lwz r11,0(r26); addi r28,r11,4` then
+// `addi r3,r29,0x104 .. lwz r11,0(r28); stw r11,var_68(r1) .. bl sub_82683BA0` (TU1 823F2724..823F2750,
+// 823F2AB8..823F2B0C; disc 823D114C..823D1164, 823D14C8..823D151C `bl sub_826A03A8`). A mod record's item is
+// not given (hooks/mod_record_refusal.h).
 REX_EXTERN(rex_lhGiftComponent_GiveGift) {
   const uint32_t gifts = ctx.r3.u32;
+  {
+    const uint32_t handle = ctx.r4.u32;
+    const uint32_t instance = handle >= 0x10000u ? Load32(base, handle) : 0u;
+    if (instance >= 0x10000u && refii::saves::RefuseModRecord(Load32(base, instance + 4u), "a gift")) {
+      return;
+    }
+  }
   const uint32_t two = refii_mod_player_hero(base, 2);
   // A gift of a hero player two brought (the henchman's is the shipped one, on this machine).
   const bool forward = two != 0u && RefiiCoopGetOwnHero() != 0 && OnlineJoiner() && ComponentOwner(base, gifts) == two;
@@ -11773,7 +11787,9 @@ int g_gui_dye_depth = 0;
 // handle: `mr r30,r3; mr r27,r4; lwz r4,0(r27)`): it walks the unlocked titles (+0x68..+0x6C) and, for the
 // one that matches, writes the title record at +0x5C (`std r26,0x5C(r30)`). Raised after it when +0x5C..+0x63
 // moved: a title the hero does not hold, or the one already worn, changes nothing. TU1 0x824D8568 / disc
-// 0x8249F6E0.
+// 0x8249F6E0. Every call also states the record the setter left at +0x5C for its component
+// (refii_bridge_state_title_record, core/title_record_state.cpp): the co-op kit's title. The stats' own
+// load and its constructor store +0x5C without the setter; they are stated by the two midasm hooks below.
 REX_EXTERN(rex_CECStats_SetTitleRecord) {
   REX_FUNC_PROLOGUE();
   const uint32_t stats = ctx.r3.u32;
@@ -11782,6 +11798,9 @@ REX_EXTERN(rex_CECStats_SetTitleRecord) {
   const uint32_t record = wanted ? Load32(base, stats + 0x5Cu) : 0u;
   const uint32_t entry = wanted ? Load32(base, stats + 0x60u) : 0u;
   __imp__rex_CECStats_SetTitleRecord(ctx, base);
+  if (stats != 0u) {
+    refii_bridge_state_title_record(stats, Load32(base, stats + 0x5Cu));
+  }
   if (wanted && (Load32(base, stats + 0x5Cu) != record || Load32(base, stats + 0x60u) != entry)) {
     TitleChangedEvent e{};
     PPCContext e_ctx = ctx;
@@ -11794,14 +11813,41 @@ REX_EXTERN(rex_CECStats_SetTitleRecord) {
   }
 }
 
+// The stats' own load, CECStats_vf9, storing the "TitleRecordID" record it resolved: `lwz r10,0(r3)` /
+// `stw r10,0x5C(r17)` / `lwz r9,4(r3)` / `stw r9,0x60(r17)`, hooked on the fall-through after them
+// (r17 the stats component, r10 the record). TU1 0x824DCADC / disc 0x824A336C.
+void RefiiStatsTitleRecordLoaded(PPCRegister& r17, PPCRegister& r10) {
+  refii_bridge_state_title_record(r17.u32, r10.u32);
+}
+
+// The stats constructor clearing the record (`li r30,0` ... `stw r30,0x5C(r31)` / `stw r30,0x60(r31)`),
+// hooked on the fall-through after them (r31 the new component): record 0, so a component built at a
+// freed one's address never answers the old record. TU1 0x824D559C / disc 0x8249C744.
+void RefiiStatsTitleRecordCleared(PPCRegister& r31) {
+  refii_bridge_state_title_record(r31.u32, 0u);
+}
+
 // title_unlocked. Stats.AddUnlockedTitle (r3 the stats component; r4 the title name's LHString handle):
 // when the name is a record it pushes the handle onto the unlocked titles at +0x64 (`addi r3,r30,0x64;
 // bl sub_82321308`, whose push is `stw r11,8(r30)`: the end at +0x6C, 4-byte entries). Raised after it when
 // the end advanced (a repeated unlock is pushed again and raised again). TU1 0x824D86D0 / disc 0x8249F848.
+// The record is the native's own resolver's (TU1 824D86F0 `bl sub_8219C5E8` / disc 8249F868 `bl sub_8219C690`:
+// r3 an 8-byte out, r4 the name; out+0 the record, 0 for none); a mod record's title is refused
+// (hooks/mod_record_refusal.h). With no mod record stated the resolver is not called.
 REX_EXTERN(rex_CECStats_AddUnlockedTitle) {
   REX_FUNC_PROLOGUE();
   const uint32_t stats = ctx.r3.u32;
   const uint32_t name = ctx.r4.u32;
+  if (refii::saves::ModRecordsStated()) {
+    PPCContext work = Frame(ctx);
+    const uint32_t out = work.r1.u32 + 0x100u;
+    work.r3.u64 = out;
+    work.r4.u64 = name;
+    if (CallGuest(work, base, refii::guest::Address(0x8219C5E8u)) &&
+        refii::saves::RefuseModRecord(Load32(base, out), "a title")) {
+      return;
+    }
+  }
   const bool wanted = stats != 0u && AnySubscriber(REFII_EVENT_TITLE_UNLOCKED);
   const uint32_t end = wanted ? Load32(base, stats + 0x6Cu) : 0u;
   __imp__rex_CECStats_AddUnlockedTitle(ctx, base);

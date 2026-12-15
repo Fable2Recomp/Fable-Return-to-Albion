@@ -360,9 +360,9 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPlayerTwoTargetedQuery(uint32_t* out_
 }
 
 /// PLAYER TWO'S D-PAD AND TARGETED TITLE in local co-op, from the guest's own builders called
-/// for hero two each tick (guest_tick_pump.cpp, SamplePlayerTwoHud). `out` takes the title, then
+/// for hero two in hero two's own player update (p2_hud_stated.cpp). `out` takes the title, then
 /// the four d-pad icon paths (up, left, down, right), newline-separated; `out_target` the entity
-/// the title is for (0 when none). Returns 1 when stated, 0 when not (SamplePlayerTwoHud says when).
+/// the title is for (0 when none). Returns 1 when stated, 0 when not (p2_hud_stated.cpp says when).
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetPlayerTwoHud(uint32_t* out_target, char* out, uint32_t capacity) {
     return refii_bridge_player_two_hud(out_target, out, capacity);
 }

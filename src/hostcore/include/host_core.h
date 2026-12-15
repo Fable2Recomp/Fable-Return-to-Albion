@@ -98,7 +98,6 @@ struct TitleCallbacks {
     uint32_t (*read_screen_fade)(float* out_rgba, float* out_progress, uint32_t* out_locked);
     int (*read_options_sliders)(float* out_gamma, float* out_sfx, float* out_music, float* out_speech,
                                 uint32_t* out_speaker);
-    uint32_t (*read_languages)(uint32_t* out_current, char* names, uint32_t capacity);
     /// Shared entity metadata offsets / callbacks for RefiiHostGetEntity{Uid,ClothDistance,MeshParts,InteriorMeshes,SkeletonKey}.
     uint32_t (*find_component)(const uint8_t* base, uint32_t entity, uint32_t component_id);
     uint64_t (*read_skeleton_key)(const uint8_t* base, uint32_t entity);

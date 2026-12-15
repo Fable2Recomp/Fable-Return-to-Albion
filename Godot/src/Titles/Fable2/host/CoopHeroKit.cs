@@ -332,10 +332,9 @@ public static class CoopHeroKit
 		// and only this instance's GDB view names them. Taken with the stats: once the joiner is
 		// in the host's world, the dog it reads is the host's.
 		HostBridge.HeroDerived derived = Fable2Bridge.GetHeroDerived();
-		string? liveTitle = derived.Known &&
-			uint.TryParse(derived.TitleTag, System.Globalization.NumberStyles.HexNumber,
-				System.Globalization.CultureInfo.InvariantCulture, out uint titleRecord) && titleRecord != 0u
-			? TitleName(titleRecord, before.UnlockedTitles, RecordName, AuthoredName, RecordOfName)
+		// The worn title as the hero's stats setter stored it (`Lua_Stats_SetTitleRecord`, stated by its hook).
+		string? liveTitle = derived.Known && derived.TitleRecord != 0u
+			? TitleName(derived.TitleRecord, before.UnlockedTitles, RecordName, AuthoredName, RecordOfName)
 			: null;
 		uint dogDefinition = 0u;
 		int dogSearching = 0, dogCombat = 0;

@@ -79,7 +79,14 @@ public static class Engine_UiPageFills
 			// belongs to the last visit.
 			if (!IsRowScope(parsed.Scope) && parsed.Scope != Tick)
 			{
-				Said.Remove((parsed.Screen, Row));
+				foreach (var said in new List<(uint Screen, string Scope)>(Said.Keys))
+				{
+					if (said.Screen == parsed.Screen && IsRowScope(said.Scope))
+					{
+						Said.Remove(said);
+					}
+				}
+
 				Said.Remove((parsed.Screen, Tick));
 			}
 

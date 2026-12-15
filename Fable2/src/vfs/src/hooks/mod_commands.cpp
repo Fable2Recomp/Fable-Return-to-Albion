@@ -581,13 +581,10 @@ bool Answer(PPCContext& ctx, uint8_t* base, const std::vector<std::string>& w, c
     ok = refii_mod_equipped(base, E(w, 3), &melee, &ranged) != 0;
     std::snprintf(fields, sizeof(fields), "melee='0x%08x',ranged='0x%08x'", melee, ranged);
   } else if (what == "inventory_stack") {
-    const uint32_t inventory = refii_mod_component(base, E(w, 3), 13);
-    const std::vector<uint32_t> items = refii::vfs::InventoryItems(ctx, base, inventory);
-    const int32_t index = I(w, 4);
-    const uint32_t item = index >= 0 && static_cast<size_t>(index) < items.size() ? items[static_cast<size_t>(index)] : 0u;
-    ok = item != 0u;
-    std::snprintf(fields, sizeof(fields), "definition='0x%08x',count=%d", ok ? refii::mods::LoadU32(base, item + 0x04u) : 0u,
-                  ok ? static_cast<int32_t>(refii::mods::LoadU32(base, item + 0x0Cu)) : 0);
+    uint32_t definition = 0u;
+    int32_t count = 0;
+    ok = refii_mod_inventory_stack(&ctx, base, E(w, 3), I(w, 4), &definition, &count) != 0;
+    std::snprintf(fields, sizeof(fields), "definition='0x%08x',count=%d", definition, count);
   } else if (what == "inventory") {
     // query ID inventory P [OFFSET]: either player's hero's items as the guest's enumerator lists
     // them (core/inventory_items.h) — item +4 record, +0xC count, +0x10 category, +0x14 viewed.
@@ -773,7 +770,7 @@ bool Answer(PPCContext& ctx, uint8_t* base, const std::vector<std::string>& w, c
     ok = dog != 0;
     std::snprintf(fields, sizeof(fields), "dog=%u", refii_mod_handle(dog));
   } else if (what == "focus") {
-    const uint32_t target = refii_mod_focus(base, I(w, 3));
+    const uint32_t target = refii_mod_focus(&ctx, base, I(w, 3));
     ok = target != 0;
     std::snprintf(fields, sizeof(fields), "entity=%u", refii_mod_handle(target));
   } else if (what == "opinion") {

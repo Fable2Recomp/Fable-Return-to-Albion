@@ -28,21 +28,21 @@ public partial class GameDevTabGuest : GameDevTab
 	private double _simRate;
 
 	/// <summary>
-	/// The game-flow state classes, by vtable — each one's type slot (+4) is `li r3,N`
-	/// (0x820AEC7C..0x820AED9C, read in IDA); the movie state is `off_820AD93C`.
+	/// The game-flow command types, by the id each class's slot 1 returns (`li r3,N`; TU1 vtables
+	/// 0x820AEC7C..0x820AED9C and the movie's 0x820AD93C).
 	/// </summary>
 	private static readonly Dictionary<uint, string> FlowStates = new()
 	{
-		[0x820AEC7Cu] = "1 GUI mode (a screen is up)",
-		[0x820AECA0u] = "2",
-		[0x820AECC4u] = "3",
-		[0x820AECE8u] = "4",
-		[0x820AED0Cu] = "5",
-		[0x820AED30u] = "7 full cutscene",
-		[0x820AED78u] = "8 display box (freezes play)",
-		[0x820AED54u] = "9",
-		[0x820AED9Cu] = "11",
-		[0x820AD93Cu] = "10 movie",
+		[1u] = "1 GUI mode (a screen is up)",
+		[2u] = "2",
+		[3u] = "3",
+		[4u] = "4",
+		[5u] = "5",
+		[7u] = "7 full cutscene",
+		[8u] = "8 display box (freezes play)",
+		[9u] = "9",
+		[10u] = "10 movie",
+		[11u] = "11",
 	};
 
 	private static readonly Dictionary<uint, string> BoxClasses = new()
@@ -135,7 +135,7 @@ public partial class GameDevTabGuest : GameDevTab
 			return "empty";
 		}
 
-		uint vtable = HostBridge.Stated(HostBridge.StatedValue.FlowTopVtable);
-		return FlowStates.TryGetValue(HostBridge.GuestAddressToTu1(vtable), out string? name) ? name : $"vt {vtable:X8}";
+		uint type = HostBridge.Stated(HostBridge.StatedValue.FlowTopType);
+		return FlowStates.TryGetValue(type, out string? name) ? name : $"id {type}";
 	}
 }

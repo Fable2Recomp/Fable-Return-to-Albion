@@ -11,7 +11,7 @@ using Refii.Game;
 /// shared couch screen (<see cref="PartnerCornerDrawn"/>). The guest's HUD holds one of each, for
 /// the local hero; player two's half draws player one's pieces (Engine_HudLayout.EachPlayerOnSplit)
 /// from the same reads and the same builders, called for hero two (host_bridge.cpp
-/// RefiiHostGetPlayerTwoTargetedQuery, guest_tick_pump.cpp SamplePlayerTwoHud), stated over the
+/// RefiiHostGetPlayerTwoTargetedQuery, p2_hud_stated.cpp), stated over the
 /// shared feed the way player one's publisher states it (<see cref="Engine_UiHudTargetedQuery"/>)
 /// and folded into a resolve of player two's own (<see cref="ResolvePlayerTwo"/>).
 /// </summary>

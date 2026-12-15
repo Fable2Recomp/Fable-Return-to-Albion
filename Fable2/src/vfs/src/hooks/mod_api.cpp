@@ -670,14 +670,23 @@ extern "C" int32_t refii_mod_opinion(uint8_t* base, uint32_t villager, int32_t p
   return 1;
 }
 
-// The entity a hero is focused on: component 77's target (`GetFocusTarget` `sub_82843C40`,
-// `*(*(comp + 0xC8))`), when it is alive (+144 & 0x40).
-extern "C" uint32_t refii_mod_focus(uint8_t* base, int32_t player) {
-  const uint32_t hero = refii_mod_player_hero(base, player);
+// The entity a hero is focused on: what component 77's own getter states, `GetFocusTarget(comp77)`
+// (TU1 sub_82843C40 / disc sub_8277A5A0; it pushes a frame, so the call takes Frame(ctx)), when it is
+// alive by the targeted driver's own inline test (TU1 0x82176834 / disc 0x821765FC:
+// `lbz r11,0x90(r11); rlwinm r10,r11,0,25,25`).
+extern "C" uint32_t refii_mod_focus(PPCContext* ctx, uint8_t* base, int32_t player) {
+  const uint32_t hero = ctx != nullptr ? refii_mod_player_hero(base, player) : 0u;
   const uint32_t targeting = hero != 0u ? refii_mod_component(base, hero, 77u) : 0u;
-  const uint32_t holder = targeting != 0u ? refii::mods::LoadU32(base, targeting + 0xC8u) : 0u;
-  const uint32_t target = holder >= 0x10000u && holder < 0xC0000000u ? refii::mods::LoadU32(base, holder) : 0u;
-  if (target < 0x10000u || target >= 0xC0000000u || (refii::mods::LoadU8(base, target + 144u) & 0x40u) == 0u) {
+  if (targeting == 0u) {
+    return 0u;
+  }
+  PPCContext work = refii::mods::Frame(*ctx);
+  work.r3.u32 = targeting;
+  if (!refii::mods::CallGuest(work, base, refii::guest::Address(0x82843C40u))) {
+    return 0u;
+  }
+  const uint32_t target = work.r3.u32;
+  if (target < 0x10000u || target >= 0xC0000000u || (refii::mods::LoadU8(base, target + 0x90u) & 0x40u) == 0u) {
     return 0u;
   }
   return target;
@@ -2940,7 +2949,6 @@ namespace {
 constexpr uint32_t kAgeComponent = 122;
 constexpr uint32_t kWeaponSetComponent = 28;
 constexpr uint32_t kCreatureComponent = 20;
-constexpr uint32_t kInventoryList = 16;
 constexpr uint32_t kWeaponMelee = 84;
 constexpr uint32_t kWeaponRanged = 88;
 /// The world's entity manager (TU1 0x83496B28): +8 the intrusive list's head (each node is
@@ -3243,34 +3251,27 @@ extern "C" int32_t refii_mod_inventory_usable(PPCContext* ctx, uint8_t* base, ui
   return static_cast<size_t>(index) < items.size() && refii::vfs::InventoryItemUsable(*ctx, base, items[static_cast<size_t>(index)]) ? 1 : 0;
 }
 
-extern "C" int32_t refii_mod_inventory_stack(uint8_t* base, uint32_t entity, int32_t index, uint32_t* out_definition,
-                                             int32_t* out_count) {
-  const uint32_t inventory = Plausible(entity) ? refii_mod_component(base, entity, kInventoryComponent) : 0u;
-  if (inventory == 0 || index < 0) {
+// Stack `index` as the guest's enumerator lists it (core/inventory_items.h); the record +4 and count
+// +0xC read inline as the guest's own count does (TU1 sub_824F22F8 0x824F2334 `lwz r6,4(r10)`,
+// 0x824F2348 `lwz r10,0xC(r10)` / disc sub_8261BFE0 0x8261C01C, 0x8261C030).
+extern "C" int32_t refii_mod_inventory_stack(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t index,
+                                             uint32_t* out_definition, int32_t* out_count) {
+  const uint32_t inventory = ctx != nullptr && Plausible(entity) ? refii_mod_component(base, entity, kInventoryComponent) : 0u;
+  if (inventory == 0u || index < 0) {
     return 0;
   }
-  const uint32_t head = refii::vfs::LoadGuestU32(base, inventory + kInventoryList);
-  if (!Plausible(head)) {
+  const std::vector<uint32_t> items = refii::vfs::InventoryItems(*ctx, base, inventory);
+  const uint32_t item = static_cast<size_t>(index) < items.size() ? items[static_cast<size_t>(index)] : 0u;
+  if (!Plausible(item)) {
     return 0;
   }
-  uint32_t node = refii::vfs::LoadGuestU32(base, head);
-  for (int32_t i = 0; Plausible(node) && node != head && i < 4096; ++i, node = refii::vfs::LoadGuestU32(base, node)) {
-    if (i != index) {
-      continue;
-    }
-    const uint32_t item = refii::vfs::LoadGuestU32(base, node + 8u);
-    if (!Plausible(item)) {
-      return 0;
-    }
-    if (out_definition != nullptr) {
-      *out_definition = refii::vfs::LoadGuestU32(base, item + 4u);
-    }
-    if (out_count != nullptr) {
-      *out_count = static_cast<int32_t>(refii::vfs::LoadGuestU32(base, item + 12u));
-    }
-    return 1;
+  if (out_definition != nullptr) {
+    *out_definition = refii::vfs::LoadGuestU32(base, item + 0x04u);
   }
-  return 0;
+  if (out_count != nullptr) {
+    *out_count = static_cast<int32_t>(refii::vfs::LoadGuestU32(base, item + 0x0Cu));
+  }
+  return 1;
 }
 
 extern "C" int32_t refii_mod_equipped(uint8_t* base, uint32_t entity, uint32_t* out_melee, uint32_t* out_ranged) {

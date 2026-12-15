@@ -11,52 +11,18 @@
 namespace refii::vfs {
 
 
-/// One completed quest for the logbook page. Row key is `index + 1000` into the list
-/// `sub_82470220` rebuilds: sorted descending by GDB `DisplayPriority`, then filtered
-/// order-preserving.
-struct QuestEntry {
-    /// GDB record hash from `quest+4`; name, description and DisplayPriority hang off it.
-    uint32_t record = 0;
-
-    /// `quest+36` and `quest+32`, signed ints, gated on `> 0` by the page.
-    int32_t money = 0;
-    int32_t renown = 0;
-
-    /// Babel tag of the conclusion, LHString at `quest+0x50`; empty when none.
-    char conclusion[64] = {};
-};
-
-/// The hero's derived state: accessor returns, not fields. Morality is `sub_8223D320`, renown
-/// `sub_821C7D30`. Personality bands test at 0.375 and 0.625. `known` is false until sampled.
+/// The hero's derived state the pump samples on the guest's own thread. `known` is false until sampled.
+/// The morality, purity, title text and attractiveness pages are stated by the logbook pages' own Shows
+/// (gui_screen_stub_logbook.cpp), not here.
 struct HeroDerived {
     bool known = false;
 
-    /// Displayed morality and the range it is normalised against. No function returns the
-    /// morality range: the guest's own morality page reads `c57+0x14/+0x18` raw (0x829B9224).
-    float morality = 0.0f;
-    float morality_min = 0.0f;
-    float morality_max = 0.0f;
-
-    /// Displayed purity, and its 0..1 position as `sub_824D6F90(c57)` answers it — the call the
-    /// morality page makes for its purity slider (0x829B9240); 1.0 when the range is empty.
-    float purity = 0.0f;
-    float purity_fraction = 0.0f;
-
-    /// Displayed renown: the field plus modifier 10, clamped at zero.
+    /// Displayed renown, as `lhHeroStats_GetRenown` answers it: the field plus modifier 10, clamped at zero.
     int32_t renown = 0;
 
-    /// The hero's title as the Babel tag the guest resolves; empty when unresolved.
-    char title_tag[64] = {};
-
-    /// The eleven attractiveness contributions in page order, then the slider's own position.
-    ///
-    /// `attractiveness_fraction` is 0..1 as `sub_829BA860` states it to the meter, not the sum
-    /// of the eleven rows: the guest's sum also carries preference axes 0 and 2, which the page
-    /// never displays, and the "BalancingAugmentations" GDB bonus. It clamps to [-100, 100] and
-    /// scales by `(total + 100) * 0.0049999999` before the store, so the curve is already applied.
-    static constexpr uint32_t kAttractivenessCount = 11;
-    float attractiveness[kAttractivenessCount] = {};
-    float attractiveness_fraction = 0.0f;
+    /// The worn title's GDB record hash as the guest last stored it for this hero's stats component (the
+    /// setter, the stats' load or its constructor; core/title_record_state.cpp); 0 when none was stated.
+    uint32_t title_record = 0;
 
     /// The dog, when one exists: `dog_known` gates the whole page. The local player's: hero
     /// one's, or on a joiner player two's own.
@@ -97,15 +63,6 @@ inline HeroDerived HeroDerivedSnapshot() {
   refii_bridge_hero_derived_snapshot(&out);
   return out;
 }
-
-/// The completed-quest list, same contract; the store is fixed-size.
-constexpr uint32_t kMaxCompletedQuests = 256;
-
-inline void PublishQuests(const QuestEntry* entries, uint32_t count) {
-  refii_bridge_publish_quests(entries, count);
-}
-
-uint32_t QuestSnapshot(QuestEntry* out, uint32_t capacity);
 
 }  // namespace refii::vfs
 

@@ -523,7 +523,17 @@ public partial class Engine_GameAssets : Node
 		// THE SAVE STAMP'S RECORD SETS: what each mod adds, so a save written now can be filtered
 		// later for a mod no longer installed (Engine_ModSaveStamp / Engine_ModSaveGate).
 		Refii.Mods.ModSaveStamp.RecordsByMod = Refii.Gdb.GdbPatchCompositor.AddedRecordsByMod(mounted, overlays);
-		Refii.Gdb.SaveMapCompositor.Apply(mounted, overlays);
+		var saveRefused = new List<string>();
+		Refii.Gdb.SaveMapCompositor.Apply(
+			mounted,
+			overlays,
+			Refii.Core.Engine_Title.Active.KeepsModRecordsOutOfSaves ? Refii.Mods.ModSaveStamp.RecordsByMod : null,
+			saveRefused);
+		foreach (string refused in saveRefused)
+		{
+			GD.PushWarning($"[mods] {refused}");
+		}
+
 		foreach (Refii.Gdb.CompositeGdbResult comp in composites)
 		{
 			GD.Print($"[mods] tu composite: {comp.SubPath} across {comp.ContributingMods.Count} mod(s) ({comp.Conflicts.Count} conflict(s))");

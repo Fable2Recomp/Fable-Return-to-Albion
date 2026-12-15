@@ -15,8 +15,11 @@
 //   - the save's own hero, UniqueID {UIDGameID 1, UIDEditorID 0} (Engine_SaveHero.cs reads a save's hero the
 //     same way): player one's HERO section, written beside this save;
 //   - player two's hero (the live hero of player two, never {1,0} in the host's world): player two's HERO
-//     section, written beside player two's own save (couch), or into a buffer to send (online, where
-//     player two's store is the joiner's);
+//     section, written beside player two's own save (couch, and an online joiner's own hero two). On the
+//     online host player two's store is the joiner's, so nothing is taken there: that hero is written whole
+//     (TakesOut). The game never writes hero two through the serializer anyway: its creation sets +0x91 bit
+//     0x40 (TU1 0x82315654 / disc 0x823519B4 `ori r10,r11,0x40`) and the save's and the level-left writers
+//     skip that bit (TU1 0x823671E4 / 0x82367BD0, disc 0x82362884 / 0x82363270 `rlwinm …,0,25,25`);
 //   - every other entity: this save's WORLD section, by UniqueID.
 // The scopes are core/player_store_rule.h's: the hero blobs are hero scope, the world blobs world scope.
 //
@@ -68,7 +71,7 @@ inline constexpr uint64_t kSaveHeroKey = UniqueKey(1u, 0u);
 enum class Sink : uint8_t {
   kThisSave,     // beside the save the game is writing (player one's store)
   kVisitorSave,  // beside player two's own save (player two's store, written at player two's hero package)
-  kSendBuffer,   // to the machine that plays player two (online)
+  kSendBuffer,   // player two is played on another machine (the online host): nothing is taken
 };
 
 struct Owner {
@@ -89,6 +92,10 @@ constexpr Owner OwnerOf(uint64_t key, bool hero_two, bool two_here) {
   }
   return Owner{Sink::kThisSave, 1, false, key};
 }
+
+/// Whether the parts take anything out of `owner`'s entity: not for a hero two played on another machine,
+/// whose store is not here; that entity is written whole.
+constexpr bool TakesOut(const Owner& owner) { return owner.sink != Sink::kSendBuffer; }
 
 /// The store blobs (refii_blob_<key>.bin beside the save), by game file.
 inline constexpr std::string_view kWorldMainKey = "refii.mods.main";

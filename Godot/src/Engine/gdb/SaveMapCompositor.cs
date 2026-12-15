@@ -421,13 +421,30 @@ public static class SaveMapCompositor
     /// Discovers all <c>*.save.tu</c> files across mounted <paramref name="overlays"/> (lowest priority first),
     /// merges them onto the corresponding vanilla <c>&lt;level&gt;.save</c> files, and registers the composite
     /// <c>.save</c> files into <paramref name="mounted"/>.
+    /// An upsert whose record is a mod record (<paramref name="modRecords"/>, the records each mod adds) is
+    /// refused (<see cref="RefuseModRecordUpserts"/>), each refusal a line in <paramref name="refused"/>.
     /// </summary>
-    public static int Apply(BnkFileSystem? mounted, IReadOnlyList<ModOverlay> overlays)
+    public static int Apply(
+        BnkFileSystem? mounted,
+        IReadOnlyList<ModOverlay> overlays,
+        IReadOnlyDictionary<string, IReadOnlyCollection<uint>>? modRecords = null,
+        List<string>? refused = null)
     {
         if (mounted is null || overlays is null || overlays.Count == 0)
         {
             return 0;
         }
+
+        var added = new HashSet<uint>();
+        if (modRecords is not null)
+        {
+            foreach (IReadOnlyCollection<uint> records in modRecords.Values)
+            {
+                added.UnionWith(records);
+            }
+        }
+
+        refused ??= new List<string>();
 
         var patchesBySaveSubPath = new Dictionary<string, List<(string ModName, SaveMapPatch Patch)>>(
             StringComparer.OrdinalIgnoreCase);
@@ -451,6 +468,7 @@ public static class SaveMapCompositor
                             string normalizedTu = ModLoadOrder.Normalize(entry.Path);
                             string saveSubPath = normalizedTu[..^3]; // strip ".tu"
                             SaveMapPatch patch = SaveMapPatch.Parse(pkg.ReadEntryBytes(entry));
+                            RefuseModRecordUpserts(patch, added, overlay.Name, saveSubPath, refused);
                             if (patch.IsEmpty)
                             {
                                 continue;
@@ -485,6 +503,7 @@ public static class SaveMapCompositor
 
                 string saveSubPath = normalizedTu[..^3];
                 SaveMapPatch patch = SaveMapPatch.Parse(File.ReadAllBytes(file));
+                RefuseModRecordUpserts(patch, added, overlay.Name, saveSubPath, refused);
                 if (patch.IsEmpty)
                 {
                     continue;
@@ -517,6 +536,47 @@ public static class SaveMapCompositor
         }
 
         return appliedCount;
+    }
+
+    /// <summary>
+    /// Takes out of <paramref name="patch"/> every upsert whose record is in <paramref name="modRecords"/>: an
+    /// entity a level's layer map places is written into the player's save with its record, and a game without
+    /// the mod has no such record. One line per mod and file goes into <paramref name="refused"/>, for the mod
+    /// author. A removal, a layer's load state and an upsert of a game record are untouched.
+    /// </summary>
+    public static void RefuseModRecordUpserts(
+        SaveMapPatch patch,
+        IReadOnlySet<uint> modRecords,
+        string modName,
+        string saveSubPath,
+        List<string> refused)
+    {
+        if (patch is null || modRecords.Count == 0)
+        {
+            return;
+        }
+
+        var taken = new List<uint>();
+        foreach (SaveMapLayerPatch layer in patch.Layers)
+        {
+            layer.UpsertedEntities.RemoveAll(upsert =>
+            {
+                if (!modRecords.Contains(upsert.RecordHash))
+                {
+                    return false;
+                }
+
+                taken.Add(upsert.RecordHash);
+                return true;
+            });
+        }
+
+        if (taken.Count > 0)
+        {
+            refused.Add($"'{modName}' {saveSubPath}.tu: {taken.Count} placement(s) of the mod's own records refused "
+                + $"({string.Join(", ", taken.Take(8).Select(r => $"0x{r:X8}"))}{(taken.Count > 8 ? ", ..." : string.Empty)}): "
+                + "the game's save would write them, and a game without the mod has no such record");
+        }
     }
 
     private static GdbSaveDocument CloneDocument(GdbSaveDocument source)

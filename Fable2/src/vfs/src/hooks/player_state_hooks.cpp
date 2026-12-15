@@ -276,15 +276,16 @@ REX_EXTERN(rex_lhSaveManager_WriteHeroPackage) {
   __imp__rex_lhSaveManager_WriteHeroPackage(ctx, base);
   const bool ok = (ctx.r3.u32 & 0xFFu) != 0u;
   if (ok) {
-    refii::saves::HeroPackageWritten(static_cast<int32_t>(player));
     const bool local_two = player == 2u && LocalCoop(ctx, base);
     if (local_two) {
       refii::mpsave::DogHeroPackageWritten(base);
     }
+    // The visit record first: what it takes out of hero two is hero two's section, which goes into the store next.
     if (local_two || RefiiCoopIsJoiner(base) != 0) {
       PPCContext work = ctx;
       refii::mpsave::VisitHeroPackageWritten(work, base, LhText(base, name_at));
     }
+    refii::saves::HeroPackageWritten(static_cast<int32_t>(player));
   }
   Written(ctx, base, name_at, player, ok);
 }
@@ -369,9 +370,9 @@ REX_EXTERN(rex_lhSaveManager_LoadCoopHero) {
   __imp__rex_lhSaveManager_LoadCoopHero(ctx, base);
   if (!asked.empty() && LhText(base, manager + 4u) == asked) {
     refii_bridge_player_load_saved(2, asked.c_str());
-    // Hero two's own section, beside the hero package the game just read (it carries stats only).
-    PPCContext work = ctx;
-    refii::saves::CoopHeroLoaded(work, base);
+    // Hero two's own section, beside the hero package the game just read (it carries stats only); given when
+    // SetupHenchman builds the body (hooks/coop_hero_seed.cpp).
+    refii::saves::CoopHeroLoaded();
     // Hero two's user: its Player's +0x28 when hero two has one (local co-op), else the user the
     // save was opened as (an online joiner picks its own hero, as its own user, before it joins).
     const uint32_t player = refii::vfs::PlayerWithId(base, 2u);

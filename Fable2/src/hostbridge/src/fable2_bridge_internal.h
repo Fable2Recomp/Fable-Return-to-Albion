@@ -184,7 +184,6 @@ uint32_t Fable2GetHudPulserStates(uint32_t* out_hashes, float* out_phases, uint3
                                   uint32_t capacity);
 int Fable2GetOptionsSliders(float* out_gamma, float* out_sfx, float* out_music, float* out_speech,
                             uint32_t* out_speaker);
-uint32_t Fable2GetLanguages(uint32_t* out_current, char* names, uint32_t capacity);
 
 #if defined(REXGLUE_ENABLE_REXNET)
 bool GuestJoinedSession(const uint8_t* base);

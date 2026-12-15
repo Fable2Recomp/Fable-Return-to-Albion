@@ -391,9 +391,10 @@ REX_EXTERN(rex_CECUseTarget_Target) {
 
 // THE OWNER'S TITLE ON BOTH MACHINES. A hero's title is their stats' (comp 57) +92 title record, its
 // "HeroTitleComponent" "TextTag" (`sub_824D8A10`, TU1 / disc 0x8249FB88: `if (*(a2 + 92))` 0x824D8A50,
-// then the record's TextTag assigned 0x824D8A8C). It is written only by Lua_Stats_SetTitleRecord (TU1
-// 0x824D8568: `*(_QWORD *)(a1 + 92) = v6` 0x824D8608; callers the title deed `sub_8296CBE8` 0x8296CD98, the
-// stats load `sub_824E63C8` 0x824E7070 and its Lua binding) — no net message writes it, so the other
+// then the record's TextTag assigned 0x824D8A8C). Three writers set it: Lua_Stats_SetTitleRecord (TU1
+// 0x824D8568: `*(_QWORD *)(a1 + 92) = v6` 0x824D8608; code caller the title deed `sub_8296CBE8` 0x8296CD98;
+// 0x824E7070 is its Lua table registration), the stats load CECStats_vf9 (`stw r10,0x5C(r17)` 0x824DCAD0) and
+// the stats constructor (0 at 0x824D5594) — no net message writes it, so the other
 // machine's copy of a hero keeps the title it was made with. Each machine therefore STATES its own hero's
 // title (the session text kTitleKey in that player's store: the host player one's, the joiner player
 // two's), and the page names the other machine's hero by that statement.

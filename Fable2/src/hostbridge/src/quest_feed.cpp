@@ -12,28 +12,13 @@ extern "C" {
 
 
 
-REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetCompletedQuests(uint32_t index, uint32_t* out_record,
-                                                           int32_t* out_money,
-                                                           int32_t* out_renown,
-                                                           char* out_conclusion,
-                                                           uint32_t conclusion_capacity) {
-    static refii::vfs::QuestEntry entries[refii::vfs::kMaxCompletedQuests];
-    const uint32_t total = refii::vfs::QuestSnapshot(entries, refii::vfs::kMaxCompletedQuests);
-
-    if (index < total && index < refii::vfs::kMaxCompletedQuests) {
-        const refii::vfs::QuestEntry& entry = entries[index];
-        if (out_record != nullptr) *out_record = entry.record;
-        if (out_money != nullptr) *out_money = entry.money;
-        if (out_renown != nullptr) *out_renown = entry.renown;
-        WriteOut(entry.conclusion, out_conclusion, conclusion_capacity);
-    }
-
-    return total;
-}
-
+/// The hero's derived state as the pump last sampled it (SampleHeroDerived). Words: 0 known, 1 renown,
+/// 2 dog known, 3 dog state, 4 the worn title's record as its setter stated it, 5 dog combat, 6 dog
+/// searching, 7 trick count, 9 dog name key, 10 dog definition, 11 dog entity. `spell_damage` takes
+/// levels 0..5. The morality, purity, title text and attractiveness pages are the guest's own fills
+/// (`@PageFill 17 pages`).
 REFII_HOST_ABI_EXPORT int RefiiHostGetHeroDerived(uint32_t* words, uint32_t word_capacity,
-                                                  float* values, uint32_t value_capacity,
-                                                  char* title_tag, uint32_t title_capacity,
+                                                  float* spell_damage, uint32_t spell_capacity,
                                                   char* dog_name, uint32_t dog_capacity,
                                                   uint32_t* trick_ids, uint32_t trick_capacity) {
     const refii::vfs::HeroDerived hero = refii::vfs::HeroDerivedSnapshot();
@@ -42,27 +27,11 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetHeroDerived(uint32_t* words, uint32_t word
         if (words != nullptr && slot < word_capacity) words[slot] = value;
     };
 
-    const auto real = [values, value_capacity](uint32_t slot, float value) {
-        if (values != nullptr && slot < value_capacity) values[slot] = value;
-    };
-
     word(0, hero.known ? 1u : 0u);
     word(1, static_cast<uint32_t>(hero.renown));
     word(2, hero.dog_known ? 1u : 0u);
     word(3, static_cast<uint32_t>(hero.dog_state));
-    word(4, 0u);  // was a trick bitmask; the ids go across in their own buffer now
-
-    real(0, hero.morality);
-    real(1, hero.morality_min);
-    real(2, hero.morality_max);
-    real(3, hero.purity);
-    real(4, hero.purity_fraction);
-
-    for (uint32_t i = 0; i < 11u; ++i) {
-        real(6u + i, hero.attractiveness[i]);
-    }
-
-    real(17, hero.attractiveness_fraction);
+    word(4, hero.title_record);
     // int32 levels 1..5, published as words; reading them as floats gives denormal garbage.
     word(5, static_cast<uint32_t>(hero.dog_combat));
     word(6, static_cast<uint32_t>(hero.dog_searching));
@@ -71,8 +40,8 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetHeroDerived(uint32_t* words, uint32_t word
     word(10, hero.dog_definition);
     word(11, hero.dog_entity);
 
-    for (uint32_t i = 0; i < 6u; ++i) {
-        real(20u + i, hero.spell_damage[i]);
+    for (uint32_t i = 0; spell_damage != nullptr && i < spell_capacity && i < 6u; ++i) {
+        spell_damage[i] = hero.spell_damage[i];
     }
 
     if (trick_ids != nullptr) {
@@ -83,8 +52,7 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetHeroDerived(uint32_t* words, uint32_t word
         }
     }
 
-    // Fixed-size char arrays in the store, already NUL-terminated by the sampler.
-    WriteOut(hero.title_tag, title_tag, title_capacity);
+    // Fixed-size char array in the store, already NUL-terminated by the sampler.
     WriteOut(hero.dog_name, dog_name, dog_capacity);
     return hero.known ? 1 : 0;
 }

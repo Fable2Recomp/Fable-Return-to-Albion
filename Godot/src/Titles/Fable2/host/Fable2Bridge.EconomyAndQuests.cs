@@ -247,40 +247,6 @@ public static partial class Fable2Bridge
 		uint RecordId, int Count, int Category, bool Viewed, uint Item = 0);
 
 	/// <summary>
-	/// The hero's completed quests, UNSORTED. The page's order is descending by the GDB property
-	/// `DisplayPriority`, which is a lookup for the caller to do.
-	/// </summary>
-	public static List<CompletedQuest> GetCompletedQuests()
-	{
-		var quests = new List<CompletedQuest>();
-		if (TryGetAbiVersion() is null || !IsGuestUp)
-		{
-			return quests;
-		}
-
-		var conclusion = new byte[64];
-		uint total;
-		try
-		{
-			total = RefiiHostGetCompletedQuests(0u, out _, out _, out _, conclusion, 0u);
-		}
-		catch (EntryPointNotFoundException)
-		{
-			return quests;
-		}
-
-		for (uint index = 0; index < total; ++index)
-		{
-			RefiiHostGetCompletedQuests(
-				index, out uint record, out int money, out int renown,
-				conclusion, (uint)conclusion.Length);
-			quests.Add(new CompletedQuest(record, money, renown, Utf8(conclusion)));
-		}
-
-		return quests;
-	}
-
-	/// <summary>
 	/// One entry in the hero's quest log. `RecordId` is the quest DEFINITION's GDB key and the flags
 	/// are the guest's own state bytes; every number is a plain field on the quest object, named by
 	/// the save serialiser `sub_825237C8`: `Rating` +28, `RewardRenown` +32, `RewardMoney` +36,

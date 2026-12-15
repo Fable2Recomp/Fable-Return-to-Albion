@@ -140,10 +140,6 @@ REFII_HOST_ABI_EXPORT int RefiiHostGetOptionsSliders(float* out_gamma, float* ou
 
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetLanguages(uint32_t* out_current, char* names,
                                                     uint32_t capacity) {
-    const auto& cb = refii::hostcore::Title();
-    if (!cb.use_stated_options && cb.read_languages != nullptr) {
-        return cb.read_languages(out_current, names, capacity);
-    }
     int32_t current = -1;
     const uint32_t count = refii_bridge_cultures_read(&current, names, capacity);
     if (out_current != nullptr) {

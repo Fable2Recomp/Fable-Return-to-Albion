@@ -131,6 +131,14 @@ public sealed class Engine_Title
 	/// </summary>
 	public bool GuestSkipsStartupVideos { get; private init; }
 
+	/// <summary>
+	/// Whether the title keeps a mod's own record out of the game's save: its native hooks refuse the calls that
+	/// would hand one to a saved system (Fable 2: Fable2/src/vfs/src/hooks/mod_record_refusal.cpp), and the
+	/// mount refuses a <c>.save.tu</c> placement of one (Refii.Gdb.SaveMapCompositor.RefuseModRecordUpserts).
+	/// A title without those hooks composes its <c>.save.tu</c> files unchanged.
+	/// </summary>
+	public bool KeepsModRecordsOutOfSaves { get; private init; }
+
 	/// <summary>How the title's Gameface text element lays out: box canvas, font buckets, line advance.</summary>
 	public Refii.Ui.Engine_UiTextContract UiText { get; private init; } = Refii.Ui.Engine_UiTextContract.Fable2;
 
@@ -251,6 +259,7 @@ public sealed class Engine_Title
 		OwnWords = Refii.Text.Engine_OwnWords.Fable2,
 		SaveSlots = 10,
 		GuestSkipsStartupVideos = true,
+		KeepsModRecordsOutOfSaves = true,
 		TitleUpdateDataFiles = new[] { "tu1_data.bnk" },
 	};
 

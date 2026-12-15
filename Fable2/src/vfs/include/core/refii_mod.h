@@ -287,8 +287,9 @@ extern "C" int32_t refii_mod_opinion_scope_two(void);
 /// The living entity player `player`'s hero is focused on (their targeting's target), or 0. The
 /// targeting (component 77) is driven where that hero is PLAYED, so the answer is only meaningful
 /// where refii_mod_player_here(player) holds: on an online joiner focus(1) reads the host hero's
-/// copy, not the host player's choice.
-extern "C" uint32_t refii_mod_focus(uint8_t* base, int32_t player);
+/// copy, not the host player's choice. Asks the targeting's own getter (GetFocusTarget). Guest tick
+/// thread only.
+extern "C" uint32_t refii_mod_focus(PPCContext* ctx, uint8_t* base, int32_t player);
 
 /// States that `hero`'s target lock switches target by the MOUSE WHEEL, for this game tick: call it
 /// every tick the lock holds (a statement lapses two ticks after it was made). While it holds and
@@ -1177,10 +1178,10 @@ extern "C" void refii_mod_set_appearance(PPCContext* ctx, uint8_t* base, int32_t
 extern "C" void refii_mod_set_appearance_automatic(PPCContext* ctx, uint8_t* base, int32_t player, int32_t on);
 
 
-/// Stack `index` of `entity`'s inventory (component 13: the list head at +16, node +0 next, +8 the
-/// item; item +4 definition hash, +12 stack count), in the game's own order. False past the end.
-extern "C" int32_t refii_mod_inventory_stack(uint8_t* base, uint32_t entity, int32_t index, uint32_t* out_definition,
-                                             int32_t* out_count);
+/// Stack `index` of `entity`'s inventory as the game's own enumerator lists it (item +4 definition
+/// hash, +0xC stack count). False past the end. Guest tick thread only.
+extern "C" int32_t refii_mod_inventory_stack(PPCContext* ctx, uint8_t* base, uint32_t entity, int32_t index,
+                                             uint32_t* out_definition, int32_t* out_count);
 
 /// Whether stack `index` of `entity`'s inventory (refii_mod_inventory_stack's order) is usable from
 /// the inventory, by the game's own test on the item (`sub_827649C8`: the definition's

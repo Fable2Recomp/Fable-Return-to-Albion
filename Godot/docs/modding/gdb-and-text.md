@@ -214,7 +214,19 @@ values in place. Two limits:
 
 ## Records in saves
 
-A mod's items live in saves as record ids. Declare the records you add in your patch — the save
-stamp lists them, so they can be filtered out when your mod is missing and restored when it
-returns — and keep record ids stable across versions. See
-[Saves, sharing and co-op sync](saves-and-sharing.md#mods-and-saves).
+An item made from a record your patch ADDS is not written into the game's own save files. When the
+game saves, Refii leaves it out and keeps its record and count beside the save. At a load it gives
+the item back through the game's own "add one item" call. If your mod is missing, the item is kept
+for the next save and comes back when the mod is enabled again. A save made under your mod
+therefore still loads in an unmodded game, without your items, apart from the cases listed under
+[What is not kept yet](saves-and-sharing.md#what-is-not-kept-yet). Only added records are handled
+this way: an item made by overriding a game record is the game's item and is saved like one. Keep
+record ids stable across versions, because kept items come back by their record id.
+
+The item keeps what is stored on it (augments, a dye, the "seen" mark), and a saved reference to it
+finds it again after a load. An entity made from your record is never written into the game's files:
+spawn it again after a load. A weapon of yours that the hero carried is put back on the hero after
+the load, sheathed or in the hand as it was. Player two's and an online
+joiner's items follow the same rule, but that is not yet proven in a run. See
+[Saves, sharing and co-op sync](saves-and-sharing.md#mods-and-saves) and
+[What is not kept yet](saves-and-sharing.md#what-is-not-kept-yet).

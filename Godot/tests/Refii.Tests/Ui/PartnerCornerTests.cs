@@ -113,8 +113,8 @@ public class PartnerCornerTests
 		string two = File.ReadAllText(Path.Combine(root, "Godot", "src", "Titles", "Fable2", "game", "GameUiPlayerTwoHud.cs"));
 		AssertThat(two).Contains("!Refii.Core.Engine_Views.Split && CoopSession.LocalCoop && Fable2PageProviders.CoopOwnHero;");
 
-		string pump = File.ReadAllText(Path.Combine(root, "Fable2", "src", "vfs", "src", "hooks", "guest_tick_pump.cpp"));
-		AssertThat(pump).Contains(
+		string twoHud = File.ReadAllText(Path.Combine(root, "Fable2", "src", "vfs", "src", "hooks", "p2_hud_stated.cpp"));
+		AssertThat(twoHud).Contains(
 			"RefiiCoopSplitScreen() != 0 || (RefiiCoopIsLocalGame(base) != 0 && refii_bridge_two_is_hero() != 0);");
 	}
 }

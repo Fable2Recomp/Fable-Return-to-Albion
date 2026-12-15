@@ -72,6 +72,7 @@
 #include "core/refii_mod.h"
 #include "core/visit_record_rule.h"
 #include "hooks/coop_hero_seed.h"
+#include "hooks/entity_save_wrap.h"
 #include "hooks/visit_record.h"
 
 extern "C" int RefiiCoopGetOwnHero(void);
@@ -478,10 +479,11 @@ extern "C" void RefiiCoopHeroSeedOpen(void* context, uint8_t* base) {
               std::size(refii::coopseed::kSeeded));
 }
 
-/// After SetupHenchman: the reader goes.
+/// After SetupHenchman: the reader goes; a body built with player two's own inventory is given hero two's
+/// section (refii::saves::HeroTwoBuilt).
 extern "C" void RefiiCoopHeroSeedClose(void* context, uint8_t* base) {
-  (void)context;
-  if (!g_seed.on.load(std::memory_order_acquire) || g_seed.build != refii::coopseed::Build::kJoin) {
+  if (context == nullptr || !g_seed.on.load(std::memory_order_acquire) ||
+      g_seed.build != refii::coopseed::Build::kJoin) {
     return;
   }
   const bool whole = g_seed.seed.inventory && g_seed.entity != 0u;
@@ -489,11 +491,13 @@ extern "C" void RefiiCoopHeroSeedClose(void* context, uint8_t* base) {
   const std::string save = g_seed.save;
   const bool record = g_seed.record;
   const uint32_t read = Disarm(base);
-  if (whole) {
-    g_seeded = {entity, save};
-  }
   REXLOG_INFO("Refii co-op seed: {} part(s) of hero two read from {} '{}'", read,
               record ? "the visit record beside save" : "save", save);
+  if (whole) {
+    g_seeded = {entity, save};
+    PPCContext work = *static_cast<PPCContext*>(context);
+    refii::saves::HeroTwoBuilt(work, base, entity);
+  }
 }
 
 namespace refii::coopseed {

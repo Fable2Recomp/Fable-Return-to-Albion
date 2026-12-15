@@ -291,14 +291,8 @@ PPC_EXTERN_FUNC(rex_lhTrackedObject_RemoveHandleRef);   // release an item handl
 PPC_EXTERN_FUNC(rex_lhEntity_UseInventoryItem);   // use an item, by handle
 PPC_EXTERN_FUNC(rex_lhGiftComponent_GiveGift);   // give a gift, by handle
 PPC_EXTERN_FUNC(rex_lhGuiInventory_ActivateItemByCategory);   // ACTIVATE an item by handle — the guest's own category switch
-PPC_EXTERN_FUNC(rex_lhHeroStats_GetMorality);   // GetMorality — the DISPLAYED value
-PPC_EXTERN_FUNC(rex_lhHeroStats_GetPurity);   // GetPurity   — the DISPLAYED value
 PPC_EXTERN_FUNC(rex_lhHeroStats_GetRenown);   // GetRenown   — the DISPLAYED value
 PPC_EXTERN_FUNC(rex_lhGuiPauseMenu_IsTabAvailable);   // is this pause tab available — the guest's own predicate
-PPC_EXTERN_FUNC(rex_CECAppearanceModifiers_GetModifierEffectTerm);   // appearance-modifier term, by kind
-PPC_EXTERN_FUNC(rex_CECAppearanceModifiers_GetPreferenceTerm);   // preference term, by axis
-PPC_EXTERN_FUNC(rex_CECAppearanceModifiers_GetHomeBonusTerm);   // home bonus
-PPC_EXTERN_FUNC(rex_CECAppearanceModifiers_GetPurityOpinionTerm);   // purity/corruption opinion
 PPC_EXTERN_FUNC(rex_lhWideString_Dtor);   // ~LHString — the WIDE release, what the filler uses on
                                  // every provider output (`sub_82214DD8` is the narrow one)
 PPC_EXTERN_FUNC(rex_lhGuiAbilitiesScreen_OnMenuEvent);   // 14 abilities
@@ -1318,10 +1312,10 @@ bool MenusActForPlayerTwo(uint8_t* base);
 /// quest_log_sample.cpp).
 void SampleHeroVitals(PPCContext& ctx, uint8_t* base);
 void SampleQuestLog(PPCContext& ctx, uint8_t* base);
-/// The suffix the guest's text lookup takes (hero_text_suffix_sample.cpp) and player two's
-/// targeted readout from the guest's driver (p2_targeted_stated.cpp).
+/// The suffix the guest's text lookup takes (hero_text_suffix_sample.cpp).
 void SampleHeroTextSuffix(PPCContext& ctx, uint8_t* base);
-void DrivePlayerTwoTargeted(PPCContext& ctx, uint8_t* base, uint32_t hero);
+/// Withdraws player two's HUD while hero two's update does not state it (p2_hud_stated.cpp).
+void ClearUnstatedPlayerTwoHud(uint8_t* base);
 std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle);
 
 /// `Inventory:<op>:<recordHash>` — WEAR, GIFT or USE an item the hero already has, by its GDB record
@@ -6017,17 +6011,6 @@ uint32_t HeroComponent(uint8_t* base, uint32_t entity, uint32_t id) {
   return refii::fable2::EntityComponentAt(base, entity, id);
 }
 
-/// Samples the hero's DERIVED state — the values only the guest's own accessors can answer.
-///
-/// Called, not reproduced, for the three that need it: `sub_8223D320` adds the timed and
-/// permanent modifier maps inside component 57, then the GDB constants
-/// `EvilMoralityAddition`/`HolyMoralityAddition` when the hero carries alignment flags 7 and 6,
-/// then clamps against `c57+20`/`+24` with NaN falling to the low bound. Renown's clamp is
-/// BRANCH-LOCAL — a negative stored renown with no active modifier stays negative.
-///
-/// The TITLE is read rather than called: `sub_824D8A10` allocates (refcounts through
-/// `dword_83497088` and builds a string), and the host can resolve the tag from the record hash
-/// at `c57+92`. Sampled on a cadence, not every tick — the logbook's own fill runs once on open.
 /// The entity manager — the object holding both heroes' slots and hero one's dog handle at `+196`
 /// (`**(*(game+0x58)+4)`), as lhGameInit_CreateGameSystems built it and its destructor ended it
 /// (hooks/entity_manager_stated.cpp). 0 when there is none.
@@ -6227,70 +6210,6 @@ std::string ReadStatedWideLhString(uint8_t* base, uint32_t handle) {
   return value;
 }
 
-/// The completed-quest list the logbook's page indexes into, built by the guest's own calls in
-/// the order its list builder `sub_82470220` (disc `sub_8283BDC0`) makes them:
-///
-///   bl sub_8251CA50  r3 QuestLog (comp 102), r4 &vector, r5 1   TU1 0x824703D0 / disc 0x8283BF70
-///   bl sub_82469330  r3 &vector, r4 1                           TU1 0x824703DC / disc 0x8283BF7C (sub_82834FC0)
-///   bl sub_82469428  r3 &vector, r4 1                           TU1 0x824703E8 / disc 0x8283BF88 (sub_828350B8)
-///   bl sub_82469628  r3 &vector, r4 1                           TU1 0x824703F4 / disc 0x8283BF94 (sub_828352B8)
-///
-/// — the copy sorted descending by `DisplayPriority`, then the three filters. The builder picks its
-/// hero by the session bytes; this one is given the hero the menus act for. The vector is the
-/// logbook page's (`sub_829B8B18`): a zeroed 16-byte header, quest pointers from +4 to +8, freed
-/// with `bl 0x8221BD38` (lh_free) on its begin at 0x829B8D7C. The rewards and the conclusion are
-/// fields the page reads in place.
-void SampleQuests(PPCContext& ctx, uint8_t* base, uint32_t hero) {
-  constexpr uint32_t kQuestLogComponent = 102u;
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-
-  const uint32_t log = HeroComponent(base, hero, kQuestLogComponent);
-  if (log == 0u) {
-    PublishQuests(nullptr, 0u);
-    return;
-  }
-
-  const PPCContext saved = ctx;
-  const uint32_t frame = (saved.r1.u32 - 0x100u) & ~0xFu;
-  const uint32_t vector = frame + 0x80u;
-  for (uint32_t i = 0; i < 16u; i += 4u) {
-    StoreGuestU32(base, vector + i, 0u);
-  }
-  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x8251CA50u), log, vector, 1u);
-  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82469330u), vector, 1u);
-  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82469428u), vector, 1u);
-  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82469628u), vector, 1u);
-  const uint32_t begin = LoadGuestU32(base, vector + 4u);
-  const uint32_t end = LoadGuestU32(base, vector + 8u);
-
-  static QuestEntry entries[kMaxCompletedQuests];
-  uint32_t count = 0;
-  for (uint32_t at = begin; plausible(begin) && at < end && count < kMaxCompletedQuests; at += 4u) {
-    const uint32_t quest = LoadGuestU32(base, at);
-    if (!plausible(quest)) {
-      continue;
-    }
-
-    QuestEntry& entry = entries[count];
-    entry = QuestEntry{};
-
-    // `quest+4` is the GDB def handle `{hash, cachedPtr}` — the NAME and DESCRIPTION tags and
-    // `DisplayPriority` all hang off the record, never off the quest object.
-    entry.record = LoadGuestU32(base, quest + 4u);
-    entry.money = static_cast<int32_t>(LoadGuestU32(base, quest + 36u));
-    entry.renown = static_cast<int32_t>(LoadGuestU32(base, quest + 32u));
-
-    const std::string conclusion = ReadGuestLhString(base, quest + 0x50u);
-    std::snprintf(entry.conclusion, sizeof(entry.conclusion), "%s", conclusion.c_str());
-    ++count;
-  }
-
-  if (begin != 0u) {
-    CallLhFree(ctx, base, begin);
-  }
-  PublishQuests(entries, count);
-}
-
 /// Writes a C string into guest scratch; returns its address.
 uint32_t PlaceGuestString(uint8_t* base, uint32_t at, const char* text) {
   uint32_t i = 0u;
@@ -6370,133 +6289,6 @@ void SamplePauseTabs(PPCContext& ctx, uint8_t* base) {
   refii_bridge_note_pause_tabs(mask);
 }
 
-/// The attractiveness ratio as the page's writer `sub_829BA860` stated it (float bits). It is
-/// not the sum of the eleven rows: the writer adds five preference axes (`sub_824C3AF8` with
-/// 0, 1, 2, 4, 3) where the page displays three, plus the GDB "BalancingAugmentations" record's
-/// "Attractiveness" times 100 when `sub_8223D888`/`sub_8223D570` say the hero carries it, then
-/// clamps to [-100, 100] and states `(clamped + 100) * 0.0049999999` to
-/// `sub_82881E38(page + 36, ratio)` at 0x829BABD0.
-std::atomic<uint32_t> g_attractiveness_total_bits{0};
-std::atomic<bool> g_attractiveness_total_known{false};
-
-/// The eleven attractiveness contributions, CALLED rather than reproduced: each term is a vector
-/// walk over the hero's appearance modifiers, a GDB chain (`AppearanceModifierComponent` ->
-/// `DefaultMaleEffects`, overridden by `OverrideFemaleEffects` only when the female record
-/// declares the property itself rather than inheriting it), a coverage weight computed against a
-/// body-area table using a scratch `visited` byte, and a per-term clamp. `sub_824C3AF8` resolves
-/// its `Effects` list through a runtime name registry, so it is not decidable from the image.
-///
-/// Gated on the logbook being up: these allocate (`sub_824C3260` copies a vector), and guest-heap
-/// allocation on the tick thread is only worth paying while the page is open.
-void SampleAttractiveness(PPCContext& ctx, uint8_t* base, uint32_t hero, HeroDerived& sampled) {
-  constexpr uint32_t kAppearanceComponent = 15u;
-  constexpr uint32_t kLogbookScreenId = 17u;
-
-  uint32_t screen_id = 0;
-  if (!StatedInGameScreen(&screen_id) || screen_id != kLogbookScreenId) {
-    return;
-  }
-
-  const uint32_t look = HeroComponent(base, hero, kAppearanceComponent);
-  if (look == 0u) {
-    return;
-  }
-
-  const PPCContext saved = ctx;
-
-  // `sub_824C3570(c15, kind)` — one appearance-modifier kind.
-  const auto modifier = [&](uint32_t kind) {
-    ctx = saved;
-    ctx.r3.u32 = look;
-    ctx.r4.u32 = kind;
-    return SafeInvokeGuestCall(rex_CECAppearanceModifiers_GetModifierEffectTerm, ctx, base)
-        ? static_cast<float>(ctx.f1.f64)
-        : 0.0f;
-  };
-
-  // `sub_824C3AF8(c15, axis)` — one preference axis.
-  const auto preference = [&](uint32_t axis) {
-    ctx = saved;
-    ctx.r3.u32 = look;
-    ctx.r4.u32 = axis;
-    return SafeInvokeGuestCall(rex_CECAppearanceModifiers_GetPreferenceTerm, ctx, base)
-        ? static_cast<float>(ctx.f1.f64)
-        : 0.0f;
-  };
-
-  // Clothing is the sum of kinds 17..23, as `sub_829BA860` stores at `screen+92`. Each kind is
-  // already clamped to +/-100 by its accessor and the guest adds the clamped values.
-  float clothing = 0.0f;
-  for (uint32_t kind = 17u; kind <= 23u; ++kind) {
-    clothing += modifier(kind);
-  }
-
-  // The page's own row order, which is the order the template names them in.
-  sampled.attractiveness[0] = clothing;
-  sampled.attractiveness[1] = modifier(9u);    // hair
-  sampled.attractiveness[2] = modifier(10u);   // beard
-  sampled.attractiveness[3] = modifier(11u);   // moustache
-  sampled.attractiveness[4] = modifier(13u);   // make-up
-  sampled.attractiveness[5] = modifier(12u);   // tattoos
-
-  ctx = saved;
-  ctx.r3.u32 = look;
-  sampled.attractiveness[6] =
-      SafeInvokeGuestCall(rex_CECAppearanceModifiers_GetPurityOpinionTerm, ctx, base)
-          ? static_cast<float>(ctx.f1.f64)
-          : 0.0f;  // purity/corruption
-
-  sampled.attractiveness[7] = preference(3u);  // muscle
-  sampled.attractiveness[8] = preference(1u);  // fatness
-  sampled.attractiveness[9] = preference(4u);  // scars
-
-  ctx = saved;
-  ctx.r3.u32 = look;
-  sampled.attractiveness[10] =
-      SafeInvokeGuestCall(rex_CECAppearanceModifiers_GetHomeBonusTerm, ctx, base)
-          ? static_cast<float>(ctx.f1.f64)
-          : 0.0f;  // home bonus
-
-  ctx = saved;
-
-  // The total the page stated on its last write. Absent until the page has drawn once, which is
-  // why it is a separate flag rather than a zero.
-  if (g_attractiveness_total_known.load(std::memory_order_relaxed)) {
-    const uint32_t bits = g_attractiveness_total_bits.load(std::memory_order_relaxed);
-    std::memcpy(&sampled.attractiveness_fraction, &bits, sizeof(float));
-  }
-}
-
-void SampleLogbookAttractiveness(PPCContext& ctx, uint8_t* base, bool logbook_active) {
-  static bool s_sampled_this_visit = false;
-  static uint32_t s_last_total_bits = 0u;
-  static bool s_last_total_known = false;
-
-  if (!logbook_active) {
-    s_sampled_this_visit = false;
-    return;
-  }
-
-  const bool total_known = g_attractiveness_total_known.load(std::memory_order_relaxed);
-  const uint32_t total_bits = g_attractiveness_total_bits.load(std::memory_order_relaxed);
-  if (s_sampled_this_visit && total_known == s_last_total_known && total_bits == s_last_total_bits) {
-    return;
-  }
-
-  const uint32_t hero = HeroEntity(base);
-  if (hero == 0u) {
-    return;
-  }
-
-  HeroDerived sampled = HeroDerivedSnapshot();
-  SampleAttractiveness(ctx, base, hero, sampled);
-  PublishHeroDerived(sampled);
-
-  s_sampled_this_visit = true;
-  s_last_total_known = total_known;
-  s_last_total_bits = total_bits;
-}
-
 /// The hero's inventory for the host (`RefiiHostGetHeroInventoryItems`), the items as the guest's
 /// enumerator lists them (core/inventory_items.h): five words per item —
 /// {recordId, count, category, viewed, item}, the item being the instance the dye tables key on.
@@ -6560,6 +6352,12 @@ void SamplePlayerInventories(PPCContext& ctx, uint8_t* base) {
   }
 }
 
+/// The hero's DERIVED state for what still reads it on Godot's side: the renown the renown page's region
+/// rows are ranked by (`lhHeroStats_GetRenown`, called: the field plus modifier 10, clamped — BRANCH-LOCAL,
+/// a negative stored renown with no active modifier stays negative), the worn title's record as the guest
+/// stated it for this hero's component 57 (refii_bridge_title_record; the co-op kit's title), the
+/// dog and the spell damage. The morality, purity, title text and attractiveness pages are stated by their
+/// own Shows (gui_screen_stub_logbook.cpp OnEnter). Sampled on a cadence.
 void SampleHeroDerived(PPCContext& ctx, uint8_t* base) {
   constexpr uint32_t kStatsComponent = 57u;
 
@@ -6573,67 +6371,16 @@ void SampleHeroDerived(PPCContext& ctx, uint8_t* base) {
   sampled.known = true;
 
   const PPCContext saved = ctx;
-
-  ctx.r3.u32 = stats;
-  if (SafeInvokeGuestCall(rex_lhHeroStats_GetMorality, ctx, base)) {
-    sampled.morality = static_cast<float>(ctx.f1.f64);
-  }
-
-  ctx = saved;
-  ctx.r3.u32 = stats;
-  if (SafeInvokeGuestCall(rex_lhHeroStats_GetPurity, ctx, base)) {
-    sampled.purity = static_cast<float>(ctx.f1.f64);
-  }
-
-  ctx = saved;
   ctx.r3.u32 = stats;
   if (SafeInvokeGuestCall(rex_lhHeroStats_GetRenown, ctx, base)) {
     sampled.renown = static_cast<int32_t>(ctx.r3.u32);
   }
-
-  ctx = saved;
-  ctx.r3.u32 = stats;
-  if (SafeInvokeGuestCall(FindGuestFunction(refii::guest::Address(0x824D6F90u)), ctx, base)) {
-    sampled.purity_fraction = static_cast<float>(ctx.f1.f64);
-  }
-
   ctx = saved;
 
-  // The morality range has no getter: the guest's morality page loads it the same way
-  // (0x829B9224 `lfs f31,0x18(r10)`, 0x829B9228 `lfs f30,0x14(r10)`, r10 = c57).
-  const auto read_float = [base](uint32_t at) {
-    const uint32_t raw = LoadGuestU32(base, at);
-    float value = 0.0f;
-    std::memcpy(&value, &raw, sizeof(value));
-    return value;
-  };
-
-  sampled.morality_min = read_float(stats + 20u);
-  sampled.morality_max = read_float(stats + 24u);
-
-  // `c57+92` is a GDB def HANDLE, not a pointer: `{ u32 recordIdHash, u32 cachedEntry }`,
-  // written as one 8-byte store by `sub_824D8568`. Publish the hash; the cached pointer is
-  // meaningless outside the guest's address space.
-  const uint32_t title_record = LoadGuestU32(base, stats + 92u);
-  std::snprintf(sampled.title_tag, sizeof(sampled.title_tag), "%08X", title_record);
+  sampled.title_record = refii_bridge_title_record(stats);
 
   SampleDog(base, sampled);
-  SampleQuests(ctx, base, hero);
   SampleSpellDamage(ctx, base, hero, sampled);
-
-  // The attractiveness block only while the logbook is up: it is the one sampler that allocates
-  // from the guest heap. `sub_824C3AF8` builds an `LHString` from "PersonalityAdultBase" before
-  // any guard, appends the axis name and grows and frees a vector — three heap round-trips per
-  // axis — and `sub_824C4030` allocates unconditionally; all of it through `sub_8222CED0` ->
-  // 0x8221F258 -> `sub_8221F2C0`. The page samples on activate, so a half-second delay after
-  // opening is invisible. When the logbook is closed, `sampled` already holds the previous
-  // attractiveness snapshot from `HeroDerivedSnapshot()` above.
-  constexpr uint32_t kLogbookScreenId = 17u;
-  uint32_t screen_id = 0;
-  if (StatedInGameScreen(&screen_id) && screen_id == kLogbookScreenId) {
-    SampleAttractiveness(ctx, base, hero, sampled);
-  }
-
   PublishHeroDerived(sampled);
 }
 
@@ -8080,88 +7827,6 @@ void MaybeFinishInGameLoadingScreen(PPCContext& ctx, uint8_t* base) {
 
 /// One tick's worth of pump work. Split out so the hook body stays the delegation it must be.
 
-/// Set across player two's d-pad fill, so the shared tutorial calls inside it are skipped.
-std::atomic<bool> g_dpad_two_querying{false};
-
-/// A NUL-terminated guest string, at most `cap` bytes.
-std::string GuestCString(uint8_t* base, uint32_t at, uint32_t cap = 260u) {
-  std::string text;
-  for (uint32_t i = 0; i < cap; ++i) {
-    const uint8_t c = LoadGuestU8(base, at + i);
-    if (c == 0u) {
-      break;
-    }
-    text.push_back(static_cast<char>(c));
-  }
-  return text;
-}
-
-/// PLAYER TWO'S D-PAD AND TARGETED READOUT in local co-op: on split screen for player two's half, and on the
-/// shared screen for a hero player two's corner (a henchman keeps the shared screen's one d-pad and readout,
-/// `sub_822D1B48`'s local hero). The guest's HUD keeps one d-pad and one targeted readout, both for the local
-/// hero; player two's are stated from the SAME calls, made for hero two:
-///   d-pad   — `sub_823D28F8` builds four slots (`sub_823D3650`, 28 bytes each), fills them with
-///             `sub_823E51A0(component 33, slots, 1)` (`sub_822D1B48`, 0x822d1eb8), and
-///             `sub_823D2C98` gives each slot's element (up, left, down, right — `sub_823D34B8`)
-///             the `IconGraphic` of the slot's definition (`sub_82805258`, `sub_82323540`), or
-///             `Art\GUI\WheelIcons\expressions.tex` when the slot is empty (type 1 at +4, types
-///             2..4 at +20). The fill also drives the shared dig-hint tutorial (ids 14 and 15,
-///             0x823e5ee0..0x823e5f34); those calls are skipped for player two's fill
-///             (RefiiCoopDpadQuerySkip), so the tutorial stays the local hero's.
-///   readout — the guest's driver `sub_82176808` run for hero two's focus target
-///             (p2_targeted_stated.cpp).
-void SamplePlayerTwoHud(PPCContext& ctx, uint8_t* base) {
-  const auto plausible = [](uint32_t at) { return at >= 0x10000u && at < 0xC0000000u; };
-  const bool stated = RefiiCoopSplitScreen() != 0 || (RefiiCoopIsLocalGame(base) != 0 && refii_bridge_two_is_hero() != 0);
-  const uint32_t hero = stated ? refii_mod_player_hero(base, 2) : 0u;
-  const uint32_t pad = plausible(hero) && (LoadGuestU8(base, hero + 144u) & 0x40u) != 0u
-                           ? EntityComponent(base, hero, 33u) : 0u;
-  if (!plausible(pad)) {
-    refii_bridge_player_two_hud_state(0, nullptr);
-    refii_bridge_player_two_targeted_state(0, nullptr, nullptr);
-    return;
-  }
-
-  const PPCContext saved = ctx;
-  const uint32_t frame = (saved.r1.u32 - 0x400u) & ~0xFu;
-  const uint32_t slots = frame + 0x20u;      // the vector object (16 bytes)
-  const uint32_t proto = frame + 0x40u;      // the empty slot it is filled with (28 bytes)
-  const uint32_t prop = PlaceGuestString(base, frame + 0x80u, "IconGraphic");
-  for (uint32_t at = slots; at < frame + 0x78u; at += 4u) {
-    StoreGuestU32(base, at, 0u);
-  }
-
-  std::string icons[4];
-  CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x823D3650u), slots, 4u, proto);
-  if (plausible(LoadGuestU32(base, slots + 4u))) {
-    g_dpad_two_querying.store(true, std::memory_order_relaxed);
-    CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x823E51A0u), pad, slots, 1u);
-    g_dpad_two_querying.store(false, std::memory_order_relaxed);
-    const uint32_t begin = LoadGuestU32(base, slots + 4u);
-    const uint32_t end = LoadGuestU32(base, slots + 8u);
-    for (uint32_t i = 0; i < 4u && begin + (28u * (i + 1u)) <= end; ++i) {
-      const uint32_t slot = begin + (28u * i);
-      const uint32_t type = LoadGuestU32(base, slot);
-      const bool filled = type == 1u ? LoadGuestU32(base, slot + 4u) != 0u
-                                     : (type > 1u && type <= 4u && LoadGuestU32(base, slot + 20u) != 0u);
-      icons[i] = "Art\\GUI\\WheelIcons\\expressions.tex";
-      if (filled) {
-        const uint32_t def = CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82805258u), slot);
-        if (plausible(def)) {
-          const uint32_t text = CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x82323540u), def, prop);
-          icons[i] = plausible(text) ? GuestCString(base, text) : std::string();
-        }
-      }
-    }
-    CallGuestAt(ctx, base, saved, frame, refii::guest::Address(0x823D3808u), slots);
-  }
-
-  DrivePlayerTwoTargeted(ctx, base, hero);
-
-  const char* const paths[4] = {icons[0].c_str(), icons[1].c_str(), icons[2].c_str(), icons[3].c_str()};
-  refii_bridge_player_two_hud_state(1, paths);
-}
-
 /// PLAYER TWO'S DRUNK WARP on split screen. The guest makes one fullscreen displacement effect,
 /// for the local hero: `sub_822B62F0(owner)` creates it ("Art\GUI\HUD\FXT_Fullscreen_Drunk",
 /// `sub_821DE2E8`) while that hero's drunkenness (component 157 +12) is at or past its threshold
@@ -8331,7 +7996,7 @@ void OnGuestTick(PPCContext& ctx, uint8_t* base) {
   MaybeExitJoinerCoopPause(ctx, base);
   ++g_coop_ticks;
   CoopRedress(ctx, base);
-  SamplePlayerTwoHud(ctx, base);
+  ClearUnstatedPlayerTwoHud(base);
   if (refii_bridge_is_classic_renderer() != 0) {
     DrivePlayerTwoDrunk(ctx, base);
   }
@@ -8431,7 +8096,6 @@ REX_EXTERN(rex_lhGuiManager_TickUpdate) {
     uint32_t screen_id = 0;
     if (refii::vfs::StatedInGameScreen(&screen_id)) {
       refii::vfs::SamplePauseTabs(ctx, base);
-      refii::vfs::SampleLogbookAttractiveness(ctx, base, screen_id == 17u);
       switch (screen_id) {
         default:
           break;
@@ -8480,33 +8144,6 @@ REX_EXTERN(rex_lhWorld_SimTick) {
   // (hooks/pathfinder_batch.cpp states why).
   refii::vfs::WaitForPathfinderBatch(base);
   __imp__rex_lhWorld_SimTick(ctx, base);
-}
-
-// The attractiveness ratio, read from the page's own store after its writer runs.
-//
-// `sub_829BA860` is the logbook attractiveness page's writer and the only caller of
-// `sub_82881E38(page + 36, ratio)` for this meter. The meter stores the clamped ratio at
-// `meter + 40` (0x82881E88), i.e. `page + 76`. The store is gated: `sub_82881E38` returns
-// without writing unless `meter + 12` is set (0x82881E50), so the same gate applies here.
-REX_EXTERN(rex_lhGui_LogbookAttractivenessPage_UpdateMeter) {
-  REX_FUNC_PROLOGUE();
-
-  const uint32_t page = ctx.r3.u32;
-
-  __imp__rex_lhGui_LogbookAttractivenessPage_UpdateMeter(ctx, base);
-
-  if (page == 0u) {
-    return;
-  }
-
-  const uint32_t meter = page + 36u;
-  if (refii::vfs::LoadGuestU8(base, meter + 12u) == 0u) {
-    return;
-  }
-
-  refii::vfs::g_attractiveness_total_bits.store(refii::vfs::LoadGuestU32(base, meter + 40u),
-                                                std::memory_order_relaxed);
-  refii::vfs::g_attractiveness_total_known.store(true, std::memory_order_relaxed);
 }
 
 // The spawn, captured — the IN-GAME one, against GUI manager `dword_83496B08`.
@@ -8798,11 +8435,6 @@ int RefiiCoopRefusesHeldAttach(void* ctx, uint8_t* base, uint32_t carrying, uint
                 LoadGuestU32(base, item + 20u), body == one ? 1 : 2);
   }
   return 1;
-}
-
-/// Whether player two's d-pad fill is running (coop_hero_hooks.cpp skips the shared tutorial).
-int32_t refii_bridge_dpad_query_two(void) {
-  return refii::vfs::g_dpad_two_querying.load(std::memory_order_relaxed) ? 1 : 0;
 }
 
 extern "C" int RefiiCoopSplitCameraBuilt(void);

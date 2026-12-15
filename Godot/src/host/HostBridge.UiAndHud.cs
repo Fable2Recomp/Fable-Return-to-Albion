@@ -119,7 +119,7 @@ public static partial class HostBridge
 	public enum StatedValue : uint
 	{
 		AbilitiesAssignMode = 1,
-		FlowTopVtable = 2,
+		FlowTopType = 2,
 		FlowDepth = 3,
 		LoadingFixedArt = 4,
 		LoadingTextOnly = 5,
@@ -1238,11 +1238,9 @@ public static partial class HostBridge
 	public static uint LoadSave(int index) => PostFrontEndAction($"LoadSave:{index}");
 
 	/// <summary>
-	/// The languages the guest has installed, in its own table order.
-	/// <see cref="Language.Name"/> is the DISPLAY NAME the guest spawns its menu entry with, not
-	/// the locale code — `sub_826E1C98` hands it to the spawner and the front end resolves it
-	/// through Babel, so a caller should use the same book. The INDEX is the row: language
-	/// entries are dispatched by command 302 with that index, never by name.
+	/// The languages the guest has installed, in its own table order, as its culture calls stated
+	/// them (`refii_bridge_cultures_stated`). Fable 2 states its languages as front-end spawns
+	/// instead (`HostUiSource.GetLanguages`), so on Fable 2 this list is empty.
 	/// </summary>
 	public static System.Collections.Generic.List<Language> GetLanguages()
 	{
@@ -1815,8 +1813,6 @@ public static partial class HostBridge
 	public readonly record struct CrimeScreen(
 		bool Known, int Fine, bool CanPayFine, bool CanServe, string Charge, string Service);
 
-	/// <summary>One completed quest, as the logbook's page shows it.</summary>
-	public readonly record struct CompletedQuest(uint Record, int Money, int Renown, string Conclusion);
 
 
 	[DllImport(Library)]

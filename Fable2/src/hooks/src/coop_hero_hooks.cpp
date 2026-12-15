@@ -398,8 +398,10 @@ void RefiiCoopInlineRecordHero(PPCRegister& r11) {
 // 0x826B718C / 0x8259C3A4; the furniture pages `sub_8299B6D8` 0x8299B780 / 0x828F12A8 and `sub_8299C710`
 // 0x8299C780 / 0x828F2328; the decoration pages `sub_8299C008` 0x8299C0AC / 0x828F1C5C and `sub_8299CF80`
 // 0x8299CFEC / 0x828F2B94; the received card's Equip now `sub_8246FFF0` 0x82470068 / disc `sub_8283BB90` 0x8283BC08
-// (gui_screen_stub_receive_items.cpp DispatchCard). While a call is made for local player two, each answers player
-// two — where this machine holds a Player of theirs (PlayerTwoRecordHere; each site reads the record unguarded).
+// (gui_screen_stub_receive_items.cpp DispatchCard); the logbook's completed quests — the rows `sub_829B8B18`
+// 0x829B8B74 / disc `sub_828D1EF8` 0x828D1F54, the row's quest `sub_829B8E58` 0x829B8EBC / `sub_828D2238` 0x828D229C
+// and the list both rebuild `sub_82470220` 0x82470284 / `sub_8283BDC0` 0x8283BE24 (gui_screen_stub_logbook.cpp).
+// While a call is made for local player two, each answers player two — where this machine holds a Player of theirs (PlayerTwoRecordHere; each site reads the record unguarded).
 void RefiiCoopInlineLocalPlayer(PPCRegister& r4) {
   if (r4.u32 == 1u && g_local_player_two_call > 0) {
     uint8_t* base = RefiiGuestBase();
@@ -667,8 +669,8 @@ extern "C" int RefiiCoopSnapWaitsForLevel(uint8_t* base, uint32_t manager) {
 
 // PLAYER TWO'S D-PAD FILL LEAVES THE DIG HINT ALONE. `sub_823E51A0`'s third argument also shows
 // and dismisses the shared tutorial hints 14 and 15 (`bl sub_821B5260` 0x823E5EE0, `bl
-// sub_8244DC88` 0x823E5F18 and 0x823E5F34); the pump fills player two's d-pad through it
-// (SamplePlayerTwoHud), and those three calls are skipped while it does, so the hint stays the
+// sub_8244DC88` 0x823E5F18 and 0x823E5F34); hero two's update fills player two's d-pad through it
+// (p2_hud_stated.cpp), and those three calls are skipped while it does, so the hint stays the
 // local hero's. Each next instruction reloads what it reads.
 bool RefiiCoopDpadQuerySkip() { return refii_bridge_dpad_query_two() != 0; }
 

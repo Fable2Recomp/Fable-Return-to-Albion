@@ -4,8 +4,8 @@ namespace Refii.Titles.Fable2;
 /// PLAYER TWO'S D-PAD SLOTS: what each slot of player two's half draws. Pure: no guest, no Godot.
 /// </summary>
 /// <remarks>
-/// <para>CONTENT is stated: the guest's own fill, called for hero two (guest_tick_pump.cpp
-/// SamplePlayerTwoHud: `sub_823E51A0` on hero two's component 33, then each slot's `IconGraphic`, or
+/// <para>CONTENT is stated: the guest's own fill, called for hero two in hero two's player update
+/// (p2_hud_stated.cpp: `sub_823E51A0` on hero two's component 33, then each slot's `IconGraphic`, or
 /// `Art\GUI\WheelIcons\expressions.tex` for an empty slot, as `sub_823D2C98` gives hero one's slot
 /// elements through `sub_8286DDC0`).</para>
 /// <para>THE TOGGLE IS A HIGHLIGHT, not "the slot has content". hud.bgf's slot components
