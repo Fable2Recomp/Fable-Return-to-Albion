@@ -13,7 +13,12 @@ namespace Refii.Models;
 /// no final XOR — `sub_823B0A38`) and binary-searches with it. There is no path parsing and no
 /// name rewriting anywhere in the guest.
 /// </param>
-/// <param name="Local">The attachment's own transform, relative to <paramref name="Node"/>.</param>
+/// <param name="Local">
+/// The attachment's model-space rest transform (already in Godot Y-up space). Although each
+/// attachment also names a <paramref name="Node"/>, the raw <c>.gmd</c> value is stored in model
+/// space rather than relative to that node; <see cref="Engine_GmdSkeleton.TryResolveEntry"/>
+/// converts to node-relative when posing animated skeletons.
+/// </param>
 /// <param name="Node">The node it hangs from, or -1 when it hangs from the model root.</param>
 public readonly record struct GmdAttachment(string Name, Transform3D Local, int Node);
 
@@ -430,6 +435,48 @@ public sealed class Engine_GmdSkeleton
 
         local = Compose(index);
         return true;
+    }
+
+    /// <summary>
+    /// Appends every attachment (and otherwise matching node) named <paramref name="dummy"/> in
+    /// model space into <paramref name="into"/>, returning the count appended.
+    /// </summary>
+    /// <remarks>
+    /// Twin-headed fixtures (such as <c>bo_lamp_post.mdl</c> with two <c>Prop.Layout.Light</c>
+    /// attachments) and multi-flame candelabra (<c>esa_candles_5.mdl</c> with five identical
+    /// flame attachments) store multiple records under the exact same name; matching guest
+    /// <c>sub_822650A0</c> / <c>sub_827CF838</c>, callers need every occurrence.
+    /// </remarks>
+    public int ResolveAll(string dummy, List<Transform3D> into)
+    {
+        if (dummy.Length == 0)
+        {
+            return 0;
+        }
+
+        int added = 0;
+        foreach (GmdAttachment attachment in Attachments)
+        {
+            if (attachment.Name.Equals(dummy, StringComparison.OrdinalIgnoreCase))
+            {
+                into.Add(attachment.Local);
+                added++;
+            }
+        }
+
+        if (added > 0)
+        {
+            return added;
+        }
+
+        int index = FindNode(dummy);
+        if (index < 0)
+        {
+            return 0;
+        }
+
+        into.Add(Compose(index));
+        return 1;
     }
 
     /// <summary>

@@ -603,6 +603,10 @@ public static class Engine_LevelFx
     /// <summary>The mesh convention (x, z, -y) from the simulation's (x, z, y); its own inverse.</summary>
     private static readonly Basis SimFromMesh = Basis.FromScale(new Vector3(1f, 1f, -1f));
 
+    /// <summary>Converts a simulation-axis offset vector <c>(x, z_up, y_guest)</c> into mesh/model space <c>(x, z_up, -y_guest)</c>.</summary>
+    public static Vector3 SimOffsetToMeshSpace(Vector3 simOffset) =>
+        new(simOffset.X, simOffset.Y, -simOffset.Z);
+
     public static bool IsAmbientEffect(FxBank bank, uint effectHash)
     {
         // LOCKED FOR THE LEVEL CHANGE: the next region's FX spawn on a worker while the region
@@ -659,6 +663,28 @@ public static class Engine_LevelFx
         List<GdbView> supplementalViews,
         List<GdbPlacement> placements,
         Dictionary<uint, string>? modelPaths = null,
+        Dictionary<uint, Node3D>? attachTo = null,
+        Refii.Lighting.LightProbeField? probes = null,
+        bool syntheticOnly = false,
+        IReadOnlySet<uint>? zeroDrawDistanceRecords = null) =>
+        Spawn(
+            container,
+            levelView,
+            supplementalViews,
+            placements,
+            Engine_PlacementModels.FromDictionary(modelPaths),
+            attachTo,
+            probes,
+            syntheticOnly,
+            zeroDrawDistanceRecords);
+
+    /// <inheritdoc cref="Spawn(Node3D, GdbView, List{GdbView}, List{GdbPlacement}, Dictionary{uint, string}?, Dictionary{uint, Node3D}?, Refii.Lighting.LightProbeField?, bool, IReadOnlySet{uint}?)"/>
+    public static int Spawn(
+        Node3D container,
+        GdbView levelView,
+        List<GdbView> supplementalViews,
+        List<GdbPlacement> placements,
+        Engine_PlacementModels.PlacementModelMap? placementModels,
         Dictionary<uint, Node3D>? attachTo = null,
         Refii.Lighting.LightProbeField? probes = null,
         bool syntheticOnly = false,
@@ -755,11 +781,12 @@ public static class Engine_LevelFx
 
             if (dummy.Length != 0)
             {
-                string? model = null;
-                modelPaths?.TryGetValue(placement.Hash, out model);
-                dumpModel = model ?? "";
+                IReadOnlyList<string>? models = null;
+                placementModels?.TryGetModels(placement.Hash, out models);
+                string? primaryModel = models is { Count: > 0 } ? models[0] : null;
+                dumpModel = primaryModel ?? "";
 
-                if (model is null || model.Length == 0)
+                if (models is null || models.Count == 0)
                 {
                     missedBone++;
                     if (noModel.Count < 12)
@@ -767,33 +794,13 @@ public static class Engine_LevelFx
                         noModel.Add($"{placement.EntityName ?? "?"}[{dummy}]");
                     }
                 }
-                else if (TryDummyTransform(model, dummy, out Transform3D bone))
+                else if (Engine_PlacementModels.TryResolveFirstDummy(
+                             models, dummy, out Transform3D bone, out string resolvedModel, out bool fromCompanion))
                 {
                     xform *= bone;
                     boneAt = bone.Origin;
-                    boneSource = "gmd";
-                    attached++;
-                }
-                else if (Engine_LevelProps.CompanionPath(model) is { Length: > 0 } companion &&
-                         TryDummyTransform(companion, dummy, out Transform3D companionBone))
-                {
-                    // A BUILDING IS TWO MESHES, AND THE DUMMY IS ON WHICHEVER ONE CARRIES IT.
-                    //
-                    // `exterior.mdl` and `interior.mdl` are one entity: Engine_LevelProps draws
-                    // both, but `fxModelPaths` can only remember the one it resolved first, and
-                    // for the Bowerstone townhouses that is the interior. The chimney is on the
-                    // outside of the building. Measured on the user's bwsmarket run, this alone
-                    // is 12 of the region's 21 missed bones — every
-                    // `Prop.FX.Particle.FX_Chimney_Smoke_01.par` in the region, dropped to the
-                    // building's origin instead of its roof.
-                    //
-                    // Asking the sibling is not a guess about geometry. The guest looks the
-                    // attachment up through the ENTITY's render component, which owns the whole
-                    // building; splitting that into two files is our storage detail, so
-                    // searching both is what restores the entity's single attachment set.
-                    xform *= companionBone;
-                    boneAt = companionBone.Origin;
-                    boneSource = "companion";
+                    boneSource = fromCompanion ? "companion" : "gmd";
+                    dumpModel = resolvedModel;
                     attached++;
                 }
                 else
@@ -801,7 +808,7 @@ public static class Engine_LevelFx
                     missedBone++;
                     if (noNode.Count < 12)
                     {
-                        noNode.Add($"{model}[{dummy}]");
+                        noNode.Add($"{primaryModel}[{dummy}]");
                     }
                 }
             }
@@ -870,7 +877,7 @@ public static class Engine_LevelFx
             {
                 GD.Print(
                     $"[fx-dump] {placement.EntityName ?? "?"} rec={placement.Hash:X8} " +
-                    $"maps={modelPaths?.Count ?? -1} {hash:X8} dummy='{dummy}' " +
+                    $"maps={placementModels?.Count ?? -1} {hash:X8} dummy='{dummy}' " +
                     $"bone={boneSource} placed={placedAt} boneLocal={boneAt} " +
                     $"final={xform.Origin} parented={(parent is not null)} " +
                     $"model={dumpModel}");
@@ -1532,25 +1539,8 @@ public static class Engine_LevelFx
     /// beside the <c>FX_Particle_DummyObject</c> this was written for. One attachment table, one
     /// lookup.
     /// </remarks>
-    public static bool TryDummyTransform(string modelPath, string dummy, out Transform3D bone)
+    private static Engine_GmdSkeleton? GetOrLoadGmd(string modelPath)
     {
-        bone = Transform3D.Identity;
-        if (dummy.Length == 0)
-        {
-            return false;
-        }
-
-        // THE .gmd FIRST, because that is the table the guest searches and it is the only one
-        // that holds the stated name. The .mdl's bone table and the .gmd's are not the same set:
-        // ESA_HangingLantern's bones are `FX_Particle_DummyObject` and `Layout_Light_DummyObject`,
-        // while `Prop.FX.Particle.Effect_1.FXENV_Lamp_Flame_01.par` — the name its data actually
-        // states — is an ATTACHMENT in the sidecar, listed after the nodes.
-        //
-        // Searching only the bones misses it, then misses the derived `FX_Particle_DummyObject1`
-        // too because that node does not exist, and hangs the flame on the lantern's origin. Nine
-        // of BWSSlums' eighteen misplaced effects were this one model.
-        // Parsed outside the lock, published inside it. Two threads racing the same model
-        // costs one redundant parse; a dictionary resized by both costs the next lookup.
         bool haveGmd;
         Engine_GmdSkeleton? gmd;
         lock (GmdCache)
@@ -1568,11 +1558,11 @@ public static class Engine_LevelFx
             }
         }
 
-        if (gmd is not null && gmd.TryResolve(dummy, out bone))
-        {
-            return true;
-        }
+        return gmd;
+    }
 
+    private static Engine_MdlRig? GetOrLoadRig(string modelPath)
+    {
         bool haveRig;
         Engine_MdlRig? rig;
         lock (RigCache)
@@ -1592,6 +1582,138 @@ public static class Engine_LevelFx
             }
         }
 
+        return rig;
+    }
+
+    private static Transform3D ComposeRigBone(in Engine_MdlRig rig, int index)
+    {
+        var local = Transform3D.Identity;
+        for (int at = index; at >= 0; at = rig.Parents[at])
+        {
+            var step = new Transform3D(
+                new Basis(rig.Rotation(at)).Scaled(rig.Scale(at)), rig.Translation(at));
+            local = step * local;
+        }
+
+        return local;
+    }
+
+    /// <summary>
+    /// Resolves every occurrence of <paramref name="dummy"/> (and if absent, its derived
+    /// <see cref="DummyBoneName"/>) from <paramref name="modelPath"/>'s <c>.mdl.gmd</c> sidecar
+    /// or <c>.mdl</c> bone rig, appending model-space transforms into <paramref name="results"/>
+    /// and returning the count appended.
+    /// </summary>
+    public static int ResolveAllDummyTransforms(
+        string modelPath, string dummy, List<Transform3D> results)
+    {
+        if (string.IsNullOrEmpty(modelPath) || string.IsNullOrEmpty(dummy))
+        {
+            return 0;
+        }
+
+        string? derived = null;
+        string GetDerived() => derived ??= DummyBoneName(dummy);
+
+        Engine_GmdSkeleton? gmd = GetOrLoadGmd(modelPath);
+        if (gmd is not null)
+        {
+            int count = gmd.ResolveAll(dummy, results);
+            if (count > 0)
+            {
+                return count;
+            }
+
+            string gmdDerived = GetDerived();
+            if (gmdDerived.Length != 0 &&
+                !gmdDerived.Equals(dummy, StringComparison.OrdinalIgnoreCase))
+            {
+                count = gmd.ResolveAll(gmdDerived, results);
+                if (count > 0)
+                {
+                    return count;
+                }
+            }
+        }
+
+        Engine_MdlRig? rig = GetOrLoadRig(modelPath);
+        if (rig is not { } r)
+        {
+            return 0;
+        }
+
+        int rigCount = 0;
+        for (int i = 0; i < r.Names.Length; i++)
+        {
+            if (r.Names[i].Equals(dummy, StringComparison.OrdinalIgnoreCase))
+            {
+                results.Add(ComposeRigBone(r, i));
+                rigCount++;
+            }
+        }
+
+        if (rigCount > 0)
+        {
+            return rigCount;
+        }
+
+        string rigDerived = GetDerived();
+        if (rigDerived.Length != 0 &&
+            !rigDerived.Equals(dummy, StringComparison.OrdinalIgnoreCase))
+        {
+            for (int i = 0; i < r.Names.Length; i++)
+            {
+                if (r.Names[i].Equals(rigDerived, StringComparison.OrdinalIgnoreCase))
+                {
+                    results.Add(ComposeRigBone(r, i));
+                    rigCount++;
+                }
+            }
+        }
+
+        return rigCount;
+    }
+
+    public static bool TryDummyTransform(string modelPath, string dummy, out Transform3D bone)
+    {
+        bone = Transform3D.Identity;
+        if (dummy.Length == 0)
+        {
+            return false;
+        }
+
+        // THE .gmd FIRST, because that is the table the guest searches and it is the only one
+        // that holds the stated name. The .mdl's bone table and the .gmd's are not the same set:
+        // ESA_HangingLantern's bones are `FX_Particle_DummyObject` and `Layout_Light_DummyObject`,
+        // while `Prop.FX.Particle.Effect_1.FXENV_Lamp_Flame_01.par` — the name its data actually
+        // states — is an ATTACHMENT in the sidecar, listed after the nodes.
+        //
+        // Searching only the bones misses it, then misses the derived `FX_Particle_DummyObject1`
+        // too because that node does not exist, and hangs the flame on the lantern's origin. Nine
+        // of BWSSlums' eighteen misplaced effects were this one model.
+        // Parsed outside the lock, published inside it. Two threads racing the same model
+        // costs one redundant parse; a dictionary resized by both costs the next lookup.
+        string? derived = null;
+        string GetDerived() => derived ??= DummyBoneName(dummy);
+
+        Engine_GmdSkeleton? gmd = GetOrLoadGmd(modelPath);
+        if (gmd is not null)
+        {
+            if (gmd.TryResolve(dummy, out bone))
+            {
+                return true;
+            }
+
+            string gmdDerived = GetDerived();
+            if (gmdDerived.Length != 0 &&
+                !gmdDerived.Equals(dummy, StringComparison.OrdinalIgnoreCase) &&
+                gmd.TryResolve(gmdDerived, out bone))
+            {
+                return true;
+            }
+        }
+
+        Engine_MdlRig? rig = GetOrLoadRig(modelPath);
         if (rig is not { } r)
         {
             return false;
@@ -1608,11 +1730,11 @@ public static class Engine_LevelFx
         // rewrites the name — so it only runs once both real tables have said no.
         if (index < 0)
         {
-            string derived = DummyBoneName(dummy);
-            if (derived.Length != 0)
+            string rigDerived = GetDerived();
+            if (rigDerived.Length != 0)
             {
                 index = Array.FindIndex(
-                    r.Names, n => n.Equals(derived, StringComparison.OrdinalIgnoreCase));
+                    r.Names, n => n.Equals(rigDerived, StringComparison.OrdinalIgnoreCase));
             }
         }
 
@@ -1621,15 +1743,7 @@ public static class Engine_LevelFx
             return false;
         }
 
-        var local = Transform3D.Identity;
-        for (int at = index; at >= 0; at = r.Parents[at])
-        {
-            var step = new Transform3D(
-                new Basis(r.Rotation(at)).Scaled(r.Scale(at)), r.Translation(at));
-            local = step * local;
-        }
-
-        bone = local;
+        bone = ComposeRigBone(r, index);
         return true;
     }
 

@@ -1430,4 +1430,485 @@ public class LightZonesAndPlacementsTests
         AssertThat(Engine_LevelLights.LightPoint1).IsEqual(0x38535D04u);
         AssertThat(Engine_LevelLights.LightPoint2).IsEqual(0x38535D07u);
     }
+
+    [TestCase]
+    public void AnimatedSkeletalLightFixture_ResolvesGmdDummyAndRegistersLampHost()
+    {
+        const string lampModel = "Art/Environment/Test/BS_Lights_Town_Animated.mdl";
+        Engine_LevelFx.ClearCaches();
+        Engine_PropModelIndex.SetModelSource(() => new[] { new PropModelAsset(lampModel, "test") });
+        try
+        {
+            var db = new GdbPatchDatabase();
+
+            const uint compHash = 0x71000001u;
+            var compRec = new GdbPatchEntry(compHash, 0x01);
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.LightType, GdbFieldType.Int, Engine_LevelLights.LightTypePoint));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Range, GdbFieldType.Float, FloatBits(8.0f)));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Intensity, GdbFieldType.Float, FloatBits(2.0f)));
+            db.Entries.Add(compRec);
+
+            const string fxDummy = "Prop.FX.Particle.FXENV_Lamp_Flame_01.par";
+            uint fxDummyHash = Engine_GameHash.Fnv1(fxDummy);
+            db.Names[fxDummyHash] = fxDummy;
+
+            const uint fxItemHash = 0x71000002u;
+            var fxItemRec = new GdbPatchEntry(fxItemHash, 0x01);
+            fxItemRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.ParticleEmitter, GdbFieldType.String, 0x4AA5F7DAu));
+            fxItemRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.DummyObject, GdbFieldType.String, fxDummyHash));
+            db.Entries.Add(fxItemRec);
+
+            const uint lampEntity = 0x71000010u;
+            var entityRec = new GdbPatchEntry(lampEntity, 0x01);
+            entityRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.GraphicAppearanceLightComponent, GdbFieldType.Reference, compHash));
+            entityRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.ParticleEmitter, GdbFieldType.Reference, fxItemHash));
+            db.Entries.Add(entityRec);
+
+            byte[] bytes = GdbWriter.Serialize(db);
+            AssertThat(GdbView.TryParse(bytes, out GdbView view, out _)).IsTrue();
+
+            Engine_LevelFx.InjectGmdForTesting(lampModel, Engine_GmdSkeleton.CreateForTesting(
+                new[] { "Root", "Layout_Light_DummyObject", "FX_Particle_DummyObject" },
+                new[] { -1, 0, 0 },
+                new[]
+                {
+                    Transform3D.Identity,
+                    new Transform3D(Basis.Identity, new Vector3(-0.612f, 3.397f, -0.040f)),
+                    new Transform3D(Basis.Identity, new Vector3(-0.612f, 3.214f, -0.040f)),
+                },
+                new[]
+                {
+                    new GmdAttachment(fxDummy, new Transform3D(Basis.Identity, new Vector3(-0.612f, 3.214f, -0.040f)), 0),
+                }));
+
+            var placement = new GdbPlacement
+            {
+                Hash = lampEntity,
+                EntityName = "Light_E3_Demo_Streetlight_2",
+                ModelPathHash = Engine_PropModelIndex.PathHash(lampModel),
+                SkeletonFileHash = 0xDEAD0001u,
+                HasAnimatedMeshComponent = true,
+                X = -109.8f,
+                Y = 238.2f,
+                Z = 40.3f,
+            };
+            var placements = new List<GdbPlacement> { placement };
+
+            // Decoupled resolver retains skeletal & animated fixtures.
+            Engine_PlacementModels.PlacementModelMap placementModels = Engine_PlacementModels.Build(placements);
+            AssertThat(placementModels.TryGetPrimary(lampEntity, out string resolvedModelPath)).IsTrue();
+            AssertThat(resolvedModelPath).IsEqual(lampModel);
+
+            var hosts = new HashSet<uint>();
+            List<Engine_LevelLights.ResolvedLightInstance> resolved = Engine_LevelLights.ResolvePlacements(
+                view,
+                new List<GdbView>(),
+                placements,
+                placementModels,
+                hosts,
+                out _,
+                out _);
+
+            AssertThat(resolved.Count).IsEqual(1);
+            AssertThat(hosts.Contains(lampEntity)).IsTrue();
+            AssertThat(resolved[0].Light.IsFloatingAmbient).IsFalse();
+            AssertThat(Mathf.IsEqualApprox(resolved[0].Transform.Origin.Y, 40.3f + 3.214f, 0.01f)).IsTrue();
+        }
+        finally
+        {
+            Engine_PropModelIndex.SetModelSource(null);
+            Engine_LevelFx.ClearCaches();
+        }
+    }
+
+    [TestCase]
+    public void MultiModelPlacement_ResolvesDummyFromAnySubModel()
+    {
+        const string shellModel = "Art/Environment/Test/MultiModel_Shell.mdl";
+        const string lightSubModel = "Art/Environment/Test/MultiModel_LampSub.mdl";
+        Engine_LevelFx.ClearCaches();
+        try
+        {
+            var db = new GdbPatchDatabase();
+
+            const uint compHash = 0x72000001u;
+            var compRec = new GdbPatchEntry(compHash, 0x01);
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.LightType, GdbFieldType.Int, Engine_LevelLights.LightTypePoint));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Range, GdbFieldType.Float, FloatBits(7.0f)));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Intensity, GdbFieldType.Float, FloatBits(1.5f)));
+            db.Entries.Add(compRec);
+
+            const uint entityHash = 0x72000010u;
+            var entityRec = new GdbPatchEntry(entityHash, 0x01);
+            entityRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.GraphicAppearanceLightComponent, GdbFieldType.Reference, compHash));
+            db.Entries.Add(entityRec);
+
+            byte[] bytes = GdbWriter.Serialize(db);
+            AssertThat(GdbView.TryParse(bytes, out GdbView view, out _)).IsTrue();
+
+            Engine_LevelFx.InjectGmdForTesting(shellModel, Engine_GmdSkeleton.CreateForTesting(
+                new[] { "Root" },
+                new[] { -1 },
+                new[] { Transform3D.Identity },
+                Array.Empty<GmdAttachment>()));
+
+            Engine_LevelFx.InjectGmdForTesting(lightSubModel, Engine_GmdSkeleton.CreateForTesting(
+                new[] { "Root" },
+                new[] { -1 },
+                new[] { Transform3D.Identity },
+                new[] { new GmdAttachment("Prop.Layout.Light", new Transform3D(Basis.Identity, new Vector3(0.0f, 2.5f, 0.0f)), 0) }));
+
+            var placementModels = new Engine_PlacementModels.PlacementModelMap();
+            placementModels.Add(entityHash, shellModel);
+            placementModels.Add(entityHash, lightSubModel);
+
+            var placements = new List<GdbPlacement>
+            {
+                new() { Hash = entityHash, EntityName = "TwinClone_Fixture", X = 12.0f, Y = 34.0f, Z = 5.0f },
+                new() { Hash = entityHash, EntityName = "TwinClone_Fixture", X = 12.0f, Y = 34.0f, Z = 5.0f },
+            };
+
+            var hosts = new HashSet<uint>();
+            List<Engine_LevelLights.ResolvedLightInstance> resolved = Engine_LevelLights.ResolvePlacements(
+                view,
+                new List<GdbView>(),
+                placements,
+                placementModels,
+                hosts,
+                out int dup,
+                out int dupElsewhere);
+
+            AssertThat(resolved.Count).IsEqual(1);
+            AssertThat(dup).IsEqual(0);
+            AssertThat(dupElsewhere).IsEqual(0);
+            AssertThat(Mathf.IsEqualApprox(resolved[0].Transform.Origin.Y, 5.0f + 2.5f, 0.01f)).IsTrue();
+        }
+        finally
+        {
+            Engine_LevelFx.ClearCaches();
+        }
+    }
+
+    [TestCase]
+    public void MultiOccurrenceGmdLightDummy_EmitsAllLampHeadsWithoutClustering()
+    {
+        const string twinLampModel = "Art/Environment/Test/bo_lamp_post_twin.mdl";
+        Engine_LevelFx.ClearCaches();
+        try
+        {
+            var db = new GdbPatchDatabase();
+
+            const uint compHash = 0x73000001u;
+            var compRec = new GdbPatchEntry(compHash, 0x01);
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.LightType, GdbFieldType.Int, Engine_LevelLights.LightTypePoint));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Range, GdbFieldType.Float, FloatBits(10.0f)));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Intensity, GdbFieldType.Float, FloatBits(3.0f)));
+            db.Entries.Add(compRec);
+
+            const string fxDummy = "Prop.FX.Particle.FX_Gas_Lamp_01.par";
+            uint fxDummyHash = Engine_GameHash.Fnv1(fxDummy);
+            db.Names[fxDummyHash] = fxDummy;
+
+            const uint fxItemHash = 0x73000002u;
+            var fxItemRec = new GdbPatchEntry(fxItemHash, 0x01);
+            fxItemRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.ParticleEmitter, GdbFieldType.String, 0x4AA5F7DAu));
+            fxItemRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.DummyObject, GdbFieldType.String, fxDummyHash));
+            db.Entries.Add(fxItemRec);
+
+            const uint postEntity = 0x73000010u;
+            var entityRec = new GdbPatchEntry(postEntity, 0x01);
+            entityRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.GraphicAppearanceLightComponent, GdbFieldType.Reference, compHash));
+            entityRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.ParticleEmitter, GdbFieldType.Reference, fxItemHash));
+            db.Entries.Add(entityRec);
+
+            byte[] bytes = GdbWriter.Serialize(db);
+            AssertThat(GdbView.TryParse(bytes, out GdbView view, out _)).IsTrue();
+
+            var head1 = new Vector3(-0.46f, 2.61f, 0.07f);
+            var head2 = new Vector3(0.29f, 2.68f, 0.08f);
+            Engine_LevelFx.InjectGmdForTesting(twinLampModel, Engine_GmdSkeleton.CreateForTesting(
+                new[] { "Root" },
+                new[] { -1 },
+                new[] { Transform3D.Identity },
+                new[]
+                {
+                    new GmdAttachment("Prop.Layout.Light", new Transform3D(Basis.Identity, head1), 0),
+                    new GmdAttachment("Prop.Layout.Light", new Transform3D(Basis.Identity, head2), 0),
+                    new GmdAttachment(fxDummy, new Transform3D(Basis.Identity, head1), 0),
+                    new GmdAttachment(fxDummy, new Transform3D(Basis.Identity, head2), 0),
+                }));
+
+            var placementModels = new Engine_PlacementModels.PlacementModelMap();
+            placementModels.Add(postEntity, twinLampModel);
+
+            var placements = new List<GdbPlacement>
+            {
+                new() { Hash = postEntity, EntityName = "BO_Lamp_Post_01", X = 20.0f, Y = 10.0f, Z = 2.0f },
+            };
+
+            var hosts = new HashSet<uint>();
+            List<Engine_LevelLights.ResolvedLightInstance> resolved = Engine_LevelLights.ResolvePlacements(
+                view,
+                new List<GdbView>(),
+                placements,
+                placementModels,
+                hosts,
+                out _,
+                out _);
+
+            AssertThat(resolved.Count).IsEqual(2);
+            AssertThat(resolved[0].Index).IsEqual(0);
+            AssertThat(resolved[1].Index).IsEqual(1);
+            AssertThat(resolved[0].LightKey).IsNotEqual(resolved[1].LightKey);
+            AssertThat(Mathf.IsEqualApprox(resolved[0].Transform.Origin.Y, 2.0f + 2.61f, 0.005f)).IsTrue();
+            AssertThat(Mathf.IsEqualApprox(resolved[1].Transform.Origin.Y, 2.0f + 2.68f, 0.005f)).IsTrue();
+
+            // Coaxial check guarantees an asymmetric lower arm cannot pull the upper arm down even if heights differ more.
+            Transform3D alignedUpper = Engine_LevelLights.AlignLightDummyToFlame(
+                new Transform3D(Basis.Identity, head2 with { Y = 2.80f }),
+                new List<Vector3> { head1, head2 with { Y = 2.80f } });
+            AssertThat(Mathf.IsEqualApprox(alignedUpper.Origin.Y, 2.80f, 0.001f)).IsTrue();
+        }
+        finally
+        {
+            Engine_LevelFx.ClearCaches();
+        }
+    }
+
+    [TestCase]
+    public void MultiFlameFallback_ClustersAllCandleFlamesToCentroid()
+    {
+        const string candelabraModel = "Art/Environment/Test/esa_candles_5.mdl";
+        Engine_LevelFx.ClearCaches();
+        try
+        {
+            var db = new GdbPatchDatabase();
+
+            const uint compHash = 0x74000001u;
+            var compRec = new GdbPatchEntry(compHash, 0x01);
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.LightType, GdbFieldType.Int, Engine_LevelLights.LightTypePoint));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Range, GdbFieldType.Float, FloatBits(5.0f)));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Intensity, GdbFieldType.Float, FloatBits(1.2f)));
+            db.Entries.Add(compRec);
+
+            const string fxDummy = "Prop.FX.Particle.Effect_1.FX_Candle_Flame_01.par";
+            uint fxDummyHash = Engine_GameHash.Fnv1(fxDummy);
+            db.Names[fxDummyHash] = fxDummy;
+
+            const uint fxItemHash = 0x74000002u;
+            var fxItemRec = new GdbPatchEntry(fxItemHash, 0x01);
+            fxItemRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.ParticleEmitter, GdbFieldType.String, 0x4AA5F7DAu));
+            fxItemRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.DummyObject, GdbFieldType.String, fxDummyHash));
+            db.Entries.Add(fxItemRec);
+
+            const uint candleEntity = 0x74000010u;
+            var entityRec = new GdbPatchEntry(candleEntity, 0x01);
+            entityRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.GraphicAppearanceLightComponent, GdbFieldType.Reference, compHash));
+            entityRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.ParticleEmitter, GdbFieldType.Reference, fxItemHash));
+            db.Entries.Add(entityRec);
+
+            byte[] bytes = GdbWriter.Serialize(db);
+            AssertThat(GdbView.TryParse(bytes, out GdbView view, out _)).IsTrue();
+
+            var flameLocals = new[]
+            {
+                new Vector3(0.00f, 0.54f, 0.00f),
+                new Vector3(0.20f, 0.24f, 0.00f),
+                new Vector3(-0.20f, 0.24f, 0.00f),
+                new Vector3(0.00f, 0.30f, 0.20f),
+                new Vector3(0.00f, 0.18f, -0.20f),
+            };
+            var atts = new GmdAttachment[flameLocals.Length];
+            Vector3 expectedLocalCentroid = Vector3.Zero;
+            for (int i = 0; i < flameLocals.Length; i++)
+            {
+                atts[i] = new GmdAttachment(fxDummy, new Transform3D(Basis.Identity, flameLocals[i]), 0);
+                expectedLocalCentroid += flameLocals[i];
+            }
+            expectedLocalCentroid /= flameLocals.Length; // Y = 0.30f
+
+            Engine_LevelFx.InjectGmdForTesting(candelabraModel, Engine_GmdSkeleton.CreateForTesting(
+                new[] { "Root" },
+                new[] { -1 },
+                new[] { Transform3D.Identity },
+                atts));
+
+            var placementModels = new Engine_PlacementModels.PlacementModelMap();
+            placementModels.Add(candleEntity, candelabraModel);
+
+            var placement = new GdbPlacement
+            {
+                Hash = candleEntity,
+                EntityName = "ESA_Candles_5_01",
+                X = 5.0f,
+                Y = 6.0f,
+                Z = 1.0f,
+            };
+            Transform3D placed = Engine_LevelProps.BuildTransform(placement);
+            Vector3 expectedWorldCentroid = (placed * new Transform3D(Basis.Identity, expectedLocalCentroid)).Origin;
+
+            var hosts = new HashSet<uint>();
+            List<Engine_LevelLights.ResolvedLightInstance> resolved = Engine_LevelLights.ResolvePlacements(
+                view,
+                new List<GdbView>(),
+                new List<GdbPlacement> { placement },
+                placementModels,
+                hosts,
+                out _,
+                out _);
+
+            AssertThat(resolved.Count).IsEqual(1);
+            AssertThat(resolved[0].Transform.Origin.DistanceTo(expectedWorldCentroid) < 0.002f).IsTrue();
+        }
+        finally
+        {
+            Engine_LevelFx.ClearCaches();
+        }
+    }
+
+    [TestCase]
+    public void LanternAndLampFixtures_DoNotMergeAcrossSeparateEntities()
+    {
+        var db = new GdbPatchDatabase();
+
+        const uint colourHash = 0x75000001u;
+        var colourRec = new GdbPatchEntry(colourHash, 0x01);
+        colourRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Red, GdbFieldType.Int, 255));
+        colourRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Green, GdbFieldType.Int, 180));
+        colourRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Blue, GdbFieldType.Int, 70));
+        db.Entries.Add(colourRec);
+
+        const uint compHash = 0x75000002u;
+        var compRec = new GdbPatchEntry(compHash, 0x01);
+        compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.LightType, GdbFieldType.Int, Engine_LevelLights.LightTypePoint));
+        compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Range, GdbFieldType.Float, FloatBits(8.0f)));
+        compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Intensity, GdbFieldType.Float, FloatBits(2.0f)));
+        compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Colour, GdbFieldType.Reference, colourHash));
+        compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.AttachToEntityPosition, GdbFieldType.Bool, 1u));
+        db.Entries.Add(compRec);
+
+        const uint lampA = 0x75000010u;
+        const uint lampB = 0x75000011u;
+        const uint candleA = 0x75000020u;
+        const uint candleB = 0x75000021u;
+        foreach (uint h in new[] { lampA, lampB, candleA, candleB })
+        {
+            var rec = new GdbPatchEntry(h, 0x01);
+            rec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.GraphicAppearanceLightComponent, GdbFieldType.Reference, compHash));
+            db.Entries.Add(rec);
+        }
+
+        byte[] bytes = GdbWriter.Serialize(db);
+        AssertThat(GdbView.TryParse(bytes, out GdbView view, out _)).IsTrue();
+
+        var placements = new List<GdbPlacement>
+        {
+            new() { Hash = lampA, EntityName = "NewBWSLamp_Single_01", X = 0.0f, Y = 0.0f, Z = 2.0f },
+            new() { Hash = lampB, EntityName = "NewBWSLamp_Single_02", X = 1.1f, Y = 0.0f, Z = 2.0f },
+            new() { Hash = candleA, EntityName = "Cave_Candle_01", X = 50.0f, Y = 0.0f, Z = 1.0f },
+            new() { Hash = candleB, EntityName = "Cave_Candle_02", X = 51.1f, Y = 0.0f, Z = 1.0f },
+        };
+
+        var hosts = new HashSet<uint>();
+        List<Engine_LevelLights.ResolvedLightInstance> resolved = Engine_LevelLights.ResolvePlacements(
+            view,
+            new List<GdbView>(),
+            placements,
+            modelPaths: null,
+            hosts,
+            out _,
+            out _);
+
+        AssertThat(resolved.Exists(r => r.Entity == lampA)).IsTrue();
+        AssertThat(resolved.Exists(r => r.Entity == lampB)).IsTrue();
+        AssertThat(resolved.FindAll(r => r.Entity == candleA || r.Entity == candleB).Count).IsEqual(1);
+    }
+
+    [TestCase]
+    public void FxOffsetMeshSpaceConversion_AppliesCorrectGuestYSign()
+    {
+        Vector3 meshOffset = Engine_LevelFx.SimOffsetToMeshSpace(new Vector3(0.1f, 0.2f, 0.5f));
+        AssertThat(meshOffset).IsEqual(new Vector3(0.1f, 0.2f, -0.5f));
+
+        const string torchModel = "Art/Environment/Test/Torch_With_Offset.mdl";
+        Engine_LevelFx.ClearCaches();
+        try
+        {
+            var db = new GdbPatchDatabase();
+
+            const uint offsetVecHash = 0x76000001u;
+            var offsetRec = new GdbPatchEntry(offsetVecHash, 0x01);
+            // Game-space OffsetFromDummy: VecY = +0.5 -> ReadOffsetVector produces Godot/sim (0, 0, +0.5),
+            // which converts to mesh space (0, 0, -0.5), and negating moves +0.5 along Godot Z.
+            offsetRec.Properties.Add(new GdbPatchProperty(GdbView.HashVecY, GdbFieldType.Float, FloatBits(0.5f)));
+            db.Entries.Add(offsetRec);
+
+            const string fxDummy = "Prop.FX.Particle.FX_Torch_Fire_01.par";
+            uint fxDummyHash = Engine_GameHash.Fnv1(fxDummy);
+            db.Names[fxDummyHash] = fxDummy;
+
+            const uint fxItemHash = 0x76000002u;
+            var fxItemRec = new GdbPatchEntry(fxItemHash, 0x01);
+            fxItemRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.ParticleEmitter, GdbFieldType.String, 0x4AA5F7DAu));
+            fxItemRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.DummyObject, GdbFieldType.String, fxDummyHash));
+            fxItemRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.OffsetFromDummy, GdbFieldType.Reference, offsetVecHash));
+            db.Entries.Add(fxItemRec);
+
+            const uint compHash = 0x76000003u;
+            var compRec = new GdbPatchEntry(compHash, 0x01);
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.LightType, GdbFieldType.Int, Engine_LevelLights.LightTypePoint));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Range, GdbFieldType.Float, FloatBits(7.0f)));
+            compRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.Intensity, GdbFieldType.Float, FloatBits(1.0f)));
+            db.Entries.Add(compRec);
+
+            const uint torchEntity = 0x76000010u;
+            var entityRec = new GdbPatchEntry(torchEntity, 0x01);
+            entityRec.Properties.Add(new GdbPatchProperty(Engine_LevelLights.GraphicAppearanceLightComponent, GdbFieldType.Reference, compHash));
+            entityRec.Properties.Add(new GdbPatchProperty(Engine_LevelFx.ParticleEmitter, GdbFieldType.Reference, fxItemHash));
+            db.Entries.Add(entityRec);
+
+            byte[] bytes = GdbWriter.Serialize(db);
+            AssertThat(GdbView.TryParse(bytes, out GdbView view, out _)).IsTrue();
+
+            Engine_LevelFx.InjectGmdForTesting(torchModel, Engine_GmdSkeleton.CreateForTesting(
+                new[] { "Root" },
+                new[] { -1 },
+                new[] { Transform3D.Identity },
+                new[] { new GmdAttachment(fxDummy, new Transform3D(Basis.Identity, new Vector3(0.0f, 1.0f, 0.0f)), 0) }));
+
+            var placementModels = new Engine_PlacementModels.PlacementModelMap();
+            placementModels.Add(torchEntity, torchModel);
+
+            var placement = new GdbPlacement
+            {
+                Hash = torchEntity,
+                EntityName = "Offset_Torch_01",
+                X = 10.0f,
+                Y = 20.0f,
+                Z = 3.0f,
+            };
+            Transform3D placed = Engine_LevelProps.BuildTransform(placement);
+
+            var hosts = new HashSet<uint>();
+            List<Engine_LevelLights.ResolvedLightInstance> resolved = Engine_LevelLights.ResolvePlacements(
+                view,
+                new List<GdbView>(),
+                new List<GdbPlacement> { placement },
+                placementModels,
+                hosts,
+                out _,
+                out _);
+
+            AssertThat(resolved.Count).IsEqual(1);
+            // ReadOffsetVector maps guest +VecY to Godot/sim +Z (0, 0, +0.5); SimOffsetToMeshSpace flips
+            // that to mesh (0, 0, -0.5), and subtracting it under placed.Basis = diag(1, 1, -1) shifts
+            // region-space origin by (0, 0, -0.5), matching Engine_LevelFx.Spawn.
+            Vector3 expectedOrigin = placed.Origin + new Vector3(0.0f, 1.0f, -0.5f);
+            AssertThat(resolved[0].Transform.Origin.DistanceTo(expectedOrigin) < 0.002f).IsTrue();
+        }
+        finally
+        {
+            Engine_LevelFx.ClearCaches();
+        }
+    }
 }

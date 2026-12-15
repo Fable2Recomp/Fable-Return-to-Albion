@@ -96,7 +96,7 @@ public static partial class Engine_LevelProps
             out gdbPath, out GdbView view, out _, out _,
             out List<GdbPlacement> placements, out List<GdbView> supplementalViews,
             out lightHosts, out HashSet<uint> zeroDrawDistanceRecords, out _, out Dictionary<string, PropBlockBuild> blocks,
-            out List<string> order, out _, out Dictionary<uint, string> fxModelPaths,
+            out List<string> order, out _, out Engine_PlacementModels.PlacementModelMap placementModels,
             out _, out _))
         {
             return false;
@@ -121,14 +121,17 @@ public static partial class Engine_LevelProps
         }
 
         lights = Refii.Lighting.Engine_LevelLights.ResolvePlacements(
-            view, supplementalViews, placements, fxModelPaths, lightHosts, out _, out _,
+            view, supplementalViews, placements, placementModels, lightHosts, out _, out _,
             zeroDrawDistanceRecords);
 
         foreach (uint h in lightHosts)
         {
-            if (fxModelPaths.TryGetValue(h, out string? mp) && !string.IsNullOrEmpty(mp))
+            if (placementModels.TryGetModels(h, out IReadOnlyList<string> hModels))
             {
-                lightHostModels.Add(mp);
+                for (int i = 0; i < hModels.Count; i++)
+                {
+                    lightHostModels.Add(hModels[i]);
+                }
             }
         }
 
@@ -154,7 +157,7 @@ public static partial class Engine_LevelProps
         out Dictionary<string, PropBlockBuild> blocks,
         out List<string> order,
         out List<SilverKeyNode> silverKeys,
-        out Dictionary<uint, string> fxModelPaths,
+        out Engine_PlacementModels.PlacementModelMap placementModels,
         out Dictionary<uint, Node3D> fxAttachTo,
         out PropBuildStats stats)
     {
@@ -170,7 +173,7 @@ public static partial class Engine_LevelProps
         blocks = new Dictionary<string, PropBlockBuild>();
         order = new List<string>();
         silverKeys = new List<SilverKeyNode>();
-        fxModelPaths = new Dictionary<uint, string>();
+        placementModels = new Engine_PlacementModels.PlacementModelMap();
         fxAttachTo = new Dictionary<uint, Node3D>();
 
         byte[]? gdbBytes = Engine_LevelGdb.TryRead(level, read, out gdbPath);
@@ -249,6 +252,11 @@ public static partial class Engine_LevelProps
         AppendSupplementalPlacements(supplementalViews, saveMap, placements, stats, editorHierarchy);
         editorHierarchy?.IndexPlacements(placements);
         stats.Placements = placements.Count;
+
+        // Build the entity-to-model resolver BEFORE filtering static prop batches so lights and FX
+        // always retain dummy attachment rigs on skeletal/animated fixtures, zero-draw-distance
+        // entities, and multi-model entity clones.
+        placementModels = Engine_PlacementModels.Build(placements);
 
         // A placement that carries a light keeps a node of its own: Engine_LevelLights removes its
         // model from the casters of the light inside it, which a MultiMesh could only do for
@@ -353,8 +361,6 @@ public static partial class Engine_LevelProps
                 stats.RejectedCharacter++;
                 continue;
             }
-
-            fxModelPaths[placement.Hash] = modelPath;
 
             if (!isEditor && Engine_GdbDrawSettings.IsZeroDrawDistance(allViews, placement.Hash))
             {
@@ -552,7 +558,7 @@ public static partial class Engine_LevelProps
             out List<GdbView> supplementalViews, out HashSet<uint> lightHosts,
             out HashSet<uint> zeroDrawDistanceRecords, out Dictionary<uint, Vector3> duplicateTransformRecords,
             out Dictionary<string, PropBlockBuild> blocks, out List<string> order,
-            out List<SilverKeyNode> silverKeys, out Dictionary<uint, string> fxModelPaths,
+            out List<SilverKeyNode> silverKeys, out Engine_PlacementModels.PlacementModelMap placementModels,
             out Dictionary<uint, Node3D> fxAttachTo, out stats))
         {
             return null;
@@ -1210,7 +1216,7 @@ public static partial class Engine_LevelProps
         // fallbacks for base-game GDB omissions (`NewLamp_on_stick`) are spawned here.
         bool guestOwnsLevelFx = Refii.Fx.Engine_LiveFx.GuestOwnsLevelEffects(Refii.Core.Engine_RefiiConfig.Read(out _));
         int levelFx = Engine_LevelFx.Spawn(
-            container, view, supplementalViews, placements, fxModelPaths, fxAttachTo, probes,
+            container, view, supplementalViews, placements, placementModels, fxAttachTo, probes,
             syntheticOnly: guestOwnsLevelFx, zeroDrawDistanceRecords: zeroDrawDistanceRecords);
         if (guestOwnsLevelFx)
         {
@@ -1227,7 +1233,7 @@ public static partial class Engine_LevelProps
         // flame and the light that flame casts are two statements about one fixture, and until
         // this ran we built the first and not the second.
         int lights = Refii.Lighting.Engine_LevelLights.Spawn(
-            container, view, supplementalViews, placements, fxModelPaths,
+            container, view, supplementalViews, placements, placementModels,
             out List<Refii.Lighting.Engine_LevelLights.ResolvedLightInstance> resolvedLights,
             out HashSet<uint> resolvedLightHosts,
             zeroDrawDistanceRecords);
@@ -1262,9 +1268,12 @@ public static partial class Engine_LevelProps
             var hostModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (uint h in mergedHosts)
             {
-                if (fxModelPaths.TryGetValue(h, out string? mp) && !string.IsNullOrEmpty(mp))
+                if (placementModels.TryGetModels(h, out IReadOnlyList<string> hModels))
                 {
-                    hostModels.Add(mp);
+                    for (int i = 0; i < hModels.Count; i++)
+                    {
+                        hostModels.Add(hModels[i]);
+                    }
                 }
             }
 
