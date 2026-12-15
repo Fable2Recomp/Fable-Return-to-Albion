@@ -270,6 +270,18 @@ public sealed class Fable3Title : Engine_TitleGame
 		// The menu pointer's picture: the game's own cursor.
 		layer.AddChild(new Fable3MenuCursor { Name = "MenuCursor" });
 
+		var menuPillarboxLayer = new Godot.CanvasLayer { Name = "MenuPillarboxLayer", Layer = 6 };
+		var menuPillarbox = new Engine_UiMenuPillarbox
+		{
+			Name = "MenuPillarbox",
+			ActiveWhen = static () =>
+				!Engine_UiLoadingScreen.Up &&
+				!Refii.Game.GameVideo.PlayedWithin(2) &&
+				(Fable3Splash.Showing || Fable3ListScreen.AnyOpen()),
+		};
+		menuPillarboxLayer.AddChild(menuPillarbox);
+		layer.AddChild(menuPillarboxLayer);
+
 		var loading = new Godot.CanvasLayer { Name = "Fable3Loading", Layer = LoadingLayer };
 		loading.AddChild(new Fable3LoadingScreen { Name = "LoadingScreen", OutOfTheStill = new[] { layer, loading } });
 		layer.AddChild(loading);

@@ -3776,10 +3776,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
         _lastSteppedFrame = frameIndex;
 
+        int aspectGeneration = Engine_UiAspectLock.Generation;
         ulong statedVersion = Values.EffectiveStatedVersion;
         if (Enabled && Suppressed && _refreshed && _placedSuppressed && !Visible && !ReadsValues &&
             _modPieces is null && !_lifting && !Values.Seeking &&
             statedVersion == _placedStatedVersion &&
+            aspectGeneration == _placedAspectGeneration &&
             ExpressionPip == _placedPip && ExpressionPlayers == _placedExpression &&
             NoticeSeat == _placedNotice && JobPlayer == _placedJob &&
             Window == _placedWindow && Seat == _placedSeat && SeatFrame == _placedFrame)
@@ -3836,6 +3838,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // A resized window re-places every piece even while the guest is not stepping.
         if (_refreshed && !Refii.Core.Engine_GuestFrame.Changed && !Values.Seeking && !_lifting &&
             statedVersion == _placedStatedVersion &&
+            aspectGeneration == _placedAspectGeneration &&
             ExpressionPip == _placedPip &&
             Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame && NoticeSeat == _placedNotice &&
             JobPlayer == _placedJob &&
@@ -3865,7 +3868,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
                 statedVersionChanged: statedVersion != _placedStatedVersion,
                 liveFeedChanged: liveFeedDigest != _placedLiveDigest,
                 pipChanged: ExpressionPip != _placedPip,
-                layoutChanged: Window != _placedWindow || Seat != _placedSeat || frame != _placedFrame || NoticeSeat != _placedNotice || JobPlayer != _placedJob,
+                layoutChanged: Window != _placedWindow || Seat != _placedSeat || frame != _placedFrame || NoticeSeat != _placedNotice || JobPlayer != _placedJob || aspectGeneration != _placedAspectGeneration,
                 splitStateChanged: splitStateChanged,
                 hasModPieces: _modPieces is { Pieces.Count: > 0 }))
         {
@@ -3879,6 +3882,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             readGeneration == _placedReadGeneration &&
             liveFeedDigest == _placedLiveDigest &&
             statedVersion == _placedStatedVersion &&
+            aspectGeneration == _placedAspectGeneration &&
             Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame &&
             NoticeSeat == _placedNotice && JobPlayer == _placedJob &&
             Suppressed == _placedSuppressed && ExpressionPlayers == _placedExpression &&
@@ -3901,6 +3905,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             Window != _placedWindow ||
             Seat != _placedSeat ||
             frame != _placedFrame ||
+            aspectGeneration != _placedAspectGeneration ||
             Values.Seeking ||
             statedVersion != _placedStatedVersion ||
             Suppressed != _placedSuppressed ||
@@ -3910,6 +3915,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         _placedWindow = Window;
         _placedSeat = Seat;
         _placedFrame = frame;
+        _placedAspectGeneration = aspectGeneration;
         _placedNotice = NoticeSeat;
         _placedJob = JobPlayer;
         _placedSuppressed = Suppressed;
@@ -3941,7 +3947,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return;
         }
 
-        Vector2 extent = frame.Extent;
+        Vector2 extent = frame.IsWhole ? Engine_HudLayout.HudExtent(Window) : Engine_HudLayout.HudExtent(frame.Window);
         float scale = Engine_HudLayout.Scale(extent);
 
         // PLAYER TWO'S HALF OF A SIDE-BY-SIDE SPLIT MIRRORS PLAYER ONE'S (Engine_HudLayout.MirrorsSeat).
@@ -4219,7 +4225,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
             if (onWindow)
             {
-                Vector2 window = Engine_HudLayout.CanvasExtent(Window);
+                Vector2 window = Engine_HudLayout.HudExtent(Window);
                 float windowScale = Engine_HudLayout.Scale(window);
                 at = frame.FromCanvas(Engine_HudLayout.Place(built.Piece, window) + (StatedDelta(built) * windowScale));
                 drawScale = frame.Scale > 0f ? windowScale / frame.Scale : windowScale;
@@ -4485,6 +4491,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private int _groupSpanFrame;
 
     private bool _refreshed;
+
+    private int _placedAspectGeneration = -1;
 
     private Vector2 _placedWindow;
 
@@ -5174,7 +5182,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private void LayBlock(Engine_HudTextBlock.Rule rule, Engine_UiSeats.Frame frame)
     {
         // The view it stands in: the whole window for a box of the window's, else this view's seat.
-        Vector2 extent = rule.OnceForTheWindow || frame.IsWhole ? Engine_HudLayout.CanvasExtent(Window) : frame.Extent;
+        Vector2 extent = rule.OnceForTheWindow || frame.IsWhole ? Engine_HudLayout.HudExtent(Window) : Engine_HudLayout.HudExtent(frame.Window);
         float unit = Engine_HudLayout.Scale(extent);
         float drawScale = rule.OnceForTheWindow && !frame.IsWhole ? (frame.Scale > 0f ? unit / frame.Scale : unit) : unit;
 

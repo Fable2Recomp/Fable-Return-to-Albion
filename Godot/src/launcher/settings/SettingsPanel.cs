@@ -1411,6 +1411,17 @@ public partial class SettingsPanel : VBoxContainer
 	private void Commit(RuntimeCVarDefinition definition, string value, bool forceRebuild = false)
 	{
 		_model.Values[definition.Name] = value;
+		if (definition.Name == "display_aspect" && value == "21:9")
+		{
+			foreach (string lockKey in new[] { "hud_aspect_lock", "menu_aspect_lock" })
+			{
+				if (_model.Values.TryGetValue(lockKey, out string? currentLock) &&
+					currentLock.Trim().Trim('"') == "32:9")
+				{
+					_model.Values[lockKey] = "21:9";
+				}
+			}
+		}
 		_model.Save();
 		if (_model.RefreshGraphicsPreset(definition.Name))
 		{

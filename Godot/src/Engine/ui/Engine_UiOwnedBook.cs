@@ -3320,7 +3320,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	/// `WideGround`). After the binding has restated every bound transform, like the reflow
 	/// and the scroll.
 	/// </summary>
-	private void ApplyWideSpread()
+	internal void ApplyWideSpread()
 	{
 		bool stated = Template is { } t &&
 			(t.WideLeft.Count + t.WideRight.Count + t.WideStretch.Count + t.WideGround.Count) > 0;

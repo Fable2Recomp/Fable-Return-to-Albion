@@ -325,7 +325,13 @@ public partial class GameSplitView : CanvasLayer
 		}
 		float[]? offset = _offsetTwoCached;
 		pose = Refii.Camera.Engine_CameraViews.Offset(drawn, offset);
-		horizontalDegrees = Refii.Camera.Engine_CameraViews.OffsetFov(drawnFov, offset);
+		float adjustedVertical = Refii.Camera.Engine_CameraFov.ApplyVerticalFov(
+			VerticalFromHorizontal(drawnFov),
+			isAiming: false,
+			isFullCutscene: Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame));
+		horizontalDegrees = Refii.Camera.Engine_CameraViews.OffsetFov(
+			HorizontalFromVertical(adjustedVertical),
+			offset);
 		return true;
 	}
 

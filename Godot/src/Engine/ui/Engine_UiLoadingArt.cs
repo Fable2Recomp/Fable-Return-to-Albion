@@ -47,6 +47,30 @@ public static class Engine_UiLoadingArt
 	}
 
 	/// <summary>
+	/// Cover rule constrained to <see cref="Engine_UiAspectLock.MenuMaxAspect"/> so ultrawide
+	/// loading screens show the full painting inside the menu aspect frame instead of zoom-cropping.
+	/// </summary>
+	public static (float Scale, Vector2 Offset) CoverForMenuAspect(Vector2 window) =>
+		CoverForMenuAspect(window, Engine_UiAspectLock.MenuMaxAspect);
+
+	/// <summary>Pure overload of <see cref="CoverForMenuAspect(Vector2)"/> for unit tests.</summary>
+	public static (float Scale, Vector2 Offset) CoverForMenuAspect(Vector2 window, float maxAspect)
+	{
+		if (window.X <= 0f || window.Y <= 0f)
+		{
+			return Cover(window);
+		}
+
+		float clampedWidth = float.IsFinite(maxAspect) && maxAspect > 0f
+			? Mathf.Min(window.X, window.Y * maxAspect)
+			: window.X;
+		float scale = Mathf.Max(clampedWidth / CanvasWidth, window.Y / CanvasHeight);
+		return (scale, new Vector2(
+			(window.X - CanvasWidth * scale) * 0.5f,
+			(window.Y - CanvasHeight * scale) * 0.5f));
+	}
+
+	/// <summary>
 	/// The furniture's rule (text, spinner, icons): scale H/720, centred across, top at the window's
 	/// top. Equal to <see cref="Cover"/> up to 16:9; wider than that it keeps every row on screen.
 	/// </summary>

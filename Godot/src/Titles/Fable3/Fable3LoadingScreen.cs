@@ -84,6 +84,7 @@ public partial class Fable3LoadingScreen : Control
 	private ColorRect _backdrop = null!;
 	private Control _picture = null!;
 	private Control _text = null!;
+	private Engine_UiMenuPillarbox _menuPillarbox = null!;
 	private Texture2D? _art;
 
 	/// <summary>The layers that stand out of the screenshot: the title's UI and this screen's own (Fable3Title).</summary>
@@ -125,6 +126,9 @@ public partial class Fable3LoadingScreen : Control
 		_text.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
 		_text.Draw += DrawText;
 		AddChild(_text);
+
+		_menuPillarbox = new Engine_UiMenuPillarbox { Name = "LoadingMenuPillarbox" };
+		AddChild(_menuPillarbox);
 	}
 
 	private uint _lastLoadingPollGuestFrame;
@@ -142,6 +146,7 @@ public partial class Fable3LoadingScreen : Control
 		if (HostBridge.GetLoadingScreen() is not { Screen: not 0u } loading)
 		{
 			Visible = false;
+			_menuPillarbox.UpdateBars(false, Vector2.Zero, 0f);
 			Engine_UiLoadingScreen.Up = false;
 			_reported = null;
 			Forget();
@@ -240,6 +245,7 @@ public partial class Fable3LoadingScreen : Control
 		{
 			Engine_UiLoadingScreen.Up = nextVisible;
 		}
+		_menuPillarbox.UpdateBars(nextVisible && (_art is not null || _frame is not null), Size, cover);
 	}
 
 	private float _lastAppliedCover = float.NaN;
@@ -257,7 +263,7 @@ public partial class Fable3LoadingScreen : Control
 	private void DrawPicture()
 	{
 		Vector2 window = _picture.Size;
-		(float scale, Vector2 offset) = Engine_UiLoadingArt.Cover(window);
+		(float scale, Vector2 offset) = Engine_UiLoadingArt.CoverForMenuAspect(window);
 		bool still = Still;
 		if (_frame is not null && (still || ThroughTheFold))
 		{

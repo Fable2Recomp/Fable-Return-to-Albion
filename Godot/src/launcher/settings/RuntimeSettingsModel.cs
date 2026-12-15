@@ -889,6 +889,7 @@ public sealed class RuntimeSettingsModel
         ["ao"] = "AO",
         ["cl"] = "CL",
         ["csv"] = "CSV",
+        ["fov"] = "FOV",
         ["fps"] = "FPS",
         ["fsr"] = "FSR",
         ["fx"] = "FX",
@@ -896,6 +897,7 @@ public sealed class RuntimeSettingsModel
         ["gi"] = "GI",
         ["gpu"] = "GPU",
         ["hdr"] = "HDR",
+        ["hud"] = "HUD",
         ["io"] = "IO",
         ["lod"] = "LOD",
         ["lua"] = "Lua",
@@ -956,6 +958,19 @@ public sealed class RuntimeSettingsModel
         if (IsLockedRenderingDriver(definition))
         {
             return new List<RuntimeCVarOption> { new("vulkan", "Vulkan") };
+        }
+
+        if (definition.Name is "hud_aspect_lock" or "menu_aspect_lock")
+        {
+            string displayAspect = values.TryGetValue("display_aspect", out string? da) && da.Length != 0
+                ? da.Trim().Trim('"')
+                : "16:9";
+            List<RuntimeCVarOption> all = ParseAllowedValues(definition.AllowedValues);
+            if (displayAspect == "21:9")
+            {
+                all.RemoveAll(opt => opt.Value == "32:9");
+            }
+            return all;
         }
 
         if (definition.Name != "display_resolution")

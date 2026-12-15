@@ -43,6 +43,10 @@ public partial class GameWorld
 
 		float[]? offset = _cameraOffsetOneCached;
 		transform = Refii.Camera.Engine_CameraViews.Offset(transform, offset);
+		fov = Refii.Camera.Engine_CameraFov.ApplyVerticalFov(
+			fov,
+			isAiming: _hostAimCamera.Active || ActiveAimFov > 0f,
+			isFullCutscene: Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame));
 		fov = Refii.Camera.Engine_CameraViews.OffsetFov(fov, offset);
 		if (_cameraDirty || !_lastCameraTransform.IsEqualApprox(transform))
 		{

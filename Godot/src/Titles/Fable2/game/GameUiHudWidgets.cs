@@ -195,7 +195,7 @@ public partial class GameUi
 			Engine_UiSeats.Frame frame = Engine_UiSeats.Of(window,
 				toast || !split ? Engine_UiSeats.Seat.Whole
 				: slot.SeatTwo ? Engine_UiSeats.Seat.PlayerTwo : Engine_UiSeats.Seat.PlayerOne);
-			Vector2 extent = frame.Extent;
+			Vector2 extent = Engine_HudLayout.HudExtent(frame.Window);
 			Engine_HudWidgets.Widget? widget = Engine_HudWidgets.Find(id);
 			Engine_HudLayout.Piece piece = _hud.Layout.Find(id) ??
 				new Engine_HudLayout.Piece(id, slot.Name, widget?.Home ?? Engine_HudLayout.Anchor.Centre, Vector2.Zero);

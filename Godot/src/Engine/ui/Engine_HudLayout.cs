@@ -499,6 +499,27 @@ public sealed partial class Engine_HudLayout
     }
 
     /// <summary>
+    /// Visible canvas extent clamped horizontally to <see cref="Engine_UiAspectLock.HudMaxAspect"/>
+    /// so HUD corner pieces remain comfortably centered on ultrawide displays without altering
+    /// scale or physical <see cref="CanvasExtent"/> projections.
+    /// </summary>
+    public static Vector2 HudExtent(Vector2 window) =>
+        HudExtent(window, Engine_UiAspectLock.HudMaxAspect);
+
+    /// <summary>Pure overload of <see cref="HudExtent(Vector2)"/> for unit tests.</summary>
+    public static Vector2 HudExtent(Vector2 window, float maxAspect)
+    {
+        Vector2 full = CanvasExtent(window);
+        if (window.X <= 0f || window.Y <= 0f || !float.IsFinite(maxAspect) || maxAspect <= 0f)
+        {
+            return full;
+        }
+
+        float maxWidth = (DesignHeight * maxAspect) / Engine_UiSceneBuilder.PixelsPerUnit;
+        return full.X > maxWidth ? new Vector2(maxWidth, full.Y) : full;
+    }
+
+    /// <summary>
     /// Derives a whole layout from `hud.bgf`'s OWN bindings — the file binds 52 meters and 18 text
     /// fields and states, per element, which value it answers to and where the artist put it.
     /// The ANCHOR is what this adds: each element's authored canvas position becomes a screen
