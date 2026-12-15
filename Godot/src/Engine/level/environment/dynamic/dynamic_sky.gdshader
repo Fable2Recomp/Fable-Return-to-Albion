@@ -365,7 +365,7 @@ vec4 cloud_layers(vec3 origin, vec3 dir, vec3 sun, vec3 moon, float day) {
 	float edge = a * (1.0 - a) * 4.0;
 	float toward = max(dot(dir, sun), 0.0);
 	float t4 = toward * toward * toward * toward;
-	col += light_tint * edge * t4 * t4 * 0.6 * day * (1.0 - overcast);
+	col += light_tint * edge * t4 * t4 * 0.95 * day * (1.0 - overcast);
 
 	col *= mix(1.0, 0.55, overcast) * mix(1.0, 0.45, storm);
 	col = mix(col, vec3(dot(col, LUMA)) * vec3(0.96, 0.98, 1.02), snow * 0.6 + overcast * 0.3);

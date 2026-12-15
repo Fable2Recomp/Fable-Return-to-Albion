@@ -994,6 +994,7 @@ float fable_attenuation_weighted_spec(
 		if (godot_attenuation <= 1e-4) {
 			return 0.0;
 		}
+		spec_amb = FABLE_UNIFIED > 0.5 ? 1.55 : 1.0;
 #if defined(FABLE_LITE) || defined(FABLE_SPEC_NO_CLOUD_SHADOW)
 		return godot_attenuation;
 #else

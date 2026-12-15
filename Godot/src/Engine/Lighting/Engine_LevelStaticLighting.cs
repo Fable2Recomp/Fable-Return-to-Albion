@@ -1289,9 +1289,9 @@ public static class Engine_LevelStaticLighting
 		_lastDynamicWeights = weights;
 		Vector4 skyTint = frame.HasSky
 			? new Vector4(
-				frame.AmbientColour[0] * MathF.Max(frame.AmbientEnergy, 0.15f),
-				frame.AmbientColour[1] * MathF.Max(frame.AmbientEnergy, 0.15f),
-				frame.AmbientColour[2] * MathF.Max(frame.AmbientEnergy, 0.15f),
+				frame.AmbientColour[0] * MathF.Max(frame.AmbientEnergy, 0.15f) * 0.80f,
+				frame.AmbientColour[1] * MathF.Max(frame.AmbientEnergy, 0.15f) * 0.80f,
+				frame.AmbientColour[2] * MathF.Max(frame.AmbientEnergy, 0.15f) * 0.80f,
 				1.0f)
 			: new Vector4(1.0f, 1.0f, 1.0f, 1.0f);
 

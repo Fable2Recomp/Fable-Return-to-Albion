@@ -175,7 +175,8 @@ vec3 fable_allenwp_curve(vec3 x, float headroom) {
 	const float awp_cross = 0.18;
 	const float awp_contrast = 1.22;
 	const float awp_toe_a = pow(awp_cross, awp_contrast - 1.0) * (1.0 - awp_cross);
-	const float awp_slope = awp_contrast * (1.0 - awp_cross);
+	const float awp_base_slope = awp_contrast * (1.0 - awp_cross);
+	float awp_slope = mix(awp_base_slope, 1.34, fable_hdr_blend(headroom));
 	float shoulder_max = max(headroom - awp_cross, 1e-4);
 
 	vec3 safe_x = max(x, vec3(0.0));
@@ -187,8 +188,9 @@ vec3 fable_allenwp_curve(vec3 x, float headroom) {
 	return mix(shoulder, toe, lessThanEqual(safe_x, vec3(awp_cross)));
 }
 
-/// Scene-referred AgX + AllenWP HDR tone mapper (Godot 4.7.1 inset/outset) clamped strictly to [0, headroom].
-vec3 fable_agx_hdr(vec3 col, float headroom) {
+/// Scene-referred AgX + AllenWP HDR tone mapper (Godot 4.7.1 inset/outset) with HDR highlight
+/// slope parity, vivid wide-gamut headroom preservation, and optional negative scRGB output.
+vec3 fable_agx_hdr(vec3 col, float headroom, bool allow_neg) {
 	const mat3 AGX_INSET = mat3(
 		vec3(0.544814746488245, 0.140416948464053, 0.0888104196149096),
 		vec3(0.373787398372697, 0.754137554567394, 0.1788717564208580),
@@ -198,9 +200,13 @@ vec3 fable_agx_hdr(vec3 col, float headroom) {
 		vec3(-0.855988495690215, 1.32639796461980, -0.238183969428088),
 		vec3(-0.108898916004672, -0.0270845997150571, 1.40253671195648));
 
-	vec3 inset = AGX_INSET * max(col, vec3(0.0));
+	float inset_blend = mix(1.0, 0.52, fable_hdr_blend(headroom));
+	vec3 safe_col = max(col, vec3(0.0));
+	vec3 inset = mix(safe_col, AGX_INSET * safe_col, inset_blend);
 	vec3 curved = min(fable_allenwp_curve(inset, headroom), vec3(headroom));
-	return clamp(AGX_OUTSET * curved, vec3(0.0), vec3(headroom));
+	vec3 out_col = mix(curved, AGX_OUTSET * curved, inset_blend);
+	float min_floor = allow_neg ? (-headroom * 0.55) : 0.0;
+	return clamp(out_col, vec3(min_floor), vec3(headroom));
 }
 
 /// Soft per-channel HDR ceiling rolloff in the top 15% of headroom (`[0.85 * headroom, headroom]`),
@@ -232,8 +238,8 @@ vec3 fable_hdr_color_volume(vec3 col, float headroom, float strength, bool allow
 	float chroma = (peak - min_c) / peak;
 	float lum = dot(pos, LUMINANCE_WEIGHTS);
 	float energy_w = allow_neg
-		? smoothstep(0.08, 0.85, max(lum, peak * 0.85))
-		: smoothstep(0.12, 1.15, max(lum, peak * 0.80));
+		? smoothstep(0.06, 0.80, max(lum, peak * 0.85))
+		: smoothstep(0.10, 1.05, max(lum, peak * 0.80));
 	float chroma_w = smoothstep(allow_neg ? 0.10 : 0.15, 0.65, chroma);
 	float expand = (allow_neg ? 0.55 : 0.45) * strength * energy_w * chroma_w;
 	if (!allow_neg && lum > min_c + 1e-5) {
@@ -364,13 +370,15 @@ void main() {
 	}
 	bool fable_style = params.reserved0.w > 0.5;
 	float hdr_blend = fable_hdr_blend(headroom);
+	bool allow_neg_scrgb = hdr && params.reserved2.x > 1.5;
+	float hdr_mid_lift = mix(1.0, 1.22, hdr_blend);
 	if (params.bits.x > 0.5) {
 		float l = dot(c, LUMINANCE_WEIGHTS);
 		float l_exp = l * applied;
 		float tone_scale = applied * state.v[S_CURVE_SCALE];
 		if (params.reserved0.y > 1.5) {
-			vec3 agx_in = max(c, vec3(0.0)) * tone_scale * brightness;
-			col = fable_agx_hdr(agx_in, headroom);
+			vec3 agx_in = max(c, vec3(0.0)) * tone_scale * hdr_mid_lift * brightness;
+			col = fable_agx_hdr(agx_in, headroom, allow_neg_scrgb);
 		} else {
 			float peak_c = max(max(c.r, c.g), c.b);
 			// Blend luminance with peak channel when evaluating the Fable tone curve: 0.35 in SDR
@@ -383,7 +391,7 @@ void main() {
 			// Evaluating `x = l_tone_exp * S_CURVE_SCALE` matches `sub_8217E428`'s bin coordinate `i * s_scalar[0]`,
 			// and blending `base_r` with `fable_cdf_pw(l_tone_exp)` BEFORE the highlight shoulder preserves
 			// Fable 2's CDF local contrast and midtone lift without ever subtracting an uncompressed curve.
-			float l_tone_exp = l_tone * applied;
+			float l_tone_exp = l_tone * applied * hdr_mid_lift;
 			float x = l_tone_exp * state.v[S_CURVE_SCALE];
 			float mapped;
 			if (params.reserved0.y > 0.5) {
@@ -440,7 +448,6 @@ void main() {
 		}
 	}
 
-	bool allow_neg_scrgb = hdr && params.reserved2.x > 1.5;
 	if (hdr && params.reserved2.x > 0.5) {
 		col = fable_hdr_color_volume(col, headroom, hdr_blend, allow_neg_scrgb);
 	}

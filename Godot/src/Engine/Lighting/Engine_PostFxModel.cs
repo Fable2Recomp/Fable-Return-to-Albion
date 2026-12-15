@@ -395,7 +395,8 @@ public static class Engine_PostFxModel
         const float Cross = 0.18f;
         const float Contrast = 1.22f;
         // a = Cross^(Contrast - 1) * (1 - Cross) gives exact C0 match at x == Cross;
-        // slope = Contrast * (1 - Cross) gives exact C1 derivative continuity across x == Cross.
+        // baseSlope = Contrast * (1 - Cross) gives exact C1 derivative continuity in SDR,
+        // relaxing smoothly to 1.34 in HDR so AgX hits the same highlight peaks as Fable & Filmic.
         float safeX = MathF.Max(x, 0.0f);
         if (safeX <= Cross)
         {
@@ -404,40 +405,55 @@ public static class Engine_PostFxModel
             return xc / (xc + a);
         }
 
-        float slope = Contrast * (1.0f - Cross);
+        float baseSlope = Contrast * (1.0f - Cross);
+        float slope = baseSlope + ((1.34f - baseSlope) * FableHdrBlend(headroom));
         float shoulderMax = MathF.Max(headroom - Cross, 1e-4f);
         return Cross + (shoulderMax * (1.0f - MathF.Exp(-((safeX - Cross) * slope) / shoulderMax)));
     }
 
     /// <summary>
-    /// Scene-referred AgX + AllenWP HDR tone mapper bounded strictly to <c>[0, headroom]</c> so intense
-    /// colored highlights desaturate smoothly toward incandescent gold-white without negative-channel clipping.
+    /// Scene-referred AgX + AllenWP HDR tone mapper (Godot 4.7.1 inset/outset) with HDR highlight
+    /// slope parity, vivid wide-gamut headroom preservation, and optional negative scRGB output.
     /// </summary>
-    public static Godot.Vector3 AgxHdr(Godot.Vector3 col, float headroom)
+    public static Godot.Vector3 AgxHdr(Godot.Vector3 col, float headroom) =>
+        AgxHdr(col, headroom, allowNegativeScRgb: false);
+
+    public static Godot.Vector3 AgxHdr(Godot.Vector3 col, float headroom, bool allowNegativeScRgb)
     {
         float safeH = MathF.Max(headroom, 1.0f);
         float r = MathF.Max(col.X, 0.0f);
         float g = MathF.Max(col.Y, 0.0f);
         float b = MathF.Max(col.Z, 0.0f);
 
+        float insetBlend = 1.0f - (0.48f * FableHdrBlend(safeH));
+
         // Godot 4.7.1 rec709_to_rec2020_agx_inset_matrix (rows normalized to 1 for white preservation):
-        float ir = (0.54481475f * r) + (0.37378740f * g) + (0.08139786f * b);
-        float ig = (0.14041695f * r) + (0.75413755f * g) + (0.10544550f * b);
-        float ib = (0.08881042f * r) + (0.17887176f * g) + (0.73231782f * b);
+        float irMat = (0.54481475f * r) + (0.37378740f * g) + (0.08139786f * b);
+        float igMat = (0.14041695f * r) + (0.75413755f * g) + (0.10544550f * b);
+        float ibMat = (0.08881042f * r) + (0.17887176f * g) + (0.73231782f * b);
+
+        float ir = r + ((irMat - r) * insetBlend);
+        float ig = g + ((igMat - g) * insetBlend);
+        float ib = b + ((ibMat - b) * insetBlend);
 
         float cr = MathF.Min(AllenWpCurveScalar(ir, safeH), safeH);
         float cg = MathF.Min(AllenWpCurveScalar(ig, safeH), safeH);
         float cb = MathF.Min(AllenWpCurveScalar(ib, safeH), safeH);
 
         // Godot 4.7.1 agx_outset_rec2020_to_rec709_matrix:
-        float or = (1.96488741f * cr) - (0.85598850f * cg) - (0.10889892f * cb);
-        float og = (-0.29931336f * cr) + (1.32639796f * cg) - (0.02708460f * cb);
-        float ob = (-0.16435274f * cr) - (0.23818397f * cg) + (1.40253671f * cb);
+        float orMat = (1.96488741f * cr) - (0.85598850f * cg) - (0.10889892f * cb);
+        float ogMat = (-0.29931336f * cr) + (1.32639796f * cg) - (0.02708460f * cb);
+        float obMat = (-0.16435274f * cr) - (0.23818397f * cg) + (1.40253671f * cb);
 
+        float orVal = cr + ((orMat - cr) * insetBlend);
+        float ogVal = cg + ((ogMat - cg) * insetBlend);
+        float obVal = cb + ((obMat - cb) * insetBlend);
+
+        float minFloor = allowNegativeScRgb ? (-safeH * 0.55f) : 0.0f;
         return new Godot.Vector3(
-            Math.Clamp(or, 0.0f, safeH),
-            Math.Clamp(og, 0.0f, safeH),
-            Math.Clamp(ob, 0.0f, safeH));
+            Math.Clamp(orVal, minFloor, safeH),
+            Math.Clamp(ogVal, minFloor, safeH),
+            Math.Clamp(obVal, minFloor, safeH));
     }
 
     private static float SmoothStep(float edge0, float edge1, float v)
@@ -476,8 +492,8 @@ public static class Engine_PostFxModel
         float chroma = (peak - minC) / peak;
         float lum = Luminance(r, g, b);
         float energyW = allowNegativeScRgb
-            ? SmoothStep(0.08f, 0.85f, MathF.Max(lum, peak * 0.85f))
-            : SmoothStep(0.12f, 1.15f, MathF.Max(lum, peak * 0.80f));
+            ? SmoothStep(0.06f, 0.80f, MathF.Max(lum, peak * 0.85f))
+            : SmoothStep(0.10f, 1.05f, MathF.Max(lum, peak * 0.80f));
         float chromaW = SmoothStep(allowNegativeScRgb ? 0.10f : 0.15f, 0.65f, chroma);
         float expand = (allowNegativeScRgb ? 0.55f : 0.45f) * strength * energyW * chromaW;
         if (!allowNegativeScRgb && lum > minC + 1e-5f)

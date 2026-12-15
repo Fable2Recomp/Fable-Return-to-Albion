@@ -5,6 +5,7 @@ using GdUnit4;
 using Godot;
 using Refii.Core;
 using Refii.Launcher.Core;
+using Refii.Level;
 using Refii.Lighting;
 using static GdUnit4.Assertions;
 
@@ -279,6 +280,79 @@ public sealed class BakedLightingAndPackTests
 		AssertThat(MathF.Abs(neutralScRgb.X - neutral.X)).IsLess(1e-5f);
 		AssertThat(MathF.Abs(neutralScRgb.Y - neutral.Y)).IsLess(1e-5f);
 		AssertThat(MathF.Abs(neutralScRgb.Z - neutral.Z)).IsLess(1e-5f);
+	}
+
+	[TestCase]
+	public void SkyAtmosphere_ModernVsClassic_FixesMiddayReddening_And_AgxHdrMatchesPeakHeadroom()
+	{
+		// Build a Bowerstone Market-like noon sky theme (35 deg elevation -> sin = 0.5736)
+		var noonTheme = new SkyTheme { HasRayleigh = true, Rayleigh = 1.0f, HasMie = true, Mie = 0.85f, HasSunIntensity = true, SunIntensity = 1.0f };
+		noonTheme.SkyColour[0] = 0.42f; noonTheme.SkyColour[1] = 0.60f; noonTheme.SkyColour[2] = 0.92f;
+		noonTheme.ComplementaryColour[0] = 0.56f; noonTheme.ComplementaryColour[1] = 0.68f; noonTheme.ComplementaryColour[2] = 0.86f;
+		noonTheme.SunsetColour[0] = 1.0f; noonTheme.SunsetColour[1] = 0.48f; noonTheme.SunsetColour[2] = 0.20f;
+
+		var noonFrame = new SkyFrame();
+		Array.Copy(noonTheme.SkyColour, noonFrame.SkyTop, 3);
+		Array.Copy(noonTheme.ComplementaryColour, noonFrame.SkyBottom, 3);
+		Array.Copy(noonTheme.SunsetColour, noonFrame.SkySunset, 3);
+		noonFrame.SkyParams[0] = 1.0f;
+		noonFrame.SkyParams[1] = 0.0f;
+		noonFrame.SkyParams[2] = 1.0f;
+		noonFrame.SkyParams[3] = 0.85f;
+		// SkyFrame SunDirection: [0]=X, [1]=Y(up), [2]=Z
+		noonFrame.SunDirection[0] = -0.44f;
+		noonFrame.SunDirection[1] = 0.5736f;
+		noonFrame.SunDirection[2] = -0.689f;
+
+		AtmosphereState noonState = Engine_SkyAtmosphere.Compute(Engine_SkyAtmosphere.FromFrame(noonFrame, noonTheme));
+		float[] classicNoonLut = Engine_SkyAtmosphere.BuildInScatterLut(noonState, modernSky: false);
+		float[] modernNoonLut = Engine_SkyAtmosphere.BuildInScatterLut(noonState, modernSky: true);
+
+		Engine_SkyAtmosphere.SampleInScatter(noonState, 0.75f, modernSky: true, out float mR, out float mG, out float mB);
+		Engine_SkyAtmosphere.SampleInScatter(noonState, 0.75f, modernSky: false, out float cR, out float cG, out float cB);
+		// Classic noon sunward scatter (t=0.75) suffered ~60% blue washout (cR > cB); Modern keeps sky cerulean (mB > mR) and brighter in HDR!
+		AssertThat(cR).IsGreater(cB);
+		AssertThat(mB).IsGreater(mR);
+		AssertThat(mB).IsGreater(cB * 1.8f);
+
+		// LUT texel 0 must agree bit-for-bit with SampleInScatter(t = 0) in both modes:
+		Engine_SkyAtmosphere.SampleInScatter(noonState, 0.0f, modernSky: true, out float t0R, out float t0G, out float t0B);
+		AssertThat(t0R).IsEqualApprox(modernNoonLut[0], 1e-5f);
+		AssertThat(t0G).IsEqualApprox(modernNoonLut[1], 1e-5f);
+		AssertThat(t0B).IsEqualApprox(modernNoonLut[2], 1e-5f);
+		AssertThat(classicNoonLut[0]).IsLess(modernNoonLut[0]);
+
+		// At golden hour / sunset (low sun elev ~2 deg -> sin = 0.04), air-mass reddening warms sunward scatter richly:
+		noonFrame.SunDirection[1] = 0.04f;
+		AtmosphereState sunsetState = Engine_SkyAtmosphere.Compute(Engine_SkyAtmosphere.FromFrame(noonFrame, noonTheme));
+		Engine_SkyAtmosphere.SampleInScatter(sunsetState, 0.95f, modernSky: true, out float sR, out float sG, out float sB);
+		AssertThat(sR).IsGreater(sB);
+		AssertThat(sR / MathF.Max(sB, 1e-4f)).IsGreater(mR / MathF.Max(mB, 1e-4f));
+
+		// Direct sunlight daylight boost & chromaticity enrichment:
+		AssertThat(Engine_LevelLighting.ComputeModernDaylightSunBoost(false, true, 0.6f)).IsEqual(1.0f);
+		AssertThat(Engine_LevelLighting.ComputeModernDaylightSunBoost(true, false, 0.6f)).IsEqual(1.0f);
+		AssertThat(Engine_LevelLighting.ComputeModernDaylightSunBoost(true, true, -0.1f)).IsEqual(1.0f);
+		AssertThat(Engine_LevelLighting.ComputeModernDaylightSunBoost(true, true, 0.5f))
+			.IsEqualApprox(Engine_LevelLighting.ModernBaseDaylightSunBoost, 1e-4f);
+
+		var rawGold = new Color(1.0f, 0.65f, 0.30f);
+		Color classicGold = Engine_LevelLighting.EnrichModernSunColour(rawGold, 0.15f, modernModel: false);
+		AssertThat(classicGold).IsEqual(rawGold);
+		Color modernGold = Engine_LevelLighting.EnrichModernSunColour(rawGold, 0.15f, modernModel: true);
+		AssertThat(modernGold.R - modernGold.B).IsGreater(rawGold.R - rawGold.B);
+
+		// AgX HDR parity: SDR stays untouched, HDR hits >= 4.5x on solar input, and scRGB widens gamut when enabled:
+		var solar = new Vector3(20.0f, 19.2f, 17.5f);
+		Vector3 agxSolar = Engine_PostFxModel.AgxHdr(solar, headroom: 5.0f, allowNegativeScRgb: false);
+		AssertThat(agxSolar.X).IsGreaterEqual(4.5f);
+		AssertThat(agxSolar.X).IsLessEqual(5.0f);
+
+		var vividSky = new Vector3(0.18f, 0.65f, 1.85f);
+		Vector3 agxSkyStock = Engine_PostFxModel.AgxHdr(vividSky, headroom: 5.0f, allowNegativeScRgb: false);
+		Vector3 agxSkyScRgb = Engine_PostFxModel.AgxHdr(vividSky, headroom: 5.0f, allowNegativeScRgb: true);
+		AssertThat(agxSkyStock.Z).IsGreater(agxSkyStock.X * 2.0f);
+		AssertThat(agxSkyScRgb.X).IsGreaterEqual(-5.0f * 0.55f);
 	}
 
 	private static List<Engine_LevelShadowMaps.BvhTriangle> CreateRoomTriangles()

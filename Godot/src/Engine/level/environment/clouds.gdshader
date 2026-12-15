@@ -13,6 +13,7 @@ uniform vec4 uv_scale_offset;
 uniform vec4 cloud_globals;
 uniform vec4 light_colour;
 uniform vec3 light_direction_world = vec3(0.0, 1.0, 0.0);
+global uniform float fable_unified;
 
 varying vec3 v_world;
 
@@ -103,7 +104,8 @@ void fragment() {
 		// makes clouds a deliberate exception to Fable's gamma-2.0 texture convention, which
 		// the sky dome beside it does follow on its two overlay textures. `centre.rgb` is used
 		// raw here for exactly that reason; do not "fix" it to match the material shaders.
-		rgb = ((lighting * light_colour.rgb) + vec3(layer_params.y)) *
+		float modern_sun_boost = fable_unified > 0.5 ? 1.65 : 1.0;
+		rgb = (((lighting * modern_sun_boost) * light_colour.rgb) + vec3(layer_params.y)) *
 		      vec3(layer_params.z) * centre.rgb;
 	}
 

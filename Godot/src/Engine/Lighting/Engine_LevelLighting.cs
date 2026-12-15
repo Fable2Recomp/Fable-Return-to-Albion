@@ -240,23 +240,77 @@ public static class Engine_LevelLighting
 	public static void ApplyWeatherSun(DirectionalLight3D light, LightingFrame frame)
 	{
 		float activeToneCurveSunMultiplier = ActiveToneCurveSunMultiplier;
+		float daylightBoost = ComputeModernDaylightSunBoost(
+			Engine_LightingFrame.ModernModel, frame.HasSky, frame.SunDirection[1]);
 		float energy = (Refii.Level.Engine_DynamicSkyLighting.OverridesSun
 			? Refii.Level.Engine_DynamicSkyLighting.SunEnergy
-			: frame.SunEnergy * Refii.Level.Engine_DynamicSkyLighting.SunTransmission) * SunScale * activeToneCurveSunMultiplier;
+			: frame.SunEnergy * Refii.Level.Engine_DynamicSkyLighting.SunTransmission) *
+			SunScale * activeToneCurveSunMultiplier * daylightBoost;
 		if (light.LightEnergy != energy) light.LightEnergy = energy;
 		if (Refii.Level.Engine_DynamicSkyLighting.OverridesSun)
 		{
 			Vector3 colour = Refii.Level.Engine_DynamicSkyLighting.SunColour;
-			var linear = new Color(colour.X, colour.Y, colour.Z);
+			Color linear = EnrichModernSunColour(
+				new Color(colour.X, colour.Y, colour.Z),
+				frame.SunDirection[1],
+				Engine_LightingFrame.ModernModel);
 			if (light.LightColor != Engine_LightColour.ForGodot(linear)) Engine_LightColour.Apply(light, linear);
 		}
 	}
 
 	/// <summary>
-	/// The remaster's `sun_light_scale`. The shipped balance keeps the direct sun mild against
-	/// the bakes — people and ground barely react to it — and the user asked for the opposite.
-	/// 1.0 is the shipped energy exactly.
+	/// Internal daylight boost matching the calibration pattern of <c>Engine_LevelLights.ModernBaseEnergyScale</c>
+	/// so <c>sun_light_scale = 1.0</c> delivers true physical HDR sunlight radiance against gamma-2.0 albedos
+	/// while leaving night moonlight and sky-less caves untouched.
 	/// </summary>
+	public const float ModernBaseDaylightSunBoost = 2.15f;
+
+	/// <summary>
+	/// Smoothly ramps directional sun energy toward <see cref="ModernBaseDaylightSunBoost"/> when the sun is
+	/// above the horizon in Modern sky-lit scenes; returns <c>1.0</c> at night, in caves, or in Classic mode.
+	/// </summary>
+	public static float ComputeModernDaylightSunBoost(bool modernModel, bool hasSky, float sunElevationY)
+	{
+		if (!modernModel || !hasSky || sunElevationY <= 0.0f)
+		{
+			return 1.0f;
+		}
+
+		float t = Math.Clamp(sunElevationY / 0.14f, 0.0f, 1.0f);
+		float s = t * t * (3.0f - (2.0f * t));
+		return 1.0f + ((ModernBaseDaylightSunBoost - 1.0f) * s);
+	}
+
+	/// <summary>
+	/// Enriches linear solar chromaticity in Modern mode (+15% at high noon up to +32% during golden hour
+	/// and sunset) while preserving luminance so direct sunlight drives rich HDR color volume on terrain and architecture.
+	/// </summary>
+	public static Color EnrichModernSunColour(Color linearSun, float sunElevationY, bool modernModel)
+	{
+		if (!modernModel)
+		{
+			return linearSun;
+		}
+
+		float r = MathF.Max(linearSun.R, 0.0f);
+		float g = MathF.Max(linearSun.G, 0.0f);
+		float b = MathF.Max(linearSun.B, 0.0f);
+		float lum = (0.2125f * r) + (0.7154f * g) + (0.0721f * b);
+		if (lum <= 1e-4f)
+		{
+			return linearSun;
+		}
+
+		float lowT = Math.Clamp((0.45f - MathF.Max(sunElevationY, 0.0f)) / (0.45f - 0.18f), 0.0f, 1.0f);
+		float lowSmooth = lowT * lowT * (3.0f - (2.0f * lowT));
+		float satScale = 1.15f + (0.17f * lowSmooth);
+		return new Color(
+			MathF.Max(lum + ((r - lum) * satScale), 0.0f),
+			MathF.Max(lum + ((g - lum) * satScale), 0.0f),
+			MathF.Max(lum + ((b - lum) * satScale), 0.0f),
+			linearSun.A);
+	}
+
 	/// <summary>
 	/// Sun multiplier compensating for active tone-curve ambient scaling (<c>FilmicBaseAmbientScale = 2.0</c>
 	/// doubles sky ambient under Filmic, so scaling direct sun by <c>1.45x</c> preserves strong outdoor
@@ -277,12 +331,12 @@ public static class Engine_LevelLighting
 				{
 					_sunScale = Math.Clamp(
 						Refii.Core.Engine_RefiiConfig.Float(
-							Refii.Core.Engine_RefiiConfig.Read(out _), "sun_light_scale", 1.85f),
+							Refii.Core.Engine_RefiiConfig.Read(out _), "sun_light_scale", 1.0f),
 						0.0f, 4.0f);
 				}
 				catch (Exception)
 				{
-					_sunScale = 1.85f;
+					_sunScale = 1.0f;
 				}
 			}
 
@@ -305,7 +359,10 @@ public static class Engine_LevelLighting
 		{
 			// Linear (the theme's value through ToLinearInput), so it goes in encoded like every
 			// other guest light colour: Godot decodes LightColor before it shades.
-			var linear = new Color(frame.SunColour[0], frame.SunColour[1], frame.SunColour[2]);
+			Color linear = EnrichModernSunColour(
+				new Color(frame.SunColour[0], frame.SunColour[1], frame.SunColour[2]),
+				frame.SunDirection[1],
+				Engine_LightingFrame.ModernModel);
 			if (light.LightColor != Engine_LightColour.ForGodot(linear)) Engine_LightColour.Apply(light, linear);
 		}
 		ApplyWeatherSun(light, frame);
@@ -901,6 +958,8 @@ public static class Engine_LevelLighting
 				skyBakeG + (routeThemeAmbient ? themeAmbient.Y : 0f),
 				skyBakeB + (routeThemeAmbient ? themeAmbient.Z : 0f),
 			};
+			float lgiSkyDeDup = (frame.HasSky && Engine_LevelStaticLighting.HasActiveVolume) ? 0.55f : 1.0f;
+			float lgiFloorDeDup = (frame.HasSky && Engine_LevelStaticLighting.HasActiveVolume) ? 0.65f : 1.0f;
 			if (frame.HasSky || !sdfgiActive)
 			{
 				float peak = MathF.Max(godotAmbient[0], MathF.Max(godotAmbient[1], godotAmbient[2]));
@@ -910,7 +969,7 @@ public static class Engine_LevelLighting
 					: Colors.Black;
 				if (environment.AmbientLightColor != skyColour) environment.AmbientLightColor = skyColour;
 				float traced = 1f - floorShare;
-				float skyEnergy = peak * traced * ambientScale;
+				float skyEnergy = peak * traced * ambientScale * lgiSkyDeDup;
 				if (environment.AmbientLightEnergy != skyEnergy) { environment.AmbientLightEnergy = skyEnergy; Engine_EnvironmentWrites.Touch(); }
 			}
 			else
@@ -922,7 +981,7 @@ public static class Engine_LevelLighting
 				if (environment.AmbientLightEnergy != 0f) { environment.AmbientLightEnergy = 0f; Engine_EnvironmentWrites.Touch(); }
 			}
 
-			float floor = floorShare * ambientScale;
+			float floor = floorShare * ambientScale * lgiFloorDeDup;
 			LastFillFloor.Set(FableFillFloorName, new Vector3(skyBakeR * floor, skyBakeG * floor, skyBakeB * floor));
 		}
 		else
