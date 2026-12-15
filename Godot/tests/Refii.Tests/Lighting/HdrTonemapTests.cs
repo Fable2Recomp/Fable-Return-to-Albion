@@ -216,14 +216,14 @@ public class HdrTonemapTests
     [TestCase]
     public void TestHdrEmissionBoostScaling()
     {
-        // Dynamic formula: Boost = 1.0 + 0.375 * (headroom - 1.0)
+        // Dynamic formula: Boost = 1.0 + 0.30 * (headroom - 1.0)
         // SDR mode: boost is always 1.0
         float sdrBoost = CalculateDynamicBoost(1.0f);
         AssertThat(sdrBoost).IsEqual(1.0f);
 
-        // HDR mode (1000 peak / 200 white = 5.0 headroom): auto-scales to 2.50x
+        // HDR mode (1000 peak / 200 white = 5.0 headroom): auto-scales to 2.20x
         float hdrBoost = CalculateDynamicBoost(5.0f);
-        AssertThat(hdrBoost).IsEqualApprox(2.5f, 1e-4f);
+        AssertThat(hdrBoost).IsEqualApprox(2.20f, 1e-4f);
     }
 
     [TestCase]
@@ -442,22 +442,22 @@ public class HdrTonemapTests
     [TestCase]
     public void TestDynamicHeadroomBoostFormula()
     {
-        // Formula: Boost(H) = 1.0 + 0.375 * (H - 1.0)
+        // Formula: Boost(H) = 1.0 + 0.30 * (H - 1.0)
         // SDR mode (headroom = 1.0):
         float sdrBoost = CalculateDynamicBoost(1.0f);
         AssertThat(sdrBoost).IsEqual(1.0f);
 
         // DisplayHDR 600 (600 peak / 200 white = 3.0 headroom):
         float hdr600Boost = CalculateDynamicBoost(3.0f);
-        AssertThat(hdr600Boost).IsEqualApprox(1.75f, 1e-4f);
+        AssertThat(hdr600Boost).IsEqualApprox(1.60f, 1e-4f);
 
         // Standard HDR (1000 peak / 200 white = 5.0 headroom):
         float hdr1000Boost = CalculateDynamicBoost(5.0f);
-        AssertThat(hdr1000Boost).IsEqualApprox(2.50f, 1e-4f);
+        AssertThat(hdr1000Boost).IsEqualApprox(2.20f, 1e-4f);
 
         // DisplayHDR 1400 (1400 peak / 200 white = 7.0 headroom):
         float hdr1400Boost = CalculateDynamicBoost(7.0f);
-        AssertThat(hdr1400Boost).IsEqualApprox(3.25f, 1e-4f);
+        AssertThat(hdr1400Boost).IsEqualApprox(2.80f, 1e-4f);
 
         // Headroom clamped to 1.0 minimum (never darkens below SDR):
         float subSdrBoost = CalculateDynamicBoost(0.8f);
@@ -862,11 +862,8 @@ public class HdrTonemapTests
         }
     }
 
-    private static float CalculateDynamicBoost(float headroom)
-    {
-        float clampedHeadroom = Math.Max(headroom, 1.0f);
-        return 1.0f + 0.375f * (clampedHeadroom - 1.0f);
-    }
+    private static float CalculateDynamicBoost(float headroom) =>
+        Refii.Lighting.Engine_PostFxModel.ComputeEmissionBoost(headroom);
 
     private static Vector3 CalculateMaterialEmission(Vector3 selfIllum, float selfIllumScale, float emissionBoost, bool isPbr)
     {
@@ -1077,5 +1074,130 @@ public class HdrTonemapTests
         {
             System.Environment.SetEnvironmentVariable("REFII_LIGHTING_MODEL", prevEnv);
         }
+    }
+
+    [TestCase]
+    public void TestFableToneCurveSdrParity()
+    {
+        float[] invWhiteSqs = { 0.25f, 0.0837f, 0.04f };
+        foreach (float invW2 in invWhiteSqs)
+        {
+            for (int i = 0; i <= 200; i++)
+            {
+                float x = i * 0.1f;
+                float expected = Refii.Lighting.Engine_PostFxModel.FableShoulder(
+                    Refii.Lighting.Engine_PostFxModel.FableReinhard(x, invW2),
+                    1.0f);
+                float actual = Refii.Lighting.Engine_PostFxModel.FableToneCurve(x, invW2, 1.0f);
+                AssertThat(MathF.Abs(actual - expected)).IsLess(1e-6f);
+            }
+        }
+    }
+
+    [TestCase]
+    public void TestFableToneCurveHdrMonotonicityAndContinuity()
+    {
+        const float InvW2 = 0.0837f;
+        const float Headroom = 5.0f;
+
+        // C0 continuity across the midtone pivot x = 0.35 and across headroom transition 1.0 -> 1.35:
+        float leftPivot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.35f, InvW2, Headroom);
+        float rightPivot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.3501f, InvW2, Headroom);
+        AssertThat(MathF.Abs(rightPivot - leftPivot)).IsLess(5e-4f);
+
+        float lowHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(2.0f, InvW2, 1.002f);
+        float sdrRef = Refii.Lighting.Engine_PostFxModel.FableToneCurve(2.0f, InvW2, 1.0f);
+        AssertThat(MathF.Abs(lowHdr - sdrRef)).IsLess(1e-3f);
+
+        // Strictly monotonic up to solar radiance (x <= 20.0) and monotonic/bounded up to x = 50.0:
+        float prev = 0.0f;
+        for (int i = 1; i <= 500; i++)
+        {
+            float x = i * 0.1f;
+            float cur = Refii.Lighting.Engine_PostFxModel.FableToneCurve(x, InvW2, Headroom);
+            if (x <= 20.0f)
+            {
+                AssertThat(cur).IsGreater(prev);
+            }
+            else
+            {
+                AssertThat(cur).IsGreaterEqual(prev);
+            }
+            AssertThat(cur).IsLessEqual(Headroom);
+            prev = cur;
+        }
+    }
+
+    [TestCase]
+    public void TestFableToneCurveHdrNitTargets()
+    {
+        // Outdoor SunView (SmWhite = 2.5 -> W_x = 3.46 -> invW2 = 0.0837) at 200-nit white / 1000-nit peak (5.0x):
+        const float InvW2 = 0.0837f;
+        const float Headroom = 5.0f;
+
+        float shadowSdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.05f, InvW2, 1.0f);
+        float shadowHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.05f, InvW2, Headroom);
+        AssertThat(MathF.Abs(shadowHdr - shadowSdr)).IsLess(1e-5f);
+
+        float midSdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.35f, InvW2, 1.0f);
+        float midHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.35f, InvW2, Headroom);
+        AssertThat(MathF.Abs(midHdr - midSdr)).IsLess(1e-5f);
+
+        // Lit hotspot beside torch / sunlit edge (x = 2.0) exceeds 280 nits (1.4x):
+        float hotspot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(2.0f, InvW2, Headroom);
+        AssertThat(hotspot).IsGreater(1.4f);
+
+        // Specular glint / bright fire (x = 6.0) exceeds 700 nits (3.5x):
+        float glint = Refii.Lighting.Engine_PostFxModel.FableToneCurve(6.0f, InvW2, Headroom);
+        AssertThat(glint).IsGreater(3.5f);
+
+        // Direct solar disc core (x = 20.0) reaches near 1000-nit peak (>= 960 nits = 4.8x):
+        float sunCore = Refii.Lighting.Engine_PostFxModel.FableToneCurve(20.0f, InvW2, Headroom);
+        AssertThat(sunCore).IsGreaterEqual(4.8f);
+        AssertThat(sunCore).IsLess(Headroom);
+    }
+
+    [TestCase]
+    public void TestHdrWideGamutCvarHotReload()
+    {
+        try
+        {
+            AssertThat(Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("hdr_wide_gamut", "false")).IsTrue();
+            AssertThat(Refii.Lighting.Engine_PostFxParams.HdrWideGamut).IsFalse();
+
+            AssertThat(Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("hdr_wide_gamut", "true")).IsTrue();
+            AssertThat(Refii.Lighting.Engine_PostFxParams.HdrWideGamut).IsTrue();
+        }
+        finally
+        {
+            Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("hdr_wide_gamut", "true");
+        }
+    }
+
+    [TestCase]
+    public void TestLegacyEmissiveHdrChromaAndPbrIsolation()
+    {
+        // PBR emissive material stays 1:1 untouched regardless of EmissionBoost:
+        var selfIllum = new Vector3(0.95f, 0.25f, 0.05f);
+        Vector3 pbrOut = CalculateMaterialEmission(selfIllum, selfIllumScale: 1.0f, emissionBoost: 2.20f, isPbr: true);
+        AssertThat(pbrOut).IsEqual(selfIllum);
+
+        // Non-PBR legacy SDR emissive preserves luma ratio before scaling by boost and pushes purity:
+        Vector3 lin = selfIllum * selfIllum;
+        float eff = Refii.Lighting.Engine_PostFxModel.ComputeEmissionBoost(5.0f);
+        float lum = lin.Dot(LumaWeights);
+        float peak = MathF.Max(lin.X, MathF.Max(lin.Y, lin.Z));
+        float minC = MathF.Min(lin.X, MathF.Min(lin.Y, lin.Z));
+        float purity = (peak - minC) / peak;
+        float hdrT = Math.Clamp((eff - 1.0f) * 0.65f, 0.0f, 1.0f);
+        float chromaLift = 1.0f + (0.28f * hdrT * Mathf.SmoothStep(0.12f, 0.65f, purity));
+        Vector3 vivid = new Vector3(
+            MathF.Max(lum + ((lin.X - lum) * chromaLift), 0.0f),
+            MathF.Max(lum + ((lin.Y - lum) * chromaLift), 0.0f),
+            MathF.Max(lum + ((lin.Z - lum) * chromaLift), 0.0f));
+        vivid *= (lum / vivid.Dot(LumaWeights)) * eff;
+
+        AssertThat(vivid.Dot(LumaWeights)).IsEqualApprox(lum * eff, 1e-4f);
+        AssertThat(vivid.X / vivid.Dot(LumaWeights)).IsGreater(lin.X / lum);
     }
 }

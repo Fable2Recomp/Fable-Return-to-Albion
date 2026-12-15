@@ -54,11 +54,17 @@ void main() {
 	// uploads the pair as one float2 in `sub_821B6730` — scale is literally 1/post+0x41A8, the
 	// exposure scalar, and threshold is min(white*f, mid*f) mirrored to post+208.
 	float inv_exposure = 1.0 / max(state.v[S_EXPOSURE_FRAME], 1e-4);
-	// SATURATED, as 0163 states it: `r1.w = saturate(lum * c77.y - c77.x)`. The cut never exceeds
-	// 1, so a surface brighter than threshold + 1 blooms with at most 1/lum of its colour and the
-	// hottest texel beside a candle feeds the blur no more than the original's did. A soft shoulder
-	// that let the cut run to 8 fed lamp-lit walls up to eight times that energy.
-	float cut = clamp(l * inv_exposure - state.v[S_THRESHOLD], 0.0, 1.0);
+	bool classic = params.reserved1.z > 0.5;
+	float headroom = max(params.reserved0.z, 1.0);
+	float excess = max((l * inv_exposure) - state.v[S_THRESHOLD], 0.0);
+	float hdr_blend = smoothstep(1.0, 1.35, headroom);
+	float cut_cap = mix(1.0, min(headroom * 0.75, 3.5), hdr_blend);
+	// Classic keeps 0163's hard [0, 1] bright-pass clamp; Modern softly compresses HDR excess
+	// up to `cut_cap` so true HDR peaks (sun, fire, spell cores) drive proportional HDR bloom
+	// without extreme fireflies blowing out the Gaussian.
+	float cut = (classic || hdr_blend <= 0.001)
+		? clamp(excess, 0.0, 1.0)
+		: ((cut_cap * excess) / (excess + cut_cap));
 	vec3 bright = c * (cut / max(l, 1e-5));
 	vec3 rays = imageLoad(rays_image, coord).rgb;
 	vec3 occl = imageLoad(occl_image, coord).rgb;
@@ -69,9 +75,6 @@ void main() {
 	// pass only. The glow layer (`occl`: sun and moon discs, fixture halos) joins at full, so a
 	// scale of 0 leaves the sun glowing.
 	vec3 o = bright * params.bloom.y + rays * inv_exposure * params.bloom.z + occl;
-	// 0.5 = 1/g_BloomRescaleFactor; the guest uploads 2.0 (flt_8209B480) to const 21. The target
-	// is A2B10G10R10 UNORM in the title, so the ROP clamps every texel to [0, 1] BEFORE the
-	// gaussian reads it; this buffer is FP16, so the clamp is written here. The clamp is
-	// load-bearing: filtering an unclamped hot spot spreads its excess into the surrounding wash.
-	imageStore(dst_image, coord, vec4(clamp(o * 0.5, 0.0, 1.0), 1.0));
+	float out_cap = classic ? 1.0 : headroom;
+	imageStore(dst_image, coord, vec4(clamp(o * 0.5, 0.0, out_cap), 1.0));
 }

@@ -162,12 +162,13 @@ vec3 sun_terms(vec3 dir, vec3 sun, float day, float cloud_cover) {
 	halo *= mix(1.0, 0.35, overcast);
 
 	float disc = smoothstep(cos(sun_size * 1.35), cos(sun_size), cos_s);
+	float corona = pow(max(cos_s, 0.0), 180.0) * 2.5 * clear;
 	float above = smoothstep(-sun_size, 0.0, sun.y);
 	disc *= above;
 
 	vec3 halo_light = cubemap_fable_dome
 		? cloud_light_tint(tint) * cloud_scene_energy() : tint * sun_intensity;
-	return halo_light * halo * day + tint * disc * clear * sun_intensity * 3.0 * above;
+	return halo_light * (halo + corona * above) * day + tint * (disc * clear * sun_intensity * 15.0 * above);
 }
 
 float sun_disc_visibility(float transmission) {
@@ -176,10 +177,12 @@ float sun_disc_visibility(float transmission) {
 }
 
 vec3 sun_disc_terms(vec3 dir, vec3 sun) {
-	float disc = smoothstep(cos(sun_size * 1.35), cos(sun_size), dot(dir, sun));
+	float cos_s = dot(dir, sun);
+	float disc = smoothstep(cos(sun_size * 1.35), cos(sun_size), cos_s);
+	float corona = pow(max(cos_s, 0.0), 180.0) * 2.5;
 	float above = smoothstep(-sun_size, 0.0, sun.y);
 	vec3 tint = mix(sun_colour, colour_sunset, sun_low(sun) * 0.8);
-	return tint * disc * above * above * sun_intensity * 3.0;
+	return tint * ((disc * 15.0) + corona) * (above * above * sun_intensity);
 }
 
 vec3 sun_through_cloud(vec3 dir, vec3 sun, float day, float cover) {

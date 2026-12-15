@@ -1386,7 +1386,7 @@ void fragment() {
 				: 1.0;
 			float refl_open = clamp(planar_sky_open * (1.0 - ssr_hit_weight), 0.0, 1.0);
 
-			float hdr_headroom = 1.0 + (max(fable_emission_boost - 1.0, 0.0) * 2.6666667);
+			float hdr_headroom = 3.0;
 			float cel_strength = max(w_celestial.x, 0.0);
 			vec3 pre_horizon_glint_hdr = vec3(0.0);
 			if (low_horizon_fill > 0.002 && cel_strength > 0.001 && refl_open > 0.004) {
@@ -1537,7 +1537,7 @@ void light() {
 				float spec_brdf;
 				vec3 spec_fog = fog_trans;
 				if (LIGHT_IS_DIRECTIONAL) {
-					float hdr_headroom_l = 1.0 + (max(fable_emission_boost - 1.0, 0.0) * 2.6666667);
+					float hdr_headroom_l = 3.0;
 					float max_lc = max(LIGHT_COLOR.r, max(LIGHT_COLOR.g, LIGHT_COLOR.b));
 					float cel_boost = max(smoothstep(0.14, 0.95, max_lc), clamp(w_celestial.x, 0.0, 1.0) * 0.88);
 					float hdr_cel_gain = mix(1.0, hdr_headroom_l, mix(0.88, 0.72, is_moon_l) * cel_boost);

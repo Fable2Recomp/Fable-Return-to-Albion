@@ -19,6 +19,7 @@ global uniform vec2 fx_scene_depth_prev_fov_scale;
 global uniform float fable_emission_boost = 1.0;
 uniform bool is_pbr = false;
 #include "res://src/Engine/core/views.gdshaderinc"
+#include "res://src/Engine/core/fable_hdr_emissive.gdshaderinc"
 #include "res://src/Engine/fx/fx_soft_math.gdshaderinc"
 
 void fragment() {
@@ -64,7 +65,8 @@ void fragment() {
 			dist_fade = mix(1.0, 0.35, t * t * (3.0 - 2.0 * t));
 		}
 
-		vec3 tex_rgb = is_pbr ? texel.rgb : (texel.rgb * texel.rgb * mix(1.0, max(fable_emission_boost, 1.0), dist_fade));
+		float eff_boost = mix(1.0, max(fable_emission_boost, 1.0), dist_fade);
+		vec3 tex_rgb = is_pbr ? texel.rgb : fable_legacy_emissive_hdr(texel.rgb * texel.rgb, eff_boost);
 		ALBEDO = max(COLOR.a * COLOR.rgb * tex_rgb * (fade * dist_fade), vec3(0.0));
 		ALPHA = 1.0;
 	}

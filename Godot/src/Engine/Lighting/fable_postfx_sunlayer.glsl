@@ -70,7 +70,7 @@ vec3 shaft_tint() {
 	if (peak <= 1e-4) {
 		return SHAFT_FALLBACK_TINT;
 	}
-	return push.colour.rgb / peak * clamp(peak, 1.0, 4.0);
+	return push.colour.rgb / peak * clamp(peak, 1.0, 10.0);
 }
 
 void main() {

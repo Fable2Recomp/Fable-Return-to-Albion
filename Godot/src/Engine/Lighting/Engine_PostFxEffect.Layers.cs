@@ -977,7 +977,10 @@ public partial class Engine_PostFxEffect
 
     private void AddLayer(Rid colour, Vector2I size, Rid layer, KeyedSet set, float gain, float space)
     {
-        float effectiveGain = gain * Math.Max(Engine_PostFxParams.EmissionBoost, 1.0f);
+        // Both callers (AdditiveViewport particles via fx_particle_addone and SunLayer via PushColour)
+        // already apply EmissionBoost selectively where needed (isolating !is_pbr particles).
+        // Do not apply EmissionBoost a second time here.
+        float effectiveGain = gain;
         if (effectiveGain <= 1e-6f)
         {
             return;

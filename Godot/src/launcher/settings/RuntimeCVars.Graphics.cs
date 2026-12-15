@@ -333,6 +333,11 @@ public static partial class RuntimeCVarsGodot
             + "market stalls, torches) so they do not produce oversized screen halos at long distance. "
             + "Sun and moon glare remain unaffected. Default is on."),
 
+        new("hdr_wide_gamut", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Expand high-luminance chromatic lights and legacy SDR emissives toward Rec.2020 wide "
+            + "color gamut when HDR output is active, while keeping neutral midtones and low-luminance "
+            + "albedos anchored inside Rec.709. Default is on."),
+
         new("ambient_light_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
             "The one fill dial. In the modern model it scales both halves of the fill: the flat "
             + "floor every surface keeps in shadow, and the sky light Godot's global illumination "

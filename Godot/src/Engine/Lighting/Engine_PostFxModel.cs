@@ -16,6 +16,12 @@ public static class Engine_PostFxModel
     public const float HdrKneeY = 0.80f;
     public const float MinWhiteX = 2.0f;
     public const float PeakToneBlend = 0.35f;
+    public const float HdrPeakToneBlend = 0.08f;
+    public const float HdrPivotX = 0.35f;
+    public const float HdrTargetSlope = 0.90f;
+    public const float HdrSlopeKnee = 0.35f;
+    public const float HdrBlendCeiling = 1.35f;
+    public const float HdrEmissionBoostFraction = 0.30f;
 
     private const float Pi = 3.14159265358979f;
 
@@ -269,5 +275,74 @@ public static class Engine_PostFxModel
 
         float room = MathF.Max(headroom - knee, 1e-4f);
         return knee + (room * (1.0f - MathF.Exp(-(curved - knee) / room)));
+    }
+
+    /// <summary>
+    /// Computes the display-adaptive legacy HDR emission boost multiplier from the display headroom
+    /// (<c>1.0</c> in SDR; <c>2.20x</c> at <c>5.0x</c> headroom on a 1000-nit / 200-nit display).
+    /// </summary>
+    public static float ComputeEmissionBoost(float headroom) =>
+        1.0f + (HdrEmissionBoostFraction * MathF.Max(headroom - 1.0f, 0.0f));
+
+    /// <summary>The legacy 2008 extended Reinhard curve with white point.</summary>
+    public static float FableReinhard(float x, float invWhiteSq) =>
+        ((x * invWhiteSq) + 1.0f) * x / (x + 1.0f);
+
+    /// <summary>Exact analytic derivative of <see cref="FableReinhard"/> with respect to <paramref name="x"/>.</summary>
+    public static float FableReinhardDeriv(float x, float invWhiteSq)
+    {
+        float denom = x + 1.0f;
+        return (1.0f + (2.0f * invWhiteSq * x) + (invWhiteSq * x * x)) / (denom * denom);
+    }
+
+    /// <summary>Smooth hermite blend factor over display headroom <c>[1.0, 1.35]</c>.</summary>
+    public static float FableHdrBlend(float headroom)
+    {
+        float t = Math.Clamp((headroom - 1.0f) / (HdrBlendCeiling - 1.0f), 0.0f, 1.0f);
+        return t * t * (3.0f - (2.0f * t));
+    }
+
+    /// <summary>
+    /// Scene-referred Fable tone curve spanning SDR (<paramref name="headroom"/> == 1.0) and HDR displays.
+    /// Anchors shadows and midtones (<c>x &lt;= 0.35</c>) identically to SDR paper white while releasing
+    /// Extended Reinhard's <c>1/W_x^2</c> highlight crush above <c>x = 0.35</c> via a C1 analytic integral
+    /// and exponential shoulder into <paramref name="headroom"/>.
+    /// </summary>
+    public static float FableToneCurve(float x, float invWhiteSq, float headroom)
+    {
+        float safeX = MathF.Max(x, 0.0f);
+        float sdr = FableShoulder(FableReinhard(safeX, invWhiteSq), 1.0f);
+        if (headroom <= 1.001f)
+        {
+            return sdr;
+        }
+
+        float hdr;
+        if (safeX <= HdrPivotX)
+        {
+            hdr = FableReinhard(safeX, invWhiteSq);
+        }
+        else
+        {
+            float y0 = FableReinhard(HdrPivotX, invWhiteSq);
+            float s0 = FableReinhardDeriv(HdrPivotX, invWhiteSq);
+            float sHi = MathF.Min(1.0f, MathF.Max(s0, HdrTargetSlope));
+            float dx = safeX - HdrPivotX;
+            float u = (sHi * dx) - ((sHi - s0) * HdrSlopeKnee * MathF.Log(1.0f + (dx / HdrSlopeKnee)));
+            float yLin = y0 + u;
+            float yK = Math.Clamp(0.50f * headroom, HdrKneeY, MathF.Max(headroom - 0.10f, HdrKneeY));
+            if (yLin <= yK)
+            {
+                hdr = yLin;
+            }
+            else
+            {
+                float rK = MathF.Max(headroom - yK, 1e-4f);
+                hdr = headroom - (rK * MathF.Exp(-(yLin - yK) / rK));
+            }
+        }
+
+        float blend = FableHdrBlend(headroom);
+        return blend >= 1.0f ? hdr : sdr + ((hdr - sdr) * blend);
     }
 }

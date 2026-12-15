@@ -446,11 +446,7 @@ public partial class GameWindow : Node
 			root.UseHdr2D = wantHdr2D;
 		}
 		bool hdrActive = DisplayServer.WindowIsHdrOutputEnabled(Main) && headroom > 1.001f;
-		// Closed-form dynamic mathematical model:
-		// Places legacy 2008 emissive textures into the lower ~37.5% of the specular headroom
-		// (e.g. 500 nits on a 1000-nit / 200-nit white display), leaving the remaining dynamic range for
-		// specular glints, direct sun reflections, and bloom without clipping.
-		float boost = hdrActive ? 1.0f + 0.375f * (headroom - 1.0f) : 1.0f;
+		float boost = hdrActive ? Refii.Lighting.Engine_PostFxModel.ComputeEmissionBoost(headroom) : 1.0f;
 		Refii.Lighting.Engine_PostFxParams.EmissionBoost = boost;
 
 		try

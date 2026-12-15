@@ -420,6 +420,10 @@ public partial class Engine_PostFxEffect
         Set(p, 13, Engine_PostFxParams.DarkLiftOnsetNow, Engine_PostFxParams.FilmicCurve ? 1.0f : 0.0f,
             Engine_PostFxParams.OutputHeadroom, fableStyle ? 1.0f : 0.0f);
         Set(p, 14, _trapRatio > 0f ? (float)_frameIndex : 0.0f, _trapRatio, classic ? 1.0f : 0.0f, _maskWanted ? 1.0f : 0.0f);
+        float wideGamutStrength = (!classic && Engine_PostFxParams.OutputHeadroom > 1.001f && Engine_PostFxParams.HdrWideGamut)
+            ? 1.0f
+            : 0.0f;
+        Set(p, 15, wideGamutStrength, 0.0f, 0.0f, 0.0f);
         Set(p, 8, d.Saturation, d.Brightness + 1.0f, d.SaturationMasked, d.BrightnessMasked);
 
         float gammaRatio = d.Gamma > 0.0f && MathF.Abs(d.Gamma - 1.0f) > 1e-4f ? d.Gamma : 0.0f;

@@ -934,7 +934,7 @@ void fragment() {
         if (FABLE_IS_PBR) {
             EMISSION += selfIllum * self_illum_scale;
         } else {
-            EMISSION += (selfIllum * selfIllum) * (self_illum_scale * fable_emission_boost);
+            EMISSION += fable_legacy_emissive_hdr(selfIllum * selfIllum, fable_emission_boost) * self_illum_scale;
         }
     }
 

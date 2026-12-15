@@ -84,6 +84,7 @@ public static class Engine_PostFxParams
     public const float SunShaftsDefault = 0.0f;
     public const float SunShaftsMax = 4.0f;
     private static bool? _haloDistanceFade;
+    private static bool? _hdrWideGamut;
     private static float? _interiorVolumetricShaftScale;
     private static float? _outdoorVolumetricShaftScale;
 
@@ -100,6 +101,7 @@ public static class Engine_PostFxParams
             _bloomGain = null;
             _sunShafts = null;
             _haloDistanceFade = null;
+            _hdrWideGamut = null;
             _interiorVolumetricShaftScale = null;
             _outdoorVolumetricShaftScale = null;
         }
@@ -394,6 +396,25 @@ public static class Engine_PostFxParams
         {
             CheckGeneration();
             _haloDistanceFade = value;
+        }
+    }
+
+    /// <summary>
+    /// Whether high-luminance chromatic lighting and legacy HDR-boosted emissives expand outward
+    /// toward Rec.2020 wide color gamut when HDR output is active (<c>hdr_wide_gamut</c>, default true).
+    /// </summary>
+    public static bool HdrWideGamut
+    {
+        get
+        {
+            CheckGeneration();
+            _hdrWideGamut ??= ReadBool("hdr_wide_gamut", true);
+            return _hdrWideGamut.Value;
+        }
+        set
+        {
+            CheckGeneration();
+            _hdrWideGamut = value;
         }
     }
 

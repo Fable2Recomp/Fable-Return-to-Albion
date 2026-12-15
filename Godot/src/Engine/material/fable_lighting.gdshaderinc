@@ -20,6 +20,7 @@
 #ifndef FABLE_LITE
 #include "res://src/Engine/level/environment/dynamic/dynamic_cloud_receiver.gdshaderinc"
 #endif
+#include "res://src/Engine/core/fable_hdr_emissive.gdshaderinc"
 
 // Compile-time lighting switches (previously split between fable_lighting and fable_lite_switches).
 #if defined(FABLE_LITE) && defined(FABLE_LITE_MEDIUMP)
@@ -934,10 +935,14 @@ float fable_attenuation_weighted_spec(
 #endif
 	}
 
-	// Clamp Godot's native attenuation (`OmniAttenuation = 1.0` / `SpotAttenuation = 1.0`) to 1.0
-	// so surfaces closer than 1m (`1/d > 1`) never blow out, while distances >= 1m follow Godot's
-	// native `((1 - (d/R)^4)^2) / d` falloff and dynamic entity shadow map.
-	FABLE_LITE_MP float atten = clamp(godot_attenuation, 0.0, 1.0);
+	// Preserve exact 1.0 clamp in legacy Fable mode, and allow Modern Mode physical fixture lights
+	// closer than 1m (torches, sconces, candles) to rise C1-smoothly up to 3.5x so walls beside
+	// flames produce true colored HDR hotspots. Floating ambient fills (`row2.y > 0.0`) use the
+	// soft-core profile below.
+	float raw_atten = max(godot_attenuation, 0.0);
+	FABLE_LITE_MP float atten = FABLE_UNIFIED > 0.5
+		? (raw_atten <= 1.0 ? raw_atten : 1.0 + (2.5 * (1.0 - exp(-(raw_atten - 1.0) * 0.4))))
+		: clamp(raw_atten, 0.0, 1.0);
 	if (atten <= 1e-4 || atten * surface_weight <= 1e-4) {
 		return 0.0;
 	}
@@ -1127,14 +1132,24 @@ vec3 fable_specular(
 	if (cosine <= 0.0) {
 		return vec3(0.0);
 	}
+	float p = max(specular_power, 1.0);
 	float c2 = cosine * cosine;
-	FABLE_LITE_MP float lobe = abs(specular_power - 4.0) < 1e-3
+	FABLE_LITE_MP float lobe = abs(p - 4.0) < 1e-3
 		? (c2 * c2)
-		: pow(cosine, max(specular_power, 1.0));
+		: pow(cosine, p);
 	FABLE_LITE_MP vec3 n = normal, l = light, c = light_colour, s = specular_colour;
 	FABLE_LITE_MP float a = attenuation;
 	FABLE_LITE_MP float gate = clamp(FABLE_SPEC_ANGLE_GATE * dot(n, l), 0.0, 1.0);
-	return lobe * gate * a * (c / PI) * s;
+	FABLE_LITE_MP float spec_boost = 1.0;
+	if (FABLE_UNIFIED > 0.5) {
+		FABLE_LITE_MP float focus = clamp((p + 2.0) * 0.055, 1.0, 3.5);
+		FABLE_LITE_MP float ndotv = clamp(dot(n, view), 0.0, 1.0);
+		FABLE_LITE_MP float omv = 1.0 - ndotv;
+		FABLE_LITE_MP float omv2 = omv * omv;
+		FABLE_LITE_MP float fresnel = 1.0 + (omv2 * omv2 * omv);
+		spec_boost = focus * fresnel;
+	}
+	return lobe * gate * a * spec_boost * (c / PI) * s;
 }
 
 #if defined(FABLE_VERTEX_GROUND_AO) || defined(FABLE_NEAR_GROUND_AO)
