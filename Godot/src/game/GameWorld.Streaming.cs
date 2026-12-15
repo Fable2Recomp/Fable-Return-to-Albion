@@ -284,7 +284,12 @@ public partial class GameWorld
 		{
 			// A stated snap (`live+0x34`) restarts the smoother rather than gliding across it, and
 			// so does a jump the bodies treat as a teleport — the two restart together.
+			bool wasNonEmpty = !_cameraLine.Empty;
 			_cameraLine.Reset(cameraTick, stated, fov);
+			if ((snap || wasNonEmpty) && Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame))
+			{
+				Refii.Camera.Engine_CutsceneShot.NoteCameraCut(cameraTick);
+			}
 			RecordObservedCameraPush(drawnManager!);
 			++LiveOnlyCameras;
 			drawn = stated;

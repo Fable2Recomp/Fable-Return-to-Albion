@@ -1821,7 +1821,23 @@ public partial class GameEntities : Node3D
                         rigWorld = toWorld * (wasWritten ? rec.DrawnTransform : node.Transform);
                     }
                     Vector3 rigAt = measurable ? rigWorld.Origin : Vector3.Zero;
-                    float eyeDistanceSq = measurable ? NearestEyeDistanceSq(rigAt) : 0f;
+                    Aabb nodeCustomAabb = node.CustomAabb;
+                    bool hasLiveExtent = nodeCustomAabb.Size.LengthSquared() > 1e-4f;
+                    rec.LastLiveBoundsLocalCenter = hasLiveExtent ? nodeCustomAabb.GetCenter() : Vector3.Zero;
+                    rec.HasLiveBoundsCenter = hasLiveExtent;
+                    float eyeDistanceSq = 0f;
+                    if (measurable)
+                    {
+                        eyeDistanceSq = NearestEyeDistanceSq(rigAt);
+                        if (hasLiveExtent)
+                        {
+                            float boundsDistanceSq = NearestEyeDistanceSq(ResolveRigBoundsCenter(rec, rigWorld));
+                            if (boundsDistanceSq < eyeDistanceSq)
+                            {
+                                eyeDistanceSq = boundsDistanceSq;
+                            }
+                        }
+                    }
 
                     bool principal = IsPrincipal(entity.Address) || IsPrincipal(parentAddress);
                     if (principal && !node.IgnoreOcclusionCulling)
@@ -1858,7 +1874,7 @@ public partial class GameEntities : Node3D
                     bool entityIndoors = !principal && IsEntityIndoors(rec);
                     bool disarticulated = rec.Disarticulated is not null;
                     bool neverPosed = rec.BoneWriteAskedMs == 0ul;
-                    bool cutsceneStageRig = cutsceneActive && (!measurable || eyeDistanceSq <= PoseFullRateRadius * PoseFullRateRadius);
+                    bool cutsceneStageRig = IsCutsceneStageRig(cutsceneActive, eyeDistanceSq, measurable);
                     bool settledStaticProp = !principal && !cutsceneStageRig && !disarticulated && !entity.Changed && !created && !Due(entity.Address, 6) &&
                         rec.MoverIndex < 0 &&
                         rec.AnimatingIndex < 0 &&
@@ -1872,9 +1888,8 @@ public partial class GameEntities : Node3D
                     {
                         bool isCharacterRig = rec.Animator is { IsCharacterRig: true } ||
                             (rec.Animator is null && rig.BoneCount >= 40);
-                        bool hasLiveExtent = node.CustomAabb.Size.LengthSquared() > 1e-4f;
                         Aabb? localBounds = hasLiveExtent
-                            ? node.CustomAabb
+                            ? nodeCustomAabb
                             : (node.Mesh is { } m ? GetCachedMeshAabb(m) : (Aabb?)null);
                         (Vector3 boundsCenter, Vector3 computedHalf) =
                             Refii.Core.Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
@@ -3398,8 +3413,39 @@ public partial class GameEntities : Node3D
         return false;
     }
 
+    private static Vector3 ResolveRigBoundsCenter(DynamicEntityRecord rec, Transform3D rigWorld) =>
+        rec.HasLiveBoundsCenter ? rigWorld * rec.LastLiveBoundsLocalCenter : rigWorld.Origin;
+
+    private static bool IsCutsceneStageRig(bool cutsceneActive, float minEyeDistanceSq, bool measurable) =>
+        cutsceneActive && (!measurable || minEyeDistanceSq <= PoseFullRateRadius * PoseFullRateRadius);
+
+    private float MinRigEyeDistanceSq(DynamicEntityRecord rec, Transform3D rigWorld)
+    {
+        float distSq = NearestEyeDistanceSq(rigWorld.Origin);
+        if (rec.HasLiveBoundsCenter)
+        {
+            float boundsDistSq = NearestEyeDistanceSq(ResolveRigBoundsCenter(rec, rigWorld));
+            if (boundsDistSq < distSq)
+            {
+                distSq = boundsDistSq;
+            }
+        }
+        return distSq;
+    }
+
     private bool InViewForRepose(DynamicEntityRecord rec, Transform3D toWorld)
     {
+        bool cutsceneActive = Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame);
+        if (cutsceneActive && rec.HasDrawn)
+        {
+            Transform3D cutRigWorld = toWorld * rec.DrawnTransform;
+            float cutDistSq = _poseViewCount > 0 ? MinRigEyeDistanceSq(rec, cutRigWorld) : 0f;
+            if (IsCutsceneStageRig(true, cutDistSq, _poseViewCount > 0))
+            {
+                return true;
+            }
+        }
+
         if (!IsPrincipal(rec.Address) && rec.OracleSlot >= 0)
         {
             Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
@@ -3417,8 +3463,7 @@ public partial class GameEntities : Node3D
         }
 
         Transform3D rigWorld = toWorld * rec.DrawnTransform;
-        Vector3 rigAt = rigWorld.Origin;
-        if (NearestEyeDistanceSq(rigAt) > PoseFullRateRadius * PoseFullRateRadius)
+        if (MinRigEyeDistanceSq(rec, rigWorld) > PoseFullRateRadius * PoseFullRateRadius)
         {
             return false;
         }
@@ -3441,7 +3486,13 @@ public partial class GameEntities : Node3D
 
         Vector3 rigAt = rigWorld.Origin;
         float reach = DrawnReach(rec.Address) + ReachSlackMetres;
-        return ViewsReaching(rec, rigAt, reach) != 0;
+        if (ViewsReaching(rec, rigAt, reach) != 0)
+        {
+            return true;
+        }
+
+        return rec.HasLiveBoundsCenter &&
+            ViewsReaching(rec, ResolveRigBoundsCenter(rec, rigWorld), reach) != 0;
     }
 
     private int ViewsReaching(DynamicEntityRecord rec, Vector3 rigAt, float reach)

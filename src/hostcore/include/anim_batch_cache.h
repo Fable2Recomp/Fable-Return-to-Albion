@@ -25,6 +25,21 @@ inline constexpr uint8_t kRefiiPoseDeltaStatusScalesTruncated = 1u << 1;
 inline constexpr uint8_t kRefiiPoseDeltaStatusFacialTruncated = 1u << 2;
 inline constexpr uint8_t kRefiiPoseDeltaStatusInvalidRig = 1u << 3;
 
+inline constexpr uint32_t kRefiiAnimLeafFlagsMask = 0xFFu;
+inline constexpr uint32_t kRefiiAnimLeafPriorityShift = 8u;
+inline constexpr uint32_t kRefiiAnimLeafPriorityMask = 0xFFFFu;
+inline constexpr uint32_t kRefiiAnimLeafTrackShift = 24u;
+inline constexpr uint32_t kRefiiAnimLeafTrackMask = 0xFFu;
+
+/// Packs leaf[4]: bits 0..7 = flags/role, bits 8..23 = 16-bit priority (preserves 0x100/0x3FF),
+/// bits 24..31 = 8-bit track. Shared across Fable 2 and Fable 3 host bridges (ABI 288+).
+inline constexpr uint32_t PackAnimLeafFlags(
+    uint32_t flags_and_role, uint32_t priority, uint32_t track) noexcept {
+    return (flags_and_role & kRefiiAnimLeafFlagsMask) |
+           ((priority & kRefiiAnimLeafPriorityMask) << kRefiiAnimLeafPriorityShift) |
+           ((track & kRefiiAnimLeafTrackMask) << kRefiiAnimLeafTrackShift);
+}
+
 /// Per-entity header emitted by RefiiHostGetDirtyAnimStates.
 struct RefiiAnimBatchHeader {
     uint32_t entity;

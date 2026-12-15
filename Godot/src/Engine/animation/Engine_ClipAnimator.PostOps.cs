@@ -149,6 +149,7 @@ public sealed partial class Engine_ClipAnimator
 
 		// The world's draw point, read once: every clip on the rig is steered toward it.
 		double drawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
+		bool cutsceneActive = Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame);
 		int order = -1;
 		bool hadPendingClip = false;
 		_keyOccurrences.Clear();
@@ -328,7 +329,7 @@ public sealed partial class Engine_ClipAnimator
 				channel.TargetShare = leafShare;
 			}
 
-			ObservePlayhead(channel, leaf, tick, drawTick, !IsCharacterRig);
+			ObservePlayhead(channel, leaf, tick, drawTick, !IsCharacterRig && !(cutsceneActive || leaf.Priority >= 0x100));
 		}
 
 		// On the guest's ticks: a seen channel's weight and playhead are the stated per-tick
@@ -399,7 +400,7 @@ public sealed partial class Engine_ClipAnimator
 				}
 			}
 
-			Advance(c, dt, drawTick, !IsCharacterRig);
+			Advance(c, dt, drawTick, !IsCharacterRig && !(cutsceneActive || c.Leaf.Priority >= 0x100));
 			if (!c.Leaf.Additive)
 			{
 				totalWeight += c.Weight;

@@ -66,8 +66,18 @@ public static class Engine_CutsceneShot
 		return IsShot(Normal[1]);
 	}
 
+	/// <summary>Guest game tick on which the most recent cutscene camera snap/cut occurred, or 0.</summary>
+	public static uint CutsceneCameraCutTick { get; private set; }
+
+	/// <summary>Records a cinematic camera cut on <paramref name="tick"/> so cutscene actors snap in lockstep.</summary>
+	public static void NoteCameraCut(uint tick) => CutsceneCameraCutTick = tick;
+
 	/// <summary>Forgets every stated call.</summary>
-	public static void Forget() => System.Array.Clear(Normal);
+	public static void Forget()
+	{
+		System.Array.Clear(Normal);
+		CutsceneCameraCutTick = 0u;
+	}
 
 	/// <summary>Routes <c>@Camera.Override(player, mode, scope)</c> on the title's statement router.</summary>
 	public static void Register(Refii.Ui.Engine_UiGuiNatives router) =>

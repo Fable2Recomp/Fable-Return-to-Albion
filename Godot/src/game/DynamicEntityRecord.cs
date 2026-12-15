@@ -93,6 +93,8 @@ public sealed class DynamicEntityRecord
 	public ulong UidOnNode;
 	public bool HasDrawn;
 	public Transform3D DrawnTransform = Transform3D.Identity;
+	public Vector3 LastLiveBoundsLocalCenter;
+	public bool HasLiveBoundsCenter;
 	public ulong MeshlessDrawnFrame = ulong.MaxValue;
 	public uint MeshlessObservedSeq;
 	public Aabb CachedLocalAabb;

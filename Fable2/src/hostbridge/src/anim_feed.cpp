@@ -1,6 +1,7 @@
 // refii - Fable 2 host bridge animation, skeleton, pose, and morph feeds.
 
 #include "fable2_bridge_internal.h"
+#include "anim_batch_cache.h"
 #include "core/stated_pose_bridge.h"
 
 #define REFII_ANIM_LEAF_WORDS 12u
@@ -600,10 +601,10 @@ static uint32_t EntityAnimStateWalk(uint8_t* base, uint32_t entity, uint32_t* ou
                     // this read lands anywhere in the frame); the animator keeps its own timeline
                     // for such a clip and converges on these values.
                     // Bits 4 & 5 (16 & 32): explicit winner and runner flags from the guest's pick.
-                    out[4] = (nb[36] != 0u ? 1u : 0u) | (frame.additive ? 2u : 0u) |
-                             (overlay_list ? 4u : 0u) | (net_extrapolate ? 8u : 0u) |
-                             (is_winner ? 16u : 0u) | (is_runner ? 32u : 0u) |
-                             ((priority & 0xFFu) << 8) | ((track & 0xFFu) << 16);
+                    const uint32_t role_flags = (nb[36] != 0u ? 1u : 0u) | (frame.additive ? 2u : 0u) |
+                                                (overlay_list ? 4u : 0u) | (net_extrapolate ? 8u : 0u) |
+                                                (is_winner ? 16u : 0u) | (is_runner ? 32u : 0u);
+                    out[4] = refii::hostcore::PackAnimLeafFlags(role_flags, priority, track);
                     out[5] = uid;
                     out[6] = ramp_in_bits;
                     out[7] = ramp_out_bits;

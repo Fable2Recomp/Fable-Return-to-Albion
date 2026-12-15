@@ -1167,8 +1167,29 @@ public sealed partial class Engine_ClipAnimator : System.Threading.IThreadPoolWo
 	{
 		var rows = new List<Dictionary<string, object?>>();
 		HostBridge.GetEntityAnimState(entity, _leaves, out uint flags);
+		_keyOccurrences.Clear();
 		foreach (HostBridge.GuestAnimLeaf leaf in _leaves)
 		{
+			ulong baseKey = PlayheadKey(leaf);
+			int occ = _keyOccurrences.TryGetValue(baseKey, out int seen) ? seen : 0;
+			_keyOccurrences[baseKey] = occ + 1;
+			if (!_channels.TryGetValue(new ChannelKey(leaf.Uid, leaf.Key, occ), out Channel? ch))
+			{
+				float bestDiff = float.MaxValue;
+				foreach ((ChannelKey ck, Channel cand) in _channels)
+				{
+					if (ck.Uid == leaf.Uid && ck.Clip == leaf.Key)
+					{
+						float diff = Mathf.Abs(cand.StatedTime - leaf.Time);
+						if (diff < bestDiff)
+						{
+							bestDiff = diff;
+							ch = cand;
+						}
+					}
+				}
+			}
+
 			AnimClip? clip = Engine_AnimCatalog.Find(leaf.Key);
 			rows.Add(new Dictionary<string, object?>
 			{
@@ -1180,7 +1201,7 @@ public sealed partial class Engine_ClipAnimator : System.Threading.IThreadPoolWo
 				["additive"] = leaf.Additive,
 				["priority"] = leaf.Priority,
 				["uid"] = leaf.Uid,
-				["playhead"] = _channels.TryGetValue(new ChannelKey(leaf.Uid, leaf.Key, 0), out Channel? ch) ? ch.Time : null,
+				["playhead"] = ch?.Time,
 				["hostWeight"] = ch?.Weight,
 				["rate"] = ch?.Playhead.Rate,
 				["error"] = ch?.Playhead.Error,

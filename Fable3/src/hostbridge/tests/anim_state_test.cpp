@@ -345,9 +345,9 @@ struct Flattener {
             }
         }
         leaf[3] = Bits(frame.weight);
-        leaf[4] = (Byte(base, frame.node + 40u) != 0u ? 1u : 0u) | (frame.additive ? 2u : 0u) |
-                  (frame.replica ? 8u : 0u) | stated.role | ((stated.priority & 0xFFu) << 8) |
-                  ((stated.track & 0xFFu) << 16);
+        const uint32_t role_flags = (Byte(base, frame.node + 40u) != 0u ? 1u : 0u) | (frame.additive ? 2u : 0u) |
+                                    (frame.replica ? 8u : 0u) | stated.role;
+        leaf[4] = refii::hostcore::PackAnimLeafFlags(role_flags, stated.priority, stated.track);
         leaf[5] = stated.uid;
         leaf[6] = stated.ramp_in_bits;
         leaf[7] = stated.ramp_out_bits;
@@ -1846,6 +1846,21 @@ int CheckP2F3EntityAnimHelpers() {
     if (sparse_count != 2u || sparse[0].guest_bone != 1u || sparse[1].guest_bone != 2u ||
         std::fabs(sparse[0].sx - 3e-5f) > 1e-7f || std::fabs(sparse[1].sx - 0.1f) > 1e-6f) {
         std::fprintf(stderr, "anim_state_test: ExtractSparseNonUnitScales failed (count=%u)\n", sparse_count);
+        return 1;
+    }
+
+    // ABI 288: 16-bit leaf priority + 8-bit track packing via PackAnimLeafFlags (must preserve 0x100/0x3FF)
+    const uint32_t cutscene_word = refii::hostcore::PackAnimLeafFlags(1u | 4u, 0x100u, 8u);
+    if ((cutscene_word & 0xFFu) != 5u ||
+        ((cutscene_word >> refii::hostcore::kRefiiAnimLeafPriorityShift) & 0xFFFFu) != 0x100u ||
+        ((cutscene_word >> refii::hostcore::kRefiiAnimLeafTrackShift) & 0xFFu) != 8u) {
+        std::fprintf(stderr, "anim_state_test: PackAnimLeafFlags 0x100 failed (word=0x%08X)\n", cutscene_word);
+        return 1;
+    }
+    const uint32_t high_prio_word = refii::hostcore::PackAnimLeafFlags(4u, 0x3FFu, 10u);
+    if (((high_prio_word >> refii::hostcore::kRefiiAnimLeafPriorityShift) & 0xFFFFu) != 0x3FFu ||
+        ((high_prio_word >> refii::hostcore::kRefiiAnimLeafTrackShift) & 0xFFu) != 10u) {
+        std::fprintf(stderr, "anim_state_test: PackAnimLeafFlags 0x3FF failed (word=0x%08X)\n", high_prio_word);
         return 1;
     }
 
