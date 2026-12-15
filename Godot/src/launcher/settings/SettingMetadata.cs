@@ -1209,7 +1209,7 @@ public static class SettingMetadata
                 Order: 850),
             ["hdr_wcg_scrgb"] = new(
                 SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "HDR Negative scRGB Wide Gamut",
-                "Emit negative linear scRGB primaries for true Rec.2020 HDR when running a patched Godot build.",
+                "Auto-enables negative linear scRGB primaries for true Rec.2020 HDR on patched Godot builds (safe on stock builds).",
                 Order: 851),
 
             // Graphics — Advanced

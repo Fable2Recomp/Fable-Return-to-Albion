@@ -461,9 +461,12 @@ public partial class GameWindow : Node
 		{
 		}
 
+		bool wcgScRgb = Refii.Lighting.Engine_PostFxParams.HdrWcgScRgb;
+		string wcgMode = Refii.Lighting.Engine_PostFxParams.HdrWcgScRgbMode;
 		GD.Print(hdrActive
 			? $"[game] hdr: on, white {DisplayServer.WindowGetHdrOutputCurrentReferenceLuminance(Main):0} nits, " +
-				$"peak {DisplayServer.WindowGetHdrOutputCurrentMaxLuminance(Main):0} nits, headroom {headroom:0.00}x, emission boost {boost:0.00}x"
+				$"peak {DisplayServer.WindowGetHdrOutputCurrentMaxLuminance(Main):0} nits, headroom {headroom:0.00}x, emission boost {boost:0.00}x, " +
+				$"scrgb-wcg={(wcgScRgb ? "on" : "off")} ({wcgMode})"
 			: "[game] hdr: requested, but HDR output is not active (screen is SDR, or rendering driver does not support HDR output on this platform)");
 	}
 

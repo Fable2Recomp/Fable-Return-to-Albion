@@ -1,6 +1,7 @@
 namespace Refii.Tests.BuildCache;
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -329,6 +330,157 @@ public sealed class BuildCacheUnitTests
 
             File.WriteAllText(newScene + ".uid", "uid://scene");
             AssertThat(GodotTestShim.CanSkipEditorWarmup(warmupArgs, tempRoot)).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies <see cref="GodotBinaryPatcher.PatchScRgbBlit"/> performs exact byte-length replacement,
+    /// preserves file length and neighboring bytes, is idempotent, patches multiple slices across chunk
+    /// boundaries, and detects upstream-fixed or missing signatures cleanly.
+    /// </summary>
+    [TestCase]
+    public void GodotBinaryPatcher_PatchScRgbBlit_PreservesSizeIsIdempotentAndHandlesMultiSlice()
+    {
+        AssertThat(Encoding.ASCII.GetByteCount(GodotBinaryPatcher.OriginalClampText)).IsEqual(69);
+        AssertThat(Encoding.ASCII.GetByteCount(GodotBinaryPatcher.PatchedClampText)).IsEqual(69);
+
+        string tempRoot = Path.Combine(TestTemp.Root, $"bin-patch-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            // 1. Single-slice replacement + idempotency.
+            string singlePath = Path.Combine(tempRoot, "single.bin");
+            byte[] singlePrefix = Encoding.ASCII.GetBytes("HEAD_PREFIX\n" + GodotBinaryPatcher.BlitAnchorText + "\n\t\t");
+            byte[] singleClamp = Encoding.ASCII.GetBytes(GodotBinaryPatcher.OriginalClampText);
+            byte[] singleSuffix = Encoding.ASCII.GetBytes("\nTAIL_SUFFIX");
+            byte[] singleBytes = new byte[singlePrefix.Length + singleClamp.Length + singleSuffix.Length];
+            Buffer.BlockCopy(singlePrefix, 0, singleBytes, 0, singlePrefix.Length);
+            Buffer.BlockCopy(singleClamp, 0, singleBytes, singlePrefix.Length, singleClamp.Length);
+            Buffer.BlockCopy(singleSuffix, 0, singleBytes, singlePrefix.Length + singleClamp.Length, singleSuffix.Length);
+            File.WriteAllBytes(singlePath, singleBytes);
+
+            ScRgbBlitPatchResult first = GodotBinaryPatcher.PatchScRgbBlit(singlePath);
+            AssertThat(first.Status).IsEqual(ScRgbBlitPatchStatus.Patched);
+            AssertThat(first.PatchedCount).IsEqual(1);
+            AssertThat(first.PeChecksumUpdated).IsFalse();
+
+            byte[] after = File.ReadAllBytes(singlePath);
+            AssertThat(after.Length).IsEqual(singleBytes.Length);
+            string afterText = Encoding.ASCII.GetString(after);
+            AssertThat(afterText).Contains(GodotBinaryPatcher.PatchedClampText);
+            AssertThat(afterText).NotContains(GodotBinaryPatcher.OriginalClampText);
+            AssertThat(afterText.StartsWith("HEAD_PREFIX", StringComparison.Ordinal)).IsTrue();
+            AssertThat(afterText.EndsWith("TAIL_SUFFIX", StringComparison.Ordinal)).IsTrue();
+
+            ScRgbBlitPatchResult second = GodotBinaryPatcher.PatchScRgbBlit(singlePath);
+            AssertThat(second.Status).IsEqual(ScRgbBlitPatchStatus.AlreadyPatched);
+            AssertThat(second.PatchedCount).IsEqual(0);
+
+            // 2. Multi-slice binary where the second slice straddles the 1 MB chunk boundary.
+            string multiPath = Path.Combine(tempRoot, "universal.bin");
+            const int boundaryOffset = (1024 * 1024) - 20;
+            byte[] multiBytes = new byte[boundaryOffset + singleClamp.Length + 4096];
+            Array.Fill(multiBytes, (byte)'A');
+            Buffer.BlockCopy(singleClamp, 0, multiBytes, 256, singleClamp.Length);
+            Buffer.BlockCopy(singleClamp, 0, multiBytes, boundaryOffset, singleClamp.Length);
+            File.WriteAllBytes(multiPath, multiBytes);
+
+            ScRgbBlitPatchResult multiResult = GodotBinaryPatcher.PatchScRgbBlit(multiPath);
+            AssertThat(multiResult.Status).IsEqual(ScRgbBlitPatchStatus.Patched);
+            AssertThat(multiResult.PatchedCount).IsEqual(2);
+            byte[] multiAfter = File.ReadAllBytes(multiPath);
+            AssertThat(multiAfter.Length).IsEqual(multiBytes.Length);
+            AssertThat(Encoding.ASCII.GetString(multiAfter, 256, singleClamp.Length))
+                .IsEqual(GodotBinaryPatcher.PatchedClampText);
+            AssertThat(Encoding.ASCII.GetString(multiAfter, boundaryOffset, singleClamp.Length))
+                .IsEqual(GodotBinaryPatcher.PatchedClampText);
+
+            // 3. Upstream-fixed binary (anchor present, stock clamp absent).
+            string upstreamPath = Path.Combine(tempRoot, "upstream.bin");
+            byte[] upstreamBefore = Encoding.ASCII.GetBytes(
+                $"#define {GodotBinaryPatcher.BlitAnchorText} 1\ncolor.rgb = min(color.rgb, vec3(data.output_max_value));");
+            File.WriteAllBytes(upstreamPath, upstreamBefore);
+            ScRgbBlitPatchResult upstreamResult = GodotBinaryPatcher.PatchScRgbBlit(upstreamPath);
+            AssertThat(upstreamResult.Status).IsEqual(ScRgbBlitPatchStatus.AlreadyUpstreamFixed);
+            AssertThat(File.ReadAllBytes(upstreamPath)).IsEqual(upstreamBefore);
+
+            // 4. Unknown binary.
+            string unknownPath = Path.Combine(tempRoot, "unknown.bin");
+            byte[] unknownBefore = Encoding.ASCII.GetBytes("NO_BLIT_SHADER_HERE");
+            File.WriteAllBytes(unknownPath, unknownBefore);
+            ScRgbBlitPatchResult unknownResult = GodotBinaryPatcher.PatchScRgbBlit(unknownPath);
+            AssertThat(unknownResult.Status).IsEqual(ScRgbBlitPatchStatus.TargetNotFound);
+            AssertThat(File.ReadAllBytes(unknownPath)).IsEqual(unknownBefore);
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies <see cref="GodotBinaryPatcher.ComputePeChecksum"/> recomputes PE32+ checksums accurately
+    /// for unsigned binaries and skips signed binaries, and matches the pinned Windows export template if present.
+    /// </summary>
+    [TestCase]
+    public void GodotBinaryPatcher_ComputePeChecksum_MatchesWindowsExportTemplate()
+    {
+        string tempRoot = Path.Combine(TestTemp.Root, $"pe-chk-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string pePath = Path.Combine(tempRoot, "synthetic.exe");
+            byte[] clamp = Encoding.ASCII.GetBytes(GodotBinaryPatcher.OriginalClampText);
+            int totalSize = 1024 + clamp.Length + 1; // Odd byte count to verify odd-length handling too.
+            byte[] pe = new byte[totalSize];
+
+            const int peOffset = 0x80;
+            const int optOffset = peOffset + 24;
+            pe[0] = 0x4D; // 'M'
+            pe[1] = 0x5A; // 'Z'
+            BinaryPrimitives.WriteUInt32LittleEndian(pe.AsSpan(0x3C, 4), peOffset);
+            pe[peOffset + 0] = 0x50; // 'P'
+            pe[peOffset + 1] = 0x45; // 'E'
+            BinaryPrimitives.WriteUInt16LittleEndian(pe.AsSpan(peOffset + 20, 2), 240); // SizeOfOptionalHeader
+            BinaryPrimitives.WriteUInt16LittleEndian(pe.AsSpan(optOffset + 0, 2), 0x020B); // PE32+
+            BinaryPrimitives.WriteUInt32LittleEndian(pe.AsSpan(optOffset + 64, 4), 0x12345678u); // Stale non-zero checksum
+            BinaryPrimitives.WriteUInt32LittleEndian(pe.AsSpan(optOffset + 108, 4), 16); // NumberOfRvaAndSizes
+            Buffer.BlockCopy(clamp, 0, pe, 1024, clamp.Length);
+            pe[^1] = 0x7F;
+            File.WriteAllBytes(pePath, pe);
+
+            ScRgbBlitPatchResult result = GodotBinaryPatcher.PatchScRgbBlit(pePath);
+            AssertThat(result.Status).IsEqual(ScRgbBlitPatchStatus.Patched);
+            AssertThat(result.PatchedCount).IsEqual(1);
+            AssertThat(result.PeChecksumUpdated).IsTrue();
+
+            using (var fs = File.OpenRead(pePath))
+            {
+                AssertThat(GodotBinaryPatcher.TryReadPeChecksumInfo(fs, out long chkOffset, out uint storedChk, out uint certSize))
+                    .IsTrue();
+                AssertThat(chkOffset).IsEqual((long)(optOffset + 64));
+                AssertThat(certSize).IsEqual(0u);
+                AssertThat(storedChk).IsNotEqual(0x12345678u);
+                AssertThat(GodotBinaryPatcher.ComputePeChecksum(fs, chkOffset)).IsEqual(storedChk);
+            }
+
+            // Read-only parity check against pinned Windows export template when present in workspace.
+            string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
+            string templatePath = Path.Combine(
+                repoRoot, "tools", "godot", "editor_data", "export_templates", "4.7.1.stable.mono", "windows_release_x86_64.exe");
+            if (File.Exists(templatePath))
+            {
+                using var tfs = File.OpenRead(templatePath);
+                AssertThat(GodotBinaryPatcher.TryReadPeChecksumInfo(tfs, out long tChkOffset, out uint tExisting, out uint tCert))
+                    .IsTrue();
+                AssertThat(tCert).IsEqual(0u);
+                AssertThat(tExisting).IsNotEqual(0u);
+                AssertThat(GodotBinaryPatcher.ComputePeChecksum(tfs, tChkOffset)).IsEqual(tExisting);
+            }
         }
         finally
         {

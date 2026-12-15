@@ -360,10 +360,12 @@ public static partial class RuntimeCVarsGodot
             + "when HDR output is active, while keeping neutral midtones and low-luminance "
             + "albedos anchored. Default is on."),
 
-        new("hdr_wcg_scrgb", LightingCategory, RuntimeCVarType.Bool, "false",
+        new("hdr_wcg_scrgb", LightingCategory, RuntimeCVarType.String, "auto",
             "Emit negative linear scRGB channels for true Display-P3 / Rec.2020 wide gamut when running "
-            + "a Godot build patched with 0018-hdr-scrgb-wide-gamut.diff (Godot 4.7.1 / 4.8). Leave off "
-            + "on unpatched stock Godot builds whose blit.glsl clamps negative channels to 0.0."),
+            + "a patched Godot build (auto-patched on export, or source patch 0018). 'auto' enables it "
+            + "automatically when the running binary has the patched blit.glsl and keeps it off on "
+            + "unpatched stock Godot builds.",
+            "auto|Auto (Patched Builds),true|Force On,false|Off"),
 
         new("ambient_light_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
             "The one fill dial. In the modern model it scales both halves of the fill: the flat "

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using Godot;
 using Refii.Level;
 
@@ -85,7 +87,16 @@ public static class Engine_PostFxParams
     public const float SunShaftsMax = 4.0f;
     private static bool? _haloDistanceFade;
     private static bool? _hdrWideGamut;
+    private static string? _hdrWcgScRgbMode;
     private static bool? _hdrWcgScRgb;
+    private static readonly Lazy<bool> DetectedPatchedScRgbBlit = new(
+        () => ProbeBinaryForScRgbWcgPatch(System.Environment.ProcessPath));
+    private static readonly byte[] PatchedScRgbBlitBytes = Encoding.ASCII.GetBytes(
+        "float _rf=data.output_max_value;color.rgb=clamp(color.rgb,-_rf,_rf);");
+    private static readonly byte[] SourcePatchedScRgbBlitBytes = Encoding.ASCII.GetBytes(
+        "clamp(color.rgb, vec3(-data.output_max_value), vec3(data.output_max_value))");
+    private static readonly byte[] StockScRgbBlitBytes = Encoding.ASCII.GetBytes(
+        "color.rgb = clamp(color.rgb, vec3(0.0), vec3(data.output_max_value));");
     private static float? _interiorVolumetricShaftScale;
     private static float? _outdoorVolumetricShaftScale;
 
@@ -103,6 +114,7 @@ public static class Engine_PostFxParams
             _sunShafts = null;
             _haloDistanceFade = null;
             _hdrWideGamut = null;
+            _hdrWcgScRgbMode = null;
             _hdrWcgScRgb = null;
             _interiorVolumetricShaftScale = null;
             _outdoorVolumetricShaftScale = null;
@@ -432,15 +444,40 @@ public static class Engine_PostFxParams
     }
 
     /// <summary>
+    /// True once per process when the running Godot executable contains a patched <c>blit.glsl</c>
+    /// that preserves negative linear scRGB channels (either via build-time binary patch or source patch <c>0018</c>).
+    /// </summary>
+    public static bool IsBinaryPatchedForScRgbWcg => DetectedPatchedScRgbBlit.Value;
+
+    /// <summary>
+    /// Normalized configured mode for <c>hdr_wcg_scrgb</c>: <c>"auto"</c>, <c>"true"</c>, or <c>"false"</c>.
+    /// </summary>
+    public static string HdrWcgScRgbMode
+    {
+        get
+        {
+            CheckGeneration();
+            _hdrWcgScRgbMode ??= NormalizeScRgbMode(ReadString("hdr_wcg_scrgb", "auto"));
+            return _hdrWcgScRgbMode;
+        }
+    }
+
+    /// <summary>
     /// Whether linear scRGB output may emit negative channel values for Display-P3 / Rec.2020 wide gamut
-    /// (<c>hdr_wcg_scrgb</c>, default false for stock Godot 4.7.1/4.8; set true with patch 0018).
+    /// (<c>hdr_wcg_scrgb</c>, default <c>"auto"</c>: automatically enabled on patched exported builds and
+    /// <c>0018</c>-patched builds, and safely disabled on unpatched stock Godot binaries).
     /// </summary>
     public static bool HdrWcgScRgb
     {
         get
         {
             CheckGeneration();
-            _hdrWcgScRgb ??= ReadBool("hdr_wcg_scrgb", false);
+            _hdrWcgScRgb ??= HdrWcgScRgbMode switch
+            {
+                "true" => true,
+                "false" => false,
+                _ => IsBinaryPatchedForScRgbWcg,
+            };
             return _hdrWcgScRgb.Value;
         }
         set
@@ -448,6 +485,99 @@ public static class Engine_PostFxParams
             CheckGeneration();
             _hdrWcgScRgb = value;
         }
+    }
+
+    /// <summary>
+    /// Scans an executable in streaming 1 MB chunks to determine whether its embedded <c>blit.glsl</c>
+    /// preserves negative linear scRGB wide-gamut channels without the stock <c>vec3(0.0)</c> clamp.
+    /// </summary>
+    public static bool ProbeBinaryForScRgbWcgPatch(string? executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
+        {
+            return false;
+        }
+
+        string fileName = Path.GetFileName(executablePath);
+        if (fileName.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("testhost", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("testhost.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        const int chunkSize = 1024 * 1024;
+        const int overlap = 128;
+        byte[] buffer = new byte[chunkSize + overlap];
+        int carry = 0;
+        bool sawPatched = false;
+        bool sawSourcePatched = false;
+
+        try
+        {
+            using var stream = new FileStream(
+                executablePath,
+                FileMode.Open,
+                System.IO.FileAccess.Read,
+                FileShare.ReadWrite,
+                65536);
+            while (true)
+            {
+                int read = stream.Read(buffer, carry, chunkSize);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                int total = carry + read;
+                ReadOnlySpan<byte> window = buffer.AsSpan(0, total);
+
+                if (!sawPatched && window.IndexOf(PatchedScRgbBlitBytes) >= 0)
+                {
+                    sawPatched = true;
+                }
+
+                if (!sawSourcePatched && window.IndexOf(SourcePatchedScRgbBlitBytes) >= 0)
+                {
+                    sawSourcePatched = true;
+                }
+
+                if (window.IndexOf(StockScRgbBlitBytes) >= 0)
+                {
+                    return false;
+                }
+
+                if (read < chunkSize)
+                {
+                    break;
+                }
+
+                carry = Math.Min(overlap, total);
+                Buffer.BlockCopy(buffer, total - carry, buffer, 0, carry);
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        return sawPatched || sawSourcePatched;
+    }
+
+    private static string NormalizeScRgbMode(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return "auto";
+        }
+
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "true" or "1" or "on" or "yes" => "true",
+            "false" or "0" or "off" or "no" => "false",
+            _ => "auto",
+        };
     }
 
     /// <summary>
