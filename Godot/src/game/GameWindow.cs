@@ -115,6 +115,10 @@ public partial class GameWindow : Node
 		else if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut)
 		{
 			_windowFocused = false;
+			if (DisplayServer.GetName() != "headless" && Input.MouseMode == Input.MouseModeEnum.Captured)
+			{
+				Input.MouseMode = Input.MouseModeEnum.Visible;
+			}
 		}
 	}
 

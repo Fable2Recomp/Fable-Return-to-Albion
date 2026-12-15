@@ -75,7 +75,9 @@ public partial class GameWorld
 		Refii.Level.Engine_StaticHiZCuller.Tick();
 		if (Refii.Core.Engine_CullingAudit.AnyActive)
 		{
-			Refii.Core.Engine_CullingAudit.Tick(delta, _camera, _region, _entities);
+			Refii.Core.Engine_CullingAudit.Tick(
+				delta, _camera, _region, _entities,
+				inputPaused: GameDevMenu.BlocksInput || !GameInput.DevicesLive);
 		}
 	}
 
@@ -104,7 +106,7 @@ public partial class GameWorld
 			}
 
 			_camera.GlobalTransform = Refii.Core.Engine_FreeCamera.DevController.StepFromKeyboardAndMouse(
-				(float)delta, _camera, inputPaused: GameDevMenu.BlocksInput);
+				(float)delta, _camera, inputPaused: GameDevMenu.BlocksInput || !GameInput.DevicesLive);
 			_cameraDirty = true;
 			EndHostAim(forwardResidualDelta: false);
 			return;
