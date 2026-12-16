@@ -4629,11 +4629,12 @@ public partial class GameUi : Node, IGameTitleUi
 			_hudResolve.Apply(slides, active, statedOpacity, _hudStand.SwitchedOn);
 			_hudResolveTicks += System.Diagnostics.Stopwatch.GetTimestamp() - resolveBegan;
 
+			uint[]? iconTextures = null;
 			if (cadence || _hudStand.Generation != _lastWorldIconStandGen ||
 				_worldIcons.HasDeferredBuild || (_worldIconsTwo?.HasDeferredBuild ?? false))
 			{
 				_lastWorldIconStandGen = _hudStand.Generation;
-				uint[]? iconTextures = HudTextures(_hudStand);
+				iconTextures = HudTextures(_hudStand);
 				_worldIcons.Sample(_hudResolve.Drawn, _hudStand.Texts, iconTextures);
 				if ((Engine_Views.Split || _holdPromptTwo is not null) &&
 					_worldIconsTwo is not null && GodotObject.IsInstanceValid(_worldIconsTwo))
@@ -4660,7 +4661,7 @@ public partial class GameUi : Node, IGameTitleUi
 				{
 					_hudRegistryTexturesGeneration = _hud.Values.RegistryGeneration;
 					_wheelItemsTexturesGeneration = _wheelItems.Generation;
-					_hud.LiveTextures = ModWheelIcons(doc, HudTextures(_hudStand));
+					_hud.LiveTextures = ModWheelIcons(doc, iconTextures ?? HudTextures(_hudStand));
 				}
 
 				// AND THE TRANSFORMS: the stand's tracks and told writes — a meter's bar scale is its

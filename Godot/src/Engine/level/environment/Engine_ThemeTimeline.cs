@@ -600,12 +600,16 @@ public static class Engine_ThemeTimeline
         return o;
     }
 
-    public static ToneMapTheme BlendToneMap(ToneMapTheme a, ToneMapTheme b, float w)
+    public static ToneMapTheme BlendToneMap(ToneMapTheme a, ToneMapTheme b, float w) =>
+        BlendToneMapInto(a, b, w, new ToneMapTheme());
+
+    /// <summary>
+    /// <see cref="BlendToneMap"/> written into <paramref name="o"/>, every field of it, so a kept
+    /// instance comes out as a new one would.
+    /// </summary>
+    public static ToneMapTheme BlendToneMapInto(ToneMapTheme a, ToneMapTheme b, float w, ToneMapTheme o)
     {
-        var o = new ToneMapTheme
-        {
-            HasAny = a.HasAny || b.HasAny,
-        };
+        o.HasAny = a.HasAny || b.HasAny;
 
         for (int i = 0; i < ToneMapTheme.ParamCount; i++)
         {
@@ -727,13 +731,17 @@ public static class Engine_ThemeTimeline
         return o;
     }
 
-    public static CloudTheme BlendClouds(CloudTheme a, CloudTheme b, float w)
+    public static CloudTheme BlendClouds(CloudTheme a, CloudTheme b, float w) =>
+        BlendCloudsInto(a, b, w, new CloudTheme());
+
+    /// <summary>
+    /// <see cref="BlendClouds"/> written into <paramref name="o"/>, every field of it, so a kept
+    /// instance comes out as a new one would.
+    /// </summary>
+    public static CloudTheme BlendCloudsInto(CloudTheme a, CloudTheme b, float w, CloudTheme o)
     {
         CloudTheme near = w < 0.5f ? a : b;
-        var o = new CloudTheme
-        {
-            HasAny = a.HasAny || b.HasAny,
-        };
+        o.HasAny = a.HasAny || b.HasAny;
 
         int count = 0;
         for (int i = 0; i < 4; i++)

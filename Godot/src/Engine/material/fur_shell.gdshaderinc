@@ -285,7 +285,7 @@ void fragment() {
 			ambient_half = bake;
 		}
 		ALBEDO = max(albedo, vec3(0.0));
-		vec3 baked_gi = fable_sample_baked_gi(mapped_world, world_normal) * max(combined_ao, 0.15);
+		vec3 baked_gi = fable_sample_baked_gi_ao(mapped_world, world_normal, combined_ao);
 		EMISSION = max(albedo * (fable_ambient_occluded(ambient_half, combined_ao, darken) + baked_gi), vec3(0.0));
 
 		vec3 fog_t;

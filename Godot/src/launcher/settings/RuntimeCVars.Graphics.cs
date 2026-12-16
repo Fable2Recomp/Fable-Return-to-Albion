@@ -207,6 +207,10 @@ public static partial class RuntimeCVarsGodot
             + "characters at once within placed_shadow_range (Low: 1, Balanced: 2, High: 4, Ultra: 8). "
             + "Static world shadows are pre-baked separately at zero per-light pass cost."),
 
+        new("baked_gi_dynamic_lights_entities_only", LightingCategory, RuntimeCVarType.Bool, "true",
+            "When .lgi baked GI is active, restrict runtime StationaryHero dynamic lights to dynamic "
+            + "characters, creatures, and particles while static geometry receives full 1.0x baked GI."),
+
         new("sdfgi_enabled", LightingCategory, RuntimeCVarType.Bool, "false",
             "Legacy fallback only: enable Godot voxel SDFGI when no pre-baked .lgi GI volume is active. "
             + "Retired by default in favor of leak-free multi-bounce GPU-BVH baked lighting (.lgi).",

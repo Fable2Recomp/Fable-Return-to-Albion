@@ -49,7 +49,7 @@ bool intersect_aabb(vec3 origin, vec3 inv_dir, vec3 bmin, vec3 bmax, float t_min
 }
 
 bool trace_shadow_occluded(vec3 origin, vec3 target, float max_dist) {
-	if (max_dist <= 0.08) {
+	if (max_dist <= 0.35) {
 		return false;
 	}
 	vec3 delta = target - origin;
@@ -59,7 +59,8 @@ bool trace_shadow_occluded(vec3 origin, vec3 target, float max_dist) {
 		abs(dir.y) > 1e-8 ? 1.0 / dir.y : (dir.y >= 0.0 ? 1e8 : -1e8),
 		abs(dir.z) > 1e-8 ? 1.0 / dir.z : (dir.z >= 0.0 ? 1e8 : -1e8));
 
-	float t_limit = max_dist - 0.06;
+	float bulb_clearance = clamp(max_dist * 0.25, 0.20, 0.35);
+	float t_limit = max_dist - bulb_clearance;
 	float root_tmin;
 	if (!intersect_aabb(origin, inv_dir, bvh_nodes.nodes[0].xyz, bvh_nodes.nodes[1].xyz, 0.04, t_limit, root_tmin)) {
 		return false;

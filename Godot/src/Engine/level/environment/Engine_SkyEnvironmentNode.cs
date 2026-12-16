@@ -400,9 +400,13 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 
     private CloudTheme? _cloudStepEnd;
 
+    private readonly CloudTheme _cloudBlended = new();
+
     private ToneMapTheme? _toneMapStepStart;
 
     private ToneMapTheme? _toneMapStepEnd;
+
+    private readonly ToneMapTheme _toneMapBlended = new();
 
     private float _stepStart = float.NaN;
 

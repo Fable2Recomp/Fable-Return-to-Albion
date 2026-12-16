@@ -826,13 +826,23 @@ global uniform vec4 fable_baked_gi_grid = vec4(1.0, 1.0, 1.0, 1.0);
 global uniform vec4 fable_baked_gi_weights = vec4(1.0, 1.0, 1.0, 0.0);
 global uniform vec4 fable_baked_gi_sky_tint = vec4(1.0, 1.0, 1.0, 1.0);
 
-vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
+vec3 fable_sample_baked_gi_ao(vec3 world_pos, vec3 world_normal, float combined_ao) {
 	if (FABLE_UNIFIED <= 0.5 || fable_baked_gi_weights.w <= 0.001) {
 		return vec3(0.0);
 	}
 
-	vec3 uvw = clamp((world_pos - fable_baked_gi_bounds_min.xyz) * fable_baked_gi_bounds_inv.xyz, vec3(0.0), vec3(0.9999));
 	vec3 grid_dims = max(fable_baked_gi_grid.xyz, vec3(1.0));
+	vec3 cell_size = 1.0 / max(fable_baked_gi_bounds_inv.xyz * grid_dims, vec3(1e-4));
+	float probe_step = (cell_size.x + cell_size.y + cell_size.z) * (1.0 / 9.0);
+	vec3 biased_pos = world_pos + (world_normal * clamp(probe_step * 0.35, 0.12, 0.55));
+
+	vec3 uvw = (biased_pos - fable_baked_gi_bounds_min.xyz) * fable_baked_gi_bounds_inv.xyz;
+	if (any(lessThan(uvw, vec3(0.0))) || any(greaterThanEqual(uvw, vec3(1.0)))) {
+		return vec3(0.0);
+	}
+
+	vec3 margin = min(uvw, vec3(1.0) - uvw) * grid_dims;
+	float edge_fade = clamp(min(margin.x, min(margin.y, margin.z)) * 2.0, 0.0, 1.0);
 	vec3 cell_f = uvw * grid_dims;
 	ivec3 cell = clamp(ivec3(floor(cell_f)), ivec3(0), ivec3(grid_dims) - ivec3(1));
 	vec4 ind = texelFetch(fable_baked_gi_indirection, cell, 0);
@@ -864,7 +874,10 @@ vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
 	vec3 sky = fable_baked_gi_weights.z > 0.005
 		? textureLod(fable_baked_gi_sky, pool_uv, 0.0).rgb * fable_baked_gi_sky_tint.rgb * fable_baked_gi_weights.z
 		: vec3(0.0);
-	vec3 total = (indoor + night + sky) * fable_baked_gi_weights.w;
+
+	float lamp_ao = fable_direct_ao_for_light(combined_ao, false);
+	float sky_ao = max(combined_ao, 0.15);
+	vec3 total = ((indoor + night) * lamp_ao + (sky * sky_ao)) * (fable_baked_gi_weights.w * edge_fade);
 
 #ifndef FABLE_LITE
 	vec4 dir_info = textureLod(fable_baked_gi_dir, pool_uv, 0.0);
@@ -879,6 +892,10 @@ vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
 #endif
 
 	return max(total, vec3(0.0));
+}
+
+vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
+	return fable_sample_baked_gi_ao(world_pos, world_normal, 1.0);
 }
 
 vec2 fable_octahedral_uv(vec3 dir) {

@@ -1084,6 +1084,10 @@ public static partial class Engine_LevelLights
 			isDynamicTarget: false);
 		node.SetMeta(StaticBakedMeta, bakeRole == LightBakeRole.StaticBaked);
 		node.SetMeta(StationaryHeroMeta, bakeRole == LightBakeRole.StationaryHero);
+		if (light.IsSyntheticFlame || IsAlwaysOnFlameFixture(entityName))
+		{
+			node.SetMeta(SyntheticFlameMeta, true);
+		}
 		node.SetMeta(VolumetricFogScaleMeta, DefaultVolumetricFogScale);
 		ComputeEffectiveLightValues(node, out float unscaledInitialEnergy, out float initialEnergy, out float initialRange);
 		node.SetMeta(UnscaledBaseEnergyMeta, unscaledInitialEnergy);

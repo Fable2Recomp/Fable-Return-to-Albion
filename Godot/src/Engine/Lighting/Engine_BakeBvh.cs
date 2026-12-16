@@ -24,6 +24,7 @@ public static partial class Engine_LevelShadowMaps
 		public const uint FlagShadowCaster = 1u;
 		public const uint FlagTerrain = 2u;
 		public const uint FlagAoOccluder = 4u;
+		public const uint FlagVista = 8u;
 		public const uint DefaultFlags = FlagShadowCaster | FlagAoOccluder;
 		public const uint DefaultAlbedoRgb8 = 0x86827Au;
 
@@ -295,7 +296,7 @@ public static partial class Engine_LevelShadowMaps
 				int triIdx = indices[i];
 				ref readonly BvhTriangle tri = ref _triangles[triIdx];
 				mask |= SubtreeBitForTriangleFlags(tri.Flags);
-				if ((tri.Flags & BvhTriangle.FlagTerrain) == 0u)
+				if ((tri.Flags & (BvhTriangle.FlagTerrain | BvhTriangle.FlagVista)) == 0u)
 				{
 					hasProps = true;
 					ref readonly TriBounds tb = ref bounds[triIdx];
@@ -1668,6 +1669,7 @@ public static partial class Engine_LevelShadowMaps
 			bool isTree = block.ModelClass == PropModelClass.Tree;
 			string casterPath = isTree ? block.ShadowModelPath : block.ModelPath;
 			bool isFixtureModel = localFixturePaths.Contains(block.ModelPath) || IsLightFixtureModel(casterPath);
+			bool isVistaProp = IsVistaPropPath(block.ModelPath) || IsVistaPropPath(casterPath);
 			int writeIdx = blockTriOffsets[b];
 			int modelTriVerts = (modelVerts.Length / 3) * 3;
 
@@ -1680,7 +1682,9 @@ public static partial class Engine_LevelShadowMaps
 				bool castsLampShadow = casting != 0 &&
 					!isFixtureModel &&
 					!(instanceHash != 0u && lightHosts.Contains(instanceHash));
-				uint triFlags = BvhTriangle.FlagAoOccluder | (castsLampShadow ? BvhTriangle.FlagShadowCaster : 0u);
+				uint triFlags = BvhTriangle.FlagAoOccluder |
+					(castsLampShadow ? BvhTriangle.FlagShadowCaster : 0u) |
+					(isVistaProp ? BvhTriangle.FlagVista : 0u);
 
 				Transform3D inst = block.Instances[i];
 				uint blockAlbedoRgb8 = ClassifyBounceAlbedoRgb8(block.ModelPath, isTree);
@@ -1815,6 +1819,24 @@ public static partial class Engine_LevelShadowMaps
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	internal static Vector3 MirrorX(Vector3 v) => new(-v.X, v.Y, v.Z);
+
+	/// <summary>
+	/// Returns true when <paramref name="path"/> refers to a distant backdrop vista model
+	/// outside the playable region so <c>.lgi</c> bounds stay focused on playable geometry.
+	/// </summary>
+	public static bool IsVistaPropPath(string? path)
+	{
+		if (string.IsNullOrEmpty(path))
+		{
+			return false;
+		}
+
+		return path.Contains("/vistas/", StringComparison.OrdinalIgnoreCase) ||
+		       path.Contains("\\vistas\\", StringComparison.OrdinalIgnoreCase) ||
+		       path.Contains("/vista/", StringComparison.OrdinalIgnoreCase) ||
+		       path.Contains("\\vista\\", StringComparison.OrdinalIgnoreCase) ||
+		       path.Contains("vista_", StringComparison.OrdinalIgnoreCase);
+	}
 
 	/// <summary>
 	/// Returns true when <paramref name="path"/> refers to a distant non-playable vista backdrop heightfield

@@ -71,7 +71,7 @@ public sealed class StaticLightingContainer
 public static class Engine_LevelStaticLighting
 {
 	public const uint Magic = 0x49474652u; // "RFGI" little-endian
-	public const uint Version = 3u;
+	public const uint Version = 4u;
 	public const int BrickDim = 4;
 	public const int BrickVoxels = BrickDim * BrickDim * BrickDim;
 	private const int HeaderBytes = 64;
@@ -147,10 +147,10 @@ public static class Engine_LevelStaticLighting
 	public static (float CellSize, int RayCount, int Bounces, int MaxCellsPerAxis, int MaxBricks) GetPresetSettings(BakeQualityTier tier) =>
 		tier switch
 		{
-			BakeQualityTier.Low => (2.2f, 32, 1, 96, 6144),
-			BakeQualityTier.High => (1.0f, 128, 2, 160, 20480),
+			BakeQualityTier.Low => (1.8f, 32, 1, 112, 8192),
+			BakeQualityTier.High => (0.95f, 128, 2, 176, 24576),
 			BakeQualityTier.Ultra => (0.75f, 256, 2, 192, 32768),
-			_ => (1.45f, 64, 1, 128, 12288),
+			_ => (1.25f, 64, 1, 144, 16384),
 		};
 
 	public static void ReloadConfig()
@@ -183,13 +183,21 @@ public static class Engine_LevelStaticLighting
 		for (int i = 0; i < resolvedLights.Count; i++)
 		{
 			Engine_LevelLights.ResolvedLightInstance item = resolvedLights[i];
-			if (!item.Light.Active || item.Light.Range <= 0.05f || item.Light.Intensity <= 0.0f)
+			if (item.Light.Range <= 0.05f || item.Light.Intensity <= 0.0f)
 			{
 				continue;
 			}
 
+			Vector3 localOrigin = item.Transform.Origin;
+			Vector3 worldOrigin = new(-localOrigin.X, localOrigin.Y, localOrigin.Z);
 			bool isIndoorLight = !item.Light.IgnoreZoning &&
-				Refii.Level.Engine_BuildingVolumes.TryFindContaining(item.Transform.Origin, out _, out _);
+				Refii.Level.Engine_BuildingVolumes.TryFindContaining(worldOrigin, out _, out _);
+
+			bool includeInBake = item.Light.Active || (!isIndoorLight && !item.Light.IsFloatingAmbient);
+			if (!includeInBake)
+			{
+				continue;
+			}
 
 			Engine_LevelLights.ComputeEffectiveLightValues(
 				item.Light.Intensity,
@@ -210,7 +218,7 @@ public static class Engine_LevelStaticLighting
 				item.Light.FlickerRate);
 			bool isSpot = item.Light.Type == Engine_LevelLights.LightTypeSpot;
 			Engine_LevelLights.LightBakeRole role = Engine_LevelLights.ClassifyLightBakeRole(
-				item.Light.Active,
+				initialActive: true,
 				hasFlicker,
 				item.Light.CastShadows,
 				isSpot,
@@ -221,18 +229,17 @@ public static class Engine_LevelStaticLighting
 				continue;
 			}
 
-			Vector3 localOrigin = item.Transform.Origin;
-			Vector3 worldOrigin = new(-localOrigin.X, localOrigin.Y, localOrigin.Z);
 			Vector3 localForward = -item.Transform.Basis.Z;
 			Vector3 worldForward = new Vector3(-localForward.X, localForward.Y, localForward.Z).Normalized();
 			float halfAngle = Mathf.Clamp(item.Light.HalfAngleRadians, 0.05f, MathF.PI * 0.49f);
 			float spotCosLimit = MathF.Cos(MathF.Min(MathF.PI * 0.5f, halfAngle));
 
-			bool isAlwaysOnChannel = Engine_LevelLights.IsBakedAlwaysOnChannel(
+			bool isFlameFixture = Engine_LevelLights.IsAlwaysOnFlameFixture(item.EntityName);
+			bool isAlwaysOnChannel = item.Light.Active && Engine_LevelLights.IsBakedAlwaysOnChannel(
 				isIndoorLight,
 				item.Light.IsSyntheticFlame,
-				item.Light.Active,
-				hasFlicker);
+				isFlameFixture,
+				item.Light.Active);
 
 			result.Add(new BakeGiLightSpec(
 				item.LightKey,
@@ -256,7 +263,8 @@ public static class Engine_LevelStaticLighting
 	/// </summary>
 	public static SparseBrickLayout AllocateSparseBricks(
 		Engine_LevelShadowMaps.BvhTree worldBvh,
-		BakeQualityTier tier)
+		BakeQualityTier tier,
+		IReadOnlyList<BakeGiLightSpec>? lights = null)
 	{
 		(float baseCell, _, _, int maxCellsPerAxis, int maxBricks) = GetPresetSettings(tier);
 		Vector3 rawMin = worldBvh.HasPropBounds ? worldBvh.PropMin : worldBvh.RootMin;
@@ -265,6 +273,38 @@ public static class Engine_LevelStaticLighting
 		{
 			rawMin = Vector3.Zero;
 			rawMax = Vector3.One * 4.0f;
+		}
+
+		if (lights is { Count: > 0 })
+		{
+			Vector3 lightMin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+			Vector3 lightMax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+			for (int i = 0; i < lights.Count; i++)
+			{
+				BakeGiLightSpec l = lights[i];
+				Vector3 reach = new(l.MaxRange, l.MaxRange, l.MaxRange);
+				lightMin = lightMin.Min(l.WorldOrigin - reach);
+				lightMax = lightMax.Max(l.WorldOrigin + reach);
+			}
+
+			// Keep playable town bricks focused near the lit core rather than letting distant un-tagged
+			// backdrop props stretch cells out to multi-kilometre vista spans.
+			Vector3 litClampMin = lightMin - new Vector3(48.0f, 24.0f, 48.0f);
+			Vector3 litClampMax = lightMax + new Vector3(48.0f, 32.0f, 48.0f);
+			Vector3 clampedMin = rawMin.Max(litClampMin).Min(lightMin);
+			Vector3 clampedMax = rawMax.Min(litClampMax).Max(lightMax);
+			if (clampedMax.X - clampedMin.X >= 16.0f &&
+			    clampedMax.Y - clampedMin.Y >= 8.0f &&
+			    clampedMax.Z - clampedMin.Z >= 16.0f)
+			{
+				rawMin = clampedMin;
+				rawMax = clampedMax;
+			}
+			else
+			{
+				rawMin = rawMin.Min(lightMin);
+				rawMax = rawMax.Max(lightMax);
+			}
 		}
 
 		Vector3 bMin = rawMin - new Vector3(2.0f, 2.0f, 2.0f);
@@ -277,84 +317,46 @@ public static class Engine_LevelStaticLighting
 		float maxAxis = MathF.Max(extent.X, MathF.Max(extent.Y, extent.Z));
 		float cellSize = MathF.Max(baseCell, maxAxis / Math.Max(maxCellsPerAxis, 8));
 
-		int cellsX = Math.Clamp((int)MathF.Ceiling(extent.X / cellSize), 1, maxCellsPerAxis);
-		int cellsY = Math.Clamp((int)MathF.Ceiling(extent.Y / cellSize), 1, maxCellsPerAxis);
-		int cellsZ = Math.Clamp((int)MathF.Ceiling(extent.Z / cellSize), 1, maxCellsPerAxis);
-		Vector3 gridSize = new(cellsX * cellSize, cellsY * cellSize, cellsZ * cellSize);
-
-		bool[] occupied = new bool[cellsX * cellsY * cellsZ];
-		ReadOnlySpan<Engine_LevelShadowMaps.BvhTriangle> tris = worldBvh.Triangles;
-		float pad = cellSize * 0.75f;
-		for (int i = 0; i < tris.Length; i++)
-		{
-			ref readonly Engine_LevelShadowMaps.BvhTriangle tri = ref tris[i];
-			Vector3 tMin = tri.Min;
-			Vector3 tMax = tri.Max;
-			if (tMax.X + pad < bMin.X || tMin.X - pad > bMin.X + gridSize.X ||
-			    tMax.Y + pad < bMin.Y || tMin.Y - pad > bMin.Y + gridSize.Y ||
-			    tMax.Z + pad < bMin.Z || tMin.Z - pad > bMin.Z + gridSize.Z)
-			{
-				continue;
-			}
-
-			int x0 = Math.Clamp((int)MathF.Floor(((tMin.X - pad) - bMin.X) / cellSize), 0, cellsX - 1);
-			int x1 = Math.Clamp((int)MathF.Floor(((tMax.X + pad) - bMin.X) / cellSize), 0, cellsX - 1);
-			int y0 = Math.Clamp((int)MathF.Floor(((tMin.Y - pad) - bMin.Y) / cellSize), 0, cellsY - 1);
-			int y1 = Math.Clamp((int)MathF.Floor(((tMax.Y + pad) - bMin.Y) / cellSize), 0, cellsY - 1);
-			int z0 = Math.Clamp((int)MathF.Floor(((tMin.Z - pad) - bMin.Z) / cellSize), 0, cellsZ - 1);
-			int z1 = Math.Clamp((int)MathF.Floor(((tMax.Z + pad) - bMin.Z) / cellSize), 0, cellsZ - 1);
-
-			for (int cz = z0; cz <= z1; cz++)
-			{
-				int zOff = cz * cellsX * cellsY;
-				for (int cy = y0; cy <= y1; cy++)
-				{
-					int yOff = zOff + (cy * cellsX);
-					for (int cx = x0; cx <= x1; cx++)
-					{
-						occupied[yOff + cx] = true;
-					}
-				}
-			}
-		}
-
-		// Guarantee at least brick 0 exists if BVH had no overlapping triangles.
+		int cellsX = 1;
+		int cellsY = 1;
+		int cellsZ = 1;
+		Vector3 gridSize = Vector3.One;
+		bool[] occupied = Array.Empty<bool>();
 		int activeBricks = 0;
-		for (int i = 0; i < occupied.Length; i++)
-		{
-			if (occupied[i])
-			{
-				activeBricks++;
-			}
-		}
 
-		if (activeBricks == 0)
+		void RasterizeOccupancy(float size)
 		{
-			occupied[0] = true;
-			activeBricks = 1;
-		}
-		else if (activeBricks > maxBricks)
-		{
-			// Coarsen if dense open field exceeded maxBricks cleanly.
-			float grow = MathF.Cbrt((float)activeBricks / maxBricks) * 1.1f;
-			cellSize *= grow;
-			cellsX = Math.Clamp((int)MathF.Ceiling(extent.X / cellSize), 1, maxCellsPerAxis);
-			cellsY = Math.Clamp((int)MathF.Ceiling(extent.Y / cellSize), 1, maxCellsPerAxis);
-			cellsZ = Math.Clamp((int)MathF.Ceiling(extent.Z / cellSize), 1, maxCellsPerAxis);
-			gridSize = new Vector3(cellsX * cellSize, cellsY * cellSize, cellsZ * cellSize);
+			cellsX = Math.Clamp((int)MathF.Ceiling(extent.X / size), 1, maxCellsPerAxis);
+			cellsY = Math.Clamp((int)MathF.Ceiling(extent.Y / size), 1, maxCellsPerAxis);
+			cellsZ = Math.Clamp((int)MathF.Ceiling(extent.Z / size), 1, maxCellsPerAxis);
+			gridSize = new Vector3(cellsX * size, cellsY * size, cellsZ * size);
 			occupied = new bool[cellsX * cellsY * cellsZ];
-			pad = cellSize * 0.75f;
+			ReadOnlySpan<Engine_LevelShadowMaps.BvhTriangle> tris = worldBvh.Triangles;
+			float pad = size * 0.25f;
 			for (int i = 0; i < tris.Length; i++)
 			{
 				ref readonly Engine_LevelShadowMaps.BvhTriangle tri = ref tris[i];
+				if ((tri.Flags & Engine_LevelShadowMaps.BvhTriangle.FlagVista) != 0u)
+				{
+					continue;
+				}
+
 				Vector3 tMin = tri.Min;
 				Vector3 tMax = tri.Max;
-				int x0 = Math.Clamp((int)MathF.Floor(((tMin.X - pad) - bMin.X) / cellSize), 0, cellsX - 1);
-				int x1 = Math.Clamp((int)MathF.Floor(((tMax.X + pad) - bMin.X) / cellSize), 0, cellsX - 1);
-				int y0 = Math.Clamp((int)MathF.Floor(((tMin.Y - pad) - bMin.Y) / cellSize), 0, cellsY - 1);
-				int y1 = Math.Clamp((int)MathF.Floor(((tMax.Y + pad) - bMin.Y) / cellSize), 0, cellsY - 1);
-				int z0 = Math.Clamp((int)MathF.Floor(((tMin.Z - pad) - bMin.Z) / cellSize), 0, cellsZ - 1);
-				int z1 = Math.Clamp((int)MathF.Floor(((tMax.Z + pad) - bMin.Z) / cellSize), 0, cellsZ - 1);
+				if (tMax.X + pad < bMin.X || tMin.X - pad > bMin.X + gridSize.X ||
+				    tMax.Y + pad < bMin.Y || tMin.Y - pad > bMin.Y + gridSize.Y ||
+				    tMax.Z + pad < bMin.Z || tMin.Z - pad > bMin.Z + gridSize.Z)
+				{
+					continue;
+				}
+
+				int x0 = Math.Clamp((int)MathF.Floor(((tMin.X - pad) - bMin.X) / size), 0, cellsX - 1);
+				int x1 = Math.Clamp((int)MathF.Floor(((tMax.X + pad) - bMin.X) / size), 0, cellsX - 1);
+				int y0 = Math.Clamp((int)MathF.Floor(((tMin.Y - pad) - bMin.Y) / size), 0, cellsY - 1);
+				int y1 = Math.Clamp((int)MathF.Floor(((tMax.Y + pad) - bMin.Y) / size), 0, cellsY - 1);
+				int z0 = Math.Clamp((int)MathF.Floor(((tMin.Z - pad) - bMin.Z) / size), 0, cellsZ - 1);
+				int z1 = Math.Clamp((int)MathF.Floor(((tMax.Z + pad) - bMin.Z) / size), 0, cellsZ - 1);
+
 				for (int cz = z0; cz <= z1; cz++)
 				{
 					int zOff = cz * cellsX * cellsY;
@@ -368,11 +370,65 @@ public static class Engine_LevelStaticLighting
 					}
 				}
 			}
+
+			if (lights is { Count: > 0 })
+			{
+				for (int i = 0; i < lights.Count; i++)
+				{
+					Vector3 o = lights[i].WorldOrigin;
+					if (o.X + 2.0f < bMin.X || o.X - 2.0f > bMin.X + gridSize.X ||
+					    o.Y + 2.0f < bMin.Y || o.Y - 2.0f > bMin.Y + gridSize.Y ||
+					    o.Z + 2.0f < bMin.Z || o.Z - 2.0f > bMin.Z + gridSize.Z)
+					{
+						continue;
+					}
+
+					int x0 = Math.Clamp((int)MathF.Floor(((o.X - 2.0f) - bMin.X) / size), 0, cellsX - 1);
+					int x1 = Math.Clamp((int)MathF.Floor(((o.X + 2.0f) - bMin.X) / size), 0, cellsX - 1);
+					int y0 = Math.Clamp((int)MathF.Floor(((o.Y - 2.0f) - bMin.Y) / size), 0, cellsY - 1);
+					int y1 = Math.Clamp((int)MathF.Floor(((o.Y + 2.0f) - bMin.Y) / size), 0, cellsY - 1);
+					int z0 = Math.Clamp((int)MathF.Floor(((o.Z - 2.0f) - bMin.Z) / size), 0, cellsZ - 1);
+					int z1 = Math.Clamp((int)MathF.Floor(((o.Z + 2.0f) - bMin.Z) / size), 0, cellsZ - 1);
+					for (int cz = z0; cz <= z1; cz++)
+					{
+						int zOff = cz * cellsX * cellsY;
+						for (int cy = y0; cy <= y1; cy++)
+						{
+							int yOff = zOff + (cy * cellsX);
+							for (int cx = x0; cx <= x1; cx++)
+							{
+								occupied[yOff + cx] = true;
+							}
+						}
+					}
+				}
+			}
+
 			activeBricks = 0;
 			for (int i = 0; i < occupied.Length; i++)
 			{
-				if (occupied[i]) activeBricks++;
+				if (occupied[i])
+				{
+					activeBricks++;
+				}
 			}
+		}
+
+		RasterizeOccupancy(cellSize);
+		if (activeBricks == 0)
+		{
+			occupied[0] = true;
+			activeBricks = 1;
+		}
+		else
+		{
+			for (int iter = 0; iter < 5 && activeBricks > maxBricks; iter++)
+			{
+				float grow = MathF.Cbrt((float)activeBricks / maxBricks) * 1.08f;
+				cellSize *= MathF.Max(grow, 1.05f);
+				RasterizeOccupancy(cellSize);
+			}
+
 			if (activeBricks == 0)
 			{
 				occupied[0] = true;
@@ -448,7 +504,7 @@ public static class Engine_LevelStaticLighting
 		bool liveGameplayPaced,
 		Engine_GpuBvhBaker.GpuBakeSession? gpuSession)
 	{
-		SparseBrickLayout layout = AllocateSparseBricks(worldBvh, tier);
+		SparseBrickLayout layout = AllocateSparseBricks(worldBvh, tier, lights);
 		(_, int rayCount, int bounces, _, _) = GetPresetSettings(tier);
 		int probeCount = layout.ProbePositions.Length;
 		float[] gpuProbeResults = new float[probeCount * 16]; // 4 vec4s per probe
@@ -652,7 +708,8 @@ public static class Engine_LevelStaticLighting
 				atten *= Math.Clamp((cosA - l.SpotCosLimit) / MathF.Max(1.0f - l.SpotCosLimit, 1e-4f), 0.0f, 1.0f);
 			}
 
-			if (atten <= 1e-4f || TraceAnyCpu(tris, pos, ldir, dist - 0.06f))
+			float bulbClearance = Math.Clamp(dist * 0.25f, 0.20f, 0.35f);
+			if (atten <= 1e-4f || (dist > 0.35f && TraceAnyCpu(tris, pos, ldir, dist - bulbClearance)))
 			{
 				continue;
 			}
@@ -1301,7 +1358,9 @@ public static class Engine_LevelStaticLighting
 
 		bool active = HasActiveVolume;
 		float sunFactor = frame.HasSky ? Math.Clamp(frame.SunEnergy / 1.5f, 0.0f, 1.0f) : 0.0f;
-		float nightWeight = frame.HasSky ? Math.Clamp(1.0f - (sunFactor * 1.15f), 0.0f, 1.0f) : 1.0f;
+		float skyNight = frame.HasSky ? Math.Clamp(1.0f - (sunFactor * 0.95f), 0.0f, 1.0f) : 1.0f;
+		float liveOutdoor = Engine_LevelLights.ComputeLiveOutdoorLightRatio();
+		float nightWeight = MathF.Max(skyNight, liveOutdoor);
 		Vector4 weights = new(1.0f, nightWeight, frame.HasSky ? 1.0f : 0.0f, active ? 1.0f : 0.0f);
 		_lastDynamicWeights = weights;
 		Vector4 skyTint = frame.HasSky

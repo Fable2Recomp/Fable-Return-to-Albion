@@ -29,7 +29,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 	public const string GlobalValidName = "fable_ssao_valid";
 
 	private const int TraceParamsBytes = 2 * 16 * 4 + 4 * 16; // 2 mat4 + 4 vec4 = 192 bytes
-	private const int BlurParamsBytes = 1 * 16 * 4 + 2 * 16;  // 1 mat4 + 2 vec4 = 96 bytes
+	private const int BlurParamsBytes = 1 * 16 * 4 + 3 * 16;  // 1 mat4 + 3 vec4 = 112 bytes
 
 	private static bool _globalsRegistered;
 	private static readonly Texture2Drd?[] _textures = new Texture2Drd?[2];
@@ -499,6 +499,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		WriteProjection(_blurFloats, ref bAt, in invProj);
 		WriteVec4(_blurFloats, ref bAt, traceSize.X, traceSize.Y, outSize.X, outSize.Y);
 		WriteVec4(_blurFloats, ref bAt, 1.0f / traceSize.X, 1.0f / traceSize.Y, 1.0f / outSize.X, 1.0f / outSize.Y);
+		WriteVec4(_blurFloats, ref bAt, numDirs, numSteps, 0.0f, 0.0f);
 		Buffer.BlockCopy(_blurFloats, 0, _blurBytes, 0, BlurParamsBytes);
 		if (!_blurParamsUploaded || !_blurBytes.AsSpan().SequenceEqual(_lastBlurBytes))
 		{

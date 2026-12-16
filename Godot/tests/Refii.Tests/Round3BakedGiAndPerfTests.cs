@@ -44,9 +44,9 @@ public sealed class Round3BakedGiAndPerfTests
     }
 
     [TestCase]
-    public void BakedGi_ConstantsAndAlwaysOnChannel_MatchV3FullBrightnessSpec()
+    public void BakedGi_ConstantsAndAlwaysOnChannel_MatchV4FullBrightnessSpec()
     {
-        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(3u);
+        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(4u);
         AssertThat(Engine_LevelLights.StationaryBakedDirectShare).IsEqual(1.0f);
         AssertThat(Engine_LevelLights.StationaryDynamicHeroScale).IsEqual(0.65f);
 
@@ -57,17 +57,17 @@ public sealed class Round3BakedGiAndPerfTests
         AssertThat(Engine_LevelLights.ComputeBakedGiDynamicEnergyScale(isStationaryHero: false, bakedGiActive: true))
             .IsEqual(1.0f);
 
-        // Indoors, synthetic flames, and always-on flickering braziers bake into Always-On; dusk lamps stay on Dusk/Night.
+        // Indoors, synthetic flames, and active outdoor flame fixtures bake into Always-On; outdoor streetlamps route to Night.
         AssertThat(Engine_LevelLights.IsBakedAlwaysOnChannel(
-            isIndoorLight: true, isSyntheticFlame: false, initialActive: false, hasProminentFlicker: false)).IsTrue();
+            isIndoorLight: true, isSyntheticFlame: false, isFlameFixture: false, initialActive: false)).IsTrue();
         AssertThat(Engine_LevelLights.IsBakedAlwaysOnChannel(
-            isIndoorLight: false, isSyntheticFlame: true, initialActive: false, hasProminentFlicker: false)).IsTrue();
+            isIndoorLight: false, isSyntheticFlame: true, isFlameFixture: false, initialActive: false)).IsTrue();
         AssertThat(Engine_LevelLights.IsBakedAlwaysOnChannel(
-            isIndoorLight: false, isSyntheticFlame: false, initialActive: true, hasProminentFlicker: true)).IsTrue();
+            isIndoorLight: false, isSyntheticFlame: false, isFlameFixture: true, initialActive: true)).IsTrue();
         AssertThat(Engine_LevelLights.IsBakedAlwaysOnChannel(
-            isIndoorLight: false, isSyntheticFlame: false, initialActive: true, hasProminentFlicker: false)).IsFalse();
+            isIndoorLight: false, isSyntheticFlame: false, isFlameFixture: false, initialActive: true)).IsFalse();
         AssertThat(Engine_LevelLights.IsBakedAlwaysOnChannel(
-            isIndoorLight: false, isSyntheticFlame: false, initialActive: false, hasProminentFlicker: true)).IsFalse();
+            isIndoorLight: false, isSyntheticFlame: false, isFlameFixture: true, initialActive: false)).IsFalse();
     }
 
     [TestCase]

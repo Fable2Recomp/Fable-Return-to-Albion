@@ -836,13 +836,13 @@ void fragment() {
 	// occlude both the GI and the ambient floor.
 	vec3 world_normal = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	EMISSION = final * (fable_ambient_occluded(vec3(0.0), combined_ao, darken)
-		+ (fable_sample_baked_gi(fable_world, world_normal) * max(combined_ao, 0.15)));
+		+ fable_sample_baked_gi_ao(fable_world, world_normal, combined_ao));
 	AO = combined_ao;
 #else
 	if (FABLE_UNIFIED > 0.999) {
 		vec3 world_normal = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 		EMISSION = final * (fable_ambient_occluded(vec3(0.0), combined_ao, darken)
-			+ (fable_sample_baked_gi(fable_world, world_normal) * max(combined_ao, 0.15)));
+			+ fable_sample_baked_gi_ao(fable_world, world_normal, combined_ao));
 		AO = combined_ao;
 	} else {
 	// D3D12 warning: `lightmap` uses `filter_linear` (no mipmaps) and sits inside divergent

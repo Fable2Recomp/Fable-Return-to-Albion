@@ -266,10 +266,66 @@ public static partial class Engine_LevelLights
 		lock (FxRegistry)
 		{
 			_fxLightCacheFrame = ulong.MaxValue;
+			_outdoorRatioCacheFrame = ulong.MaxValue;
 		}
 
 		Engine_LightFlicker.RefreshAllBaseValues();
 		Engine_LightTable.Refresh();
+	}
+
+	private static StringName? _syntheticFlameMetaName;
+	private static StringName? _runtimeActiveMetaName;
+	private static StringName SyntheticFlameMetaName => _syntheticFlameMetaName ??= new StringName(SyntheticFlameMeta);
+	private static StringName RuntimeActiveMetaName => _runtimeActiveMetaName ??= new StringName(RuntimeActiveMeta);
+	private static ulong _outdoorRatioCacheFrame = ulong.MaxValue;
+	private static float _cachedOutdoorRatio;
+
+	/// <summary>
+	/// Returns the fraction [0, 1] of placed outdoor non-flame fixtures that are currently active
+	/// according to the guest, so baked Night GI tracks dusk/overcast lamp activation accurately.
+	/// </summary>
+	public static float ComputeLiveOutdoorLightRatio()
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return 0f;
+		}
+
+		ulong frame = Engine.GetProcessFrames();
+		lock (FxRegistry)
+		{
+			if (_outdoorRatioCacheFrame != ulong.MaxValue && frame - _outdoorRatioCacheFrame < 8)
+			{
+				return _cachedOutdoorRatio;
+			}
+
+			int totalOutdoor = 0;
+			int activeOutdoor = 0;
+			for (int i = 0; i < FxRegistry.Count; i++)
+			{
+				Light3D node = FxRegistry[i];
+				if (!GodotObject.IsInstanceValid(node) || !Engine_LightZones.IsOutdoorLight(node))
+				{
+					continue;
+				}
+
+				if (node.HasMeta(SyntheticFlameMetaName) && node.GetMeta(SyntheticFlameMetaName).AsBool())
+				{
+					continue;
+				}
+
+				totalOutdoor++;
+				bool active = !node.HasMeta(RuntimeActiveMetaName) || node.GetMeta(RuntimeActiveMetaName).AsBool();
+				if (active)
+				{
+					activeOutdoor++;
+				}
+			}
+
+			_cachedOutdoorRatio = totalOutdoor > 0 ? (float)activeOutdoor / totalOutdoor : 0f;
+			_outdoorRatioCacheFrame = frame;
+			return _cachedOutdoorRatio;
+		}
 	}
 
 	/// <summary>Sum of nearby placed lights at a WORLD position, linear falloff, into `lit`.</summary>

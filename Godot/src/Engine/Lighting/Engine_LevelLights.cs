@@ -189,6 +189,9 @@ public static partial class Engine_LevelLights
 	/// <summary>Metadata key marking whether a spawned placed light is a hybrid <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
 	public const string StationaryHeroMeta = "refii_stationary_hero";
 
+	/// <summary>Metadata key marking whether a spawned light belongs to an always-on flame/brazier/torch fixture.</summary>
+	public const string SyntheticFlameMeta = "refii_synthetic_flame";
+
 	/// <summary>Fraction of direct radiance from <see cref="LightBakeRole.StationaryHero"/> fixtures baked into <c>.lgi</c> so static world surfaces receive 100% full-brightness illumination with zero pop-in at any distance.</summary>
 	public const float StationaryBakedDirectShare = 1.0f;
 
@@ -213,16 +216,39 @@ public static partial class Engine_LevelLights
 		(isStationaryHero && bakedGiActive) ? StationaryDynamicHeroScale : 1.0f;
 
 	/// <summary>
+	/// Returns true when a light's entity or fixture name represents an always-burning flame
+	/// source (torch, brazier, campfire, candle, hearth) that stays active during daytime. Pure.
+	/// </summary>
+	public static bool IsAlwaysOnFlameFixture(string? nameOrPath)
+	{
+		if (string.IsNullOrEmpty(nameOrPath))
+		{
+			return false;
+		}
+
+		return nameOrPath.Contains("torch", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("brazier", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("campfire", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("bonfire", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("firegrate", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("fireplace", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("candle", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("candelabra", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("hearth", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("flame", StringComparison.OrdinalIgnoreCase);
+	}
+
+	/// <summary>
 	/// Returns true when a baked light belongs in the Always-On (<c>IndoorRgb9E5</c>) channel rather
-	/// than the dusk/night channel: indoor fixtures and always-on outdoor flames/braziers/torches
-	/// remain visible in baked GI at midday instead of dropping out to zero. Pure.
+	/// than the dusk/night channel: indoor fixtures and always-burning flames/braziers/torches
+	/// remain visible in baked GI at midday, while outdoor streetlamps route to Night. Pure.
 	/// </summary>
 	public static bool IsBakedAlwaysOnChannel(
 		bool isIndoorLight,
 		bool isSyntheticFlame,
-		bool initialActive,
-		bool hasProminentFlicker) =>
-		isIndoorLight || isSyntheticFlame || (initialActive && hasProminentFlicker);
+		bool isFlameFixture,
+		bool initialActive = true) =>
+		isIndoorLight || isSyntheticFlame || (initialActive && isFlameFixture);
 
 	/// <summary>Returns whether <paramref name="node"/> is marked as a <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
 	public static bool IsStationaryHero(Light3D node) =>
