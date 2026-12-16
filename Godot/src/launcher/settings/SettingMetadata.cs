@@ -1059,8 +1059,8 @@ public static class SettingMetadata
                 "Atmospheric light shafts through mist, trees, and cave openings.",
                 Order: 30),
             ["volumetric_fog_quality"] = new(
-                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "Volumetric Fog Grid Quality",
-                "3D froxel grid resolution for volumetric fog scattering.",
+                SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "Volumetric Fog & Shaft Quality",
+                "Froxel grid density and volumetric light-shaft resolution/crispness (Low: 1/4x, Balanced/High: 1/2x, Ultra: native 1:1).",
                 Order: 842, ContextualParentKey: "volumetric_fog"),
             ["volumetric_shaft_limit"] = new(
                 SettingsTab.Graphics, "Lighting & Shadows (Fine-Tuning)", SettingTier.Advanced, "Active Volumetric Light Shafts",

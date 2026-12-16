@@ -412,11 +412,13 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private readonly byte[] _pushHalo = new byte[48];
 
-    private readonly byte[] _pushShafts = new byte[40];
+    private readonly byte[] _pushShafts = new byte[64];
 
-    private readonly byte[] _pushFarShafts = new byte[32];
+    private readonly byte[] _pushFarShafts = new byte[48];
 
     private readonly byte[] _pushShaftUpsample = new byte[64];
+
+    private VolumetricShaftQuality _shaftQuality = new(2, 12, 6, 0.80f, 0.60f, 0.020f);
 
     private readonly float[] _shaftScratch = new float[ShaftBufferFloats];
 
@@ -822,7 +824,6 @@ public partial class Engine_PostFxEffect : CompositorEffect
         for (int i = 0; i < 2; i++)
         {
             _volShaftsSets[i].Release(_rd);
-            _volUpsampleSets[i].Release(_rd);
             FreeTexture(ref _shaftHalf[i]);
             FreeTexture(ref _shaftDepthHalf[i]);
             _shaftHalf[i] = CreateTexture(_halfSize.X, _halfSize.Y, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
@@ -833,6 +834,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 _shaftHistoryValid = false;
                 return false;
             }
+        }
+        for (int i = 0; i < _volUpsampleSets.Length; i++)
+        {
+            _volUpsampleSets[i].Release(_rd);
         }
 
         _shaftHistoryValid = false;
@@ -857,7 +862,6 @@ public partial class Engine_PostFxEffect : CompositorEffect
         for (int i = 0; i < 2; i++)
         {
             _volFarSets[i].Release(_rd);
-            _volUpsampleSets[i].Release(_rd);
             FreeTexture(ref _farShaftQuarter[i]);
             FreeTexture(ref _farShaftDepthQuarter[i]);
             _farShaftQuarter[i] = CreateTexture(_quarterSize.X, _quarterSize.Y, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
@@ -868,6 +872,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
                 _farShaftHistoryValid = false;
                 return false;
             }
+        }
+        for (int i = 0; i < _volUpsampleSets.Length; i++)
+        {
+            _volUpsampleSets[i].Release(_rd);
         }
 
         _farShaftHistoryValid = false;

@@ -110,7 +110,7 @@ public static class Engine_VolumetricLightShafts
 	/// Sticky score multiplier granted to a fixture that already emitted volumetric shafts on the
 	/// previous pass so near-tied lights never flicker in and out across frames.
 	/// </summary>
-	public const float ActiveHysteresisMultiplier = 1.15f;
+	public const float ActiveHysteresisMultiplier = 1.25f;
 
 	/// <summary>
 	/// Energy-preserving volumetric normalization gain for soft-core floating ambient lights.
@@ -523,6 +523,18 @@ public static class Engine_VolumetricLightShafts
 			_capsuleCount = 0;
 			_farActive = false;
 			_farLightCount = 0;
+		}
+	}
+
+	/// <summary>Clears ONLY the Tier-1 near volumetric shaft snapshot while keeping Tier-2 far active.</summary>
+	public static void HideNearVolume()
+	{
+		lock (SyncRoot)
+		{
+			_active = false;
+			_lightCount = 0;
+			_mistCount = 0;
+			_capsuleCount = 0;
 		}
 	}
 

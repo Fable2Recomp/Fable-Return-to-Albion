@@ -129,6 +129,15 @@ public partial class Engine_LightShadowBudget : Node
 	/// <summary>How long a shadow map takes to arrive or leave, and a budget-evicted on-screen light to fade out.</summary>
 	private const float FadeSeconds = 0.25f;
 
+	/// <summary>Smooth perceptual transition durations when coupled dynamic shadows promote/demote.</summary>
+	public const float CoupledFadeInSeconds = 0.75f;
+	public const float CoupledFadeOutSeconds = 0.45f;
+
+	/// <summary>Smooth volumetric shaft fade-in/out and brief Hi-Z occlusion grace durations.</summary>
+	public const float ShaftFadeInSeconds = 0.25f;
+	public const float ShaftFadeOutSeconds = 0.35f;
+	public const float VolumetricOcclusionGraceSeconds = 0.20f;
+
 	/// <summary>How long an on-screen light takes to ramp up when entering the camera frustum or light budget.</summary>
 	private const float FadeInSeconds = 0.08f;
 
@@ -236,6 +245,7 @@ public partial class Engine_LightShadowBudget : Node
 		public int BakedSlot;
 
 		/// <summary>Energy-conserving crossfade share in [0, 1] between baked direct (0.0) and live Godot Light3D (1.0).</summary>
+		public float DynamicProgress;
 		public float DynamicShare;
 		public float DynamicTarget;
 		public bool BakedVisible;
@@ -243,6 +253,10 @@ public partial class Engine_LightShadowBudget : Node
 		public float SoftCoreRadius;
 		public float ZoneMaskFloat;
 		public float LastLightOracleFar;
+		public bool FarShaftActive;
+		public float NearShaftFade;
+		public float FarShaftFade;
+		public float VolumetricOccludedTime;
 
 		// This pass.
 		public bool InTree;
@@ -323,6 +337,10 @@ public partial class Engine_LightShadowBudget : Node
 	private static readonly int[] _cachedShaftFixtures = new int[Engine_VolumetricLightShafts.MaxShaftLights];
 
 	private static int _cachedShaftCount;
+
+	private static readonly int[] _cachedFarShaftFixtures = new int[Engine_VolumetricLightShafts.MaxFarLights];
+
+	private static int _cachedFarShaftCount;
 
 	private static bool _cachedShaftValid;
 
@@ -544,6 +562,7 @@ public partial class Engine_LightShadowBudget : Node
 		_viewsLast = 0;
 		_wantedCount = 0;
 		_cachedShaftCount = 0;
+		_cachedFarShaftCount = 0;
 		_cachedShaftValid = false;
 	}
 

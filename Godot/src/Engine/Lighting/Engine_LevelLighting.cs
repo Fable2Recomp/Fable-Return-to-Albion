@@ -214,7 +214,7 @@ public static class Engine_LevelLighting
 			_ => (48, 48),
 		};
 
-	private static string VolumetricFogQuality
+	internal static string VolumetricFogQuality
 	{
 		get
 		{

@@ -117,8 +117,9 @@ public sealed class BugsPerfAndPostPr121Tests
         AssertThat(Engine_LevelLighting.ResolveBlendSplits(false, 4, 4096)).IsFalse();
 
         AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(1920, 1080), 2048)).IsEqual(4);
-        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(2560, 1440), 4096)).IsEqual(4);
+        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(2560, 1440), 4096)).IsEqual(2);
         AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(1920, 1080), 4096)).IsEqual(2);
+        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(5120, 1440), 8192)).IsEqual(1);
 
         int prevMaxShafts = Engine_VolumetricLightShafts.MaxActiveShaftLights;
         try

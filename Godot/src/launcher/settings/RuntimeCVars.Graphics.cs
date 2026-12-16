@@ -430,7 +430,8 @@ public static partial class RuntimeCVarsGodot
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("volumetric_fog_quality", LightingCategory, RuntimeCVarType.String, "balanced",
-            "3D Volumetric Fog froxel grid density: Low/Balanced (48x48), High (64x48), Ultra (64x64).",
+            "Volumetric fog froxel grid and near light-shaft resolution/crispness: Low (1/4x, 8 steps), "
+            + "Balanced (1/2x, 12 steps), High (1/2x crisp, 16 steps), Ultra (native 1:1, 16 steps).",
             "low|Low,balanced|Balanced,high|High,ultra|Ultra",
             Capabilities: SettingCapabilities.ForwardPlus),
 

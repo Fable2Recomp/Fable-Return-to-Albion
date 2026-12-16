@@ -32,9 +32,9 @@ public sealed class CoupledLightAndShadowBudgetTests
         const float flickerRatio = 0.6f;
         const float expectedTotal = baseEnergy * flickerRatio;
 
-        // 1. Dynamic selection (1:1 light + shadow parity after crossfade completes)
-        CoupledStepResult promoted = Engine_LightShadowBudget.EvaluateCoupledBudgetStep(
-            currentDynamicShare: 0.0f,
+        // 1. Dynamic selection (1:1 light + shadow parity after 0.75 s perceptual crossfade completes)
+        CoupledStepResult midPromote = Engine_LightShadowBudget.EvaluateCoupledBudgetStep(
+            currentDynamicProgress: 0.0f,
             selectedDynamic: true,
             isBakedLight: true,
             guestActive: true,
@@ -47,19 +47,40 @@ public sealed class CoupledLightAndShadowBudgetTests
             maxBakedShadowRange: 60.0f,
             rawAtlasScale: 1.0f,
             deltaSeconds: 0.25f);
+        AssertThat(midPromote.NextDynamicProgress).IsLess(1.0f);
+        AssertThat(midPromote.NextDynamicShare).IsLess(1.0f);
+        AssertThat(midPromote.GodotShadowOpacity).IsEqual(1.0f);
+        AssertThat(midPromote.GodotEnergy + midPromote.BakedEnergy).IsEqualApprox(expectedTotal, 1e-4f);
+
+        CoupledStepResult promoted = Engine_LightShadowBudget.EvaluateCoupledBudgetStep(
+            currentDynamicProgress: 0.0f,
+            selectedDynamic: true,
+            isBakedLight: true,
+            guestActive: true,
+            bakedVisible: true,
+            baseEnergy: baseEnergy,
+            flickerRatio: flickerRatio,
+            eyeDist: 10.0f,
+            lightRange: 14.0f,
+            maxBakedLightRange: 150.0f,
+            maxBakedShadowRange: 60.0f,
+            rawAtlasScale: 1.0f,
+            deltaSeconds: Engine_LightShadowBudget.CoupledFadeInSeconds);
+        AssertThat(promoted.NextDynamicProgress).IsEqualApprox(1.0f, 1e-4f);
         AssertThat(promoted.NextDynamicShare).IsEqualApprox(1.0f, 1e-4f);
         AssertThat(promoted.GodotVisible).IsTrue();
         AssertThat(promoted.GodotShadowEnabled).IsTrue();
+        AssertThat(promoted.GodotShadowOpacity).IsEqual(1.0f);
         AssertThat(promoted.GodotEnergy).IsEqualApprox(expectedTotal, 1e-4f);
         AssertThat(promoted.BakedEnergy).IsEqualApprox(0.0f, 1e-4f);
 
-        // 2. Energy conservation across intermediate 0.25 s crossfade steps (both promoting and demoting)
-        float[] steps = [0.05f, 0.125f, 0.25f];
-        float shareUp = 0.0f;
-        foreach (float dt in steps)
+        // 2. Energy conservation across intermediate 0.75 s in / 0.45 s out crossfade steps (both promoting and demoting)
+        float[] stepsUp = [0.15f, 0.25f, 0.35f];
+        float progUp = 0.0f;
+        foreach (float dt in stepsUp)
         {
             CoupledStepResult r = Engine_LightShadowBudget.EvaluateCoupledBudgetStep(
-                currentDynamicShare: shareUp,
+                currentDynamicProgress: progUp,
                 selectedDynamic: true,
                 isBakedLight: true,
                 guestActive: true,
@@ -72,16 +93,19 @@ public sealed class CoupledLightAndShadowBudgetTests
                 maxBakedShadowRange: 60.0f,
                 rawAtlasScale: 1.0f,
                 deltaSeconds: dt);
-            shareUp = r.NextDynamicShare;
+            progUp = r.NextDynamicProgress;
             AssertThat(r.GodotEnergy + r.BakedEnergy).IsEqualApprox(expectedTotal, 1e-4f);
             AssertThat(r.GodotVisible).IsEqual(r.GodotShadowEnabled);
+            AssertThat(r.GodotShadowOpacity).IsEqual(r.GodotShadowEnabled ? 1.0f : 0.0f);
         }
+        AssertThat(progUp).IsEqualApprox(1.0f, 1e-4f);
 
-        float shareDown = 1.0f;
-        foreach (float dt in steps)
+        float[] stepsDown = [0.10f, 0.15f, 0.20f];
+        float progDown = 1.0f;
+        foreach (float dt in stepsDown)
         {
             CoupledStepResult r = Engine_LightShadowBudget.EvaluateCoupledBudgetStep(
-                currentDynamicShare: shareDown,
+                currentDynamicProgress: progDown,
                 selectedDynamic: false,
                 isBakedLight: true,
                 guestActive: true,
@@ -94,19 +118,20 @@ public sealed class CoupledLightAndShadowBudgetTests
                 maxBakedShadowRange: 60.0f,
                 rawAtlasScale: 1.0f,
                 deltaSeconds: dt);
-            shareDown = r.NextDynamicShare;
+            progDown = r.NextDynamicProgress;
             AssertThat(r.GodotEnergy + r.BakedEnergy).IsEqualApprox(expectedTotal, 1e-4f);
-            if (shareDown <= 0.001f)
+            if (progDown <= 0.001f)
             {
                 AssertThat(r.GodotVisible).IsFalse();
                 AssertThat(r.GodotShadowEnabled).IsFalse();
                 AssertThat(r.BakedEnergy).IsEqualApprox(expectedTotal, 1e-4f);
             }
         }
+        AssertThat(progDown).IsEqualApprox(0.0f, 1e-4f);
 
         // 3. Decoupled baked_shadow_range (60m) vs baked_light_range (150m): between 60m and 150m -> lit, shadow skipped (-1.0)
         CoupledStepResult midFar = Engine_LightShadowBudget.EvaluateCoupledBudgetStep(
-            currentDynamicShare: 0.0f,
+            currentDynamicProgress: 0.0f,
             selectedDynamic: false,
             isBakedLight: true,
             guestActive: true,
@@ -124,7 +149,7 @@ public sealed class CoupledLightAndShadowBudgetTests
 
         // Beyond maxBakedLightRange -> fully culled
         CoupledStepResult tooFar = Engine_LightShadowBudget.EvaluateCoupledBudgetStep(
-            currentDynamicShare: 0.0f,
+            currentDynamicProgress: 0.0f,
             selectedDynamic: false,
             isBakedLight: true,
             guestActive: true,

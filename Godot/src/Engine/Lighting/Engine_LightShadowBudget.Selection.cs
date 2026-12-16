@@ -60,11 +60,16 @@ public partial class Engine_LightShadowBudget
 					fixture.ShaftActive = was[slot].ShaftActive;
 					fixture.VisibilitySlot = was[slot].VisibilitySlot;
 					fixture.VolumetricSlot = was[slot].VolumetricSlot;
+					fixture.DynamicProgress = was[slot].DynamicProgress;
 					fixture.DynamicShare = was[slot].DynamicShare;
 					fixture.DynamicTarget = was[slot].DynamicTarget;
 					fixture.BakedVisible = was[slot].BakedVisible;
 					fixture.EyeDist = was[slot].EyeDist;
 					fixture.LastLightOracleFar = was[slot].LastLightOracleFar;
+					fixture.FarShaftActive = was[slot].FarShaftActive;
+					fixture.NearShaftFade = was[slot].NearShaftFade;
+					fixture.FarShaftFade = was[slot].FarShaftFade;
+					fixture.VolumetricOccludedTime = was[slot].VolumetricOccludedTime;
 					was[slot].VisibilitySlot = -1;
 					was[slot].VolumetricSlot = -1;
 				}
@@ -761,15 +766,16 @@ public partial class Engine_LightShadowBudget
 		float GodotShadowOpacity,
 		float BakedEnergy,
 		float BakedShadowFade,
-		float BakedAtlasScale);
+		float BakedAtlasScale,
+		float NextDynamicProgress = 0.0f);
 
 	/// <summary>
-	/// Evaluates one frame of the energy-conserving crossfade (<see cref="FadeSeconds"/> = 0.25s) between
-	/// a coupled live Godot <see cref="Light3D"/> (casting dynamic entity shadows) and its <see cref="Engine_BakedLightTable"/>
-	/// slot, keeping <c>GodotEnergy + BakedEnergy == BaseEnergy * flicker</c> and decoupling shadow range from light range. Pure.
+	/// Evaluates one frame of the perceptually smooth, energy-conserving crossfade (<see cref="CoupledFadeInSeconds"/> = 0.75s in,
+	/// <see cref="CoupledFadeOutSeconds"/> = 0.45s out) between a coupled live Godot <see cref="Light3D"/> (casting dynamic
+	/// entity shadows) and its <see cref="Engine_BakedLightTable"/> slot, keeping <c>GodotEnergy + BakedEnergy == BaseEnergy * flicker</c>. Pure.
 	/// </summary>
 	public static CoupledLightStepResult EvaluateCoupledBudgetStep(
-		float currentDynamicShare,
+		float currentDynamicProgress,
 		bool selectedDynamic,
 		bool isBakedLight,
 		bool guestActive,
@@ -786,27 +792,36 @@ public partial class Engine_LightShadowBudget
 		float safeBase = MathF.Max(baseEnergy, 0.0f);
 		float safeFlicker = MathF.Max(flickerRatio, 0.0f);
 		float targetShare = (guestActive && selectedDynamic) ? 1.0f : 0.0f;
-		float step = deltaSeconds > 0.0f ? deltaSeconds / FadeSeconds : 1.0f;
-		float nextShare = Mathf.MoveToward(Math.Clamp(currentDynamicShare, 0.0f, 1.0f), targetShare, step);
+		float clampedProgress = Math.Clamp(currentDynamicProgress, 0.0f, 1.0f);
+		float duration = targetShare > clampedProgress ? CoupledFadeInSeconds : CoupledFadeOutSeconds;
+		float step = deltaSeconds > 0.0f ? deltaSeconds / duration : 1.0f;
+		float nextProgress = Mathf.MoveToward(clampedProgress, targetShare, step);
 
 		if (!isBakedLight)
 		{
-			bool dynVis = guestActive && (bakedVisible || nextShare > 0.001f);
+			bool dynVis = guestActive && (bakedVisible || nextProgress > 0.001f);
 			return new CoupledLightStepResult(
-				NextDynamicShare: nextShare,
+				NextDynamicShare: nextProgress,
 				GodotVisible: dynVis,
-				GodotEnergy: dynVis ? safeBase * (bakedVisible ? 1.0f : nextShare) * safeFlicker : 0.0f,
-				GodotShadowEnabled: guestActive && nextShare > 0.001f,
-				GodotShadowOpacity: guestActive && nextShare > 0.001f ? nextShare : 0.0f,
+				GodotEnergy: dynVis ? safeBase * (bakedVisible ? 1.0f : nextProgress) * safeFlicker : 0.0f,
+				GodotShadowEnabled: guestActive && nextProgress > 0.001f,
+				GodotShadowOpacity: guestActive && nextProgress > 0.001f ? nextProgress : 0.0f,
 				BakedEnergy: 0.0f,
 				BakedShadowFade: 0.0f,
-				BakedAtlasScale: -1.0f);
+				BakedAtlasScale: -1.0f,
+				NextDynamicProgress: nextProgress);
 		}
 
-		bool godotVisible = guestActive && nextShare > 0.001f;
-		float godotEnergy = godotVisible ? safeBase * nextShare * safeFlicker : 0.0f;
-		bool godotShadow = godotVisible && nextShare > 0.001f;
-		float godotShadowOpacity = godotShadow ? nextShare : 0.0f;
+		// Perceptual curve: keep ShadowOpacity = 1.0 so unshadowed baked energy (1 - share) + dynamic energy (share)
+		// sums to 1.000 everywhere, while shadowed regions darken smoothly without quadratic slam.
+		float smooth = nextProgress * nextProgress * (3.0f - (2.0f * nextProgress));
+		float inv = 1.0f - smooth;
+		float dynamicShare = Math.Clamp(1.0f - (inv * inv), 0.0f, 1.0f);
+
+		bool godotVisible = guestActive && dynamicShare > 0.001f;
+		float godotEnergy = godotVisible ? safeBase * dynamicShare * safeFlicker : 0.0f;
+		bool godotShadow = godotVisible;
+		float godotShadowOpacity = godotShadow ? 1.0f : 0.0f;
 
 		float bakedDistFade = bakedVisible
 			? Math.Clamp((maxBakedLightRange + lightRange - eyeDist) / 12.0f, 0.0f, 1.0f)
@@ -815,19 +830,20 @@ public partial class Engine_LightShadowBudget
 			? Math.Clamp((maxBakedShadowRange + lightRange - eyeDist) / 10.0f, 0.0f, 1.0f)
 			: 0.0f;
 		float bakedEnergy = bakedVisible
-			? safeBase * (1.0f - nextShare) * bakedDistFade * safeFlicker
+			? safeBase * (1.0f - dynamicShare) * bakedDistFade * safeFlicker
 			: 0.0f;
 		float bakedAtlasScale = (rawAtlasScale > 0.0f && bakedShadowFade > 0.001f) ? rawAtlasScale : -1.0f;
 
 		return new CoupledLightStepResult(
-			NextDynamicShare: nextShare,
+			NextDynamicShare: dynamicShare,
 			GodotVisible: godotVisible,
 			GodotEnergy: godotEnergy,
 			GodotShadowEnabled: godotShadow,
 			GodotShadowOpacity: godotShadowOpacity,
 			BakedEnergy: bakedEnergy,
 			BakedShadowFade: bakedShadowFade,
-			BakedAtlasScale: bakedAtlasScale);
+			BakedAtlasScale: bakedAtlasScale,
+			NextDynamicProgress: nextProgress);
 	}
 
 	/// <summary>
@@ -928,7 +944,8 @@ public partial class Engine_LightShadowBudget
 				continue;
 			}
 
-			float casterRadius = f.DynamicShare > 0.5f ? f.Range + 1.5f : f.Range;
+			bool hadDynHold = f.DynamicTarget > 0.5f || f.DynamicShare > 0.25f;
+			float casterRadius = hadDynHold ? f.Range + 1.5f : f.Range;
 			if (!Refii.Game.GameEntities.HasDynamicCasterNear(f.At, casterRadius))
 			{
 				continue;
@@ -951,7 +968,7 @@ public partial class Engine_LightShadowBudget
 					f.IndoorBit,
 					f.Zone,
 					viewZone,
-					f.DynamicShare > 0.5f,
+					hadDynHold,
 					isFloatingAmbient: false);
 				if (score < bestScore)
 				{
@@ -984,7 +1001,7 @@ public partial class Engine_LightShadowBudget
 			for (int c = 0; c < slackReach && taken < maxDynamic; c++)
 			{
 				ref Fixture f = ref _fixtures[_candidates[c].Fixture];
-				if (f.DynamicShare > 0.5f && f.WantedBy == 0)
+				if ((f.DynamicTarget > 0.5f || f.DynamicShare > 0.25f) && f.WantedBy == 0)
 				{
 					f.WantedBy = 1;
 					f.DynamicTarget = 1.0f;
@@ -1062,7 +1079,7 @@ public partial class Engine_LightShadowBudget
 			float statedRange = isBaked ? Engine_LightTable.StatedRangeOf(f.Node, f.Range) : f.Range;
 
 			CoupledLightStepResult step = EvaluateCoupledBudgetStep(
-				f.DynamicShare,
+				f.DynamicProgress,
 				selectedDynamic: f.DynamicTarget > 0.5f,
 				isBakedLight: isBaked,
 				f.GuestActive,
@@ -1076,6 +1093,7 @@ public partial class Engine_LightShadowBudget
 				atlasRect.Z,
 				delta);
 
+			f.DynamicProgress = step.NextDynamicProgress;
 			f.DynamicShare = step.NextDynamicShare;
 			if (f.Node.Visible != step.GodotVisible)
 			{

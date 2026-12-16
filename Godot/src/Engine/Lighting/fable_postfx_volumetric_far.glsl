@@ -26,11 +26,14 @@ layout(push_constant, std430) uniform Push {
 	int frame_index;
 	float shaft_scale;
 	float max_ray_dist;
+	int ray_steps;
+	float pad0;
+	float pad1;
+	float pad2;
 } push;
 
 const int BASE_LIGHTS = 10;
 const int LIGHT_STRIDE = 4;
-const int RAY_STEPS = 4;
 const float INV_FOUR_PI = 0.07957747154;
 
 shared uint s_tile_max_dist_mm;
@@ -167,10 +170,26 @@ void main() {
 		return;
 	}
 
+	// Per-light tight-chord marching: every step is inside the active distant light's sphere.
 	float t_enter = t_scene;
 	float t_exit = 0.0;
-	uvec2 ray_light_mask = uvec2(0u);
+
+	float ign = fract(52.9829189 * fract(dot(vec2(coord), vec2(0.06711056, 0.00583715))));
+	float jitter = fract(ign + float(push.frame_index & 63) * 0.6180339887);
+
+	float fog_start = cam_origin_fog.w;
+	vec3 base_scattering = med_scat_aniso.xyz;
+	vec3 tint_dir = base_scattering / max(max(base_scattering.r, max(base_scattering.g, base_scattering.b)), 1e-5);
+	float anisotropy = med_scat_aniso.w;
+	float base_extinction = cam_up_ext.w;
+	float inv_atlas_size = buf.entries[8].w;
+	vec3 view_dir = -ray_dir;
+	int steps = clamp(push.ray_steps, 4, 16);
 	int tile_words = tile_light_mask.y != 0u ? 2 : 1;
+
+	vec3 accum_scatter = vec3(0.0);
+	float scatter_weight_sum = 0.0;
+	float scatter_t_sum = 0.0;
 
 	for (int word = 0; word < tile_words; word++) {
 		uint m = word == 0 ? tile_light_mask.x : tile_light_mask.y;
@@ -196,63 +215,25 @@ void main() {
 				continue;
 			}
 
+			vec4 flux_spot = buf.entries[base + 1];
+			float spot_cos = flux_spot.w;
+			vec4 spotdir_invr2 = buf.entries[base + 3];
+			if (spot_cos >= 0.0) {
+				if (dot(ray_dir * t0 - oc, spotdir_invr2.xyz) <= 0.0 && dot(ray_dir * t1 - oc, spotdir_invr2.xyz) <= 0.0) {
+					continue;
+				}
+			}
+
 			t_enter = min(t_enter, t0);
 			t_exit = max(t_exit, t1);
-			if (word == 0) {
-				ray_light_mask.x |= (1u << uint(bit));
-			} else {
-				ray_light_mask.y |= (1u << uint(bit));
-			}
-		}
-	}
+			vec4 atlas_rect = buf.entries[base + 2];
 
-	if (t_exit <= t_enter) {
-		imageStore(curr_far_img, coord, vec4(0.0));
-		return;
-	}
-
-	float span = t_exit - t_enter;
-	float dt = span / float(RAY_STEPS);
-
-	float ign = fract(52.9829189 * fract(dot(vec2(coord), vec2(0.06711056, 0.00583715))));
-	float jitter = fract(ign + float(push.frame_index & 63) * 0.6180339887);
-
-	float fog_start = cam_origin_fog.w;
-	vec3 base_scattering = med_scat_aniso.xyz;
-	vec3 tint_dir = base_scattering / max(max(base_scattering.r, max(base_scattering.g, base_scattering.b)), 1e-5);
-	float anisotropy = med_scat_aniso.w;
-	float base_extinction = cam_up_ext.w;
-	float inv_atlas_size = buf.entries[8].w;
-	vec3 view_dir = -ray_dir;
-	int word_count = ray_light_mask.y != 0u ? 2 : 1;
-
-	float enter_fog_dist = max(t_enter - fog_start, 0.0);
-	float transmittance = exp(-base_extinction * enter_fog_dist);
-	vec3 accum_scatter = vec3(0.0);
-	float scatter_weight_sum = 0.0;
-	float scatter_t_sum = 0.0;
-
-	for (int s = 0; s < RAY_STEPS; s++) {
-		float t = t_enter + (float(s) + jitter) * dt;
-		vec3 sample_pos = cam_origin + ray_dir * t;
-		float weight = mix(0.65, 1.0, clamp((t - fog_start) * 0.25, 0.0, 1.0));
-		vec3 sigma_s = max(base_scattering * weight * 1.65, tint_dir * 0.0020);
-		float sigma_t = max(base_extinction * weight, 0.0012);
-		float max_sigma_s = max(sigma_s.r, max(sigma_s.g, sigma_s.b));
-		vec3 step_in_scatter = vec3(0.0);
-
-		for (int word = 0; word < word_count; word++) {
-			uint mask = word == 0 ? ray_light_mask.x : ray_light_mask.y;
-			while (mask != 0u) {
-				int bit = findLSB(mask);
-				mask &= (mask - 1u);
-				int li = word * 32 + bit;
-				int base = BASE_LIGHTS + li * LIGHT_STRIDE;
-
-				vec4 pos_range = buf.entries[base];
+			float dt = (t1 - t0) / float(steps);
+			for (int s = 0; s < steps; s++) {
+				float t = t0 + (float(s) + jitter) * dt;
+				vec3 sample_pos = cam_origin + ray_dir * t;
 				vec3 light_to_world = sample_pos - pos_range.xyz;
 				float d2 = dot(light_to_world, light_to_world);
-				vec4 spotdir_invr2 = buf.entries[base + 3];
 				float u2 = d2 * spotdir_invr2.w;
 				if (u2 >= 1.0) {
 					continue;
@@ -262,8 +243,6 @@ void main() {
 				float d = d2 * inv_d;
 				vec3 l_dir = light_to_world * inv_d;
 
-				vec4 flux_spot = buf.entries[base + 1];
-				float spot_cos = flux_spot.w;
 				float cone_atten = 1.0;
 				if (spot_cos > -1.0) {
 					float cos_angle = dot(l_dir, spotdir_invr2.xyz);
@@ -278,26 +257,34 @@ void main() {
 				float phase = henyey_greenstein(dot(l_dir, view_dir), anisotropy);
 				vec3 unshadowed = flux_spot.rgb * (dist_atten * cone_atten * phase);
 				float peak_unshadowed = max(unshadowed.r, max(unshadowed.g, unshadowed.b));
+
+				float weight = mix(0.65, 1.0, clamp((t - fog_start) * 0.25, 0.0, 1.0));
+				float far_taper = 1.0 - smoothstep(100.0, push.max_ray_dist, t);
+				vec3 sigma_s = max(base_scattering * weight * 1.65, tint_dir * (0.0020 * far_taper));
+				float sigma_t = max(base_extinction * weight, 0.0012 * far_taper);
+				float max_sigma_s = max(sigma_s.r, max(sigma_s.g, sigma_s.b));
+				float transmittance = exp(-sigma_t * max(t - fog_start, 0.0));
 				if ((peak_unshadowed * max_sigma_s * dt * push.shaft_scale * transmittance) <= 2e-4) {
 					continue;
 				}
 
-				float stat_vis = sample_static_shadow_far(light_to_world, d, buf.entries[base + 2], inv_atlas_size);
+				float stat_vis = sample_static_shadow_far(light_to_world, d, atlas_rect, inv_atlas_size);
 				if (stat_vis <= 1e-3) {
 					continue;
 				}
 
-				step_in_scatter += unshadowed * stat_vis;
+				vec3 step_contrib = transmittance * sigma_s * (unshadowed * stat_vis * push.shaft_scale) * dt;
+				accum_scatter += step_contrib;
+				float w_step = max(step_contrib.r, max(step_contrib.g, step_contrib.b));
+				scatter_weight_sum += w_step;
+				scatter_t_sum += w_step * t;
 			}
 		}
+	}
 
-		float step_trans = exp(-sigma_t * dt);
-		vec3 step_contrib = transmittance * sigma_s * (step_in_scatter * push.shaft_scale) * dt;
-		accum_scatter += step_contrib;
-		float w_step = max(step_contrib.r, max(step_contrib.g, step_contrib.b));
-		scatter_weight_sum += w_step;
-		scatter_t_sum += w_step * t;
-		transmittance *= step_trans;
+	if (t_exit <= t_enter) {
+		imageStore(curr_far_img, coord, vec4(0.0));
+		return;
 	}
 
 	vec3 result = max(accum_scatter, vec3(0.0));
@@ -324,8 +311,8 @@ void main() {
 				float prev_t_scene = textureLod(prev_far_depth_tex, vec2(prev_u, prev_v), 0.0).r;
 				if (abs(prev_t_scene - t_scene) <= max(0.5, t_scene * 0.10) && prev_t_scene >= t_enter) {
 					vec3 history = max(textureLod(prev_far_tex, vec2(prev_u, prev_v), 0.0).rgb, vec3(0.0));
-					vec3 box_min = result * 0.35;
-					vec3 box_max = result * 2.0 + vec3(0.01);
+					vec3 box_min = result * 0.25;
+					vec3 box_max = result * 2.5 + vec3(0.03);
 					history = clamp(history, box_min, box_max);
 					result = mix(result, history, 0.88);
 				}

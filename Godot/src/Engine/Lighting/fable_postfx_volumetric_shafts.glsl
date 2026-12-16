@@ -33,7 +33,13 @@ layout(push_constant, std430) uniform Push {
 	int capsule_count;
 	int frame_index;
 	float shaft_scale;
+	int ray_steps;
+	float temporal_static_alpha;
+	float temporal_dyn_alpha;
+	float shadow_softness;
 	float pad0;
+	float pad1;
+	float pad2;
 } push;
 
 const int BASE_LIGHTS = 10;
@@ -43,7 +49,6 @@ const int MIST_STRIDE = 4;
 const int BASE_CAPSULES = 394;
 const int CAPSULE_STRIDE = 2;
 
-const int RAY_STEPS = 8;
 const float MAX_RAY_DIST = 80.0;
 const float INV_FOUR_PI = 0.07957747154;
 
@@ -207,14 +212,15 @@ float sample_static_shadow(
 		vec4 atlas_rect,
 		float node_range,
 		float indoor_from_outside,
-		float inv_atlas_size) {
+		float inv_atlas_size,
+		float shadow_softness) {
 	if (atlas_rect.z <= 0.0 || d <= 1e-4) {
 		return indoor_from_outside > 0.5 ? 0.0 : 1.0;
 	}
 
 	float d_receiver = indoor_from_outside > 0.5
-		? (d + 0.12)
-		: (d - max(0.04, d * 0.02));
+		? (d + 0.10)
+		: (d - max(0.03, d * shadow_softness));
 
 	vec2 tile_uv = octahedral_uv(light_to_world);
 	// Clamp slightly inside the octahedral tile border to prevent adjacent-tile bleed.
@@ -222,7 +228,7 @@ float sample_static_shadow(
 	vec2 uv = atlas_rect.xy + clamp(tile_uv * atlas_rect.z, vec2(border), vec2(max(atlas_rect.z - border, border)));
 
 	float d0 = textureLod(shadow_atlas_tex, vec3(uv, atlas_rect.w), 0.0).r;
-	float transition = max(0.08, d * 0.025);
+	float transition = max(0.04, d * shadow_softness);
 	float vis = smoothstep(d_receiver - transition, d_receiver, d0);
 	if (indoor_from_outside > 0.5) {
 		float wall_cutoff = max(node_range * 0.60, 3.2);
@@ -265,22 +271,27 @@ void main() {
 	float ray_len = length(ray_unnorm);
 	vec3 ray_dir = ray_unnorm / max(ray_len, 1e-6);
 
-	// Sample 2x2 full-res depth footprint and take maximum distance so foreground silhouette
-	// edges never truncate background shafts at reduced resolution.
+	// Sample exact depth at 1:1 (Ultra), or take conservative 2x2 maximum distance at reduced resolution
+	// so foreground silhouette edges never truncate background shafts.
 	float t_scene = MAX_RAY_DIST;
 	if (in_bounds) {
-		ivec2 scale_xy = max(push.full_size / max(push.half_size, ivec2(1)), ivec2(1));
-		ivec2 step_xy = max(scale_xy >> 1, ivec2(1));
-		ivec2 full_max = push.full_size - ivec2(1);
-		ivec2 full_base = min(coord * scale_xy, full_max);
-		float z00 = texelFetch(depth_tex, full_base, 0).r;
-		float z10 = texelFetch(depth_tex, min(full_base + ivec2(step_xy.x, 0), full_max), 0).r;
-		float z01 = texelFetch(depth_tex, min(full_base + ivec2(0, step_xy.y), full_max), 0).r;
-		float z11 = texelFetch(depth_tex, min(full_base + step_xy, full_max), 0).r;
+		float d_max;
+		if (push.half_size.x == push.full_size.x && push.half_size.y == push.full_size.y) {
+			d_max = linear_depth(texelFetch(depth_tex, coord, 0).r, depth_terms);
+		} else {
+			ivec2 scale_xy = max(push.full_size / max(push.half_size, ivec2(1)), ivec2(1));
+			ivec2 step_xy = max(scale_xy >> 1, ivec2(1));
+			ivec2 full_max = push.full_size - ivec2(1);
+			ivec2 full_base = min(coord * scale_xy, full_max);
+			float z00 = texelFetch(depth_tex, full_base, 0).r;
+			float z10 = texelFetch(depth_tex, min(full_base + ivec2(step_xy.x, 0), full_max), 0).r;
+			float z01 = texelFetch(depth_tex, min(full_base + ivec2(0, step_xy.y), full_max), 0).r;
+			float z11 = texelFetch(depth_tex, min(full_base + step_xy, full_max), 0).r;
 
-		float d_max = max(
-			max(linear_depth(z00, depth_terms), linear_depth(z10, depth_terms)),
-			max(linear_depth(z01, depth_terms), linear_depth(z11, depth_terms)));
+			d_max = max(
+				max(linear_depth(z00, depth_terms), linear_depth(z10, depth_terms)),
+				max(linear_depth(z01, depth_terms), linear_depth(z11, depth_terms)));
+		}
 		t_scene = min(d_max * ray_len, MAX_RAY_DIST);
 		imageStore(curr_half_depth_img, coord, vec4(t_scene, 0.0, 0.0, 0.0));
 		atomicMax(s_tile_max_dist_mm, uint(t_scene * 1000.0));
@@ -339,61 +350,10 @@ void main() {
 		return;
 	}
 
-	// Intersect pixel ray with tile's culled light spheres in deterministic distance-sorted order.
+	// Intersect pixel ray with tile's culled light spheres and march each light over its own
+	// tight chord [t0, t1] so every step falls inside the light's active sphere (0 wasted air steps).
 	float t_enter = t_scene;
 	float t_exit = 0.0;
-	uvec2 ray_light_mask = uvec2(0u);
-	int tile_words = tile_light_mask.y != 0u ? 2 : 1;
-
-	for (int word = 0; word < tile_words; word++) {
-		uint m = word == 0 ? tile_light_mask.x : tile_light_mask.y;
-		while (m != 0u) {
-			int bit = findLSB(m);
-			m &= (m - 1u);
-			int li = word * 32 + bit;
-			int base = BASE_LIGHTS + li * LIGHT_STRIDE;
-
-			vec4 pos_range = buf.entries[base];
-			vec3 oc = pos_range.xyz - cam_origin;
-			float r = pos_range.w;
-			float b = dot(oc, ray_dir);
-			float c = dot(oc, oc) - r * r;
-			float disc = b * b - c;
-			if (disc <= 0.0) {
-				continue;
-			}
-			float sq = sqrt(disc);
-			float t0 = max(b - sq, 0.0);
-			float t1 = min(b + sq, t_scene);
-			if (t1 <= t0) {
-				continue;
-			}
-
-			float spot_cos = buf.entries[base + 1].w;
-			if (spot_cos >= 0.0) {
-				vec3 spot_dir = buf.entries[base + 3].xyz;
-				if (dot(ray_dir * t0 - oc, spot_dir) <= 0.0 && dot(ray_dir * t1 - oc, spot_dir) <= 0.0) {
-					continue;
-				}
-			}
-
-			t_enter = min(t_enter, t0);
-			t_exit = max(t_exit, t1);
-			if (word == 0) {
-				ray_light_mask.x |= (1u << uint(bit));
-			} else {
-				ray_light_mask.y |= (1u << uint(bit));
-			}
-		}
-	}
-
-	if (t_exit <= t_enter) {
-		imageStore(curr_shaft_img, coord, vec4(0.0));
-		return;
-	}
-
-	float span = t_exit - t_enter;
-	float dt = span / float(RAY_STEPS);
 
 	// Temporally animated interleaved gradient noise.
 	float ign = fract(52.9829189 * fract(dot(vec2(coord), vec2(0.06711056, 0.00583715))));
@@ -407,49 +367,64 @@ void main() {
 	float inv_atlas_size = buf.entries[8].w;
 	vec3 view_dir = -ray_dir;
 	uint tile_mist_mask = s_tile_mist_mask;
-	int word_count = ray_light_mask.y != 0u ? 2 : 1;
+	int steps = clamp(push.ray_steps, 4, 24);
+	float shadow_softness = max(push.shadow_softness, 0.008);
+	int tile_words = tile_light_mask.y != 0u ? 2 : 1;
 
-	// Beer-Lambert transmittance from camera to t_enter.
-	float enter_fog_dist = max(t_enter - fog_start, 0.0);
-	float transmittance = exp(-base_extinction * enter_fog_dist);
 	vec3 accum_scatter = vec3(0.0);
 	float scatter_weight_sum = 0.0;
 	float scatter_t_sum = 0.0;
 	bool any_dynamic_caster = false;
 
-	for (int s = 0; s < RAY_STEPS; s++) {
-		float t = t_enter + (float(s) + jitter) * dt;
-		vec3 sample_pos = cam_origin + ray_dir * t;
+	for (int word = 0; word < tile_words; word++) {
+		uint m = word == 0 ? tile_light_mask.x : tile_light_mask.y;
+		while (m != 0u) {
+			int bit = findLSB(m);
+			m &= (m - 1u);
+			int li = word * 32 + bit;
+			int base = BASE_LIGHTS + li * LIGHT_STRIDE;
 
-		float atmos_ramp = clamp((t - fog_start) * 0.25, 0.0, 1.0);
-		float weight = mix(0.65, 1.0, atmos_ramp);
-		float local_dist_fade = 1.0 - smoothstep(20.0, 35.0, t);
-		vec3 local_floor = tint_dir * (0.0042 * mix(0.80, 1.0, atmos_ramp) * local_dist_fade);
-		vec3 sigma_s = max(base_scattering * weight * 1.65, local_floor);
-		float sigma_t = max(base_extinction * weight, 0.0022 * mix(0.75, 1.0, atmos_ramp) * local_dist_fade);
-		float max_sigma_s = max(sigma_s.r, max(sigma_s.g, sigma_s.b));
-		bool medium_evaluated = tile_mist_mask == 0u;
+			vec4 pos_range = buf.entries[base];
+			vec3 oc = pos_range.xyz - cam_origin;
+			float node_r = pos_range.w;
+			float b = dot(oc, ray_dir);
+			float c = dot(oc, oc) - node_r * node_r;
+			float disc = b * b - c;
+			if (disc <= 0.0) {
+				continue;
+			}
+			float sq = sqrt(disc);
+			float t0 = max(b - sq, 0.0);
+			float t1 = min(b + sq, t_scene);
+			if (t1 <= t0) {
+				continue;
+			}
 
-		vec3 step_in_scatter = vec3(0.0);
-
-		for (int word = 0; word < word_count; word++) {
-			uint mask = word == 0 ? ray_light_mask.x : ray_light_mask.y;
-			while (mask != 0u) {
-				int bit = findLSB(mask);
-				mask &= (mask - 1u);
-				int li = word * 32 + bit;
-				int base = BASE_LIGHTS + li * LIGHT_STRIDE;
-
-				vec4 pos_range = buf.entries[base];
-				vec3 light_to_world = sample_pos - pos_range.xyz;
-				float d2 = dot(light_to_world, light_to_world);
-				float node_r = pos_range.w;
-				if (d2 >= node_r * node_r) {
+			vec4 flux_spot = buf.entries[base + 1];
+			float spot_cos = flux_spot.w;
+			vec3 spot_dir = buf.entries[base + 3].xyz;
+			if (spot_cos >= 0.0) {
+				if (dot(ray_dir * t0 - oc, spot_dir) <= 0.0 && dot(ray_dir * t1 - oc, spot_dir) <= 0.0) {
 					continue;
 				}
+			}
 
-				vec4 flags = buf.entries[base + 4];
-				float u2 = d2 * flags.w;
+			t_enter = min(t_enter, t0);
+			t_exit = max(t_exit, t1);
+
+			vec4 atlas_rect = buf.entries[base + 2];
+			float soft_r = buf.entries[base + 3].w;
+			vec4 flags = buf.entries[base + 4];
+			float inv_stated_r2 = flags.w;
+			uint caster_mask = uint(flags.y + 0.5) | (uint(flags.z + 0.5) << 16);
+
+			float dt = (t1 - t0) / float(steps);
+			for (int s = 0; s < steps; s++) {
+				float t = t0 + (float(s) + jitter) * dt;
+				vec3 sample_pos = cam_origin + ray_dir * t;
+				vec3 light_to_world = sample_pos - pos_range.xyz;
+				float d2 = dot(light_to_world, light_to_world);
+				float u2 = d2 * inv_stated_r2;
 				if (u2 >= 1.0) {
 					continue;
 				}
@@ -458,11 +433,8 @@ void main() {
 				float d = d2 * inv_d;
 				vec3 l_dir = light_to_world * inv_d;
 
-				vec4 flux_spot = buf.entries[base + 1];
-				float spot_cos = flux_spot.w;
 				float cone_atten = 1.0;
 				if (spot_cos > -1.0) {
-					vec3 spot_dir = buf.entries[base + 3].xyz;
 					float cos_angle = dot(l_dir, spot_dir);
 					if (cos_angle <= spot_cos) {
 						continue;
@@ -470,9 +442,7 @@ void main() {
 					cone_atten = clamp((cos_angle - spot_cos) / max(1.0 - spot_cos, 1e-4), 0.0, 1.0);
 				}
 
-				// Pure-ALU windowed distance falloff & phase before any medium noise, shadow texture, or capsule fetches.
 				float nd = max(1.0 - u2 * u2, 0.0);
-				float soft_r = buf.entries[base + 3].w;
 				float dist_atten;
 				float phase;
 				if (soft_r > 0.0) {
@@ -484,36 +454,41 @@ void main() {
 					dist_atten = (nd * nd) * inversesqrt(d2 + 0.35);
 					phase = henyey_greenstein(dot(l_dir, view_dir), anisotropy);
 				}
+
 				vec3 unshadowed = flux_spot.rgb * (dist_atten * cone_atten * phase);
 				float peak_unshadowed = max(unshadowed.r, max(unshadowed.g, unshadowed.b));
 				if (peak_unshadowed <= 5e-4) {
 					continue;
 				}
 
-				// Lazily evaluate 24-trig mist_noise medium only once a step actually falls inside a live light's reach.
-				if (!medium_evaluated) {
+				float atmos_ramp = clamp((t - fog_start) * 0.25, 0.0, 1.0);
+				float weight = mix(0.65, 1.0, atmos_ramp);
+				float floor_amp = mix(0.0042, 0.0020, smoothstep(20.0, 40.0, t));
+				float floor_ext = mix(0.0022, 0.0012, smoothstep(20.0, 40.0, t));
+				vec3 sigma_s = max(base_scattering * weight * 1.65, tint_dir * (floor_amp * mix(0.80, 1.0, atmos_ramp)));
+				float sigma_t = max(base_extinction * weight, floor_ext * mix(0.75, 1.0, atmos_ramp));
+				if (tile_mist_mask != 0u) {
 					eval_local_medium(sample_pos, t, fog_start, base_scattering, tint_dir, base_extinction, tile_mist_mask, sigma_s, sigma_t);
-					max_sigma_s = max(sigma_s.r, max(sigma_s.g, sigma_s.b));
-					medium_evaluated = true;
 				}
 
-				if (max_sigma_s <= 1e-6 ||
-				    (peak_unshadowed * max_sigma_s * dt * push.shaft_scale * transmittance) <= 2e-4) {
+				float max_sigma_s = max(sigma_s.r, max(sigma_s.g, sigma_s.b));
+				float transmittance = exp(-sigma_t * max(t - fog_start, 0.0));
+				if (max_sigma_s <= 1e-6 || (peak_unshadowed * max_sigma_s * dt * push.shaft_scale * transmittance) <= 2e-4) {
 					continue;
 				}
 
 				float stat_vis = sample_static_shadow(
 					light_to_world,
 					d,
-					buf.entries[base + 2],
+					atlas_rect,
 					node_r,
 					flags.x,
-					inv_atlas_size);
+					inv_atlas_size,
+					shadow_softness);
 				if (stat_vis <= 1e-3) {
 					continue;
 				}
 
-				uint caster_mask = uint(flags.y + 0.5) | (uint(flags.z + 0.5) << 16);
 				float dyn_vis = 1.0;
 				if (caster_mask != 0u) {
 					dyn_vis = eval_dynamic_capsules(pos_range.xyz, light_to_world, caster_mask);
@@ -525,17 +500,18 @@ void main() {
 					}
 				}
 
-				step_in_scatter += unshadowed * (stat_vis * dyn_vis);
+				vec3 step_contrib = transmittance * sigma_s * (unshadowed * (stat_vis * dyn_vis) * push.shaft_scale) * dt;
+				accum_scatter += step_contrib;
+				float w_step = max(step_contrib.r, max(step_contrib.g, step_contrib.b));
+				scatter_weight_sum += w_step;
+				scatter_t_sum += w_step * t;
 			}
 		}
+	}
 
-		float step_trans = exp(-sigma_t * dt);
-		vec3 step_contrib = transmittance * sigma_s * (step_in_scatter * push.shaft_scale) * dt;
-		accum_scatter += step_contrib;
-		float w_step = max(step_contrib.r, max(step_contrib.g, step_contrib.b));
-		scatter_weight_sum += w_step;
-		scatter_t_sum += w_step * t;
-		transmittance *= step_trans;
+	if (t_exit <= t_enter) {
+		imageStore(curr_shaft_img, coord, vec4(0.0));
+		return;
 	}
 
 	vec3 result = max(accum_scatter, vec3(0.0));
@@ -563,13 +539,13 @@ void main() {
 				float depth_diff = abs(prev_t_scene - t_scene);
 				if (depth_diff <= max(0.35, t_scene * 0.12) && prev_t_scene >= t_enter) {
 					vec3 history = max(textureLod(prev_shaft_tex, vec2(prev_u, prev_v), 0.0).rgb, vec3(0.0));
-					// Soft variance/envelope clamp to suppress temporal lag on flickering or character-occluded shafts
-					// while smoothing out the IGN raymarch dither in unbounded HDR space.
 					float clamp_mult = any_dynamic_caster ? 1.65 : 2.25;
 					vec3 box_min = result * 0.25;
-					vec3 box_max = result * clamp_mult + vec3(0.015);
+					vec3 box_max = result * clamp_mult + vec3(0.025);
 					history = clamp(history, box_min, box_max);
-					float alpha = any_dynamic_caster ? 0.62 : 0.82;
+					float alpha = any_dynamic_caster
+						? clamp(push.temporal_dyn_alpha, 0.35, 0.85)
+						: clamp(push.temporal_static_alpha, 0.50, 0.90);
 					result = mix(result, history, alpha);
 				}
 			}

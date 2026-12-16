@@ -40,6 +40,9 @@ void main() {
 	ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
 	bool near_on = push.enabled_flags.x != 0;
 	bool far_on = push.enabled_flags.y != 0;
+	bool near_is_full = near_on &&
+		push.half_size.x == push.full_size.x &&
+		push.half_size.y == push.full_size.y;
 
 	ivec2 max_c = max(push.half_size - ivec2(1), ivec2(0));
 	ivec2 max_qc = max(push.quarter_size - ivec2(1), ivec2(0));
@@ -54,7 +57,30 @@ void main() {
 	}
 	barrier();
 
-	if (lid < 36u) {
+	if (near_is_full) {
+		if (coord.x < push.full_size.x && coord.y < push.full_size.y) {
+			vec3 direct = texelFetch(shaft_half_tex, coord, 0).rgb;
+			if (max(direct.r, max(direct.g, direct.b)) > 1e-6) {
+				atomicOr(s_any_shaft, 1u);
+			}
+		}
+		if (lid < 36u && far_on) {
+			int lx = int(lid % 6u);
+			int ly = int(lid / 6u);
+			ivec2 qc = clamp(qbase_min + ivec2(lx, ly), ivec2(0), max_qc);
+			vec3 sf = texelFetch(shaft_quarter_tex, qc, 0).rgb;
+			s_far[ly][lx] = sf;
+			s_t_quarter[ly][lx] = texelFetch(depth_quarter_tex, qc, 0).r;
+			if (max(sf.r, max(sf.g, sf.b)) > 1e-6) {
+				atomicOr(s_any_shaft, 2u);
+			}
+		} else if (lid < 36u) {
+			int lx = int(lid % 6u);
+			int ly = int(lid / 6u);
+			s_far[ly][lx] = vec3(0.0);
+			s_t_quarter[ly][lx] = 0.0;
+		}
+	} else if (lid < 36u) {
 		int lx = int(lid % 6u);
 		int ly = int(lid / 6u);
 		if (near_on) {
@@ -101,54 +127,58 @@ void main() {
 	vec3 shaft = vec3(0.0);
 
 	if ((s_any_shaft & 1u) != 0u) {
-		vec2 half_coord_f = uv * vec2(push.half_size) - 0.5;
-		ivec2 base_c = ivec2(floor(half_coord_f));
-		vec2 f = fract(half_coord_f);
+		if (near_is_full) {
+			shaft += max(texelFetch(shaft_half_tex, coord, 0).rgb, vec3(0.0));
+		} else {
+			vec2 half_coord_f = uv * vec2(push.half_size) - 0.5;
+			ivec2 base_c = ivec2(floor(half_coord_f));
+			vec2 f = fract(half_coord_f);
 
-		ivec2 hc00 = clamp(base_c, ivec2(0), max_c);
-		ivec2 hc10 = clamp(base_c + ivec2(1, 0), ivec2(0), max_c);
-		ivec2 hc01 = clamp(base_c + ivec2(0, 1), ivec2(0), max_c);
-		ivec2 hc11 = clamp(base_c + ivec2(1, 1), ivec2(0), max_c);
+			ivec2 hc00 = clamp(base_c, ivec2(0), max_c);
+			ivec2 hc10 = clamp(base_c + ivec2(1, 0), ivec2(0), max_c);
+			ivec2 hc01 = clamp(base_c + ivec2(0, 1), ivec2(0), max_c);
+			ivec2 hc11 = clamp(base_c + ivec2(1, 1), ivec2(0), max_c);
 
-		ivec2 lt00 = hc00 - base_min;
-		ivec2 lt10 = hc10 - base_min;
-		ivec2 lt01 = hc01 - base_min;
-		ivec2 lt11 = hc11 - base_min;
+			ivec2 lt00 = hc00 - base_min;
+			ivec2 lt10 = hc10 - base_min;
+			ivec2 lt01 = hc01 - base_min;
+			ivec2 lt11 = hc11 - base_min;
 
-		vec3 s00 = (lt00.x >= 0 && lt00.x < 6 && lt00.y >= 0 && lt00.y < 6) ? s_shaft[lt00.y][lt00.x] : texelFetch(shaft_half_tex, hc00, 0).rgb;
-		vec3 s10 = (lt10.x >= 0 && lt10.x < 6 && lt10.y >= 0 && lt10.y < 6) ? s_shaft[lt10.y][lt10.x] : texelFetch(shaft_half_tex, hc10, 0).rgb;
-		vec3 s01 = (lt01.x >= 0 && lt01.x < 6 && lt01.y >= 0 && lt01.y < 6) ? s_shaft[lt01.y][lt01.x] : texelFetch(shaft_half_tex, hc01, 0).rgb;
-		vec3 s11 = (lt11.x >= 0 && lt11.x < 6 && lt11.y >= 0 && lt11.y < 6) ? s_shaft[lt11.y][lt11.x] : texelFetch(shaft_half_tex, hc11, 0).rgb;
+			vec3 s00 = (lt00.x >= 0 && lt00.x < 6 && lt00.y >= 0 && lt00.y < 6) ? s_shaft[lt00.y][lt00.x] : texelFetch(shaft_half_tex, hc00, 0).rgb;
+			vec3 s10 = (lt10.x >= 0 && lt10.x < 6 && lt10.y >= 0 && lt10.y < 6) ? s_shaft[lt10.y][lt10.x] : texelFetch(shaft_half_tex, hc10, 0).rgb;
+			vec3 s01 = (lt01.x >= 0 && lt01.x < 6 && lt01.y >= 0 && lt01.y < 6) ? s_shaft[lt01.y][lt01.x] : texelFetch(shaft_half_tex, hc01, 0).rgb;
+			vec3 s11 = (lt11.x >= 0 && lt11.x < 6 && lt11.y >= 0 && lt11.y < 6) ? s_shaft[lt11.y][lt11.x] : texelFetch(shaft_half_tex, hc11, 0).rgb;
 
-		vec3 peak_s = max(max(s00, s10), max(s01, s11));
-		if (max(peak_s.r, max(peak_s.g, peak_s.b)) > 1e-6) {
-			float t00 = (lt00.x >= 0 && lt00.x < 6 && lt00.y >= 0 && lt00.y < 6) ? s_t_half[lt00.y][lt00.x] : texelFetch(depth_half_tex, hc00, 0).r;
-			float t10 = (lt10.x >= 0 && lt10.x < 6 && lt10.y >= 0 && lt10.y < 6) ? s_t_half[lt10.y][lt10.x] : texelFetch(depth_half_tex, hc10, 0).r;
-			float t01 = (lt01.x >= 0 && lt01.x < 6 && lt01.y >= 0 && lt01.y < 6) ? s_t_half[lt01.y][lt01.x] : texelFetch(depth_half_tex, hc01, 0).r;
-			float t11 = (lt11.x >= 0 && lt11.x < 6 && lt11.y >= 0 && lt11.y < 6) ? s_t_half[lt11.y][lt11.x] : texelFetch(depth_half_tex, hc11, 0).r;
+			vec3 peak_s = max(max(s00, s10), max(s01, s11));
+			if (max(peak_s.r, max(peak_s.g, peak_s.b)) > 1e-6) {
+				float t00 = (lt00.x >= 0 && lt00.x < 6 && lt00.y >= 0 && lt00.y < 6) ? s_t_half[lt00.y][lt00.x] : texelFetch(depth_half_tex, hc00, 0).r;
+				float t10 = (lt10.x >= 0 && lt10.x < 6 && lt10.y >= 0 && lt10.y < 6) ? s_t_half[lt10.y][lt10.x] : texelFetch(depth_half_tex, hc10, 0).r;
+				float t01 = (lt01.x >= 0 && lt01.x < 6 && lt01.y >= 0 && lt01.y < 6) ? s_t_half[lt01.y][lt01.x] : texelFetch(depth_half_tex, hc01, 0).r;
+				float t11 = (lt11.x >= 0 && lt11.x < 6 && lt11.y >= 0 && lt11.y < 6) ? s_t_half[lt11.y][lt11.x] : texelFetch(depth_half_tex, hc11, 0).r;
 
-			float t_full = min(lin_z, push.cam_proj_scales.z);
-			float inv_depth_sigma = 1.0 / max(0.20, t_full * 0.06);
+				float t_full = min(lin_z, push.cam_proj_scales.z);
+				float inv_depth_sigma = 1.0 / max(0.12, t_full * 0.035);
 
-			float ws00 = max((1.0 - f.x) * (1.0 - f.y), 1e-4);
-			float ws10 = max(f.x * (1.0 - f.y), 1e-4);
-			float ws01 = max((1.0 - f.x) * f.y, 1e-4);
-			float ws11 = max(f.x * f.y, 1e-4);
+				float ws00 = max((1.0 - f.x) * (1.0 - f.y), 1e-4);
+				float ws10 = max(f.x * (1.0 - f.y), 1e-4);
+				float ws01 = max((1.0 - f.x) * f.y, 1e-4);
+				float ws11 = max(f.x * f.y, 1e-4);
 
-			float w00 = ws00 * exp(-abs(t00 - t_full) * inv_depth_sigma);
-			float w10 = ws10 * exp(-abs(t10 - t_full) * inv_depth_sigma);
-			float w01 = ws01 * exp(-abs(t01 - t_full) * inv_depth_sigma);
-			float w11 = ws11 * exp(-abs(t11 - t_full) * inv_depth_sigma);
+				float w00 = ws00 * exp(-abs(t00 - t_full) * inv_depth_sigma);
+				float w10 = ws10 * exp(-abs(t10 - t_full) * inv_depth_sigma);
+				float w01 = ws01 * exp(-abs(t01 - t_full) * inv_depth_sigma);
+				float w11 = ws11 * exp(-abs(t11 - t_full) * inv_depth_sigma);
 
-			vec3 sum_scatter = s00 * w00 + s10 * w10 + s01 * w01 + s11 * w11;
-			float sum_weight = w00 + w10 + w01 + w11;
-			vec3 fallback_scatter = s00 * ws00 + s10 * ws10 + s01 * ws01 + s11 * ws11;
-			float fallback_weight = ws00 + ws10 + ws01 + ws11;
+				vec3 sum_scatter = s00 * w00 + s10 * w10 + s01 * w01 + s11 * w11;
+				float sum_weight = w00 + w10 + w01 + w11;
+				vec3 fallback_scatter = s00 * ws00 + s10 * ws10 + s01 * ws01 + s11 * ws11;
+				float fallback_weight = ws00 + ws10 + ws01 + ws11;
 
-			vec3 near_shaft = sum_weight > 1e-4
-				? (sum_scatter / sum_weight)
-				: (fallback_scatter / max(fallback_weight, 1e-4));
-			shaft += max(near_shaft, vec3(0.0));
+				vec3 near_shaft = sum_weight > 1e-4
+					? (sum_scatter / sum_weight)
+					: (fallback_scatter / max(fallback_weight, 1e-4));
+				shaft += max(near_shaft, vec3(0.0));
+			}
 		}
 	}
 

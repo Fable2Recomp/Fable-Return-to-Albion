@@ -975,7 +975,13 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(pushShaft.Slice(24, 4), capsuleCount);
         BitConverter.TryWriteBytes(pushShaft.Slice(28, 4), (int)(_frameIndex & 0x7FFFFFFF));
         BitConverter.TryWriteBytes(pushShaft.Slice(32, 4), Engine_PostFxParams.VolumetricShaftScale);
-        BitConverter.TryWriteBytes(pushShaft.Slice(36, 4), 0.0f);
+        BitConverter.TryWriteBytes(pushShaft.Slice(36, 4), _shaftQuality.NearRaySteps);
+        BitConverter.TryWriteBytes(pushShaft.Slice(40, 4), _shaftQuality.StaticTemporalAlpha);
+        BitConverter.TryWriteBytes(pushShaft.Slice(44, 4), _shaftQuality.DynamicTemporalAlpha);
+        BitConverter.TryWriteBytes(pushShaft.Slice(48, 4), _shaftQuality.ShadowSoftness);
+        BitConverter.TryWriteBytes(pushShaft.Slice(52, 4), 0.0f);
+        BitConverter.TryWriteBytes(pushShaft.Slice(56, 4), 0.0f);
+        BitConverter.TryWriteBytes(pushShaft.Slice(60, 4), 0.0f);
 
         Dispatch(
             _volShaftsPipeline,
@@ -1139,6 +1145,10 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(pushFar.Slice(20, 4), (int)(_frameIndex & 0x7FFFFFFF));
         BitConverter.TryWriteBytes(pushFar.Slice(24, 4), Engine_PostFxParams.VolumetricShaftScale);
         BitConverter.TryWriteBytes(pushFar.Slice(28, 4), _farMaxRangeCached);
+        BitConverter.TryWriteBytes(pushFar.Slice(32, 4), _shaftQuality.FarRaySteps);
+        BitConverter.TryWriteBytes(pushFar.Slice(36, 4), 0.0f);
+        BitConverter.TryWriteBytes(pushFar.Slice(40, 4), 0.0f);
+        BitConverter.TryWriteBytes(pushFar.Slice(44, 4), 0.0f);
 
         Dispatch(
             _volFarPipeline,

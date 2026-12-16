@@ -13,9 +13,57 @@ public partial class Engine_PostFxEffect
 
     private int _shaftDiv;
 
-    /// <summary>Selects volumetric shaft resolution divisor (quarter-res on Balanced/Low or &gt;= 2560px displays).</summary>
+    internal readonly record struct VolumetricShaftQuality(
+        int ShaftDiv,
+        int NearRaySteps,
+        int FarRaySteps,
+        float StaticTemporalAlpha,
+        float DynamicTemporalAlpha,
+        float ShadowSoftness);
+
+    /// <summary>
+    /// Resolves preset-scaled Tier-1 near volumetric shaft resolution, per-light raymarch step counts,
+    /// temporal blend weights, and shadow softness from <c>volumetric_fog_quality</c>. Pure.
+    /// </summary>
+    internal static VolumetricShaftQuality ResolveShaftQuality(Vector2I size, string? volumetricQuality)
+    {
+        string q = (volumetricQuality ?? "balanced").Trim().ToLowerInvariant();
+        return q switch
+        {
+            "low" => new VolumetricShaftQuality(
+                ShaftDiv: 4,
+                NearRaySteps: 8,
+                FarRaySteps: 4,
+                StaticTemporalAlpha: 0.85f,
+                DynamicTemporalAlpha: 0.65f,
+                ShadowSoftness: 0.025f),
+            "high" => new VolumetricShaftQuality(
+                ShaftDiv: 2,
+                NearRaySteps: 16,
+                FarRaySteps: 8,
+                StaticTemporalAlpha: 0.74f,
+                DynamicTemporalAlpha: 0.55f,
+                ShadowSoftness: 0.016f),
+            "ultra" => new VolumetricShaftQuality(
+                ShaftDiv: ((long)size.X * size.Y <= 8_500_000L) ? 1 : 2,
+                NearRaySteps: 16,
+                FarRaySteps: 8,
+                StaticTemporalAlpha: 0.68f,
+                DynamicTemporalAlpha: 0.50f,
+                ShadowSoftness: 0.012f),
+            _ => new VolumetricShaftQuality(
+                ShaftDiv: size.Y >= 1800 ? 3 : 2,
+                NearRaySteps: 12,
+                FarRaySteps: 6,
+                StaticTemporalAlpha: 0.80f,
+                DynamicTemporalAlpha: 0.60f,
+                ShadowSoftness: 0.020f),
+        };
+    }
+
+    /// <summary>Selects volumetric shaft resolution divisor for legacy shadow-map callers. Pure.</summary>
     internal static int ResolveShaftDiv(Vector2I size, int sunShadowMap) =>
-        (Math.Max(size.X, size.Y) >= 2560 || sunShadowMap < 4096) ? 4 : 2;
+        ResolveShaftQuality(size, sunShadowMap >= 8192 ? "ultra" : (sunShadowMap >= 4096 ? "high" : "low")).ShaftDiv;
 
     /// <summary>Asks the armed trap to write its ring on the next rendered frame.</summary>
     public static void RequestTrapDump() => _trapDumpRequested = true;
@@ -27,7 +75,9 @@ public partial class Engine_PostFxEffect
             return;
         }
 
-        int shaftDiv = ResolveShaftDiv(size, Engine_LevelLighting.SunShadowMap);
+        VolumetricShaftQuality shaftQuality = ResolveShaftQuality(size, Engine_LevelLighting.VolumetricFogQuality);
+        _shaftQuality = shaftQuality;
+        int shaftDiv = shaftQuality.ShaftDiv;
         if (_quarter.IsValid && size == _fullSize && shaftDiv == _shaftDiv)
         {
             return;
