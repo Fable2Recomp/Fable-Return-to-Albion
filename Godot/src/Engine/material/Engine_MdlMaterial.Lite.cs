@@ -183,36 +183,47 @@ public static partial class Engine_MdlMaterial
         (bool surfaceWeather, bool cloudShadows) = Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
         bool ormEnabled = Refii.Textures.Engine_TexSettings.OrmEnabled;
 
-        ReadOnlySpan<(string Path, bool Normal, bool Specular, bool Orm)> common =
+        ReadOnlySpan<(string Path, bool Normal, bool Specular, bool Orm, bool Emission, bool Envmap, bool Glass, bool FoliageNormals)> common =
         [
-            (Engine_ShaderFamily.StandardCulledPath, true, true, ormEnabled),
-            (Engine_ShaderFamily.StandardCulledPath, false, false, false),
-            (Engine_ShaderFamily.StandardCulledPath, true, false, ormEnabled),
-            (Engine_ShaderFamily.StandardCulledPath, false, true, ormEnabled),
-            (Engine_ShaderFamily.StandardPath, true, true, ormEnabled),
-            (Engine_ShaderFamily.StandardPath, false, false, false),
-            (Engine_ShaderFamily.StandardCutoutCulledPath, true, true, ormEnabled),
-            (Engine_ShaderFamily.StandardTranslucentPath, true, true, ormEnabled),
-            (Engine_ShaderFamily.StandardTreePath, true, false, false),
-            (Engine_ShaderFamily.StandardWindPath, true, false, false),
+            (Engine_ShaderFamily.StandardCulledPath, true, true, ormEnabled, false, false, false, false),
+            (Engine_ShaderFamily.StandardCulledPath, true, true, ormEnabled, false, true, false, false),
+            (Engine_ShaderFamily.StandardCulledPath, true, true, ormEnabled, true, false, false, false),
+            (Engine_ShaderFamily.StandardCulledPath, true, true, ormEnabled, true, true, false, false),
+            (Engine_ShaderFamily.StandardCulledPath, true, false, ormEnabled, false, false, false, false),
+            (Engine_ShaderFamily.StandardCulledPath, false, true, ormEnabled, false, false, false, false),
+            (Engine_ShaderFamily.StandardCulledPath, false, false, false, false, false, false, false),
+            (Engine_ShaderFamily.StandardPath, true, true, ormEnabled, false, false, false, false),
+            (Engine_ShaderFamily.StandardPath, true, true, ormEnabled, false, true, false, false),
+            (Engine_ShaderFamily.StandardPath, true, true, ormEnabled, true, true, false, false),
+            (Engine_ShaderFamily.StandardPath, false, false, false, false, false, false, false),
+            (Engine_ShaderFamily.StandardCutoutCulledPath, true, true, ormEnabled, false, false, false, false),
+            (Engine_ShaderFamily.StandardCutoutCulledPath, true, true, ormEnabled, false, false, false, true),
+            (Engine_ShaderFamily.StandardTranslucentPath, true, true, ormEnabled, false, false, false, false),
+            (Engine_ShaderFamily.StandardTranslucentPath, true, true, ormEnabled, false, true, true, false),
+            (Engine_ShaderFamily.StandardTranslucentCulledPath, true, true, ormEnabled, false, true, true, false),
+            (Engine_ShaderFamily.StandardTreePath, true, false, false, false, false, false, false),
+            (Engine_ShaderFamily.StandardTreePath, true, false, false, false, false, false, true),
+            (Engine_ShaderFamily.StandardWindPath, true, false, false, false, false, false, false),
         ];
 
-        foreach ((string path, bool normal, bool specular, bool orm) in common)
+        foreach ((string path, bool normal, bool specular, bool orm, bool emission, bool envmap, bool glass, bool foliageNormals) in common)
         {
             bool tree = path == Engine_ShaderFamily.StandardTreePath;
+            bool grass = path == Engine_ShaderFamily.StandardWindPath;
+            bool foliage = tree || path == Engine_ShaderFamily.StandardCutoutCulledPath;
             var facts = new Engine_ShaderSpecialisation.FullMaterialFacts(
                 Pbr: false,
                 Orm: orm,
-                Emission: false,
+                Emission: emission,
                 Premultiplied: false,
                 NormalMap: normal,
                 GrassBend: false,
                 Specular: specular,
-                Envmap: false,
-                Glass: false,
-                Foliage: tree,
-                Grass: path == Engine_ShaderFamily.StandardWindPath,
-                FoliageNormals: false,
+                Envmap: envmap,
+                Glass: glass,
+                Foliage: foliage && !grass,
+                Grass: grass,
+                FoliageNormals: foliageNormals,
                 Tree: tree);
             _ = Engine_ShaderSpecialisation.Load(
                 path,

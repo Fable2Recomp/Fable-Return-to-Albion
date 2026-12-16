@@ -34,7 +34,7 @@ public static partial class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 35;
+    public const int Revision = 36;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
@@ -130,8 +130,8 @@ public static partial class GraphicsPresets
             [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Near,
             [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = Refii.Level.Engine_AtmosphereExtinctionLut.FogDefault,
             [Refii.Lighting.Engine_LeanModern.Key] = "false",
-            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "4",
-            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.02",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "3",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.04",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey] = "false",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey] = "false",
@@ -173,7 +173,7 @@ public static partial class GraphicsPresets
             ["tree_shadow_reach"] = "stated",
             ["placed_light_limit"] = "4",
             ["placed_light_shadows"] = "true",
-            ["placed_shadow_limit"] = "2",
+            ["placed_shadow_limit"] = "1",
             ["texture_orm_height_enabled"] = "true",
             ["terrain_normal_maps"] = "true",
             ["debanding"] = "true",
@@ -181,7 +181,7 @@ public static partial class GraphicsPresets
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
             [Refii.Level.Engine_TreeSwayFar.Key] = "0",
             [Refii.Models.Engine_MeshCompression.Key] = "false",
-            [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "false",
+            [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "true",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "1",
             [Refii.Level.Engine_LevelProps.FoliageCellKey] = "0",
             [Refii.Physics.Engine_ClothBody.DistanceScaleKey] = "1.25",
@@ -261,7 +261,7 @@ public static partial class GraphicsPresets
         WithOverrides(ForwardBalanced, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [Refii.Models.Engine_ShaderVariant.Key] = "lite",
-            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "3",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "2",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.06",
             ["screen_space_aa"] = "fxaa",
             ["ssao_quality"] = "low",
@@ -309,7 +309,10 @@ public static partial class GraphicsPresets
             [Refii.Models.Engine_FurShellLods.Key] = "false",
             ["tree_shadow_reach"] = "full",
             ["placed_light_limit"] = "5",
-            ["placed_shadow_limit"] = "4",
+            ["placed_shadow_limit"] = "2",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "4",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.02",
+            [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "false",
             ["debanding"] = "true",
             [Refii.Physics.Engine_ClothBody.DistanceScaleKey] = "2",
             ["corpse_lifetime_seconds"] = "120",
@@ -332,7 +335,7 @@ public static partial class GraphicsPresets
             ["sun_shadow_distance"] = "250",
             ["sun_shadow_splits"] = "4",
             ["placed_light_limit"] = "7",
-            ["placed_shadow_limit"] = "6",
+            ["placed_shadow_limit"] = "4",
             [Refii.Physics.Engine_ClothBody.DistanceScaleKey] = "3",
             ["corpse_lifetime_seconds"] = "300",
         }, ForwardTier(Ultra)));
@@ -530,7 +533,7 @@ public static partial class GraphicsPresets
             Balanced when mobile => "50% resolution, Lite shaders, 2048 sun shadows where cast, baked GI + 4 hero lamps & tree billboards.",
             Balanced => "Native 100%, Full shaders, SMAA, 16x AF, optimized fog/GTAO, 2048 sun shadows & baked GI + 4 hero lamps.",
             High when mobile => "67% resolution, 120 m 2-cascade sun shadows, baked GI + 5 hero lamps, full foliage & terrain bumps.",
-            High => "Native 100%, SMAA, 16x AF, 4096 sun & 4 lamp shadows, baked GI + 5 hero lamps — recommended for discrete GPUs.",
+            High => "Native 100%, SMAA, 16x AF, 4096 sun & 2 lamp shadows, baked GI + 5 hero lamps — recommended for discrete GPUs.",
             Ultra when mobile => "85% resolution, Full shaders, HDR 2D color, High water, 200 m 4096 sun shadows & baked GI + 7 hero lamps.",
             Ultra => "Native 100%, maximum quality visuals: 8192 4-cascade sun shadows, full-res GTAO, ultra water/fur/glass & baked GI + 7 hero lamps.",
             _ => "One or more graphics or display scaling settings have been customized individually.",

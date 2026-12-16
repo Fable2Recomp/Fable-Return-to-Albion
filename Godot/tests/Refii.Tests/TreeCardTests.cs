@@ -135,11 +135,12 @@ public sealed class TreeCardTests
     public void DawnAndDuskRecaptureWithoutWaiting()
     {
         Vector3 sun = Vector3.Down, colour = new(2f, 1.8f, 1.5f), ambient = new(0.3f, 0.3f, 0.35f);
-        // 4% of the sun's colour waits for the minute; 8% goes at once.
+        // 4% of the sun's colour waits for the minute; 16% goes after the 8s twilight cooldown.
         AssertThat(Engine_TreeCardMaths.LightReason(sun, sun, colour, colour * 1.04f, ambient, ambient, 5.0)).IsNull();
         AssertThat(Engine_TreeCardMaths.LightReason(sun, sun, colour, colour * 1.04f, ambient, ambient, 61.0)).StartsWith("sun colour 4.0%");
-        AssertThat(Engine_TreeCardMaths.LightReason(sun, sun, colour, colour * 0.92f, ambient, ambient, 5.0)).StartsWith("sun colour 8.0%");
-        AssertThat(Engine_TreeCardMaths.LightReason(sun, sun, colour, colour, ambient, ambient * 1.1f, 5.0)).StartsWith("ambient 10.0%");
+        AssertThat(Engine_TreeCardMaths.LightReason(sun, sun, colour, colour * 0.84f, ambient, ambient, 5.0)).IsNull();
+        AssertThat(Engine_TreeCardMaths.LightReason(sun, sun, colour, colour * 0.84f, ambient, ambient, 9.0)).StartsWith("sun colour 16.0%");
+        AssertThat(Engine_TreeCardMaths.LightReason(sun, sun, colour, colour, ambient, ambient * 1.18f, 9.0)).StartsWith("ambient 18.0%");
         AssertThat(Engine_TreeCardMaths.LightReason(sun, sun, colour, colour, ambient, ambient * 1.04f, 5.0)).IsNull();
         // A sun that appears or goes.
         AssertThat(Engine_TreeCardMaths.LightReason(Vector3.Zero, sun, Vector3.Zero, colour, ambient, ambient, 1.0)).IsEqual("sun on");

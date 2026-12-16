@@ -72,10 +72,13 @@ public partial class Engine_PostFxHalos : Node
 		float SpriteU0 = 0f, float SpriteU1 = 1f, int LunarPhase = -1, Image? SpriteImage = null);
 
 	private static readonly Refii.Core.Engine_TracedLock Gate = new("post-FX halos");
+	private static readonly object HashIndexLock = new();
 	private static readonly List<Halo> Entries = new();
 	private static readonly Dictionary<string, SkyHalo> Sky = new();
 	private static readonly Dictionary<string, float> SkyVisibility = new();
 	private static readonly List<WorldHalo> Published = new();
+	private static Dictionary<uint, string>? _hashToPath;
+	private static int _spriteResetEpoch;
 	private static Rid _publishedArray;
 	private static Engine_PostFxHalos? _current;
 
@@ -178,7 +181,7 @@ public partial class Engine_PostFxHalos : Node
 	private readonly List<Image> _sprites = new();
 	private readonly List<Texture2DArray> _retained = new();
 	private readonly HashSet<uint> _reported = new();
-	private Dictionary<uint, string>? _hashToPath;
+	private int _appliedSpriteResetEpoch;
 	private Rid _arrayRd;
 	private bool _arrayDirty;
 
@@ -201,6 +204,7 @@ public partial class Engine_PostFxHalos : Node
 	/// <summary>Drops region-scoped halo entries, sky halos, and visibility tracking on region unload.</summary>
 	public static void ClearRegionCaches()
 	{
+		System.Threading.Interlocked.Increment(ref _spriteResetEpoch);
 		using (Gate.Hold())
 		{
 			Entries.Clear();
@@ -245,6 +249,18 @@ public partial class Engine_PostFxHalos : Node
 	{
 		using var _framePhase = Refii.Core.Engine_FramePhases.Measure("postfxhalos");
 		if (SkipUnseen()) return; // no chain to draw them: no sprites decoded, no array built
+		int resetEpoch = System.Threading.Volatile.Read(ref _spriteResetEpoch);
+		if (resetEpoch != _appliedSpriteResetEpoch)
+		{
+			_appliedSpriteResetEpoch = resetEpoch;
+			_spriteLayers.Clear();
+			_layers.Clear();
+			_sprites.Clear();
+			_retained.Clear();
+			_reported.Clear();
+			_arrayRd = default;
+			_arrayDirty = false;
+		}
 		_live.Clear();
 		_sky.Clear();
 		using (Gate.Hold())
@@ -538,7 +554,7 @@ public partial class Engine_PostFxHalos : Node
 				image = image.GetRegion(new Rect2I(x0, 0, x1 - x0, image.GetHeight()));
 			}
 
-			image.Resize(SpriteSize, SpriteSize, Image.Interpolation.Lanczos);
+			image.Resize(SpriteSize, SpriteSize, Image.Interpolation.Bilinear);
 			if (image.HasMipmaps())
 			{
 				image.ClearMipmaps();
@@ -581,7 +597,7 @@ public partial class Engine_PostFxHalos : Node
 			}
 
 			image.Convert(Image.Format.Rgba8);
-			image.Resize(SpriteSize, SpriteSize, Image.Interpolation.Lanczos);
+			image.Resize(SpriteSize, SpriteSize, Image.Interpolation.Bilinear);
 			if (image.HasMipmaps())
 			{
 				image.ClearMipmaps();
@@ -637,14 +653,25 @@ public partial class Engine_PostFxHalos : Node
 		}));
 	}
 
-	private string? ResolvePath(uint hash)
+	/// <summary>Pre-indexes FX halo sprite paths from game assets so the first active frame never stalls scanning directories.</summary>
+	public static IReadOnlyDictionary<uint, string>? WarmSpriteIndex()
 	{
-		if (_hashToPath is null)
+		if (System.Threading.Volatile.Read(ref _hashToPath) is { } ready)
 		{
-			Refii.Assets.Engine_GameAssets? assets = Refii.Assets.Engine_GameAssets.Instance;
-			if (assets is null || !assets.IsMounted)
+			return ready;
+		}
+
+		Refii.Assets.Engine_GameAssets? assets = Refii.Assets.Engine_GameAssets.Instance;
+		if (assets is null || !assets.IsMounted)
+		{
+			return null;
+		}
+
+		lock (HashIndexLock)
+		{
+			if (_hashToPath is not null)
 			{
-				return null;
+				return _hashToPath;
 			}
 
 			// The hash keys a RESOURCE NAME (rex_lhResourceName_ComputeHash — FNV-1 of the
@@ -662,9 +689,11 @@ public partial class Engine_PostFxHalos : Node
 				index.TryAdd(FxBank.Fnv1Lower(path), path);
 			}
 
-			_hashToPath = index;
+			System.Threading.Volatile.Write(ref _hashToPath, index);
+			return index;
 		}
-
-		return _hashToPath.TryGetValue(hash, out string? found) ? found : null;
 	}
+
+	private static string? ResolvePath(uint hash) =>
+		WarmSpriteIndex() is { } index && index.TryGetValue(hash, out string? found) ? found : null;
 }

@@ -73,9 +73,9 @@ public partial class Engine_LightShadowBudget : Node
 	/// <summary>Max dynamic entity shadow lights at once; <c>placed_shadow_limit</c>.</summary>
 	public static int MaxDynamicEntityShadowLights = ConfiguredShadowLimit();
 
-	/// <summary>Parses and clamps <c>placed_shadow_limit</c> from a config dictionary.</summary>
+	/// <summary>Parses and clamps <c>placed_shadow_limit</c> from a config dictionary (0 disables placed cube shadow maps).</summary>
 	public static int ParseShadowLimit(IReadOnlyDictionary<string, string> values) =>
-		Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(values, "placed_shadow_limit", DefaultShadowLimit), 1, 16);
+		Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(values, "placed_shadow_limit", DefaultShadowLimit), 0, 16);
 
 	private static int ConfiguredShadowLimit() =>
 		ParseShadowLimit(Refii.Core.Engine_RefiiConfig.Read(out _));
@@ -164,10 +164,16 @@ public partial class Engine_LightShadowBudget : Node
 		/// <summary>The energy the light is lit at when fully visible (the base_energy meta).</summary>
 		public float BaseEnergy;
 
+		/// <summary>The unscaled (1.0x) Modern base energy before baked-GI dynamic scaling, for volumetric light shafts.</summary>
+		public float UnscaledBaseEnergy;
+
 		/// <summary>Whether the data states CastShadows.</summary>
 		public bool Authored;
 
-		/// <summary>Whether the light is currently enabled by initial/runtime state (<c>refii_runtime_active</c>).</summary>
+		/// <summary>Whether the guest considers the light active (<c>refii_runtime_active</c>), independent of baked-GI hiding.</summary>
+		public bool GuestActive;
+
+		/// <summary>Whether the light is eligible for runtime dynamic lighting (<c>GuestActive</c> and not hidden by baked GI).</summary>
 		public bool RuntimeActive;
 
 		/// <summary>The light zone the fixture was resolved into, 0 unresolved.</summary>

@@ -75,7 +75,7 @@ public sealed class BakedGiHybridLightTests
 	}
 
 	[TestCase]
-	public void StationaryHeroBakeDirectShare_RetainsApprox65PercentDirectInCpuBake()
+	public void StationaryHeroBakeDirectShare_MatchesFullDirectInCpuBake()
 	{
 		uint flags = Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster | Engine_LevelShadowMaps.BvhTriangle.FlagAoOccluder;
 		var floor = new List<Engine_LevelShadowMaps.BvhTriangle>
@@ -98,7 +98,6 @@ public sealed class BakedGiHybridLightTests
 		Engine_LevelStaticLighting.BakeProbesCpu(bvh, new[] { staticLight }, probe, 8, 1, hasSky: false, null, staticOut);
 		Engine_LevelStaticLighting.BakeProbesCpu(bvh, new[] { heroLight }, probe, 8, 1, hasSky: false, null, heroOut);
 
-		AssertThat(heroOut[0]).IsGreater(staticOut[0] * 0.60f);
-		AssertThat(heroOut[0]).IsLess(staticOut[0] * 0.90f);
+		AssertThat(heroOut[0]).IsEqualApprox(staticOut[0], 1e-4f);
 	}
 }

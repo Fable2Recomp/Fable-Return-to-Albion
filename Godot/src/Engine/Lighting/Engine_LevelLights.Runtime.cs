@@ -138,7 +138,8 @@ public static partial class Engine_LevelLights
 			return;
 		}
 
-		ComputeEffectiveLightValues(node, out float baseEnergy, out float authoredRange);
+		ComputeEffectiveLightValues(node, out float unscaledBaseEnergy, out float baseEnergy, out float authoredRange);
+		node.SetMeta(UnscaledBaseEnergyMeta, unscaledBaseEnergy);
 		node.SetMeta(BaseEnergyMeta, baseEnergy);
 		node.SetMeta(AuthoredRangeMeta, authoredRange);
 		LightMetaGeneration++;
@@ -253,6 +254,7 @@ public static partial class Engine_LevelLights
 
 	public static void RefreshAllLightScales()
 	{
+		Engine_LightZones.RefreshMasks();
 		ApplyBakedGiLightVisibility(Engine_LevelStaticLighting.HasActiveVolume);
 		var snapshot = new List<Light3D>();
 		SnapshotLights(snapshot);
@@ -514,11 +516,12 @@ public static partial class Engine_LevelLights
 
 			if (!Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId()))
 			{
-				if (node.Visible != effectiveActive)
+				bool desiredVisible = effectiveActive && !IsHiddenByBakedGi(node);
+				if (node.Visible != desiredVisible)
 				{
-					node.Visible = effectiveActive;
+					node.Visible = desiredVisible;
 				}
-				if (!effectiveActive && node.ShadowEnabled)
+				if (!desiredVisible && node.ShadowEnabled)
 				{
 					node.ShadowEnabled = false;
 					node.ShadowOpacity = 0.0f;

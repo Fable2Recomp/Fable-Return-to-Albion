@@ -168,9 +168,9 @@ public sealed class BakedLightingAndPackTests
 		Engine_LevelStaticLighting.BakeProbesCpu(
 			bvh, new[] { staticLamp }, probePos, rayCount: 16, bounces: 2, hasSky: false, isCancelled: null, staticOut);
 
-		// StaticBaked includes 100% direct + bounce -> strictly brighter than StationaryHero (65% direct + bounce)
-		AssertThat(staticOut[0]).IsGreater(heroOnlyOut[0] + 0.1f);
-		// StationaryHero still receives non-zero baked direct share + warm bounce reflected off the warm brick floor/walls
+		// Both StaticBaked and StationaryHero bake 100% direct + bounce into .lgi (StationaryHero illuminates dynamic entities only at runtime)
+		AssertThat(heroOnlyOut[0]).IsEqualApprox(staticOut[0], 1e-4f);
+		// StationaryHero receives full baked direct + warm bounce reflected off the warm brick floor/walls
 		AssertThat(heroOnlyOut[0]).IsGreater(0.005f);
 
 		// Binary Serialize / TryDeserialize roundtrip

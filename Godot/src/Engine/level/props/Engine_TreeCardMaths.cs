@@ -127,7 +127,10 @@ public static class Engine_TreeCardMaths
     public const float ColourSoftShare = 0.03f;
 
     /// <summary>Share the sun's colour or the ambient moves before a recapture at once (dawn, dusk, weather).</summary>
-    public const float ColourHardShare = 0.06f;
+    public const float ColourHardShare = 0.15f;
+
+    /// <summary>Minimum elapsed seconds before a hard colour/ambient jump may trigger another tree-card recapture.</summary>
+    public const double MinHardLightRecaptureSeconds = 8.0;
 
     /// <summary>
     /// Seconds since the last full capture before a small light change recaptures. The game's clock turns
@@ -138,8 +141,8 @@ public static class Engine_TreeCardMaths
 
     /// <summary>
     /// Why the light wants the atlas captured again, or null: a sun that appeared or went at once; a
-    /// move past the hard limits at once; a move past the soft limits only once
-    /// <paramref name="seconds"/> since the last capture reach <see cref="LightSettleSeconds"/>.
+    /// move past the hard limits once <see cref="MinHardLightRecaptureSeconds"/> have passed; a move past
+    /// the soft limits only once <paramref name="seconds"/> since the last capture reach <see cref="LightSettleSeconds"/>.
     /// The reason names the input and its change, for the log.
     /// </summary>
     public static string? LightReason(
@@ -161,12 +164,13 @@ public static class Engine_TreeCardMaths
             return $"sun angle {angle:0.0} deg";
         }
 
-        if (sunShare > ColourHardShare || (settled && sunShare > ColourSoftShare))
+        bool hardCooldownElapsed = seconds >= MinHardLightRecaptureSeconds;
+        if ((hardCooldownElapsed && sunShare > ColourHardShare) || (settled && sunShare > ColourSoftShare))
         {
             return $"sun colour {sunShare * 100f:0.0}%";
         }
 
-        if (ambientShare > ColourHardShare || (settled && ambientShare > ColourSoftShare))
+        if ((hardCooldownElapsed && ambientShare > ColourHardShare) || (settled && ambientShare > ColourSoftShare))
         {
             return $"ambient {ambientShare * 100f:0.0}%";
         }

@@ -61,6 +61,15 @@ public static class Engine_GpuBvhBaker
 	/// <summary>Target GPU dispatch duration (ms) when baking live during gameplay (e.g. CVar reload).</summary>
 	public const double LiveGameplayTargetSliceMs = 6.0;
 
+	/// <summary>Tighter GPU dispatch duration (ms) for live-gameplay static GI slices so iGPUs hold 60 FPS.</summary>
+	public const double LiveGameplayGiTargetSliceMs = 3.5;
+
+	/// <summary>Maximum initial probe batch for live-gameplay GPU static GI baking before adaptive scaling.</summary>
+	public const int InitialLiveGiBatchProbes = 128;
+
+	/// <summary>Maximum initial probe batch for load-cover GPU static GI baking before adaptive scaling.</summary>
+	public const int InitialLoadGiBatchProbes = 4096;
+
 	/// <summary>Resolution of the 2D XZ local-subtree root lookup grid uploaded for GPU ground AO bakes.</summary>
 	public const int XzGridResolution = 256;
 
@@ -236,6 +245,22 @@ public static class Engine_GpuBvhBaker
 	{
 		int safeCap = Math.Max(1, hardCapLights);
 		return Math.Clamp(paceLive ? 1 : 2, 1, safeCap);
+	}
+
+	/// <summary>
+	/// Computes the next probe batch size for GPU static GI baking based on the last slice duration,
+	/// scaling quickly up under load cover and keeping slices small during live gameplay. Pure.
+	/// </summary>
+	public static int ComputeNextGiBatchSize(int currentBatch, double sliceMs, double targetMs, int hardCapBatch) =>
+		ComputeNextSliceUnits(currentBatch, sliceMs, targetMs, 128, Math.Max(128, hardCapBatch));
+
+	/// <summary>
+	/// Computes a conservative initial static GI probe batch size depending on whether live gameplay pacing is active. Pure.
+	/// </summary>
+	public static int ComputeInitialGiBatchProbes(int probeCount, bool paceLive)
+	{
+		int cap = Math.Min(Math.Max(1, probeCount), paceLive ? InitialLiveGiBatchProbes : InitialLoadGiBatchProbes);
+		return paceLive ? cap : Math.Max(64, cap);
 	}
 
 	/// <summary>
@@ -1225,9 +1250,9 @@ public static class Engine_GpuBvhBaker
 			}
 
 			bool paceLive = liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive;
-			int hardCapBatch = Math.Min(probeCount, paceLive ? 1024 : 4096);
-			int currentBatch = Math.Max(64, hardCapBatch);
-			int outBufBytes = hardCapBatch * 64; // 4 vec4s (64 bytes) per probe
+			int hardCapBatch = Math.Min(probeCount, paceLive ? 1024 : InitialLoadGiBatchProbes);
+			int currentBatch = ComputeInitialGiBatchProbes(probeCount, paceLive);
+			int outBufBytes = Math.Min(probeCount, InitialLoadGiBatchProbes) * 64; // 4 vec4s (64 bytes) per probe
 			byte[] push = new byte[32];
 
 			bool ownsDevice = gpuSession is null;
@@ -1344,21 +1369,15 @@ public static class Engine_GpuBvhBaker
 					probeOffset += batchCount;
 
 					double sliceMs = Stopwatch.GetElapsedTime(sliceStart).TotalMilliseconds;
-					double targetMs = (liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive)
-						? LiveGameplayTargetSliceMs
-						: LoadCoverTargetSliceMs;
-					if (sliceMs > targetMs * 1.5 && currentBatch > 128)
-					{
-						currentBatch = Math.Max(128, currentBatch / 2);
-					}
-					else if (sliceMs < targetMs * 0.45 && currentBatch < hardCapBatch)
-					{
-						currentBatch = Math.Min(hardCapBatch, currentBatch * 2);
-					}
+					bool paceLiveNow = liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive;
+					double targetMs = paceLiveNow ? LiveGameplayGiTargetSliceMs : LoadCoverTargetSliceMs;
+					int activeHardCap = Math.Min(probeCount, paceLiveNow ? 1024 : InitialLoadGiBatchProbes);
+					currentBatch = ComputeNextGiBatchSize(currentBatch, sliceMs, targetMs, activeHardCap);
 
-					if (liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive && probeOffset < probeCount)
+					if (paceLiveNow && probeOffset < probeCount)
 					{
-						Engine_BakePolicy.BetweenSteps();
+						Engine_ServerSyncs.WaitForNextDrawnFrame(
+							ComputeYieldFrames(sliceMs, LiveGameplayGiTargetSliceMs), 50, isCancelled);
 					}
 				}
 

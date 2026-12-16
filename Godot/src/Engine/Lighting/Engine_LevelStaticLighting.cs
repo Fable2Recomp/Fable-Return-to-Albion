@@ -71,7 +71,7 @@ public sealed class StaticLightingContainer
 public static class Engine_LevelStaticLighting
 {
 	public const uint Magic = 0x49474652u; // "RFGI" little-endian
-	public const uint Version = 2u;
+	public const uint Version = 3u;
 	public const int BrickDim = 4;
 	public const int BrickVoxels = BrickDim * BrickDim * BrickDim;
 	private const int HeaderBytes = 64;
@@ -228,6 +228,12 @@ public static class Engine_LevelStaticLighting
 			float halfAngle = Mathf.Clamp(item.Light.HalfAngleRadians, 0.05f, MathF.PI * 0.49f);
 			float spotCosLimit = MathF.Cos(MathF.Min(MathF.PI * 0.5f, halfAngle));
 
+			bool isAlwaysOnChannel = Engine_LevelLights.IsBakedAlwaysOnChannel(
+				isIndoorLight,
+				item.Light.IsSyntheticFlame,
+				item.Light.Active,
+				hasFlicker);
+
 			result.Add(new BakeGiLightSpec(
 				item.LightKey,
 				worldOrigin,
@@ -237,7 +243,7 @@ public static class Engine_LevelStaticLighting
 				isSpot,
 				worldForward,
 				spotCosLimit,
-				isIndoorLight,
+				isAlwaysOnChannel,
 				role));
 		}
 
@@ -628,7 +634,7 @@ public static class Engine_LevelStaticLighting
 
 			float dist = MathF.Sqrt(MathF.Max(dist2, 1e-6f));
 			Vector3 ldir = toLight / dist;
-			float ndotl = useNormal ? Math.Clamp(normal.Dot(ldir), 0.0f, 1.0f) : 0.72f;
+			float ndotl = useNormal ? Math.Clamp(normal.Dot(ldir), 0.0f, 1.0f) : 0.90f;
 			if (ndotl <= 1e-4f)
 			{
 				continue;
@@ -1243,6 +1249,7 @@ public static class Engine_LevelStaticLighting
 		if (prev is not null)
 		{
 			ReleasePayloadArrays(prev);
+			ReleaseRuntimeTextures(prev);
 		}
 
 		if (!Engine_AppRoot.IsTestHost)
@@ -1250,6 +1257,16 @@ public static class Engine_LevelStaticLighting
 			ApplyShaderClear();
 			Engine_LevelLights.RefreshAllLightScales();
 		}
+	}
+
+	private static void ReleaseRuntimeTextures(StaticLightingContainer c)
+	{
+		// Let RefCounted drop the Texture3D wrappers safely once replaced on RenderingServer.
+		c.RuntimeIndirectionTex = null;
+		c.RuntimeIndoorTex = null;
+		c.RuntimeNightTex = null;
+		c.RuntimeSkyTex = null;
+		c.RuntimeDirTex = null;
 	}
 
 	private static void ReleasePayloadArrays(StaticLightingContainer c)
@@ -1339,7 +1356,13 @@ public static class Engine_LevelStaticLighting
 		container.RuntimeSkyTex = CreateTexture3D(poolVoxelsEdge, poolVoxelsEdge, poolVoxelsEdge, Image.Format.Rgbe9995, skyBytes);
 		container.RuntimeDirTex = CreateTexture3D(poolVoxelsEdge, poolVoxelsEdge, poolVoxelsEdge, Image.Format.Rgba8, dirBytes);
 
+		StaticLightingContainer? prev = _current;
 		_current = container;
+		if (prev is not null && !ReferenceEquals(prev, container))
+		{
+			ReleasePayloadArrays(prev);
+			ReleaseRuntimeTextures(prev);
+		}
 		ReleasePayloadArrays(container);
 
 		RenderingServer.GlobalShaderParameterSet(ParamIndirection, container.RuntimeIndirectionTex);

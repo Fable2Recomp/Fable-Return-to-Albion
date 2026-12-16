@@ -257,7 +257,9 @@ public partial class Engine_LightShadowBudget
 
 				ref Fixture f = ref _fixtures[fi];
 				f.ShaftActive = false;
-				if (!GodotObject.IsInstanceValid(f.Node) || !f.InTree || f.BaseEnergy <= 0.0001f || f.VolumetricFogScale <= 0.0f)
+				if (!GodotObject.IsInstanceValid(f.Node) || !f.InTree || !f.GuestActive ||
+					f.UnscaledBaseEnergy <= 0.0001f || f.VolumetricFogScale <= 0.0f ||
+					Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(f.Node.GetInstanceId()))
 				{
 					cacheStale = true;
 					break;
@@ -281,11 +283,6 @@ public partial class Engine_LightShadowBudget
 					continue;
 				}
 
-				if (!f.Shown)
-				{
-					continue;
-				}
-
 				float dist = eye.DistanceTo(f.At);
 				if (hasSecond)
 				{
@@ -293,7 +290,7 @@ public partial class Engine_LightShadowBudget
 				}
 				float maxDist = fogRangeCap + f.Range;
 				float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
-				float liveEnergy = f.Node.LightEnergy * distFade * volNorm;
+				float liveEnergy = ResolveShaftLiveEnergy(in f, distFade, volNorm);
 				if (liveEnergy <= 0.0001f)
 				{
 					continue;
@@ -359,7 +356,8 @@ public partial class Engine_LightShadowBudget
 			bool wasShaftActive = f.ShaftActive;
 			f.ShaftActive = false;
 
-			if (!f.InTree || f.BaseEnergy <= 0.0001f || f.VolumetricFogScale <= 0.0f)
+			if (!f.InTree || !f.GuestActive || f.UnscaledBaseEnergy <= 0.0001f || f.VolumetricFogScale <= 0.0f ||
+				Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(f.Node.GetInstanceId()))
 			{
 				continue;
 			}
@@ -378,11 +376,6 @@ public partial class Engine_LightShadowBudget
 
 			if (volTier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled
 				or Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar)
-			{
-				continue;
-			}
-
-			if (!f.Shown)
 			{
 				continue;
 			}
@@ -412,7 +405,7 @@ public partial class Engine_LightShadowBudget
 				f.At,
 				f.Range,
 				f.LinearColor,
-				f.BaseEnergy * distFade,
+				f.UnscaledBaseEnergy * distFade,
 				f.VolumetricFogScale,
 				wasShaftActive);
 			if (score <= 0.0f)
@@ -473,7 +466,7 @@ public partial class Engine_LightShadowBudget
 			}
 			float maxDist = fogRangeCap + f.Range;
 			float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
-			float liveEnergy = f.Node.LightEnergy * distFade * volNorm;
+			float liveEnergy = ResolveShaftLiveEnergy(in f, distFade, volNorm);
 			if (liveEnergy <= 0.0001f)
 			{
 				continue;
@@ -525,5 +518,26 @@ public partial class Engine_LightShadowBudget
 			_mistInputs.AsSpan(0, mistCount),
 			capsuleSpan);
 	}
+
+	/// <summary>
+	/// Computes unscaled (1.0x) volumetric shaft energy for both visible hero lights (preserving live flicker)
+	/// and baked/budget-evicted lights whose dynamic <see cref="Light3D"/> is hidden or scaled down.
+	/// </summary>
+	public static float ComputeShaftLiveEnergy(
+		float unscaledBaseEnergy,
+		float scaledBaseEnergy,
+		float nodeLiveEnergy,
+		bool nodeShown,
+		float distFade,
+		float volNorm)
+	{
+		float flickerRatio = (nodeShown && scaledBaseEnergy > 0.0001f)
+			? Math.Clamp(nodeLiveEnergy / scaledBaseEnergy, 0.0f, 3.0f)
+			: 1.0f;
+		return unscaledBaseEnergy * flickerRatio * distFade * volNorm;
+	}
+
+	private static float ResolveShaftLiveEnergy(in Fixture f, float distFade, float volNorm) =>
+		ComputeShaftLiveEnergy(f.UnscaledBaseEnergy, f.BaseEnergy, f.Node.LightEnergy, f.Shown, distFade, volNorm);
 
 }

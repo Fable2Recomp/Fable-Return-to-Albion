@@ -313,14 +313,14 @@ void eval_direct_lights(
 			if ((flags & GI_FLAG_STATIC_BAKED) != 0u) {
 				role_share = 1.0;
 			} else if ((flags & GI_FLAG_STATIONARY_HERO) != 0u) {
-				role_share = 0.65;
+				role_share = 1.0;
 			} else {
 				continue;
 			}
 		}
 		float dist = sqrt(max(dist2, 1e-6));
 		vec3 ldir = to_light / dist;
-		float ndotl = use_normal ? clamp(dot(normal, ldir), 0.0, 1.0) : 0.72;
+		float ndotl = use_normal ? clamp(dot(normal, ldir), 0.0, 1.0) : 0.90;
 		if (ndotl <= 1e-4) {
 			continue;
 		}

@@ -1085,7 +1085,8 @@ public static partial class Engine_LevelLights
 		node.SetMeta(StaticBakedMeta, bakeRole == LightBakeRole.StaticBaked);
 		node.SetMeta(StationaryHeroMeta, bakeRole == LightBakeRole.StationaryHero);
 		node.SetMeta(VolumetricFogScaleMeta, DefaultVolumetricFogScale);
-		ComputeEffectiveLightValues(node, out float initialEnergy, out float initialRange);
+		ComputeEffectiveLightValues(node, out float unscaledInitialEnergy, out float initialEnergy, out float initialRange);
+		node.SetMeta(UnscaledBaseEnergyMeta, unscaledInitialEnergy);
 		node.SetMeta(AuthoredRangeMeta, initialRange);
 		float scaledInitialRange = initialRange * RangeScale;
 		if (node is OmniLight3D omniInit)

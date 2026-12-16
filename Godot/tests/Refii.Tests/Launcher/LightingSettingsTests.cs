@@ -743,7 +743,7 @@ public class LightingSettingsTests
         AssertThat(limitDef.DefaultValue).IsEqual("2");
 
         AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string>())).IsEqual(2);
-        AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string> { ["placed_shadow_limit"] = "0" })).IsEqual(1);
+        AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string> { ["placed_shadow_limit"] = "0" })).IsEqual(0);
         AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string> { ["placed_shadow_limit"] = "4" })).IsEqual(4);
         AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string> { ["placed_shadow_limit"] = "99" })).IsEqual(16);
     }

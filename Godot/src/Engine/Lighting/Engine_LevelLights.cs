@@ -189,11 +189,17 @@ public static partial class Engine_LevelLights
 	/// <summary>Metadata key marking whether a spawned placed light is a hybrid <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
 	public const string StationaryHeroMeta = "refii_stationary_hero";
 
-	/// <summary>Fraction of direct radiance from <see cref="LightBakeRole.StationaryHero"/> fixtures baked into <c>.lgi</c> so distant lights stay lit when dynamic lights are capped.</summary>
-	public const float StationaryBakedDirectShare = 0.65f;
+	/// <summary>Fraction of direct radiance from <see cref="LightBakeRole.StationaryHero"/> fixtures baked into <c>.lgi</c> so static world surfaces receive 100% full-brightness illumination with zero pop-in at any distance.</summary>
+	public const float StationaryBakedDirectShare = 1.0f;
 
-	/// <summary>Runtime dynamic energy scale applied to active <see cref="LightBakeRole.StationaryHero"/> lights when <c>.lgi</c> baked GI is active (leaving live flicker/specular/character illumination without double-counting).</summary>
-	public const float StationaryDynamicHeroScale = 0.45f;
+	/// <summary>Runtime dynamic energy scale applied to active <see cref="LightBakeRole.StationaryHero"/> lights when <c>.lgi</c> baked GI is active (illuminating dynamic entities only with live flicker/specular/shadows).</summary>
+	public const float StationaryDynamicHeroScale = 0.65f;
+
+	/// <summary>Metadata key holding the unscaled Modern base energy before baked-GI dynamic scaling, used by volumetric light shafts.</summary>
+	public const string UnscaledBaseEnergyMeta = "unscaled_base_energy";
+
+	/// <summary>Config key gating dynamic-entities-only <see cref="LightCullMask"/> routing for <see cref="LightBakeRole.StationaryHero"/> lights while baked GI is active.</summary>
+	public const string DynamicLightsEntitiesOnlyKey = "baked_gi_dynamic_lights_entities_only";
 
 	/// <summary>
 	/// Returns true when flicker amplitude is prominent enough to warrant keeping the fixture live
@@ -205,6 +211,37 @@ public static partial class Engine_LevelLights
 	/// <summary>Returns the runtime dynamic energy scale for a placed light given whether it is <see cref="LightBakeRole.StationaryHero"/> and baked GI is active. Pure.</summary>
 	public static float ComputeBakedGiDynamicEnergyScale(bool isStationaryHero, bool bakedGiActive) =>
 		(isStationaryHero && bakedGiActive) ? StationaryDynamicHeroScale : 1.0f;
+
+	/// <summary>
+	/// Returns true when a baked light belongs in the Always-On (<c>IndoorRgb9E5</c>) channel rather
+	/// than the dusk/night channel: indoor fixtures and always-on outdoor flames/braziers/torches
+	/// remain visible in baked GI at midday instead of dropping out to zero. Pure.
+	/// </summary>
+	public static bool IsBakedAlwaysOnChannel(
+		bool isIndoorLight,
+		bool isSyntheticFlame,
+		bool initialActive,
+		bool hasProminentFlicker) =>
+		isIndoorLight || isSyntheticFlame || (initialActive && hasProminentFlicker);
+
+	/// <summary>Returns whether <paramref name="node"/> is marked as a <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
+	public static bool IsStationaryHero(Light3D node) =>
+		node.HasMeta(StationaryHeroMeta) && node.GetMeta(StationaryHeroMeta).AsBool();
+
+	/// <summary>Reads the unscaled (<c>1.0x</c>) Modern base energy of <paramref name="node"/> for volumetric light shafts.</summary>
+	public static float ReadUnscaledBaseEnergy(Light3D node)
+	{
+		if (node.HasMeta(UnscaledBaseEnergyMeta))
+		{
+			return (float)node.GetMeta(UnscaledBaseEnergyMeta).AsDouble();
+		}
+
+		float baseEnergy = node.HasMeta(BaseEnergyMeta)
+			? (float)node.GetMeta(BaseEnergyMeta).AsDouble()
+			: node.LightEnergy;
+		float scale = ComputeBakedGiDynamicEnergyScale(IsStationaryHero(node), Engine_LevelStaticLighting.HasActiveVolume);
+		return scale > 1e-4f ? baseEnergy / scale : baseEnergy;
+	}
 
 	/// <summary>
 	/// Classifies a placed light into <see cref="LightBakeRole.StaticBaked"/> (100% baked into <c>.lgi</c>
@@ -467,7 +504,14 @@ public static partial class Engine_LevelLights
 		ComputeEffectiveLightValues(rawIntensity, rawRange, isIndoorLight, out baseEnergy, out authoredRange);
 	}
 
-	public static void ComputeEffectiveLightValues(Light3D node, out float baseEnergy, out float authoredRange)
+	public static void ComputeEffectiveLightValues(Light3D node, out float baseEnergy, out float authoredRange) =>
+		ComputeEffectiveLightValues(node, out _, out baseEnergy, out authoredRange);
+
+	internal static void ComputeEffectiveLightValues(
+		Light3D node,
+		out float unscaledBaseEnergy,
+		out float baseEnergy,
+		out float authoredRange)
 	{
 		float rawIntensity = node.HasMeta(RawIntensityMeta)
 			? (float)node.GetMeta(RawIntensityMeta).AsDouble()
@@ -479,10 +523,9 @@ public static partial class Engine_LevelLights
 			rawIntensity,
 			rawRange,
 			Engine_LightZones.IsIndoorLight(node),
-			out baseEnergy,
+			out unscaledBaseEnergy,
 			out authoredRange);
-		bool isStationaryHero = node.HasMeta(StationaryHeroMeta) && node.GetMeta(StationaryHeroMeta).AsBool();
-		baseEnergy *= ComputeBakedGiDynamicEnergyScale(isStationaryHero, Engine_LevelStaticLighting.HasActiveVolume);
+		baseEnergy = unscaledBaseEnergy * ComputeBakedGiDynamicEnergyScale(IsStationaryHero(node), Engine_LevelStaticLighting.HasActiveVolume);
 	}
 
 	/// <summary>Refreshes all lighting settings and rechecks the active scenario's bake caches.</summary>
@@ -495,6 +538,7 @@ public static partial class Engine_LevelLights
 		_buildingInteriorLightScale = null;
 		_buildingInteriorReachScale = null;
 		_floatingLightSoftness = null;
+		_dynamicLightsEntitiesOnly = null;
 		_placedShadows = null;
 		_placedFade = null;
 
@@ -879,6 +923,32 @@ public static partial class Engine_LevelLights
 	private static float? _buildingInteriorReachScale;
 
 	private static float? _floatingLightSoftness;
+
+	private static bool? _dynamicLightsEntitiesOnly;
+
+	/// <summary><c>baked_gi_dynamic_lights_entities_only</c>: when true and baked static GI is active, <see cref="LightBakeRole.StationaryHero"/> lights illuminate only dynamic entities + particles while static world geometry uses baked GI.</summary>
+	public static bool DynamicLightsEntitiesOnly
+	{
+		get
+		{
+			if (_dynamicLightsEntitiesOnly is null)
+			{
+				try
+				{
+					_dynamicLightsEntitiesOnly = Refii.Core.Engine_RefiiConfig.Bool(
+						Refii.Core.Engine_RefiiConfig.Read(out _),
+						DynamicLightsEntitiesOnlyKey,
+						true);
+				}
+				catch (Exception)
+				{
+					_dynamicLightsEntitiesOnly = true;
+				}
+			}
+
+			return _dynamicLightsEntitiesOnly.Value;
+		}
+	}
 
 	/// <summary>`floating_light_softness`: soft-core volume radius multiplier for unattached floating ambient lights; 1.0 default (0.0 = point source).</summary>
 	public static float FloatingLightSoftness

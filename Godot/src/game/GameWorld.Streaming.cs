@@ -823,6 +823,7 @@ public partial class GameWorld
 			long buildFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 			try
 			{
+				Refii.Fx.Engine_PostFxHalos.WarmSpriteIndex();
 				_builtRegion = assets.BuildLevelNode(world, level, scenario, out string error, includeStaticEntities: false);
 				_buildError = error;
 				Refii.Core.Engine_LoadTimeline.Add(Refii.Core.Engine_LoadTimeline.Category.RegionBuild,

@@ -49,9 +49,36 @@ public static class Engine_LightZones
     private const uint IndoorOnly = IndoorMask | IndoorLampHostMask | Refii.Models.Engine_ClassicParticles.Layer |
         Refii.Models.Engine_ClassicViews.IndoorViewLayers;
 
+    /// <summary>
+    /// Dynamic-entities-only mask for outdoor <see cref="Engine_LevelLights.LightBakeRole.StationaryHero"/>
+    /// lights while baked static GI covers the static world: illuminates outdoor dynamic entities + particles only.
+    /// </summary>
+    private const uint OutdoorDynamicEntitiesOnly = Engine_LevelLights.EntityCasterLayerMask |
+        Refii.Models.Engine_ClassicParticles.Layer;
+
+    /// <summary>
+    /// Dynamic-entities-only mask for indoor <see cref="Engine_LevelLights.LightBakeRole.StationaryHero"/>
+    /// lights while baked static GI covers the static world: illuminates indoor dynamic entities + particles only.
+    /// </summary>
+    private const uint IndoorDynamicEntitiesOnly = Engine_LevelLights.IndoorEntityCasterMask |
+        Refii.Models.Engine_ClassicParticles.Layer;
+
+    /// <summary>
+    /// Dynamic-entities-only mask for unzoned or interior-level <see cref="Engine_LevelLights.LightBakeRole.StationaryHero"/>
+    /// lights while baked static GI covers the static world.
+    /// </summary>
+    private const uint AllDynamicEntitiesOnly = Engine_LevelLights.EntityCasterLayerMask |
+        Engine_LevelLights.IndoorEntityCasterMask | Refii.Models.Engine_ClassicParticles.Layer;
+
     public static uint OutdoorCullMask => OutdoorOnly;
 
     public static uint IndoorCullMask => IndoorOnly;
+
+    public static uint OutdoorDynamicEntitiesCullMask => OutdoorDynamicEntitiesOnly;
+
+    public static uint IndoorDynamicEntitiesCullMask => IndoorDynamicEntitiesOnly;
+
+    public static uint AllDynamicEntitiesCullMask => AllDynamicEntitiesOnly;
 
     private const uint All = uint.MaxValue;
 
@@ -217,10 +244,41 @@ public static class Engine_LightZones
     public static bool IsIndoors(uint zone) => zone != 0u && zone != Refii.Models.Engine_ClassicZones.Outdoors;
 
     /// <summary>Whether <paramref name="light"/> has been zoned strictly to an interior building.</summary>
-    public static bool IsIndoorLight(Light3D light) => Active && (light.LightCullMask & 1u) == 0u;
+    public static bool IsIndoorLight(Light3D light)
+    {
+        if (!Active)
+        {
+            return false;
+        }
+
+        uint mask = light.LightCullMask;
+        bool hasOutdoor = (mask & (1u | Engine_LevelLights.EntityCasterLayerMask)) != 0u;
+        bool hasIndoor = (mask & (IndoorMask | Engine_LevelLights.IndoorEntityCasterMask)) != 0u;
+        return hasIndoor && !hasOutdoor;
+    }
 
     /// <summary>Whether <paramref name="light"/> has been zoned strictly to the outdoors.</summary>
-    public static bool IsOutdoorLight(Light3D light) => Active && (light.LightCullMask & IndoorMask) == 0u;
+    public static bool IsOutdoorLight(Light3D light)
+    {
+        if (!Active)
+        {
+            return false;
+        }
+
+        uint mask = light.LightCullMask;
+        bool hasOutdoor = (mask & (1u | Engine_LevelLights.EntityCasterLayerMask)) != 0u;
+        bool hasIndoor = (mask & (IndoorMask | Engine_LevelLights.IndoorEntityCasterMask)) != 0u;
+        return hasOutdoor && !hasIndoor;
+    }
+
+    private static bool _forceMaskRefresh;
+
+    /// <summary>Forces all tracked lights to re-evaluate <see cref="MaskFor"/> on the next pump (e.g. when baked GI toggles).</summary>
+    public static void RefreshMasks()
+    {
+        Generation++;
+        _forceMaskRefresh = true;
+    }
 
     /// <summary>A placed light, hosted by placement <paramref name="record"/>. Main thread.</summary>
     public static void AddLight(Light3D node, uint record, bool ignoreZoning = false)
@@ -285,8 +343,10 @@ public static class Engine_LightZones
                 }
             }
         }
+        bool forceRefresh = _forceMaskRefresh;
+        _forceMaskRefresh = false;
         ZoneProps();
-        if (!interiorChanged && _unresolvedLights == 0 && (_frame % LightZoneFrames) != 0)
+        if (!interiorChanged && !forceRefresh && _unresolvedLights == 0 && (_frame % LightZoneFrames) != 0)
         {
             return;
         }
@@ -372,14 +432,33 @@ public static class Engine_LightZones
         _unresolvedLights = unresolved;
     }
 
+    /// <summary>
+    /// Computes the LightCullMask for <paramref name="lit"/>: restricts <see cref="Engine_LevelLights.LightBakeRole.StationaryHero"/>
+    /// lights to dynamic entities + particles when <c>.lgi</c> baked GI covers static geometry, while keeping
+    /// <see cref="Engine_LevelLights.LightBakeRole.FullyDynamic"/> and non-GI lights on full zone masks. Pure logic.
+    /// </summary>
+    public static uint ResolveLightCullMask(bool ignoreZoning, uint zone, bool currentInterior, bool dynamicEntitiesOnly)
+    {
+        if (ignoreZoning || zone == 0u || currentInterior)
+        {
+            return dynamicEntitiesOnly ? AllDynamicEntitiesOnly : All;
+        }
+
+        if (IsIndoors(zone))
+        {
+            return dynamicEntitiesOnly ? IndoorDynamicEntitiesOnly : IndoorOnly;
+        }
+
+        return dynamicEntitiesOnly ? OutdoorDynamicEntitiesOnly : OutdoorOnly;
+    }
+
     /// <summary>Lights its own zone; unzoned lights and interior-level lights light all zones.</summary>
     private static uint MaskFor(Lit lit)
     {
-        if (lit.IgnoreZoning || lit.Zone == 0u || Engine_LightingFrame.CurrentInterior)
-        {
-            return All;
-        }
-        return IsIndoors(lit.Zone) ? IndoorOnly : OutdoorOnly;
+        bool dynamicEntitiesOnly = Engine_LevelStaticLighting.HasActiveVolume &&
+            Engine_LevelLights.DynamicLightsEntitiesOnly &&
+            Engine_LevelLights.IsStationaryHero(lit.Node);
+        return ResolveLightCullMask(lit.IgnoreZoning, lit.Zone, Engine_LightingFrame.CurrentInterior, dynamicEntitiesOnly);
     }
 
     /// <summary>Props whose record the walk has joined to an entity take their zone's layers, a slice a frame.</summary>

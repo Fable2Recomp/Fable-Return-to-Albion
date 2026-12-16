@@ -70,13 +70,13 @@ public partial class Engine_LightShadowBudget
 					? light.DistanceFadeBegin + light.DistanceFadeLength
 					: float.MaxValue;
 				fixture.BaseEnergy = ReadBaseEnergy(light);
+				fixture.UnscaledBaseEnergy = Engine_LevelLights.ReadUnscaledBaseEnergy(light);
 				fixture.Authored = light.HasMeta(AuthoredShadowName) && light.GetMeta(AuthoredShadowName).AsBool();
-				fixture.RuntimeActive = !Engine_LevelLights.IsHiddenByBakedGi(light) &&
-					(!light.HasMeta(RuntimeActiveName) || light.GetMeta(RuntimeActiveName).AsBool());
+				fixture.GuestActive = !light.HasMeta(RuntimeActiveName) || light.GetMeta(RuntimeActiveName).AsBool();
+				fixture.RuntimeActive = !Engine_LevelLights.IsHiddenByBakedGi(light) && fixture.GuestActive;
 				fixture.Zone = Engine_LightZones.ZoneOf(light);
-				uint cullMask = light.LightCullMask;
-				fixture.IndoorBit = (cullMask & 1u) == 0u;
-				fixture.OutdoorBit = !fixture.IndoorBit && (cullMask & Engine_LightZones.IndoorMask) == 0u;
+				fixture.IndoorBit = Engine_LightZones.IsIndoorLight(light);
+				fixture.OutdoorBit = !fixture.IndoorBit && Engine_LightZones.IsOutdoorLight(light);
 				fixture.ShadowMask = light.ShadowCasterMask;
 				Color lin = Engine_LightColour.Linear(light);
 				fixture.LinearColor = new Vector3(lin.R, lin.G, lin.B);
@@ -133,7 +133,7 @@ public partial class Engine_LightShadowBudget
 			if (f.InTree)
 			{
 				Vector3 pos = f.Node.GlobalPosition;
-				bool wantVol = f.VolumetricFogScale > 0.0f && f.BaseEnergy > 0.0001f;
+				bool wantVol = f.VolumetricFogScale > 0.0f && f.UnscaledBaseEnergy > 0.0001f;
 				float fogCap = MaxLightDistance > 0f
 					? MathF.Min(Engine_VolumetricLightShafts.MaxFogRangeMetres, MaxLightDistance)
 					: Engine_VolumetricLightShafts.MaxFogRangeMetres;
