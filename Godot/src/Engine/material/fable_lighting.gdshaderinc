@@ -927,6 +927,116 @@ vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
 	return fable_sample_baked_gi_ao(world_pos, world_normal, 1.0);
 }
 
+vec2 fable_octahedral_uv(vec3 dir) {
+	vec3 n = dir / max(abs(dir.x) + abs(dir.y) + abs(dir.z), 1e-6);
+	vec2 oct = n.z >= 0.0
+		? n.xy
+		: (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+	return oct * 0.5 + 0.5;
+}
+
+float fable_sample_static_shadow_bilinear_pcf(
+	vec3 sample_dir,
+	vec3 atlas_rect,
+	vec2 atlas_size,
+	ivec2 tile_min,
+	ivec2 tile_max,
+	int layer_i,
+	float receiver,
+	float tap_softness
+) {
+	vec2 tile_uv = fable_octahedral_uv(sample_dir);
+	vec2 uv = atlas_rect.xy + tile_uv * atlas_rect.z;
+	vec2 uv_min = (vec2(tile_min) + vec2(0.501)) / atlas_size;
+	vec2 uv_max = (vec2(tile_max) - vec2(0.499)) / atlas_size;
+	vec2 gather_uv = clamp(uv, uv_min, uv_max);
+	vec2 texel_pos = gather_uv * atlas_size - vec2(0.5);
+	vec2 base_f = floor(texel_pos);
+	vec2 frac_uv = clamp(texel_pos - base_f, vec2(0.0), vec2(1.0));
+	vec2 center_uv = (base_f + vec2(1.0)) / atlas_size;
+
+	vec4 d4 = textureGather(fable_static_shadow_atlas, vec3(center_uv, float(layer_i)), 0);
+	float edge0 = receiver - tap_softness;
+	vec4 s4 = smoothstep(vec4(edge0), vec4(receiver), d4);
+	vec4 w4 = vec4(
+		(1.0 - frac_uv.x) * frac_uv.y,
+		frac_uv.x * frac_uv.y,
+		frac_uv.x * (1.0 - frac_uv.y),
+		(1.0 - frac_uv.x) * (1.0 - frac_uv.y));
+	return dot(s4, w4);
+}
+
+float fable_sample_static_shadow_tiered(vec3 light_to_world, float d, float atten, vec3 atlas_rect, float layer) {
+	if (atlas_rect.z <= 0.0 || d <= 1e-4) {
+		return 1.0;
+	}
+
+	ivec3 atlas_dims = textureSize(fable_static_shadow_atlas, 0);
+	vec2 atlas_size = vec2(max(atlas_dims.xy, ivec2(4)));
+	int layer_i = clamp(int(round(layer)), 0, max(atlas_dims.z - 1, 0));
+
+	// Exact integer bounds including the 1-texel octahedral wrapped gutter owned by this light tile.
+	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
+	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
+	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
+	ivec2 tile_max = min(max(atlas_dims.xy - ivec2(1), ivec2(0)), inner_max);
+
+	float tile_texels = max(atlas_rect.z * atlas_size.x, 16.0);
+	float texel_angle = 3.6 / tile_texels;
+
+	// ShadowAtlasShaderSource already bakes slope-scaled texel depth bias into the R16F atlas.
+	// Runtime comparison adds only a minimal FP16 quantization guard + tight transition ramp so
+	// Balanced 2048 shadows keep full caster definition while bilinear + rotated sub-texel PCF smooths edges.
+	float bias = max(0.006, d * 0.0022);
+	float tap_softness = max(0.008, d * 0.0022);
+	float receiver = d - bias;
+
+	vec3 dir = light_to_world / max(d, 1e-4);
+#ifdef FABLE_LITE
+	return fable_sample_static_shadow_bilinear_pcf(
+		dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+#else
+	if (atten <= 0.25 || d >= 10.0) {
+		return fable_sample_static_shadow_bilinear_pcf(
+			dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+	}
+
+	// Orthonormal ray-tangent basis so 4-tap rotated-grid sub-texel PCF wraps seamlessly across octahedral folds.
+	vec3 up_ref = abs(dir.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+	vec3 t1 = normalize(cross(up_ref, dir));
+	vec3 t2 = cross(dir, t1);
+
+	float filter_angle = clamp(max(0.011 / max(d, 0.45), texel_angle * 0.42), texel_angle * 0.30, 0.020);
+	vec3 o0 = t1 * (filter_angle * 0.62) + t2 * (filter_angle * 0.28);
+	vec3 o1 = -t1 * (filter_angle * 0.28) + t2 * (filter_angle * 0.62);
+
+	float k0 = fable_sample_static_shadow_bilinear_pcf(
+		dir + o0, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+	float k1 = fable_sample_static_shadow_bilinear_pcf(
+		dir - o0, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+	float k2 = fable_sample_static_shadow_bilinear_pcf(
+		dir + o1, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+	float k3 = fable_sample_static_shadow_bilinear_pcf(
+		dir - o1, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+
+	return (k0 + k1 + k2 + k3) * 0.25;
+#endif
+}
+
+float fable_sample_static_shadow(vec3 light_to_world, float d, vec3 atlas_rect, float layer) {
+	return fable_sample_static_shadow_tiered(light_to_world, d, 1.0, atlas_rect, layer);
+}
+
+/// How much the guest's NdotL gate opens per unit of NdotL: `g_NormalMapLightAngleConstants.w`.
+///
+/// The writer is `sub_821B16F8`'s tail via `sub_821B1B08`, descriptor
+/// `unk_8331AD90` (register 23). It uploads { -mainLightDirection.xyz, w = 4.0f } — the w is the
+/// literal `flt_8209B46C`. So the guest's gate is `saturate(4.0 * NdotL)`: fully open by
+/// NdotL = 0.25, a soft-but-quick shutter at the terminator rather than a slope. The constant
+/// bypasses the binding table and is stored straight into the device's PS shadow at
+/// device+0x1780+16*23.
+const float FABLE_SPEC_ANGLE_GATE = 4.0;
+
 void fable_eval_one_baked_light(
 	int slot,
 	vec3 world_pos,
@@ -1099,106 +1209,6 @@ void fable_sample_baked_direct_lights(
 	}
 }
 
-vec2 fable_octahedral_uv(vec3 dir) {
-	vec3 n = dir / max(abs(dir.x) + abs(dir.y) + abs(dir.z), 1e-6);
-	vec2 oct = n.z >= 0.0
-		? n.xy
-		: (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-	return oct * 0.5 + 0.5;
-}
-
-float fable_sample_static_shadow_bilinear_pcf(
-	vec3 sample_dir,
-	vec3 atlas_rect,
-	vec2 atlas_size,
-	ivec2 tile_min,
-	ivec2 tile_max,
-	int layer_i,
-	float receiver,
-	float tap_softness
-) {
-	vec2 tile_uv = fable_octahedral_uv(sample_dir);
-	vec2 uv = atlas_rect.xy + tile_uv * atlas_rect.z;
-	vec2 uv_min = (vec2(tile_min) + vec2(0.501)) / atlas_size;
-	vec2 uv_max = (vec2(tile_max) - vec2(0.499)) / atlas_size;
-	vec2 gather_uv = clamp(uv, uv_min, uv_max);
-	vec2 texel_pos = gather_uv * atlas_size - vec2(0.5);
-	vec2 base_f = floor(texel_pos);
-	vec2 frac_uv = clamp(texel_pos - base_f, vec2(0.0), vec2(1.0));
-	vec2 center_uv = (base_f + vec2(1.0)) / atlas_size;
-
-	vec4 d4 = textureGather(fable_static_shadow_atlas, vec3(center_uv, float(layer_i)), 0);
-	float edge0 = receiver - tap_softness;
-	vec4 s4 = smoothstep(vec4(edge0), vec4(receiver), d4);
-	vec4 w4 = vec4(
-		(1.0 - frac_uv.x) * frac_uv.y,
-		frac_uv.x * frac_uv.y,
-		frac_uv.x * (1.0 - frac_uv.y),
-		(1.0 - frac_uv.x) * (1.0 - frac_uv.y));
-	return dot(s4, w4);
-}
-
-float fable_sample_static_shadow_tiered(vec3 light_to_world, float d, float atten, vec3 atlas_rect, float layer) {
-	if (atlas_rect.z <= 0.0 || d <= 1e-4) {
-		return 1.0;
-	}
-
-	ivec3 atlas_dims = textureSize(fable_static_shadow_atlas, 0);
-	vec2 atlas_size = vec2(max(atlas_dims.xy, ivec2(4)));
-	int layer_i = clamp(int(round(layer)), 0, max(atlas_dims.z - 1, 0));
-
-	// Exact integer bounds including the 1-texel octahedral wrapped gutter owned by this light tile.
-	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
-	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
-	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
-	ivec2 tile_max = min(max(atlas_dims.xy - ivec2(1), ivec2(0)), inner_max);
-
-	float tile_texels = max(atlas_rect.z * atlas_size.x, 16.0);
-	float texel_angle = 3.6 / tile_texels;
-
-	// ShadowAtlasShaderSource already bakes slope-scaled texel depth bias into the R16F atlas.
-	// Runtime comparison adds only a minimal FP16 quantization guard + tight transition ramp so
-	// Balanced 2048 shadows keep full caster definition while bilinear + rotated sub-texel PCF smooths edges.
-	float bias = max(0.006, d * 0.0022);
-	float tap_softness = max(0.008, d * 0.0022);
-	float receiver = d - bias;
-
-	vec3 dir = light_to_world / max(d, 1e-4);
-#ifdef FABLE_LITE
-	return fable_sample_static_shadow_bilinear_pcf(
-		dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
-#else
-	if (atten <= 0.25 || d >= 10.0) {
-		return fable_sample_static_shadow_bilinear_pcf(
-			dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
-	}
-
-	// Orthonormal ray-tangent basis so 4-tap rotated-grid sub-texel PCF wraps seamlessly across octahedral folds.
-	vec3 up_ref = abs(dir.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-	vec3 t1 = normalize(cross(up_ref, dir));
-	vec3 t2 = cross(dir, t1);
-
-	float filter_angle = clamp(max(0.011 / max(d, 0.45), texel_angle * 0.42), texel_angle * 0.30, 0.020);
-	vec3 o0 = t1 * (filter_angle * 0.62) + t2 * (filter_angle * 0.28);
-	vec3 o1 = -t1 * (filter_angle * 0.28) + t2 * (filter_angle * 0.62);
-
-	float k0 = fable_sample_static_shadow_bilinear_pcf(
-		dir + o0, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
-	float k1 = fable_sample_static_shadow_bilinear_pcf(
-		dir - o0, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
-	float k2 = fable_sample_static_shadow_bilinear_pcf(
-		dir + o1, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
-	float k3 = fable_sample_static_shadow_bilinear_pcf(
-		dir - o1, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
-
-	return (k0 + k1 + k2 + k3) * 0.25;
-#endif
-}
-
-float fable_sample_static_shadow(vec3 light_to_world, float d, vec3 atlas_rect, float layer) {
-	return fable_sample_static_shadow_tiered(light_to_world, d, 1.0, atlas_rect, layer);
-}
-
 float fable_attenuation_weighted_spec(
 	float godot_attenuation,
 	bool directional,
@@ -1358,16 +1368,6 @@ vec3 fable_direct(vec3 normal, vec3 light, float attenuation, vec3 light_colour)
 	FABLE_LITE_MP float a = attenuation;
 	return clamp(dot(n, l), 0.0, 1.0) * a * (c / PI);
 }
-
-/// How much the guest's NdotL gate opens per unit of NdotL: `g_NormalMapLightAngleConstants.w`.
-///
-/// The writer is `sub_821B16F8`'s tail via `sub_821B1B08`, descriptor
-/// `unk_8331AD90` (register 23). It uploads { -mainLightDirection.xyz, w = 4.0f } — the w is the
-/// literal `flt_8209B46C`. So the guest's gate is `saturate(4.0 * NdotL)`: fully open by
-/// NdotL = 0.25, a soft-but-quick shutter at the terminator rather than a slope. The constant
-/// bypasses the binding table and is stored straight into the device's PS shadow at
-/// device+0x1780+16*23.
-const float FABLE_SPEC_ANGLE_GATE = 4.0;
 
 /// The material's own specular highlight — the guest's `_sp1` and `_sp2` permutations.
 ///
