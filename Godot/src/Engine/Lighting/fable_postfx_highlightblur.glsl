@@ -34,26 +34,43 @@ layout(push_constant, std430) uniform Params {
 	float pad0;
 	float pad1;
 	float pad2;
+	ivec2 origin;
+	ivec2 rect_size;
 } push;
 
 const int Taps = 7;
+const float Kernel[8] = float[8](
+	1.0,
+	0.97979948,
+	0.92161173,
+	0.83220832,
+	0.72142318,
+	0.60037364,
+	0.47965180,
+	0.36787944
+);
+const float InvNorm = 1.0 / (1.0 + 2.0 * (
+	0.97979948 + 0.92161173 + 0.83220832 + 0.72142318 + 0.60037364 + 0.47965180 + 0.36787944));
 
 void main() {
-	ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 local = ivec2(gl_GlobalInvocationID.xy);
+	if (local.x >= push.rect_size.x || local.y >= push.rect_size.y) {
+		return;
+	}
+	ivec2 coord = push.origin + local;
 	if (coord.x >= push.size.x || coord.y >= push.size.y) {
 		return;
 	}
 
 	ivec2 hi = textureSize(src_tex, 0) - ivec2(1);
-	vec4 sum = vec4(0.0);
-	float norm = 0.0;
-	for (int d = -Taps; d <= Taps; ++d) {
-		float w = 1.0 / exp(float(d * d) / 49.0);
-		ivec2 at = clamp(coord + push.dir * d, ivec2(0), hi);
-		sum += texelFetch(src_tex, at, 0) * w;
-		norm += w;
+	vec4 sum = texelFetch(src_tex, clamp(coord, ivec2(0), hi), 0);
+	for (int d = 1; d <= Taps; ++d) {
+		float w = Kernel[d];
+		ivec2 step_d = push.dir * d;
+		sum += (texelFetch(src_tex, clamp(coord - step_d, ivec2(0), hi), 0)
+			+ texelFetch(src_tex, clamp(coord + step_d, ivec2(0), hi), 0)) * w;
 	}
 
-	vec4 v = clamp(sum / norm * push.scale, vec4(0.0), vec4(1.0));
+	vec4 v = clamp(sum * (InvNorm * push.scale), vec4(0.0), vec4(1.0));
 	imageStore(dst_image, coord, round(v * 255.0) / 255.0);
 }

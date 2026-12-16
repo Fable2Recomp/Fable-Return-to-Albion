@@ -472,7 +472,7 @@ void fragment() {
 		ao = 1.0;
 	}
 #else
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NOT_PAGE)
 	if (page_mode) {
 		vec2 half_texel = 0.5 / vec2(textureSize(page_albedo, 0));
 		vec2 page_uv = clamp(UV, v_page_rect.xy + half_texel, max(v_page_rect.zw - half_texel, v_page_rect.xy + half_texel));
@@ -542,6 +542,9 @@ void fragment() {
 #if FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE >= 4
 		if (cw > w3) { w3 = cw; g3 = cg; i3 = ci; }
 #endif
+		if (tl_total >= 0.999) {
+			break;
+		}
 	}
 	if (i0 < 0) {
 		w0 = 1.0; g0 = 1.0; i0 = 0;
@@ -660,7 +663,7 @@ void fragment() {
 
 	mapped_normal /= weight_sum;
 	ao /= weight_sum;
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NOT_PAGE)
 	}
 #endif
 #endif
@@ -950,7 +953,7 @@ void fragment() {
 	// DIFFUSE_LIGHT by ALBEDO after light()), so each mode isolates one half of
 	// `albedo * (direct + bake)`: 1 = bake only, 2 = direct only, 3 = raw albedo,
 	// 4 = the normal-map darken term. Specular still rides modes 1/3/4 — minor.
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
 	if (fable_light_debug == 1) {
 		ALBEDO = vec3(0.0);
 	} else if (fable_light_debug == 2) {
@@ -996,7 +999,7 @@ void fragment() {
     }
 #endif
 #ifdef FABLE_LITE_AMBIENT_FOLD
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
 	if (fable_light_debug == 0)
 #endif
 	{
@@ -1015,7 +1018,7 @@ void light() {
 	// shutter over the last ~7 degrees before the terminator, multiplied with plain NdotL.
 	// For the directional light LIGHT is that primary direction, so the gate reuses it.
 	float ndotl = dot(NORMAL, LIGHT);
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
 	if (fable_light_debug == 6) {
 		// VIEW 6 — the raw directional shadow term; see standard_material's light().
 		if (LIGHT_IS_DIRECTIONAL) {

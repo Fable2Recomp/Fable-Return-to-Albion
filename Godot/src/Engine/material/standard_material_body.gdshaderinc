@@ -1166,7 +1166,7 @@ void fragment() {
 	// DIFFUSE_LIGHT by ALBEDO after light()), so each mode isolates one half of
 	// `albedo * (direct + bake)`: 1 = bake only, 2 = direct only, 3 = raw albedo,
 	// 4 = the normal-map darken term. Specular still rides modes 1/3/4 — minor.
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
 	if (fable_light_debug == 1) {
 		ALBEDO = vec3(0.0);
 	} else if (fable_light_debug == 2) {
@@ -1216,7 +1216,7 @@ void fragment() {
     NORMAL = mapped_view;
 #endif
 #ifdef FABLE_LITE_AMBIENT_FOLD
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
     if (fable_light_debug == 0)
 #endif
     {
@@ -1224,7 +1224,7 @@ void fragment() {
     }
 #endif
 #ifdef FABLE_LITE_FLAT_LEAVES
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
     if (fable_light_debug == 0) {
 #endif
 #ifndef FABLE_LITE_AMBIENT_FOLD
@@ -1232,7 +1232,7 @@ void fragment() {
 #endif
     ALBEDO = ALBEDO * (fable_sun_colour * (0.5 * fable_direct_ao_for_light(v_combined_ao, true))) + EMISSION;
     EMISSION = vec3(0.0);
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
     } else if (fable_light_debug != 2 && fable_light_debug != 6 && fable_light_debug != 7 && fable_light_debug != 9) {
         ALBEDO = EMISSION;
         EMISSION = vec3(0.0);
@@ -1284,7 +1284,7 @@ void light() {
 #endif
     if (has_surface_response) {
     float ndotl = dot(NORMAL, LIGHT);
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
     // VIEW 6: the directional light's RAW shadow term, greyscale, on every surface — white
     // is unshadowed, black fully shadowed. The one view that separates "the shadow map does
     // not reach this surface" from "the direct term is too weak for the shadow to show".
@@ -1302,7 +1302,7 @@ void light() {
     {
 #ifdef FABLE_GLASS_ENABLED
         bool allow_glass_light = true;
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
         allow_glass_light = (fable_light_debug == 0);
 #endif
         float glass_geo_ndotl = ndotl;

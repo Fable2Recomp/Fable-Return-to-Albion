@@ -116,24 +116,40 @@ public static class Engine_ShaderSpecialisation
 
     private static bool ReadInitialDebugViews()
     {
-        if (Refii.Core.Engine_AppRoot.IsTestHost || !Engine_ShaderVariant.Lite)
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
         {
             return false;
         }
 
         // Desktop Forward+ compiles lite debug views from launch so toggling `lighting_debug_view` is instant (0 ms hitch).
+        // Full mode compiles them out by default for lower register pressure and injects them on demand via EnableDebugViews().
+        if (!Engine_ShaderVariant.Lite)
+        {
+            return ConfiguredDebugView() != 0;
+        }
+
         if (!Refii.Core.Engine_Platform.IsMobileRenderer)
         {
             return true;
         }
 
+        return ConfiguredDebugView() != 0;
+    }
+
+    private static int ConfiguredDebugView()
+    {
+        if (!string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("REFII_LEVEL_DEBUG")))
+        {
+            return 1;
+        }
+
         try
         {
-            return Refii.Core.Engine_RefiiConfig.Int(Refii.Core.Engine_RefiiConfig.Read(out _), "lighting_debug_view", 0) != 0;
+            return Refii.Core.Engine_RefiiConfig.Int(Refii.Core.Engine_RefiiConfig.Read(out _), "lighting_debug_view", 0);
         }
         catch (Exception)
         {
-            return false;
+            return 0;
         }
     }
 
@@ -248,12 +264,24 @@ public static class Engine_ShaderSpecialisation
         bool Tree);
 
     /// <summary>
+    /// True when the active session permanently uses Modern lighting without Classic shaders
+    /// (allowing Full shaders to strip Classic PRT transfers and debug branches at compile time).
+    /// </summary>
+    public static bool IsModernOnlySession() =>
+        Refii.Lighting.Engine_LightingFrame.ModernModel && !Engine_ClassicMaterial.Active;
+
+    /// <summary>
     /// Computes the lossless compile-time define set for a Full surface shader pass based on its
     /// static material facts and dynamic sky/weather flags. Pure.
     /// </summary>
-    public static string[] FullDefines(FullMaterialFacts facts, bool surfaceWeather, bool cloudShadows)
+    public static string[] FullDefines(FullMaterialFacts facts, bool surfaceWeather, bool cloudShadows, bool modernOnly = false)
     {
-        var defines = new List<string>(16);
+        var defines = new List<string>(18);
+        if (modernOnly)
+        {
+            defines.Add("FABLE_MODERN_DIRECT");
+            defines.Add("FABLE_SPEC_NO_PRT");
+        }
         if (!facts.Glass) defines.Add("FABLE_SPEC_NO_GLASS");
         if (!surfaceWeather) defines.Add("FABLE_SPEC_NO_WEATHER");
         if (!cloudShadows) defines.Add("FABLE_SPEC_NO_CLOUD_SHADOW");
@@ -280,16 +308,24 @@ public static class Engine_ShaderSpecialisation
 
     /// <summary>
     /// Computes the compile-time defines for Full terrain splat shaders, including lossless
-    /// weather/cliff specialisation and optional splat layer pruning. Pure.
+    /// weather/cliff/page specialisation and optional splat layer pruning. Pure.
     /// </summary>
     public static string[] TerrainFullDefines(
         bool surfaceWeather,
         bool cloudShadows,
         bool noCliff = false,
         int maxLayers = 0,
-        double minWeight = 0.0)
+        double minWeight = 0.0,
+        bool modernOnly = false,
+        bool notPage = false)
     {
-        var defines = new List<string>(7);
+        var defines = new List<string>(10);
+        if (modernOnly)
+        {
+            defines.Add("FABLE_MODERN_DIRECT");
+            defines.Add("FABLE_SPEC_TERRAIN_ONE_SAMPLE");
+        }
+        if (notPage) defines.Add("FABLE_SPEC_NOT_PAGE");
         if (!surfaceWeather) defines.Add("FABLE_SPEC_NO_WEATHER");
         if (!cloudShadows) defines.Add("FABLE_SPEC_NO_CLOUD_SHADOW");
         if (noCliff) defines.Add("FABLE_SPEC_NO_CLIFF");
@@ -699,16 +735,11 @@ public static class Engine_ShaderSpecialisation
     }
 
     /// <summary>
-    /// Enables <see cref="DebugViewsDefine"/> on already-built <c>lite</c>/<c>ultra_low</c> shaders
-    /// on demand so <c>lighting_debug_view</c> works at runtime without normal-play register cost.
+    /// Enables <see cref="DebugViewsDefine"/> on already-built <c>lite</c>/<c>ultra_low</c> and
+    /// specialised <c>full</c> shaders on demand so <c>lighting_debug_view</c> works at runtime without normal-play register cost.
     /// </summary>
     public static void EnableDebugViews()
     {
-        if (!Engine_ShaderVariant.Lite)
-        {
-            return;
-        }
-
         if (!Refii.Core.Engine_ServerSyncs.OnMainThread)
         {
             Callable.From(EnableDebugViews).CallDeferred();

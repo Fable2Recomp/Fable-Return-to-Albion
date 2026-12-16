@@ -462,11 +462,21 @@ public partial class Engine_PostFxEffect
                 EnsureGlow(layer) &&
                 HighlightTargets(camBasis, camOrigin, projection))
             {
-                BeginBatch();
-                HighlightPrep(layer, depth, invProjection);
-                HighlightBlur(_glowHSet, _glow[0], _glow[1], new Vector2I(1, 0), scale);
-                HighlightBlur(_glowVSet, _glow[1], _glow[0], new Vector2I(0, 1), scale);
-                HighlightComposite(colour, depth, layer, size, invProjection);
+                HighlightScissorRects scissor = ComputeHighlightScissorRects(
+                    _highlightUnionU0,
+                    _highlightUnionV0,
+                    _highlightUnionU1,
+                    _highlightUnionV1,
+                    _glowSize,
+                    size);
+                if (scissor.CompSize.X > 0 && scissor.CompSize.Y > 0)
+                {
+                    BeginBatch();
+                    HighlightPrep(layer, depth, invProjection, scissor.PrepOrigin, scissor.PrepSize);
+                    HighlightBlur(_glowHSet, _glow[0], _glow[1], new Vector2I(1, 0), scale, scissor.BlurHOrigin, scissor.BlurHSize);
+                    HighlightBlur(_glowVSet, _glow[1], _glow[0], new Vector2I(0, 1), scale, scissor.BlurVOrigin, scissor.BlurVSize);
+                    HighlightComposite(colour, depth, layer, size, invProjection, scissor.CompOrigin, scissor.CompSize);
+                }
             }
 
             // The additive effects layer joins here, before anything reads the colour: the
@@ -1218,6 +1228,84 @@ public partial class Engine_PostFxEffect
     }
 
     /// <summary>The additive layer's texture is a live device texture; see <see cref="HighlightLayerLive"/>.</summary>
+    private float _highlightUnionU0;
+    private float _highlightUnionV0;
+    private float _highlightUnionU1;
+    private float _highlightUnionV1;
+    private readonly byte[] _pushHighlight = new byte[48];
+
+    internal readonly record struct HighlightScissorRects(
+        Vector2I PrepOrigin,
+        Vector2I PrepSize,
+        Vector2I BlurHOrigin,
+        Vector2I BlurHSize,
+        Vector2I BlurVOrigin,
+        Vector2I BlurVSize,
+        Vector2I CompOrigin,
+        Vector2I CompSize);
+
+    private static (Vector2I Origin, Vector2I Size) ClampScissorRect(int x0, int y0, int x1, int y1, Vector2I bounds)
+    {
+        int cx0 = Math.Clamp(x0, 0, bounds.X);
+        int cy0 = Math.Clamp(y0, 0, bounds.Y);
+        int cx1 = Math.Clamp(x1, cx0, bounds.X);
+        int cy1 = Math.Clamp(y1, cy0, bounds.Y);
+        return (new Vector2I(cx0, cy0), new Vector2I(cx1 - cx0, cy1 - cy0));
+    }
+
+    /// <summary>
+    /// Computes exact per-pass scissor rectangles covering the active highlight target union UV box,
+    /// expanding earlier passes just enough to satisfy downstream blur/bilinear tap aprons with zero
+    /// stale-texel bleed. Pure.
+    /// </summary>
+    internal static HighlightScissorRects ComputeHighlightScissorRects(
+        float unionU0,
+        float unionV0,
+        float unionU1,
+        float unionV1,
+        Vector2I glowSize,
+        Vector2I fullSize)
+    {
+        if (glowSize.X <= 0 || glowSize.Y <= 0 || fullSize.X <= 0 || fullSize.Y <= 0 ||
+            unionU0 >= unionU1 || unionV0 >= unionV1)
+        {
+            return default;
+        }
+
+        float cu0 = Math.Clamp(unionU0, 0f, 1f);
+        float cv0 = Math.Clamp(unionV0, 0f, 1f);
+        float cu1 = Math.Clamp(unionU1, 0f, 1f);
+        float cv1 = Math.Clamp(unionV1, 0f, 1f);
+        if (cu0 >= cu1 || cv0 >= cv1)
+        {
+            return default;
+        }
+
+        int gx0 = (int)MathF.Floor(cu0 * glowSize.X);
+        int gy0 = (int)MathF.Floor(cv0 * glowSize.Y);
+        int gx1 = (int)MathF.Ceiling(cu1 * glowSize.X);
+        int gy1 = (int)MathF.Ceiling(cv1 * glowSize.Y);
+
+        // BlurV requires a 1-texel apron for bilinear glow_tex lookup in HighlightComposite;
+        // BlurH requires +/-7 vertical texels for BlurV; Prep requires +/-7 horizontal texels for BlurH.
+        const int BlurTaps = 7;
+        (Vector2I prepOrigin, Vector2I prepSize) = ClampScissorRect(gx0 - (1 + BlurTaps), gy0 - (1 + BlurTaps), gx1 + (1 + BlurTaps), gy1 + (1 + BlurTaps), glowSize);
+        (Vector2I blurHOrigin, Vector2I blurHSize) = ClampScissorRect(gx0 - 1, gy0 - (1 + BlurTaps), gx1 + 1, gy1 + (1 + BlurTaps), glowSize);
+        (Vector2I blurVOrigin, Vector2I blurVSize) = ClampScissorRect(gx0 - 1, gy0 - 1, gx1 + 1, gy1 + 1, glowSize);
+
+        int fx0 = (int)MathF.Floor(cu0 * fullSize.X);
+        int fy0 = (int)MathF.Floor(cv0 * fullSize.Y);
+        int fx1 = (int)MathF.Ceiling(cu1 * fullSize.X);
+        int fy1 = (int)MathF.Ceiling(cv1 * fullSize.Y);
+        (Vector2I compOrigin, Vector2I compSize) = ClampScissorRect(fx0, fy0, fx1, fy1, fullSize);
+
+        return new HighlightScissorRects(
+            prepOrigin, prepSize,
+            blurHOrigin, blurHSize,
+            blurVOrigin, blurVSize,
+            compOrigin, compSize);
+    }
+
     private bool AdditiveLayerLive(Rid layer)
     {
         if (_rd!.TextureIsValid(layer)) return true;
@@ -1295,6 +1383,7 @@ public partial class Engine_PostFxEffect
         // Rects are padded by 16 texels of the guest's half-res buffer, which is the layer's size.
         float hw = Math.Max(_glowSize.X, 1);
         float hh = Math.Max(_glowSize.Y, 1);
+        float unionU0 = 1f, unionV0 = 1f, unionU1 = 0f, unionV1 = 0f;
         bool any = false;
 
         for (int k = 0; k < _highlightTargets.Length; ++k)
@@ -1373,6 +1462,10 @@ public partial class Engine_PostFxEffect
             _highlightScratch[at + 8] = compositeDepth;
             _highlightScratch[at + 9] = centreDepth;
             _highlightScratch[at + 10] = radius <= 3f ? 1f : 0f;
+            unionU0 = MathF.Min(unionU0, x0);
+            unionV0 = MathF.Min(unionV0, y0);
+            unionU1 = MathF.Max(unionU1, x1);
+            unionV1 = MathF.Max(unionV1, y1);
             any = true;
         }
 
@@ -1381,6 +1474,10 @@ public partial class Engine_PostFxEffect
             return false;
         }
 
+        _highlightUnionU0 = unionU0;
+        _highlightUnionV0 = unionV0;
+        _highlightUnionU1 = unionU1;
+        _highlightUnionV1 = unionV1;
         System.Buffer.BlockCopy(_highlightScratch, 0, _highlightBytes, 0, HighlightBufferBytes);
         EndBatch();
         _rd!.BufferUpdate(_highlightBuffer, 0, HighlightBufferBytes, _highlightBytes);
@@ -1426,7 +1523,7 @@ public partial class Engine_PostFxEffect
         return _glow[0].IsValid && _glow[1].IsValid;
     }
 
-    private void HighlightPrep(Rid layer, Rid depth, in Projection inverse)
+    private void HighlightPrep(Rid layer, Rid depth, in Projection inverse, Vector2I origin, Vector2I rectSize)
     {
         RenderingDevice rd = _rd!;
         if (_highlightPrepDepth != depth || !_highlightPrepSet.Matches(rd, layer, _glow[0]))
@@ -1441,7 +1538,7 @@ public partial class Engine_PostFxEffect
             _highlightPrepDepth = depth;
         }
 
-        byte[] push = _pushWide;
+        byte[] push = _pushHighlight;
         BitConverter.TryWriteBytes(push.AsSpan(0), _glowSize.X);
         BitConverter.TryWriteBytes(push.AsSpan(4), _glowSize.Y);
         BitConverter.TryWriteBytes(push.AsSpan(8), Refii.Entities.Engine_EntityHighlightLayer.Slots);
@@ -1450,14 +1547,18 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(push.AsSpan(20), inverse.W.Z);
         BitConverter.TryWriteBytes(push.AsSpan(24), inverse.Z.W);
         BitConverter.TryWriteBytes(push.AsSpan(28), inverse.W.W);
-        Dispatch(_highlightPrepPipeline, _highlightPrepSet.Set, push, (_glowSize.X + 7) / 8, (_glowSize.Y + 7) / 8);
+        BitConverter.TryWriteBytes(push.AsSpan(32), origin.X);
+        BitConverter.TryWriteBytes(push.AsSpan(36), origin.Y);
+        BitConverter.TryWriteBytes(push.AsSpan(40), rectSize.X);
+        BitConverter.TryWriteBytes(push.AsSpan(44), rectSize.Y);
+        Dispatch(_highlightPrepPipeline, _highlightPrepSet.Set, push, (rectSize.X + 7) / 8, (rectSize.Y + 7) / 8);
     }
 
     /// <summary>
     /// One axis of the guest's outline bleed, at the half resolution its buffer has; see
     /// <c>fable_postfx_highlightblur.glsl</c>. <paramref name="scale"/> is the stated width's gain.
     /// </summary>
-    private void HighlightBlur(KeyedSet set, Rid src, Rid dst, Vector2I dir, float scale)
+    private void HighlightBlur(KeyedSet set, Rid src, Rid dst, Vector2I dir, float scale, Vector2I origin, Vector2I rectSize)
     {
         RenderingDevice rd = _rd!;
         if (!set.Matches(rd, src, dst))
@@ -1469,7 +1570,7 @@ public partial class Engine_PostFxEffect
             });
         }
 
-        byte[] push = _pushWide;
+        byte[] push = _pushHighlight;
         BitConverter.TryWriteBytes(push.AsSpan(0), _glowSize.X);
         BitConverter.TryWriteBytes(push.AsSpan(4), _glowSize.Y);
         BitConverter.TryWriteBytes(push.AsSpan(8), dir.X);
@@ -1478,7 +1579,11 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(push.AsSpan(20), 0.0f);
         BitConverter.TryWriteBytes(push.AsSpan(24), 0.0f);
         BitConverter.TryWriteBytes(push.AsSpan(28), 0.0f);
-        Dispatch(_highlightPipeline, set.Set, push, (_glowSize.X + 7) / 8, (_glowSize.Y + 7) / 8);
+        BitConverter.TryWriteBytes(push.AsSpan(32), origin.X);
+        BitConverter.TryWriteBytes(push.AsSpan(36), origin.Y);
+        BitConverter.TryWriteBytes(push.AsSpan(40), rectSize.X);
+        BitConverter.TryWriteBytes(push.AsSpan(44), rectSize.Y);
+        Dispatch(_highlightPipeline, set.Set, push, (rectSize.X + 7) / 8, (rectSize.Y + 7) / 8);
     }
 
     /// <summary>
@@ -1486,7 +1591,7 @@ public partial class Engine_PostFxEffect
     /// per object at its nearest corner, blended ONE / INVSRCALPHA. See
     /// <c>fable_postfx_highlightcomposite.glsl</c>.
     /// </summary>
-    private void HighlightComposite(Rid colour, Rid depth, Rid layer, Vector2I size, in Projection inverse)
+    private void HighlightComposite(Rid colour, Rid depth, Rid layer, Vector2I size, in Projection inverse, Vector2I origin, Vector2I rectSize)
     {
         RenderingDevice rd = _rd!;
         if (_highlightCompositeDepth != depth || !_highlightCompositeSet.Matches(rd, colour, layer))
@@ -1502,7 +1607,7 @@ public partial class Engine_PostFxEffect
             _highlightCompositeDepth = depth;
         }
 
-        byte[] push = _pushWide;
+        byte[] push = _pushHighlight;
         BitConverter.TryWriteBytes(push.AsSpan(0), size.X);
         BitConverter.TryWriteBytes(push.AsSpan(4), size.Y);
         BitConverter.TryWriteBytes(push.AsSpan(8), Refii.Entities.Engine_EntityHighlightLayer.Slots);
@@ -1511,7 +1616,11 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(push.AsSpan(20), inverse.W.Z);
         BitConverter.TryWriteBytes(push.AsSpan(24), inverse.Z.W);
         BitConverter.TryWriteBytes(push.AsSpan(28), inverse.W.W);
-        Dispatch(_highlightCompositePipeline, _highlightCompositeSet.Set, push, (size.X + 7) / 8, (size.Y + 7) / 8);
+        BitConverter.TryWriteBytes(push.AsSpan(32), origin.X);
+        BitConverter.TryWriteBytes(push.AsSpan(36), origin.Y);
+        BitConverter.TryWriteBytes(push.AsSpan(40), rectSize.X);
+        BitConverter.TryWriteBytes(push.AsSpan(44), rectSize.Y);
+        Dispatch(_highlightCompositePipeline, _highlightCompositeSet.Set, push, (rectSize.X + 7) / 8, (rectSize.Y + 7) / 8);
     }
 
     /// <summary>

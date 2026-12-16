@@ -45,6 +45,13 @@ public sealed class MemoryHygieneTests
     }
 
     [TestCase]
+    public void ShouldReleaseStaticRegionMeshCopies_DefersOnlyWhileBakePending()
+    {
+        AssertThat(Engine_MemoryHygiene.ShouldReleaseStaticRegionMeshCopies(bakePending: false)).IsTrue();
+        AssertThat(Engine_MemoryHygiene.ShouldReleaseStaticRegionMeshCopies(bakePending: true)).IsFalse();
+    }
+
+    [TestCase]
     [RequireGodotRuntime]
     public void ResolveClothPartReturnsNullForMissingAsset()
     {

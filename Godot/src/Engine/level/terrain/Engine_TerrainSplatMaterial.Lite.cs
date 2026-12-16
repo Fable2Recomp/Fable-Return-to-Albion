@@ -86,11 +86,12 @@ public static partial class Engine_TerrainSplatMaterial
         }
 
         Shader? baseShader = Refii.Models.Engine_ShaderSpecialisation.LoadFile(ShaderPath);
+        bool modernOnly = Refii.Models.Engine_ShaderSpecialisation.IsModernOnlySession();
         foreach (ShaderMaterial splat in live)
         {
             if (Refii.Models.Engine_ShaderSpecialisation.Load(
                     ShaderPath,
-                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: false, nextLevers.maxLayers, nextLevers.minWeight),
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: false, nextLevers.maxLayers, nextLevers.minWeight, modernOnly, notPage: true),
                     baseShader) is { } updated)
             {
                 splat.Shader = updated;
@@ -99,7 +100,7 @@ public static partial class Engine_TerrainSplatMaterial
             if (NoCliff.TryGetValue(splat, out ShaderMaterial? noCliffCopy) &&
                 Refii.Models.Engine_ShaderSpecialisation.Load(
                     ShaderPath,
-                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: true, nextLevers.maxLayers, nextLevers.minWeight),
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: true, nextLevers.maxLayers, nextLevers.minWeight, modernOnly, notPage: true),
                     baseShader) is { } updatedNoCliff)
             {
                 noCliffCopy.Shader = updatedNoCliff;
@@ -126,14 +127,15 @@ public static partial class Engine_TerrainSplatMaterial
         EnsureFullTerrainWeatherHook();
         (bool surfaceWeather, bool cloudShadows) = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
         (int maxLayers, double minWeight) = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
+        bool modernOnly = Refii.Models.Engine_ShaderSpecialisation.IsModernOnlySession();
         Shader? baseShader = Refii.Models.Engine_ShaderSpecialisation.LoadFile(ShaderPath);
         _ = Refii.Models.Engine_ShaderSpecialisation.Load(
             ShaderPath,
-            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false, maxLayers, minWeight),
+            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false, maxLayers, minWeight, modernOnly, notPage: true),
             baseShader);
         _ = Refii.Models.Engine_ShaderSpecialisation.Load(
             ShaderPath,
-            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: true, maxLayers, minWeight),
+            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: true, maxLayers, minWeight, modernOnly, notPage: true),
             baseShader);
     }
 
@@ -260,9 +262,10 @@ public static partial class Engine_TerrainSplatMaterial
             EnsureFullTerrainWeatherHook();
             (bool surfaceWeather, bool cloudShadows) = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
             (int maxLayers, double minWeight) = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
+            bool modernOnly = Refii.Models.Engine_ShaderSpecialisation.IsModernOnlySession();
             if (Refii.Models.Engine_ShaderSpecialisation.Load(
                     ShaderPath,
-                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false, maxLayers, minWeight),
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false, maxLayers, minWeight, modernOnly, notPage: true),
                     Refii.Models.Engine_ShaderSpecialisation.LoadFile(ShaderPath)) is { } full)
             {
                 material.Shader = full;

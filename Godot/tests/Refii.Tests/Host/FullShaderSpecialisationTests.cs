@@ -103,4 +103,22 @@ public sealed class FullShaderSpecialisationTests
         AssertThat(composed.Contains("#define FABLE_LITE\n", StringComparison.Ordinal)).IsFalse();
         AssertThat(composed.Contains("#define FABLE_SPEC_NO_NORMAL_MAP\n", StringComparison.Ordinal)).IsFalse();
     }
+
+    [TestCase]
+    public void ModernOnlyDefinesEmitNoPrtAndTerrainNoPageWhileClassicOmitsThem()
+    {
+        string[] modern = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(), surfaceWeather: false, cloudShadows: false, modernOnly: true);
+        string[] classic = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(), surfaceWeather: false, cloudShadows: false, modernOnly: false);
+
+        AssertThat(modern.Contains("FABLE_MODERN_DIRECT")).IsTrue();
+        AssertThat(modern.Contains("FABLE_SPEC_NO_PRT")).IsTrue();
+        AssertThat(classic.Contains("FABLE_MODERN_DIRECT")).IsFalse();
+        AssertThat(classic.Contains("FABLE_SPEC_NO_PRT")).IsFalse();
+
+        string[] terrainModern = Engine_ShaderSpecialisation.TerrainFullDefines(
+            surfaceWeather: false, cloudShadows: false, noCliff: true, modernOnly: true, notPage: true);
+        AssertThat(terrainModern.Contains("FABLE_MODERN_DIRECT")).IsTrue();
+        AssertThat(terrainModern.Contains("FABLE_SPEC_TERRAIN_ONE_SAMPLE")).IsTrue();
+        AssertThat(terrainModern.Contains("FABLE_SPEC_NOT_PAGE")).IsTrue();
+    }
 }

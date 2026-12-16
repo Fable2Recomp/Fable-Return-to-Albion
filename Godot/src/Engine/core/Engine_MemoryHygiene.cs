@@ -78,9 +78,15 @@ public static class Engine_MemoryHygiene
 		return true;
 	}
 
+	/// <summary>
+	/// Returns true when static region mesh CPU copies should be released after region load
+	/// completes (on all RAM tiers once no during-load GPU bake is pending). Pure.
+	/// </summary>
+	public static bool ShouldReleaseStaticRegionMeshCopies(bool bakePending) => !bakePending;
+
 	public static void ForgetMeshCopies(Node region)
 	{
-		if (!Engine_MemoryTier.Wanted())
+		if (!ShouldReleaseStaticRegionMeshCopies(Refii.Lighting.Engine_LevelShadowPrebuild.IsLoadBakePending))
 		{
 			return;
 		}

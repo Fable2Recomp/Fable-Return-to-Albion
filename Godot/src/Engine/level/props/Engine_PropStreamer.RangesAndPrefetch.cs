@@ -355,7 +355,7 @@ public partial class Engine_PropStreamer
     }
 
     public static bool ShouldExcludeFromPlanarReflection(float extent, bool swaysInWind, bool isBuilding) =>
-        !isBuilding && (swaysInWind || (extent > 0f && extent < 2.5f));
+        !isBuilding && (swaysInWind || (extent > 0f && extent < 3.2f));
 
     /// <summary>
     /// The range above; returns the radius each copy is drawn to under the tiered cull (the node's
@@ -390,6 +390,7 @@ public partial class Engine_PropStreamer
             : mesh.ResourceName;
         if (IsInteriorMeshPath(modelPath))
         {
+            instance.Layers &= ~Refii.Level.Engine_ReflectionLayer.Mask;
             float doorRange = 45f * Math.Clamp(effectiveCullScale > 0f ? effectiveCullScale : 1f, 0.7f, 2.0f) * reachScale;
             if (instance.VisibilityRangeEnd > 0f)
             {

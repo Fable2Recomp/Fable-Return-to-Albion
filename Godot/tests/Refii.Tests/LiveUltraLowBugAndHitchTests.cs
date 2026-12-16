@@ -56,12 +56,12 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(Engine_ShaderSpecialisation.InjectDebugViews(injected)).IsEqual(injected);
 
         string stdBody = ReadGodotFile("src/Engine/material/standard_material_body.gdshaderinc");
-        AssertThat(stdBody).Contains("#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)");
+        AssertThat(stdBody).Contains("#ifdef FABLE_LITE_DEBUG_VIEWS");
         AssertThat(stdBody).Contains("if (fable_light_debug == 0)");
 
         string terrainBody = ReadGodotFile("src/Engine/level/terrain/terrain_splat_body.gdshaderinc");
         AssertThat(terrainBody).Contains("instance uniform int terrain_active_material_mask");
-        AssertThat(terrainBody).Contains("#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)");
+        AssertThat(terrainBody).Contains("#ifdef FABLE_LITE_DEBUG_VIEWS");
 
         string skyNode = RepoSourceHelper.ReadGodotPartials("src/Engine/level/environment", "Engine_SkyEnvironmentNode");
         AssertThat(skyNode).Contains("Engine_RefiiConfig.OnConfigChanged += OnConfigChanged;");

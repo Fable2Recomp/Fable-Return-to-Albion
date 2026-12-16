@@ -84,6 +84,9 @@ public static partial class Engine_MdlMaterial
 
     private static readonly object FullWeatherGate = new();
     private static readonly List<WeakReference<ShaderMaterial>> FullSpecialisedPasses = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderMaterial, object?> FullTrackedPasses = new();
+    private static readonly object FullTrackedMarker = new();
+    private static int _fullPruneWatermark = 256;
     private static bool _fullWeatherHooked;
     private static (bool SurfaceWeather, bool CloudShadows) _lastFullWeatherFlags;
 
@@ -117,17 +120,23 @@ public static partial class Engine_MdlMaterial
     {
         lock (FullWeatherGate)
         {
-            for (int i = FullSpecialisedPasses.Count - 1; i >= 0; i--)
+            if (FullTrackedPasses.TryGetValue(pass, out _))
             {
-                if (!FullSpecialisedPasses[i].TryGetTarget(out ShaderMaterial? existing) || ReferenceEquals(existing, pass))
-                {
-                    if (ReferenceEquals(existing, pass))
-                    {
-                        return;
-                    }
+                return;
+            }
 
-                    FullSpecialisedPasses.RemoveAt(i);
+            FullTrackedPasses.Add(pass, FullTrackedMarker);
+            if (FullSpecialisedPasses.Count >= _fullPruneWatermark)
+            {
+                for (int i = FullSpecialisedPasses.Count - 1; i >= 0; i--)
+                {
+                    if (!FullSpecialisedPasses[i].TryGetTarget(out _))
+                    {
+                        FullSpecialisedPasses.RemoveAt(i);
+                    }
                 }
+
+                _fullPruneWatermark = Math.Max(256, FullSpecialisedPasses.Count * 2);
             }
 
             FullSpecialisedPasses.Add(new WeakReference<ShaderMaterial>(pass));
@@ -142,6 +151,7 @@ public static partial class Engine_MdlMaterial
         }
 
         (bool surfaceWeather, bool cloudShadows) next = Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+        bool modernOnly = Engine_ShaderSpecialisation.IsModernOnlySession();
         List<ShaderMaterial> live;
         lock (FullWeatherGate)
         {
@@ -167,7 +177,7 @@ public static partial class Engine_MdlMaterial
 
         foreach (ShaderMaterial pass in live)
         {
-            ApplyFullSpecialisationToPass(pass, next.surfaceWeather, next.cloudShadows);
+            ApplyFullSpecialisationToPass(pass, next.surfaceWeather, next.cloudShadows, modernOnly);
         }
     }
 
@@ -181,6 +191,7 @@ public static partial class Engine_MdlMaterial
 
         EnsureFullWeatherHook();
         (bool surfaceWeather, bool cloudShadows) = Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+        bool modernOnly = Engine_ShaderSpecialisation.IsModernOnlySession();
         bool ormEnabled = Refii.Textures.Engine_TexSettings.OrmEnabled;
 
         ReadOnlySpan<(string Path, bool Normal, bool Specular, bool Orm, bool Emission, bool Envmap, bool Glass, bool FoliageNormals)> common =
@@ -227,7 +238,7 @@ public static partial class Engine_MdlMaterial
                 Tree: tree);
             _ = Engine_ShaderSpecialisation.Load(
                 path,
-                Engine_ShaderSpecialisation.FullDefines(facts, surfaceWeather, cloudShadows),
+                Engine_ShaderSpecialisation.FullDefines(facts, surfaceWeather, cloudShadows, modernOnly),
                 LoadShared(path));
         }
     }
@@ -333,9 +344,10 @@ public static partial class Engine_MdlMaterial
         {
             EnsureFullWeatherHook();
             (bool surfaceWeather, bool cloudShadows) = Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+            bool modernOnly = Engine_ShaderSpecialisation.IsModernOnlySession();
             for (Material? pass = built; pass is ShaderMaterial shaded; pass = shaded.NextPass)
             {
-                if (ApplyFullSpecialisationToPass(shaded, surfaceWeather, cloudShadows))
+                if (ApplyFullSpecialisationToPass(shaded, surfaceWeather, cloudShadows, modernOnly))
                 {
                     TrackFullPass(shaded);
                 }
@@ -369,7 +381,7 @@ public static partial class Engine_MdlMaterial
         }
     }
 
-    private static bool ApplyFullSpecialisationToPass(ShaderMaterial shaded, bool surfaceWeather, bool cloudShadows)
+    private static bool ApplyFullSpecialisationToPass(ShaderMaterial shaded, bool surfaceWeather, bool cloudShadows, bool modernOnly)
     {
         if (shaded.Shader is not { } current || !shaded.HasMeta(LiteFactsMeta))
         {
@@ -397,7 +409,7 @@ public static partial class Engine_MdlMaterial
             Grass: (facts & FactGrass) != 0,
             FoliageNormals: (facts & FactFoliageNormals) != 0,
             Tree: path == Engine_ShaderFamily.StandardTreePath);
-        string[] defines = Engine_ShaderSpecialisation.FullDefines(fullFacts, surfaceWeather, cloudShadows);
+        string[] defines = Engine_ShaderSpecialisation.FullDefines(fullFacts, surfaceWeather, cloudShadows, modernOnly);
         if (Engine_ShaderSpecialisation.Load(path, defines, LoadShared(path)) is { } special)
         {
             shaded.Shader = special;

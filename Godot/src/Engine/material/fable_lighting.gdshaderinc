@@ -509,6 +509,30 @@ void fable_gather_ground_taps(vec2 base_f, out vec4 g, out vec4 h) {
 	h = fable_terrain_ao_height.x + (lo * 255.0 + hi * 65280.0) * (fable_terrain_ao_height.y * (1.0 / 65535.0));
 }
 
+bool fable_gather_ground_taps_if_near(
+		vec2 base_f, float min_h, float span_h, float world_y, float below_margin, float above_margin,
+		out vec4 g, out vec4 h) {
+	vec2 uv = (base_f + 1.0) / fable_terrain_ao_height.zw;
+	// Stage 1: fetch only the high height byte (channel A). If every texel in the 2x2 footprint
+	// cannot possibly reach world_y within [-below_margin, +above_margin], hw is identically 0.
+	vec4 hi = textureGather(fable_terrain_contact_ao, uv, 3);
+	float min_hi = min(min(hi.x, hi.y), min(hi.z, hi.w));
+	float max_hi = max(max(hi.x, hi.y), max(hi.z, hi.w));
+	float min_h_coarse = min_h + min_hi * (span_h * (65280.0 / 65535.0));
+	float max_h_coarse = min_h + (255.0 + max_hi * 65280.0) * (span_h * (1.0 / 65535.0));
+	if (world_y > max_h_coarse + above_margin || world_y < min_h_coarse - below_margin) {
+		return false;
+	}
+	// Stage 2: fetch occlusion (channel G). Open ground with zero contact AO skips the lo gather.
+	g = textureGather(fable_terrain_contact_ao, uv, 1);
+	if (min(min(g.x, g.y), min(g.z, g.w)) >= 0.999) {
+		return false;
+	}
+	vec4 lo = textureGather(fable_terrain_contact_ao, uv, 2);
+	h = min_h + (lo * 255.0 + hi * 65280.0) * (span_h * (1.0 / 65535.0));
+	return true;
+}
+
 float fable_evaluate_prop_baked_ao(float color_alpha, vec3 world_pos) {
 #if defined(FABLE_LITE) && defined(FABLE_LITE_NO_BAKED_AO)
 	return 1.0;
@@ -542,7 +566,9 @@ float fable_evaluate_prop_baked_ao(float color_alpha, vec3 world_pos) {
 	vec2 f = st - base_f;
 	vec4 g;
 	vec4 h;
-	fable_gather_ground_taps(base_f, g, h);
+	if (!fable_gather_ground_taps_if_near(base_f, min_h, span_h, world_pos.y, 0.42, 0.42, g, h)) {
+		return vertex_ao * inst_ao;
+	}
 
 	vec4 hw = vec4(1.0) - smoothstep(vec4(0.06), vec4(0.42), abs(vec4(world_pos.y) - h));
 	vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
@@ -604,17 +630,19 @@ float fable_evaluate_prop_baked_ao_normal(float color_alpha, vec3 world_pos, vec
 		return vertex_ao * inst_ao;
 	}
 
+	float inner_h = mix(0.03, 0.05, horiz_share);
+	float outer_h = mix(0.42, 0.32, horiz_share);
 	vec2 st = grid_uv * (fable_terrain_ao_height.zw - vec2(1.0));
 	vec2 base_f = floor(st);
 	vec2 f = st - base_f;
 	vec4 g;
 	vec4 h;
-	fable_gather_ground_taps(base_f, g, h);
+	if (!fable_gather_ground_taps_if_near(base_f, min_h, span_h, world_pos.y, 0.26, outer_h, g, h)) {
+		return vertex_ao * inst_ao;
+	}
 
 	// Signed elevation above support floor: reject taps that jumped onto a ledge >26 cm above this fragment,
 	// and blend per-tap occlusion strictly bilinearly (C0 continuous across height steps, zero texel stamps).
-	float inner_h = mix(0.03, 0.05, horiz_share);
-	float outer_h = mix(0.42, 0.32, horiz_share);
 	vec4 dy = vec4(world_pos.y) - h;
 	vec4 hw = (vec4(1.0) - smoothstep(vec4(0.05), vec4(0.26), max(-dy, vec4(0.0))))
 		* (vec4(1.0) - smoothstep(vec4(inner_h), vec4(outer_h), max(dy, vec4(0.0))));
