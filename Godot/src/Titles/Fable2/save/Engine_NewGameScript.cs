@@ -232,14 +232,17 @@ public static class Engine_NewGameScript
     {
         var unmatched = new List<Engine_SaveHero.Augmentation>(initial);
         var added = new List<Engine_SaveHero.Augmentation>();
+        int filled = 0;
         foreach (var augment in saved)
         {
+            if (augment.Primary == 0) continue;
+            filled++;
             int at = unmatched.IndexOf(augment);
             if (at >= 0) unmatched.RemoveAt(at);
             else added.Add(augment);
         }
 
-        int room = Math.Max(0, saved.Count - initial.Count);
+        int room = Math.Max(0, filled - initial.Count);
         return added.Count > room ? added.GetRange(0, room) : added;
     }
 
