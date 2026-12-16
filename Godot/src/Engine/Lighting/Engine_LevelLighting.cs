@@ -240,19 +240,24 @@ public static class Engine_LevelLighting
 	public static void ApplyWeatherSun(DirectionalLight3D light, LightingFrame frame)
 	{
 		float activeToneCurveSunMultiplier = ActiveToneCurveSunMultiplier;
-		float daylightBoost = ComputeModernDaylightSunBoost(
-			Engine_LightingFrame.ModernModel, frame.HasSky, frame.SunDirection[1]);
-		float energy = (Refii.Level.Engine_DynamicSkyLighting.OverridesSun
+		float baseEnergy = Refii.Level.Engine_DynamicSkyLighting.OverridesSun
 			? Refii.Level.Engine_DynamicSkyLighting.SunEnergy
-			: frame.SunEnergy * Refii.Level.Engine_DynamicSkyLighting.SunTransmission) *
-			SunScale * activeToneCurveSunMultiplier * daylightBoost;
+			: frame.SunEnergy * Refii.Level.Engine_DynamicSkyLighting.SunTransmission;
+		float celestialEnergy = ComputeModernCelestialEnergy(
+			baseEnergy,
+			Engine_LightingFrame.ModernModel,
+			frame.HasSky,
+			frame.SunDirection[1],
+			frame.LightDirection[1]);
+		float energy = celestialEnergy * SunScale * activeToneCurveSunMultiplier;
 		if (light.LightEnergy != energy) light.LightEnergy = energy;
 		if (Refii.Level.Engine_DynamicSkyLighting.OverridesSun)
 		{
 			Vector3 colour = Refii.Level.Engine_DynamicSkyLighting.SunColour;
-			Color linear = EnrichModernSunColour(
+			Color linear = ResolveModernCelestialColour(
 				new Color(colour.X, colour.Y, colour.Z),
 				frame.SunDirection[1],
+				frame.LightDirection[1],
 				Engine_LightingFrame.ModernModel);
 			if (light.LightColor != Engine_LightColour.ForGodot(linear)) Engine_LightColour.Apply(light, linear);
 		}
@@ -260,10 +265,19 @@ public static class Engine_LevelLighting
 
 	/// <summary>
 	/// Internal daylight boost matching the calibration pattern of <c>Engine_LevelLights.ModernBaseEnergyScale</c>
-	/// so <c>sun_light_scale = 1.0</c> delivers true physical HDR sunlight radiance against gamma-2.0 albedos
-	/// while leaving night moonlight and sky-less caves untouched.
+	/// so <c>sun_light_scale = 1.0</c> delivers crisp physical HDR sunlight radiance without slamming daytime
+	/// auto-exposure or crushing shadows, while leaving sky-less caves and Classic mode untouched.
 	/// </summary>
-	public const float ModernBaseDaylightSunBoost = 2.15f;
+	public const float ModernBaseDaylightSunBoost = 1.70f;
+
+	/// <summary>
+	/// Internal moonlight multiplier and energy floor in Modern outdoor scenes so low-energy 2008 themes
+	/// (e.g. Bower Lake at 0.05) yield legible, dreamlike silver-blue moonlight without drowning torches.
+	/// </summary>
+	public const float ModernBaseMoonlightBoost = 2.25f;
+
+	/// <inheritdoc cref="ModernBaseMoonlightBoost"/>
+	public const float ModernMoonlightEnergyFloor = 0.42f;
 
 	/// <summary>
 	/// Smoothly ramps directional sun energy toward <see cref="ModernBaseDaylightSunBoost"/> when the sun is
@@ -282,34 +296,101 @@ public static class Engine_LevelLighting
 	}
 
 	/// <summary>
-	/// Enriches linear solar chromaticity in Modern mode (+15% at high noon up to +32% during golden hour
-	/// and sunset) while preserving luminance so direct sunlight drives rich HDR color volume on terrain and architecture.
+	/// Resolves Modern outdoor directional energy across both daytime sunlight and nighttime moonlight,
+	/// keeping twilight zero crossings continuous while preventing 2008 dark-authored moonlights from vanishing.
 	/// </summary>
-	public static Color EnrichModernSunColour(Color linearSun, float sunElevationY, bool modernModel)
+	public static float ComputeModernCelestialEnergy(
+		float authoredEnergy,
+		bool modernModel,
+		bool hasSky,
+		float sunElevationY,
+		float lightElevationY)
+	{
+		if (!modernModel || !hasSky || authoredEnergy <= 1e-4f)
+		{
+			return authoredEnergy;
+		}
+
+		if (sunElevationY > 0.0f)
+		{
+			return authoredEnergy * ComputeModernDaylightSunBoost(modernModel, hasSky, sunElevationY);
+		}
+
+		if (lightElevationY > 0.0f)
+		{
+			float moonFade = Math.Clamp(lightElevationY / 0.14f, 0.0f, 1.0f)
+				* Math.Clamp(-sunElevationY / 0.10f, 0.0f, 1.0f);
+			moonFade = moonFade * moonFade * (3.0f - (2.0f * moonFade));
+			float boosted = authoredEnergy * (1.0f + ((ModernBaseMoonlightBoost - 1.0f) * moonFade));
+			float floor = authoredEnergy > 0.01f ? (ModernMoonlightEnergyFloor * moonFade) : 0.0f;
+			return MathF.Max(boosted, floor);
+		}
+
+		return authoredEnergy;
+	}
+
+	/// <summary>
+	/// Balances Modern directional sun/moon chromaticity by elevation and active body:
+	/// tempers excess midday amber chroma above 0.42 so sunlit plaster/dirt/skin stay natural instead of
+	/// sodium-orange, preserves gentle golden-hour warmth (+6%), and clarifies night moonlight (+10% cool sapphire).
+	/// </summary>
+	public static Color ResolveModernCelestialColour(
+		Color linearLight,
+		float sunElevationY,
+		float lightElevationY,
+		bool modernModel)
 	{
 		if (!modernModel)
 		{
-			return linearSun;
+			return linearLight;
 		}
 
-		float r = MathF.Max(linearSun.R, 0.0f);
-		float g = MathF.Max(linearSun.G, 0.0f);
-		float b = MathF.Max(linearSun.B, 0.0f);
+		float r = MathF.Max(linearLight.R, 0.0f);
+		float g = MathF.Max(linearLight.G, 0.0f);
+		float b = MathF.Max(linearLight.B, 0.0f);
 		float lum = (0.2125f * r) + (0.7154f * g) + (0.0721f * b);
-		if (lum <= 1e-4f)
+		float peak = MathF.Max(r, MathF.Max(g, b));
+		float minC = MathF.Min(r, MathF.Min(g, b));
+		if (lum <= 1e-4f || peak <= 1e-4f)
 		{
-			return linearSun;
+			return linearLight;
 		}
 
-		float lowT = Math.Clamp((0.45f - MathF.Max(sunElevationY, 0.0f)) / (0.45f - 0.18f), 0.0f, 1.0f);
-		float lowSmooth = lowT * lowT * (3.0f - (2.0f * lowT));
-		float satScale = 1.15f + (0.17f * lowSmooth);
+		float satScale = 1.0f;
+		if (sunElevationY <= 0.0f && lightElevationY > 0.0f)
+		{
+			satScale = 1.10f;
+		}
+		else if (sunElevationY > 0.25f)
+		{
+			float chroma = (peak - minC) / peak;
+			if (r >= g && g > b && chroma > 0.42f)
+			{
+				float highT = Math.Clamp((sunElevationY - 0.25f) / 0.30f, 0.0f, 1.0f);
+				float highSmooth = highT * highT * (3.0f - (2.0f * highT));
+				float excess = Math.Clamp((chroma - 0.42f) / 0.30f, 0.0f, 1.0f);
+				satScale = 1.0f - (0.28f * highSmooth * excess);
+			}
+		}
+		else if (sunElevationY > 0.0f)
+		{
+			float lowT = Math.Clamp((0.25f - sunElevationY) / 0.20f, 0.0f, 1.0f);
+			float lowSmooth = lowT * lowT * (3.0f - (2.0f * lowT));
+			satScale = 1.0f + (0.06f * lowSmooth);
+		}
+
 		return new Color(
 			MathF.Max(lum + ((r - lum) * satScale), 0.0f),
 			MathF.Max(lum + ((g - lum) * satScale), 0.0f),
 			MathF.Max(lum + ((b - lum) * satScale), 0.0f),
-			linearSun.A);
+			linearLight.A);
 	}
+
+	/// <summary>
+	/// Backwards-compatible wrapper forwarding to <see cref="ResolveModernCelestialColour"/>.
+	/// </summary>
+	public static Color EnrichModernSunColour(Color linearSun, float sunElevationY, bool modernModel) =>
+		ResolveModernCelestialColour(linearSun, sunElevationY, sunElevationY, modernModel);
 
 	/// <summary>
 	/// Sun multiplier compensating for active tone-curve ambient scaling (<c>FilmicBaseAmbientScale = 2.0</c>
@@ -359,9 +440,10 @@ public static class Engine_LevelLighting
 		{
 			// Linear (the theme's value through ToLinearInput), so it goes in encoded like every
 			// other guest light colour: Godot decodes LightColor before it shades.
-			Color linear = EnrichModernSunColour(
+			Color linear = ResolveModernCelestialColour(
 				new Color(frame.SunColour[0], frame.SunColour[1], frame.SunColour[2]),
 				frame.SunDirection[1],
+				frame.LightDirection[1],
 				Engine_LightingFrame.ModernModel);
 			if (light.LightColor != Engine_LightColour.ForGodot(linear)) Engine_LightColour.Apply(light, linear);
 		}
@@ -958,8 +1040,13 @@ public static class Engine_LevelLighting
 				skyBakeG + (routeThemeAmbient ? themeAmbient.Y : 0f),
 				skyBakeB + (routeThemeAmbient ? themeAmbient.Z : 0f),
 			};
-			float lgiSkyDeDup = (frame.HasSky && Engine_LevelStaticLighting.HasActiveVolume) ? 0.55f : 1.0f;
-			float lgiFloorDeDup = (frame.HasSky && Engine_LevelStaticLighting.HasActiveVolume) ? 0.65f : 1.0f;
+			bool isNightOutdoor = frame.HasSky && frame.SunDirection[1] <= 0.0f;
+			float lgiSkyDeDup = isNightOutdoor
+				? 1.15f
+				: ((frame.HasSky && Engine_LevelStaticLighting.HasActiveVolume) ? 0.82f : 1.0f);
+			float lgiFloorDeDup = isNightOutdoor
+				? 1.05f
+				: ((frame.HasSky && Engine_LevelStaticLighting.HasActiveVolume) ? 0.88f : 1.0f);
 			if (frame.HasSky || !sdfgiActive)
 			{
 				float peak = MathF.Max(godotAmbient[0], MathF.Max(godotAmbient[1], godotAmbient[2]));

@@ -188,8 +188,28 @@ vec3 fable_allenwp_curve(vec3 x, float headroom) {
 	return mix(shoulder, toe, lessThanEqual(safe_x, vec3(awp_cross)));
 }
 
+const mat3 REC709_TO_REC2020 = mat3(
+	vec3(0.6274040, 0.0690970, 0.0163916),
+	vec3(0.3292820, 0.9195400, 0.0880132),
+	vec3(0.0433136, 0.0113612, 0.8955950));
+const mat3 REC2020_TO_REC709 = mat3(
+	vec3( 1.6604910, -0.1245505, -0.0181508),
+	vec3(-0.5876411,  1.1328999, -0.1005789),
+	vec3(-0.0728499, -0.0083494,  1.1187297));
+const vec3 REC2020_LUMA = vec3(0.2627, 0.6780, 0.0593);
+
+/// Clamps linear scRGB strictly inside physical Rec.2020 (`c2020 >= 0`) when `allow_neg` is true,
+/// or strictly inside non-negative Rec.709 `[0, headroom]` when `allow_neg` is false.
+vec3 fable_clamp_rec2020_scrgb(vec3 col, float headroom, bool allow_neg) {
+	if (!allow_neg) {
+		return clamp(col, vec3(0.0), vec3(headroom));
+	}
+	vec3 c2020 = max(REC709_TO_REC2020 * col, vec3(0.0));
+	return min(REC2020_TO_REC709 * c2020, vec3(headroom));
+}
+
 /// Scene-referred AgX + AllenWP HDR tone mapper (Godot 4.7.1 inset/outset) with HDR highlight
-/// slope parity, vivid wide-gamut headroom preservation, and optional negative scRGB output.
+/// slope parity, vivid wide-gamut headroom preservation, and optional Rec.2020-bounded negative scRGB output.
 vec3 fable_agx_hdr(vec3 col, float headroom, bool allow_neg) {
 	const mat3 AGX_INSET = mat3(
 		vec3(0.544814746488245, 0.140416948464053, 0.0888104196149096),
@@ -205,8 +225,7 @@ vec3 fable_agx_hdr(vec3 col, float headroom, bool allow_neg) {
 	vec3 inset = mix(safe_col, AGX_INSET * safe_col, inset_blend);
 	vec3 curved = min(fable_allenwp_curve(inset, headroom), vec3(headroom));
 	vec3 out_col = mix(curved, AGX_OUTSET * curved, inset_blend);
-	float min_floor = allow_neg ? (-headroom * 0.55) : 0.0;
-	return clamp(out_col, vec3(min_floor), vec3(headroom));
+	return fable_clamp_rec2020_scrgb(out_col, headroom, allow_neg);
 }
 
 /// Soft per-channel HDR ceiling rolloff in the top 15% of headroom (`[0.85 * headroom, headroom]`),
@@ -224,10 +243,10 @@ vec3 fable_soft_ceiling(vec3 c, float headroom) {
 	return mix(pos, rolled, step(vec3(knee), pos));
 }
 
-/// HDR 3D Color Volume & Wide Color Gamut expansion. When `allow_neg` is false (stock Godot
-/// whose `blit.glsl` clamps negative channels at 0.0), analytically caps expansion inside `[0, headroom]`.
-/// When `allow_neg` is true (patch 0018), expands luminous saturated colors into Display-P3 / Rec.2020
-/// scRGB coordinates `[-headroom * 0.55, headroom]` while keeping neutral grays and skin tones anchored.
+/// HDR 3D Color Volume & Wide Color Gamut expansion bounded strictly inside physical Rec.2020.
+/// When `allow_neg` is false (stock Godot whose `blit.glsl` clamps negative channels at 0.0),
+/// analytically caps expansion inside `[0, headroom]`. When `allow_neg` is true, guards sunlit
+/// warm diffuse midtones while unlocking sapphire Rec.2020/P3 blue for moonlight & magic.
 vec3 fable_hdr_color_volume(vec3 col, float headroom, float strength, bool allow_neg) {
 	vec3 pos = max(col, vec3(0.0));
 	float peak = max(pos.r, max(pos.g, pos.b));
@@ -236,22 +255,49 @@ vec3 fable_hdr_color_volume(vec3 col, float headroom, float strength, bool allow
 	}
 	float min_c = min(pos.r, min(pos.g, pos.b));
 	float chroma = (peak - min_c) / peak;
-	float lum = dot(pos, LUMINANCE_WEIGHTS);
-	float energy_w = allow_neg
-		? smoothstep(0.06, 0.80, max(lum, peak * 0.85))
-		: smoothstep(0.10, 1.05, max(lum, peak * 0.80));
-	float chroma_w = smoothstep(allow_neg ? 0.10 : 0.15, 0.65, chroma);
-	float expand = (allow_neg ? 0.55 : 0.45) * strength * energy_w * chroma_w;
-	if (!allow_neg && lum > min_c + 1e-5) {
-		float max_safe = max((lum / (lum - min_c)) - 1.0, 0.0);
-		expand = min(expand, max_safe * 0.95);
-	}
+	float lum709 = dot(pos, LUMINANCE_WEIGHTS);
+	float stim = max(lum709, peak * 0.90);
+
+	// Hue-sector weights:
+	// - warm_yo: yellow-orange sunlit diffuse band (plaster, dirt, stone, skin, fur). Keep diffuse
+	//   midtones faithful and open into WCG only for luminous HDR emitters/flames/sunsets.
+	// - cool_bc: blue-cyan band (moonlight, night sky, water, Will magic). Lower stimulus onset
+	//   and stronger Rec.2020 chroma allowance counteract Rec.709's 0.0721 blue luminance weight.
+	float warm_yo = clamp((pos.r - pos.b) / peak, 0.0, 1.0)
+	              * clamp((pos.g - pos.b) / max(pos.r - pos.b, 1e-4), 0.0, 1.0);
+	float cool_bc = clamp((pos.b - max(pos.r, pos.g * 0.85)) / peak, 0.0, 1.0);
+
+	float e_lo = mix(0.28, 0.60, warm_yo);
+	float e_hi = mix(1.05, 1.65, warm_yo);
+	e_lo = mix(e_lo, 0.08, cool_bc);
+	e_hi = mix(e_hi, 0.42, cool_bc);
+
+	float energy_w = smoothstep(e_lo, e_hi, stim);
+	float chroma_w = smoothstep(0.18, 0.72, chroma);
+	float max_gain = mix(0.38, 0.20, warm_yo) + (0.48 * cool_bc);
+	float expand = max_gain * strength * energy_w * chroma_w;
 	if (expand <= 1e-4) {
 		return min(pos, vec3(headroom));
 	}
-	float min_floor = allow_neg ? (-headroom * 0.55) : 0.0;
-	vec3 expanded = vec3(lum) + ((pos - vec3(lum)) * (1.0 + expand));
-	return clamp(expanded, vec3(min_floor), vec3(headroom));
+
+	if (!allow_neg) {
+		if (lum709 > min_c + 1e-5) {
+			float max_safe = max((lum709 / (lum709 - min_c)) - 1.0, 0.0);
+			expand = min(expand, max_safe * 0.95);
+		}
+		vec3 out709 = vec3(lum709) + ((pos - vec3(lum709)) * (1.0 + expand));
+		return clamp(out709, vec3(0.0), vec3(headroom));
+	}
+
+	vec3 c2020 = max(REC709_TO_REC2020 * pos, vec3(0.0));
+	float lum2020 = dot(c2020, REC2020_LUMA);
+	float min2020 = min(c2020.r, min(c2020.g, c2020.b));
+	if (lum2020 > min2020 + 1e-5) {
+		float max_2020 = max((lum2020 / (lum2020 - min2020)) - 1.0, 0.0);
+		expand = min(expand, max_2020 * 0.85);
+	}
+	vec3 exp2020 = max(vec3(lum2020) + ((c2020 - vec3(lum2020)) * (1.0 + expand)), vec3(0.0));
+	return min(REC2020_TO_REC709 * exp2020, vec3(headroom));
 }
 
 /// Evaluates `sub_8217E428`'s parabolic-band-clamped CDF power curve `pw = eq^2` directly from
@@ -452,6 +498,6 @@ void main() {
 		col = fable_hdr_color_volume(col, headroom, hdr_blend, allow_neg_scrgb);
 	}
 
-	vec3 store_min = allow_neg_scrgb ? vec3(-headroom * 0.55) : vec3(0.0);
-	imageStore(color_image, coord, vec4(clamp(col, store_min, vec3(headroom)), texel.a));
+	col = fable_clamp_rec2020_scrgb(col, headroom, allow_neg_scrgb);
+	imageStore(color_image, coord, vec4(col, texel.a));
 }

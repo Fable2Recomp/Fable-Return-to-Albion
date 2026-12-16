@@ -418,6 +418,39 @@ public static class Engine_PostFxModel
     public static Godot.Vector3 AgxHdr(Godot.Vector3 col, float headroom) =>
         AgxHdr(col, headroom, allowNegativeScRgb: false);
 
+    /// <summary>Converts linear Rec.709 / sRGB coordinates into linear ITU-R BT.2020 primaries.</summary>
+    public static Godot.Vector3 Rec709ToRec2020(Godot.Vector3 c) => new(
+        (0.6274040f * c.X) + (0.3292820f * c.Y) + (0.0433136f * c.Z),
+        (0.0690970f * c.X) + (0.9195400f * c.Y) + (0.0113612f * c.Z),
+        (0.0163916f * c.X) + (0.0880132f * c.Y) + (0.8955950f * c.Z));
+
+    /// <summary>Converts linear ITU-R BT.2020 coordinates back into linear scRGB (Rec.709 primaries).</summary>
+    public static Godot.Vector3 Rec2020ToRec709(Godot.Vector3 c) => new(
+        (1.6604910f * c.X) - (0.5876411f * c.Y) - (0.0728499f * c.Z),
+        (-0.1245505f * c.X) + (1.1328999f * c.Y) - (0.0083494f * c.Z),
+        (-0.0181508f * c.X) - (0.1005789f * c.Y) + (1.1187297f * c.Z));
+
+    /// <summary>
+    /// Clamps linear scRGB strictly inside physical Rec.2020 (<c>c2020 &gt;= 0</c>) when
+    /// <paramref name="allowNegativeScRgb"/> is true, or strictly inside non-negative Rec.709 <c>[0, headroom]</c>.
+    /// </summary>
+    public static Godot.Vector3 ClampRec2020ScRgb(Godot.Vector3 col, float headroom, bool allowNegativeScRgb)
+    {
+        float safeH = MathF.Max(headroom, 1.0f);
+        if (!allowNegativeScRgb)
+        {
+            return new Godot.Vector3(
+                Math.Clamp(col.X, 0.0f, safeH),
+                Math.Clamp(col.Y, 0.0f, safeH),
+                Math.Clamp(col.Z, 0.0f, safeH));
+        }
+
+        Godot.Vector3 c2020 = Rec709ToRec2020(col);
+        c2020 = new Godot.Vector3(MathF.Max(c2020.X, 0.0f), MathF.Max(c2020.Y, 0.0f), MathF.Max(c2020.Z, 0.0f));
+        Godot.Vector3 scRgb = Rec2020ToRec709(c2020);
+        return new Godot.Vector3(MathF.Min(scRgb.X, safeH), MathF.Min(scRgb.Y, safeH), MathF.Min(scRgb.Z, safeH));
+    }
+
     public static Godot.Vector3 AgxHdr(Godot.Vector3 col, float headroom, bool allowNegativeScRgb)
     {
         float safeH = MathF.Max(headroom, 1.0f);
@@ -449,11 +482,7 @@ public static class Engine_PostFxModel
         float ogVal = cg + ((ogMat - cg) * insetBlend);
         float obVal = cb + ((obMat - cb) * insetBlend);
 
-        float minFloor = allowNegativeScRgb ? (-safeH * 0.55f) : 0.0f;
-        return new Godot.Vector3(
-            Math.Clamp(orVal, minFloor, safeH),
-            Math.Clamp(ogVal, minFloor, safeH),
-            Math.Clamp(obVal, minFloor, safeH));
+        return ClampRec2020ScRgb(new Godot.Vector3(orVal, ogVal, obVal), safeH, allowNegativeScRgb);
     }
 
     private static float SmoothStep(float edge0, float edge1, float v)
@@ -463,11 +492,10 @@ public static class Engine_PostFxModel
     }
 
     /// <summary>
-    /// HDR 3D Color Volume &amp; Wide Color Gamut expansion. When <paramref name="allowNegativeScRgb"/> is false
-    /// (stock Godot 4.7.1/4.8 whose <c>blit.glsl</c> clamps at 0.0), analytically caps saturation expansion
-    /// so every channel stays non-negative inside <c>[0, headroom]</c>. When true (patched Godot scRGB output),
-    /// expands luminous saturated lighting along hue-preserving lines into Display-P3 / Rec.2020 coordinates
-    /// (<c>[-headroom * 0.55, headroom]</c>) while keeping neutral grays and low-chroma midtones exact.
+    /// HDR 3D Color Volume &amp; Wide Color Gamut expansion bounded strictly inside physical Rec.2020.
+    /// When <paramref name="allowNegativeScRgb"/> is false (stock Godot whose <c>blit.glsl</c> clamps at 0.0),
+    /// analytically caps expansion inside <c>[0, headroom]</c>. When true, guards warm sunlit diffuse
+    /// midtones while unlocking sapphire Rec.2020/P3 blue for moonlight, water, and arcane magic.
     /// </summary>
     public static Godot.Vector3 FableHdrColorVolume(Godot.Vector3 col, float headroom, float strength) =>
         FableHdrColorVolume(col, headroom, strength, allowNegativeScRgb: false);
@@ -490,28 +518,61 @@ public static class Engine_PostFxModel
 
         float minC = MathF.Min(r, MathF.Min(g, b));
         float chroma = (peak - minC) / peak;
-        float lum = Luminance(r, g, b);
-        float energyW = allowNegativeScRgb
-            ? SmoothStep(0.06f, 0.80f, MathF.Max(lum, peak * 0.85f))
-            : SmoothStep(0.10f, 1.05f, MathF.Max(lum, peak * 0.80f));
-        float chromaW = SmoothStep(allowNegativeScRgb ? 0.10f : 0.15f, 0.65f, chroma);
-        float expand = (allowNegativeScRgb ? 0.55f : 0.45f) * strength * energyW * chromaW;
-        if (!allowNegativeScRgb && lum > minC + 1e-5f)
-        {
-            float maxSafeExpand = MathF.Max((lum / (lum - minC)) - 1.0f, 0.0f);
-            expand = MathF.Min(expand, maxSafeExpand * 0.95f);
-        }
+        float lum709 = Luminance(r, g, b);
+        float stim = MathF.Max(lum709, peak * 0.90f);
 
+        float warmYo = Math.Clamp((r - b) / peak, 0.0f, 1.0f)
+            * Math.Clamp((g - b) / MathF.Max(r - b, 1e-4f), 0.0f, 1.0f);
+        float coolBc = Math.Clamp((b - MathF.Max(r, g * 0.85f)) / peak, 0.0f, 1.0f);
+
+        float eLo = 0.28f + ((0.60f - 0.28f) * warmYo);
+        float eHi = 1.05f + ((1.65f - 1.05f) * warmYo);
+        eLo += (0.08f - eLo) * coolBc;
+        eHi += (0.42f - eHi) * coolBc;
+
+        float energyW = SmoothStep(eLo, eHi, stim);
+        float chromaW = SmoothStep(0.18f, 0.72f, chroma);
+        float maxGain = 0.38f + ((0.20f - 0.38f) * warmYo) + (0.48f * coolBc);
+        float expand = maxGain * strength * energyW * chromaW;
         if (expand <= 1e-4f)
         {
             return new Godot.Vector3(MathF.Min(r, safeH), MathF.Min(g, safeH), MathF.Min(b, safeH));
         }
 
-        float minFloor = allowNegativeScRgb ? (-safeH * 0.55f) : 0.0f;
-        float scale = 1.0f + expand;
-        float er = Math.Clamp(lum + ((r - lum) * scale), minFloor, safeH);
-        float eg = Math.Clamp(lum + ((g - lum) * scale), minFloor, safeH);
-        float eb = Math.Clamp(lum + ((b - lum) * scale), minFloor, safeH);
-        return new Godot.Vector3(er, eg, eb);
+        if (!allowNegativeScRgb)
+        {
+            if (lum709 > minC + 1e-5f)
+            {
+                float maxSafeExpand = MathF.Max((lum709 / (lum709 - minC)) - 1.0f, 0.0f);
+                expand = MathF.Min(expand, maxSafeExpand * 0.95f);
+            }
+
+            float scale709 = 1.0f + expand;
+            return new Godot.Vector3(
+                Math.Clamp(lum709 + ((r - lum709) * scale709), 0.0f, safeH),
+                Math.Clamp(lum709 + ((g - lum709) * scale709), 0.0f, safeH),
+                Math.Clamp(lum709 + ((b - lum709) * scale709), 0.0f, safeH));
+        }
+
+        Godot.Vector3 c2020 = Rec709ToRec2020(new Godot.Vector3(r, g, b));
+        c2020 = new Godot.Vector3(MathF.Max(c2020.X, 0.0f), MathF.Max(c2020.Y, 0.0f), MathF.Max(c2020.Z, 0.0f));
+        float lum2020 = (0.2627f * c2020.X) + (0.6780f * c2020.Y) + (0.0593f * c2020.Z);
+        float min2020 = MathF.Min(c2020.X, MathF.Min(c2020.Y, c2020.Z));
+        if (lum2020 > min2020 + 1e-5f)
+        {
+            float max2020 = MathF.Max((lum2020 / (lum2020 - min2020)) - 1.0f, 0.0f);
+            expand = MathF.Min(expand, max2020 * 0.85f);
+        }
+
+        float scale2020 = 1.0f + expand;
+        var exp2020 = new Godot.Vector3(
+            MathF.Max(lum2020 + ((c2020.X - lum2020) * scale2020), 0.0f),
+            MathF.Max(lum2020 + ((c2020.Y - lum2020) * scale2020), 0.0f),
+            MathF.Max(lum2020 + ((c2020.Z - lum2020) * scale2020), 0.0f));
+        Godot.Vector3 outScRgb = Rec2020ToRec709(exp2020);
+        return new Godot.Vector3(
+            MathF.Min(outScRgb.X, safeH),
+            MathF.Min(outScRgb.Y, safeH),
+            MathF.Min(outScRgb.Z, safeH));
     }
 }

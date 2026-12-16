@@ -546,9 +546,14 @@ public partial class GameDebugServer
 				var lums = new List<float>(estCap);
 				var peaks = new List<float>(estCap);
 				float minChan = float.MaxValue;
+				float minR = float.MaxValue;
+				float minG = float.MaxValue;
+				float minB = float.MaxValue;
 				float maxChan = 0.0f;
 				int above1 = 0;
 				int above2 = 0;
+				int negScRgbCount = 0;
+				int outOfRec2020Count = 0;
 
 				for (int y = 0; y < h; y += stride)
 				{
@@ -559,9 +564,21 @@ public partial class GameDebugServer
 						float hi = System.MathF.Max(c.R, System.MathF.Max(c.G, c.B));
 						float lum = Refii.Lighting.Engine_PostFxModel.Luminance(c.R, c.G, c.B);
 						if (lo < minChan) minChan = lo;
+						if (c.R < minR) minR = c.R;
+						if (c.G < minG) minG = c.G;
+						if (c.B < minB) minB = c.B;
 						if (hi > maxChan) maxChan = hi;
 						if (hi > 1.001f) above1++;
 						if (hi > 2.0f) above2++;
+						if (lo < -0.001f)
+						{
+							negScRgbCount++;
+							Vector3 rec2020 = Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(new Vector3(c.R, c.G, c.B));
+							if (System.MathF.Min(rec2020.X, System.MathF.Min(rec2020.Y, rec2020.Z)) < -0.002f)
+							{
+								outOfRec2020Count++;
+							}
+						}
 						lums.Add(lum);
 						peaks.Add(hi);
 					}
@@ -587,6 +604,14 @@ public partial class GameDebugServer
 					["toneCurveMode"] = toneCurveMode,
 					["wideGamut"] = wideGamut,
 					["minChannel"] = n == 0 ? 0f : minChan,
+					["minChannelRGB"] = new Dictionary<string, object?>
+					{
+						["r"] = n == 0 ? 0f : minR,
+						["g"] = n == 0 ? 0f : minG,
+						["b"] = n == 0 ? 0f : minB,
+					},
+					["pctNegativeScRgb"] = n > 0 ? (100.0 * negScRgbCount / n) : 0.0,
+					["pctOutOfRec2020"] = n > 0 ? (100.0 * outOfRec2020Count / n) : 0.0,
 					["max"] = maxChan,
 					["estimatedPeakNits"] = maxChan * (refNits > 0f ? refNits : 200f),
 					["pctAbove1_0"] = n > 0 ? (100.0 * above1 / n) : 0.0,
