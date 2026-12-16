@@ -532,6 +532,29 @@ float water_sample_static_shadow_bilinear_pcf(
 	return mix(mix(s00, s10, frac_uv.x), mix(s01, s11, frac_uv.x), frac_uv.y);
 }
 
+float water_sample_static_shadow_fast(vec3 light_to_world, float d, vec3 atlas_rect, float layer) {
+	if (atlas_rect.z <= 0.0 || d <= 1e-4) {
+		return 1.0;
+	}
+
+	ivec3 atlas_dims = textureSize(fable_static_shadow_atlas, 0);
+	vec2 atlas_size = vec2(max(atlas_dims.xy, ivec2(4)));
+	int layer_i = clamp(int(round(layer)), 0, max(atlas_dims.z - 1, 0));
+
+	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
+	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
+	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
+	ivec2 tile_max = min(max(atlas_dims.xy - ivec2(1), ivec2(0)), inner_max);
+
+	float bias = max(0.006, d * 0.0022);
+	float tap_softness = max(0.008, d * 0.0022);
+	float receiver = d - bias;
+	vec3 dir = light_to_world / max(d, 1e-4);
+
+	return water_sample_static_shadow_bilinear_pcf(
+		dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+}
+
 float water_sample_static_shadow(vec3 light_to_world, float d, float atten, vec3 atlas_rect, float layer) {
 	if (atlas_rect.z <= 0.0 || d <= 1e-4) {
 		return 1.0;
@@ -683,7 +706,7 @@ void water_eval_one_baked_light(
 	float shadow = 1.0;
 	vec4 r2 = texelFetch(fable_baked_light_table, ivec2(slot, 2), 0);
 	if (r2.z > 0.0 && r4.z > 0.001) {
-		float raw_shadow = water_sample_static_shadow(-to_light, dist, atten, r2.xyz, r2.w);
+		float raw_shadow = water_sample_static_shadow_fast(-to_light, dist, r2.xyz, r2.w);
 		shadow = mix(1.0, raw_shadow, r4.z);
 		if (shadow <= 1e-4) {
 			return;
@@ -735,29 +758,19 @@ void water_add_baked_direct_lights(
 
 	vec3 diff_accum = vec3(0.0);
 	vec3 spec_accum = vec3(0.0);
-	water_eval_one_baked_light(int(round(g0.x)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
-	if (g0.y >= 0.5) {
-		water_eval_one_baked_light(int(round(g0.y)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
-	}
-	if (g0.z >= 0.5) {
-		water_eval_one_baked_light(int(round(g0.z)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
-	}
-	if (g0.w >= 0.5) {
-		water_eval_one_baked_light(int(round(g0.w)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
-		if (has_g1) {
-			if (g1.x >= 0.5) {
-				water_eval_one_baked_light(int(round(g1.x)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
-			}
-			if (g1.y >= 0.5) {
-				water_eval_one_baked_light(int(round(g1.y)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
-			}
-			if (g1.z >= 0.5) {
-				water_eval_one_baked_light(int(round(g1.z)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
-			}
-			if (g1.w >= 0.5) {
-				water_eval_one_baked_light(int(round(g1.w)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
-			}
+	// Single DXIL-safe loop (zero OpVectorExtractDynamic) avoids 8x inlining bloat.
+	int max_count = has_g1 ? 8 : 4;
+	for (int i = 0; i < max_count; i++) {
+		float raw_slot = (i < 4)
+			? ((i < 2) ? (i == 0 ? g0.x : g0.y) : (i == 2 ? g0.z : g0.w))
+			: ((i < 6) ? (i == 4 ? g1.x : g1.y) : (i == 6 ? g1.z : g1.w));
+		if (raw_slot < 0.5) {
+			break;
 		}
+		water_eval_one_baked_light(
+			int(round(raw_slot)) - 1,
+			world_pos, world_normal, view_world, roughness,
+			diff_accum, spec_accum);
 	}
 
 	lit_emissive += max((base_albedo * diff_accum) + (spec_accum * mix(0.25, 1.0, refl_open_w)), vec3(0.0));

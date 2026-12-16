@@ -254,7 +254,7 @@ public sealed class CoupledLightAndShadowBudgetTests
         string[] desktopCaps = ["0", "1", "2", "3", "4"];
         string[] desktopLightRanges = ["90.0", "110.0", "150.0", "200.0", "260.0"];
         string[] desktopShadowRanges = ["30.0", "45.0", "60.0", "80.0", "110.0"];
-        string[] desktopFarShafts = ["0", "0", "16", "32", "48"];
+        string[] desktopFarShafts = ["0", "0", "24", "40", "64"];
 
         for (int i = 0; i < tiers.Length; i++)
         {

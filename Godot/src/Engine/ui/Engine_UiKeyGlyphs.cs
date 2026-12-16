@@ -743,6 +743,11 @@ public static partial class Engine_UiKeyGlyphs
 		long started = System.Diagnostics.Stopwatch.GetTimestamp();
 		while (_pendingOrbs.Count > 0)
 		{
+			if (ShouldDeferSecondaryGlyphRedraw(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, budgetMs))
+			{
+				return;
+			}
+
 			(OrbCell cell, ImageTexture orb) = _pendingOrbs.Dequeue();
 			Image img = DrawOrb(cell);
 			Engine_TextureUpload.SetImage(orb, img, allowD3D12Replace: false);

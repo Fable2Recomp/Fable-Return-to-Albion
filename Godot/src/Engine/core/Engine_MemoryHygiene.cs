@@ -40,18 +40,6 @@ public static class Engine_MemoryHygiene
 			return false;
 		}
 
-		if (Engine_MemoryTier.EffectiveTier == MemoryTier.High)
-		{
-			string resourceName = am.ResourceName ?? string.Empty;
-			string resourcePath = am.ResourcePath ?? string.Empty;
-			if (resourceName.Equals("interior.mdl", StringComparison.OrdinalIgnoreCase) ||
-				resourceName.Equals("exterior.mdl", StringComparison.OrdinalIgnoreCase) ||
-				(resourcePath.Length > 0 && Refii.Level.Engine_LevelProps.IsUniqueEntityShellModel(resourcePath)))
-			{
-				return false;
-			}
-		}
-
 		int surfaces = am.GetSurfaceCount();
 		for (int s = 0; s < surfaces; s++)
 		{

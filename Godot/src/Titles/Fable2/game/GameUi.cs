@@ -7951,13 +7951,16 @@ public partial class GameUi : Node, IGameTitleUi
 			}
 		}
 		// What the guest told its presentations since the last frame, before any book stands.
-		if (guestFrame)
+		using (Refii.Core.Engine_FramePhases.Measure("ui.books"))
 		{
-			Engine_UiSlideStatements.Take();
+			if (guestFrame)
+			{
+				Engine_UiSlideStatements.Take();
+			}
+			if (guestFrame) DriveOwnedScreenProvider();
+			DriveCoopHeroX();
+			if (guestFrame) _books.Drive(_drawn, IsRevealed);
 		}
-		if (guestFrame) DriveOwnedScreenProvider();
-		DriveCoopHeroX();
-		if (guestFrame) _books.Drive(_drawn, IsRevealed);
 		if (guestFrame)
 		{
 			using (Refii.Core.Engine_FramePhases.Measure("ui.spells"))

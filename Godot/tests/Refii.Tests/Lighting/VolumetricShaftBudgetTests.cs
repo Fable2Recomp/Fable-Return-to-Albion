@@ -167,10 +167,10 @@ public sealed class VolumetricShaftBudgetTests
 	[TestCase]
 	public void ParseVolumetricFarShaftLimit_ClampsAndDefaultsCleanly()
 	{
-		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string>())).IsEqual(16);
+		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string>())).IsEqual(24);
 		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string> { ["volumetric_far_shaft_limit"] = "-5" })).IsEqual(0);
 		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string> { ["volumetric_far_shaft_limit"] = "32" })).IsEqual(32);
-		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string> { ["volumetric_far_shaft_limit"] = "128" })).IsEqual(48);
+		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string> { ["volumetric_far_shaft_limit"] = "128" })).IsEqual(64);
 	}
 
 	[TestCase]

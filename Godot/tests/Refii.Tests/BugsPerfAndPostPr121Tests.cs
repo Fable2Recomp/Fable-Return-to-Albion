@@ -135,9 +135,9 @@ public sealed class BugsPerfAndPostPr121Tests
 
         IReadOnlyDictionary<string, string> balanced =
             GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
-        AssertThat(balanced["sun_shadow_splits"]).IsEqual("3");
+        AssertThat(balanced["sun_shadow_splits"]).IsEqual("4");
         AssertThat(balanced["sun_shadow_filter"]).IsEqual("2");
-        AssertThat(balanced["sun_shadow_distance"]).IsEqual("100");
+        AssertThat(balanced["sun_shadow_distance"]).IsEqual("120");
         AssertThat(balanced["anisotropic_filtering"]).IsEqual("16");
     }
 

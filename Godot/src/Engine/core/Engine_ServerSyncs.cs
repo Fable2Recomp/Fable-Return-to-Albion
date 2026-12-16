@@ -369,7 +369,7 @@ public static class Engine_ServerSyncs
 						EffectiveMaxUploadBytesPerFrame(false, Refii.Textures.Engine_TextureUpload.IsD3D12Driver),
 						GameplayPumpByteCap);
 				long currentBytes = Interlocked.Read(ref _frameUploadBytes);
-				if (drained > 0 && currentBytes >= maxBytes)
+				if (currentBytes >= maxBytes && (drained > 0 || !loadCover))
 				{
 					break;
 				}

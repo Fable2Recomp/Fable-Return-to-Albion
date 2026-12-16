@@ -1571,7 +1571,7 @@ public static class SettingMetadata
             ["ao_light_affect"] = new(0.0, 1.0, 0.05),
             ["outdoor_fog_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
             ["volumetric_shaft_limit"] = new(0, 16, 1, "", "Off"),
-            ["volumetric_far_shaft_limit"] = new(0, 48, 4, "", "Off"),
+            ["volumetric_far_shaft_limit"] = new(0, 64, 4, "", "Off"),
             ["interior_fog_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
             ["outdoor_volumetric_shaft_scale"] = new(0.0, 4.0, 0.05, "", "Off"),
             ["interior_volumetric_shaft_scale"] = new(0.0, 4.0, 0.05, "", "Off"),

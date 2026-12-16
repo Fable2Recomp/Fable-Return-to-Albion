@@ -738,11 +738,34 @@ public static class Engine_ShaderSpecialisation
     /// Enables <see cref="DebugViewsDefine"/> on already-built <c>lite</c>/<c>ultra_low</c> and
     /// specialised <c>full</c> shaders on demand so <c>lighting_debug_view</c> works at runtime without normal-play register cost.
     /// </summary>
-    public static void EnableDebugViews()
+    public static void EnableDebugViews() => SetDebugViews(true);
+
+    /// <summary>
+    /// Applies the compiled <see cref="DebugViewsDefine"/> state for <paramref name="mode"/>:
+    /// reversible on Desktop Full builds so exiting debug view restores zero-overhead shaders, while
+    /// enabling on demand for Lite/Mobile builds.
+    /// </summary>
+    public static void ApplyDebugViewMode(int mode)
+    {
+        if (!Engine_ShaderVariant.Lite)
+        {
+            SetDebugViews(mode != 0);
+        }
+        else if (mode != 0)
+        {
+            SetDebugViews(true);
+        }
+    }
+
+    /// <summary>
+    /// Toggles <see cref="DebugViewsDefine"/> on already-built shaders. Disabling restores the clean
+    /// shader source without <see cref="DebugViewsDefine"/> so normal gameplay pays zero register overhead.
+    /// </summary>
+    public static void SetDebugViews(bool enabled)
     {
         if (!Refii.Core.Engine_ServerSyncs.OnMainThread)
         {
-            Callable.From(EnableDebugViews).CallDeferred();
+            Callable.From(() => SetDebugViews(enabled)).CallDeferred();
             return;
         }
 
@@ -751,12 +774,12 @@ public static class Engine_ShaderSpecialisation
         bool shadowless;
         lock (Gate)
         {
-            if (_debugViews)
+            if (_debugViews == enabled)
             {
                 return;
             }
 
-            _debugViews = true;
+            _debugViews = enabled;
             shadowless = _shadowless == true;
             foreach (Built built in ByKey.Values)
             {
@@ -774,7 +797,7 @@ public static class Engine_ShaderSpecialisation
 
         foreach (Built built in baseShaders)
         {
-            built.Shader.Code = InjectDebugViews(built.Source);
+            built.Shader.Code = enabled ? InjectDebugViews(built.Source) : built.Source;
         }
 
         foreach (Built built in specShaders)
@@ -782,7 +805,7 @@ public static class Engine_ShaderSpecialisation
             built.Shader.Code = Compose(built.Source, built.Defines, shadowless);
         }
 
-        GD.Print($"[shader] {DebugViewsDefine} enabled: rebuilt {baseShaders.Count + specShaders.Count} lite shader(s) with debug views");
+        GD.Print($"[shader] {DebugViewsDefine} {(enabled ? "enabled" : "disabled")}: rebuilt {baseShaders.Count + specShaders.Count} shader(s)");
     }
 
     /// <summary>Sets debug-view compile state directly; intended for unit tests.</summary>

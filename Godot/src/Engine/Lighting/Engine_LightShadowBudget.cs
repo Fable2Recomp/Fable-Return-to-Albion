@@ -95,9 +95,9 @@ public partial class Engine_LightShadowBudget : Node
 	/// <summary>Max Tier-2 quarter-res distant static volumetric shafts; <c>volumetric_far_shaft_limit</c>.</summary>
 	public static int VolumetricFarShaftLimit = ConfiguredVolumetricFarShaftLimit();
 
-	/// <summary>Parses and clamps <c>volumetric_far_shaft_limit</c> from a config dictionary (0..48).</summary>
+	/// <summary>Parses and clamps <c>volumetric_far_shaft_limit</c> from a config dictionary (0..64).</summary>
 	public static int ParseVolumetricFarShaftLimit(IReadOnlyDictionary<string, string> values) =>
-		Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(values, "volumetric_far_shaft_limit", 16), 0, 48);
+		Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(values, "volumetric_far_shaft_limit", 24), 0, Engine_VolumetricLightShafts.MaxFarLights);
 
 	private static int ConfiguredVolumetricFarShaftLimit() =>
 		ParseVolumetricFarShaftLimit(Refii.Core.Engine_RefiiConfig.Read(out _));

@@ -440,9 +440,9 @@ public static partial class RuntimeCVarsGodot
             "0|Off (0),2|2,4|4 (Balanced),6|6 (High),8|8 (Ultra),12|12,16|16",
             Capabilities: SettingCapabilities.ForwardPlus),
 
-        new("volumetric_far_shaft_limit", LightingCategory, RuntimeCVarType.Int, "16",
-            "Maximum distant quarter-resolution static baked light shafts active simultaneously on Forward+ (0 to 48).",
-            "0|Off (0),8|8,16|16 (Balanced),24|24,32|32 (High),48|48 (Ultra)",
+        new("volumetric_far_shaft_limit", LightingCategory, RuntimeCVarType.Int, "24",
+            "Maximum distant quarter-resolution static baked light shafts active simultaneously on Forward+ (0 to 64).",
+            "0|Off (0),8|8,16|16,24|24 (Balanced),32|32,40|40 (High),48|48,64|64 (Ultra)",
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("baked_light_weight", LightingCategory, RuntimeCVarType.Double, "0.45",

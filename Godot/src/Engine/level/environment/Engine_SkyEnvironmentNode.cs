@@ -185,10 +185,7 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
     private static void ApplyLightingDebugView(System.Collections.Generic.IReadOnlyDictionary<string, string> config)
     {
         int mode = Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(config, "lighting_debug_view", 0), 0, 11);
-        if (mode != 0 && Refii.Models.Engine_ShaderVariant.Lite)
-        {
-            Refii.Models.Engine_ShaderSpecialisation.EnableDebugViews();
-        }
+        Refii.Models.Engine_ShaderSpecialisation.ApplyDebugViewMode(mode);
 
         void Publish() => RenderingServer.GlobalShaderParameterSet("fable_light_debug", mode);
         if (Refii.Core.Engine_ServerSyncs.OnMainThread)

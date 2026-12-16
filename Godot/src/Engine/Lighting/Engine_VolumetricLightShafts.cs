@@ -12,7 +12,7 @@ namespace Refii.Lighting;
 public static class Engine_VolumetricLightShafts
 {
 	public const int MaxShaftLights = 64;
-	public const int MaxFarLights = 48;
+	public const int MaxFarLights = 64;
 	public const int MaxMistVolumes = 16;
 	public const int MaxCapsules = 32;
 	public const float MaxFogRangeMetres = 80.0f;

@@ -1159,6 +1159,7 @@ public partial class Engine_LightShadowBudget
 		ShadowSkippedBakedLightCount = shadowSkipped;
 		CoupledDynamicLightCount = coupledDynamic;
 		Engine_BakedLightTable.FlushIfDirty();
+		Engine_LevelStaticLighting.SetBakedLightGridActive(activeBaked > 0);
 	}
 
 	/// <summary>

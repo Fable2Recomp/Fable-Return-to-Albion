@@ -208,6 +208,9 @@ public static class Engine_LevelStaticLighting
 	private static ImageTexture3D? _fallback3dRgba8;
 	private static ImageTexture3D? _fallback3dRgbe;
 	private static ImageTexture3D? _fallback3dRgba16f;
+	private static Vector4 _boundLightGridDims;
+	private static bool _lightGridActive;
+
 	private static StaticLightingContainer? _current;
 
 	public static StaticLightingContainer? Current => _current;
@@ -2149,11 +2152,14 @@ public static class Engine_LevelStaticLighting
 			1.0f / MathF.Max(container.LightGridSize.Y, 1e-4f),
 			1.0f / MathF.Max(container.LightGridSize.Z, 1e-4f),
 			0.0f));
-		RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, new Vector4(
+		Vector4 lightGridDims = new(
 			container.LightGridCellsX,
 			container.LightGridCellsY,
 			container.LightGridCellsZ,
-			!hasLightGrid ? 0.0f : (container.LightGridHasSecondSlice ? 2.0f : 1.0f)));
+			!hasLightGrid ? 0.0f : (container.LightGridHasSecondSlice ? 2.0f : 1.0f));
+		_boundLightGridDims = lightGridDims;
+		_lightGridActive = hasLightGrid;
+		RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, lightGridDims);
 		RenderingServer.GlobalShaderParameterSet(ParamBoundsMin, new Vector4(container.BoundsMin.X, container.BoundsMin.Y, container.BoundsMin.Z, BrickDim));
 		RenderingServer.GlobalShaderParameterSet(ParamBoundsInv, new Vector4(
 			1.0f / MathF.Max(container.BoundsSize.X, 1e-4f),
@@ -2286,10 +2292,37 @@ public static class Engine_LevelStaticLighting
 		}
 	}
 
+	/// <summary>
+	/// Publishes whether the baked spatial light grid has any live non-zero slots so shaders
+	/// early-out uniformly in <c>fable_baked_grid_fetch_cell</c> when <c>active == false</c>.
+	/// </summary>
+	public static void SetBakedLightGridActive(bool active)
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost || _boundLightGridDims.W <= 0.5f || _lightGridActive == active)
+		{
+			return;
+		}
+
+		_lightGridActive = active;
+		Vector4 published = active
+			? _boundLightGridDims
+			: new Vector4(_boundLightGridDims.X, _boundLightGridDims.Y, _boundLightGridDims.Z, 0.0f);
+		if (OS.GetThreadCallerId() == OS.GetMainThreadId())
+		{
+			RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, published);
+		}
+		else
+		{
+			Callable.From(() => RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, published)).CallDeferred();
+		}
+	}
+
 	private static void ApplyShaderClearOnMainThread()
 	{
 		EnsureFallback3dTextures();
 		Engine_BakedLightTable.EnsureFallbackBound();
+		_boundLightGridDims = Vector4.Zero;
+		_lightGridActive = false;
 		RenderingServer.GlobalShaderParameterSet(ParamIndirection, _fallback3dRgba8!);
 		RenderingServer.GlobalShaderParameterSet(ParamIndoor, _fallback3dRgbe!);
 		RenderingServer.GlobalShaderParameterSet(ParamNight, _fallback3dRgbe!);

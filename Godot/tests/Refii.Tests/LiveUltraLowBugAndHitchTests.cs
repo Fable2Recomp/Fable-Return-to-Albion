@@ -66,7 +66,7 @@ public sealed class LiveUltraLowBugAndHitchTests
         string skyNode = RepoSourceHelper.ReadGodotPartials("src/Engine/level/environment", "Engine_SkyEnvironmentNode");
         AssertThat(skyNode).Contains("Engine_RefiiConfig.OnConfigChanged += OnConfigChanged;");
         AssertThat(skyNode).Contains("Engine_RefiiConfig.OnConfigChanged -= OnConfigChanged;");
-        AssertThat(skyNode).Contains("Engine_ShaderSpecialisation.EnableDebugViews();");
+        AssertThat(skyNode).Contains("Engine_ShaderSpecialisation.ApplyDebugViewMode(mode);");
     }
 
     [TestCase]
@@ -98,7 +98,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void ConfigRevision24MigratesStalePromotedLosslessCVarsAndPreservesOptOuts()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(37);
+        AssertThat(GraphicsPresets.Revision).IsEqual(38);
 
         (string Key, string LegacyDefault)[] crossPlatformKeys =
         {

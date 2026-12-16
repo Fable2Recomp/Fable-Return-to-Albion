@@ -308,19 +308,13 @@ public static class Engine_ShaderVariant
         IsFullModelPath(path) || path == TerrainFullPath;
 
     /// <summary>
-    /// Prepends <c>#define FABLE_MODERN_DIRECT</c> (plus folded modern model/AO constants when applicable)
+    /// Prepends <c>#define FABLE_MODERN_DIRECT</c> (plus folded modern model constants)
     /// ahead of <paramref name="fullCode"/>'s body <c>#include</c>. Pure.
     /// </summary>
     public static string ComposeModernDirect(string fullCode)
     {
         string code = Refii.Fx.Engine_FxDepthReads.Compose(fullCode, "FABLE_MODERN_DIRECT");
-        code = Refii.Fx.Engine_FxDepthReads.Compose(code, FoldModernModel);
-        if (ModernAoAtDefaults())
-        {
-            code = Refii.Fx.Engine_FxDepthReads.Compose(code, FoldAoDefaults);
-        }
-
-        return code;
+        return Refii.Fx.Engine_FxDepthReads.Compose(code, FoldModernModel);
     }
 
     /// <summary>

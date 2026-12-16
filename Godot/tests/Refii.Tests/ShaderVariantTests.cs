@@ -124,7 +124,7 @@ public sealed class ShaderVariantTests
         string composedStandard = Engine_ShaderVariant.ComposeModernDirect(standard);
         AssertThat(composedStandard).Contains("#define FABLE_MODERN_DIRECT");
         AssertThat(composedStandard).Contains("#define FABLE_LITE_FOLD_MODERN_MODEL");
-        AssertThat(composedStandard).Contains("#define FABLE_LITE_FOLD_AO_DEFAULTS");
+        AssertThat(composedStandard).NotContains("#define FABLE_LITE_FOLD_AO_DEFAULTS");
         AssertThat(composedStandard).NotContains("#define FABLE_LITE\n");
 
         string fullComposed = Engine_ShaderVariant.ComposeFull(standard, Engine_ShaderFamily.StandardPath);

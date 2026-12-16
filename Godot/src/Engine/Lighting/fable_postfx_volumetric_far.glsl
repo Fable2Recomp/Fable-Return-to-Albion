@@ -140,7 +140,7 @@ void main() {
 	vec3 tile_dir = normalize(tile_unnorm);
 	float tile_tan = length(vec2(2.0 * tile_half_uv.x / px, 2.0 * tile_half_uv.y / py));
 
-	int total_lights = min(push.light_count, 48);
+	int total_lights = min(push.light_count, 64);
 	if (int(local_idx) < total_lights && tile_max_t > 0.05) {
 		int l_idx = int(local_idx);
 		int base = BASE_LIGHTS + l_idx * LIGHT_STRIDE;
