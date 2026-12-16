@@ -17,7 +17,7 @@ namespace Refii.Lighting;
 /// 0.01 (<c>|colour|^2 &lt;= 1e-4</c>, Engine_LightingFrame), the dynamic sky never overrides the
 /// sun there (Engine_DynamicSkyLighting.ConfigureSun needs a sky) and the sun casts no shadow
 /// (SunShadow needs energy above 0.01), so the light it hides adds at most about 1% of a
-/// channel, times <c>sun_light_scale</c>. Town building interiors are NOT this: they sit in an
+/// channel. Town building interiors are NOT this: they sit in an
 /// outdoor level with a sky, where the sun's cull mask already leaves out the indoor layers and
 /// the street seen through a door or window still takes the sun; this leaves them alone.</para>
 /// <para>THE COST OF THE SWITCH. Godot compiles a pipeline per directional count, so a level

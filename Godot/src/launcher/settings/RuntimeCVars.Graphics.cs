@@ -170,10 +170,6 @@ public static partial class RuntimeCVarsGodot
             "full|Full Cascade Depth (recommended),stated|Stated Range (authentic 360)",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("sun_light_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
-            "Multiplier on the sun and moon's light energy. 1.0 is the calibrated Modern HDR "
-            + "daylight baseline; raising it further intensifies sunlit highlights and shadows."),
-
         new("placed_light_limit", LightingCategory, RuntimeCVarType.Int, "0",
             "The most placed lights (lamps, torches, fixtures) lit at once: the nearest that "
             + "reach the view, the others fading out until they are among the nearest again. "

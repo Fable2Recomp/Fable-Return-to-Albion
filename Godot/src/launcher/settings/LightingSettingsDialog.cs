@@ -223,12 +223,6 @@ public partial class LightingSettingsDialog : Control
 			new[] { "1024", "2048", "4096", "8192" },
 			new[] { "1024 x 1024 (Mobile)", "2048 x 2048 (Performance)", "4096 x 4096 (Standard)", "8192 x 8192 (Ultra)" }));
 
-		contentCol.AddChild(BuildSliderSpinRow(
-			"sun_light_scale",
-			"Sun Energy Multiplier",
-			"Multiplier on directional sun and moon light intensity (default: 1.35x).",
-			0.2, 3.0, 0.05));
-
 		contentCol.AddChild(BuildOptionRow(
 			"tree_shadow_reach",
 			"Tree Shadow Reach",
@@ -798,7 +792,6 @@ public partial class LightingSettingsDialog : Control
 			"sun_shadow_reach_scale",
 			"sun_shadow_splits",
 			"sun_shadow_map",
-			"sun_light_scale",
 			"tree_shadow_reach",
 			"placed_light_shadows",
 			"placed_shadow_limit",

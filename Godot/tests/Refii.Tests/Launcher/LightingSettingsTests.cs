@@ -748,4 +748,58 @@ public class LightingSettingsTests
         AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string> { ["placed_shadow_limit"] = "99" })).IsEqual(16);
     }
 
+    [TestCase]
+    public void TestOutdoorNightVolumetricFogAndSunScaleRemoval()
+    {
+        // 1. sun_light_scale CVar removed; sun baseline is hardcoded cleanly.
+        AssertThat(RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "sun_light_scale")).IsNull();
+
+        // 2. Sky receives full 1.0 volumetric fog affect both indoors and outdoors so distant silhouettes match the sky.
+        AssertThat(Engine_LevelLighting.ResolveVolumetricFogSkyAffect(false)).IsEqualApprox(1.0f, 1e-5f);
+        AssertThat(Engine_LevelLighting.ResolveVolumetricFogSkyAffect(true)).IsEqualApprox(1.0f, 1e-5f);
+
+        // 3. Outdoor night volumetric fog follows the dim night sky instead of clamping up to bright CloseFogColour,
+        // while interior caves still preserve CloseFogColour contrast.
+        var nightTheme = new SkyTheme
+        {
+            HasFogColour = true,
+            HasNearFog = true,
+            HasFarFog = true,
+            HasNearDistance = true, NearDistance = 26f,
+            HasNearDensity = true, NearDensity = 0.25f,
+            HasFarDistance = true, FarDistance = 2000f,
+            HasFarDensity = true, FarDensity = 0.60f,
+            HasFoggingStart = true, FoggingStart = 20f,
+            HasCloseFogMaxDistance = true, CloseFogMaxDistance = 1f,
+            HasSunIntensity = true, SunIntensity = 0.04f,
+            HasSkyColour = true,
+            HasComplementaryColour = true,
+        };
+        nightTheme.FogColour[0] = 0.30f;
+        nightTheme.FogColour[1] = 0.45f;
+        nightTheme.FogColour[2] = 0.90f;
+        nightTheme.SkyColour[0] = 0.04f;
+        nightTheme.SkyColour[1] = 0.06f;
+        nightTheme.SkyColour[2] = 0.14f;
+        nightTheme.ComplementaryColour[0] = 0.04f;
+        nightTheme.ComplementaryColour[1] = 0.06f;
+        nightTheme.ComplementaryColour[2] = 0.14f;
+
+        SkyFrame nightFrame = Engine_SkyFrame.Evaluate(nightTheme, 0.0f);
+        AtmosphereState nightState = Engine_SkyAtmosphere.Compute(
+            Engine_SkyAtmosphere.FromFrame(nightFrame, nightTheme));
+
+        float outdoorSigma = Engine_LevelLighting.ComputeVolumetricMediumParameters(
+            nightState, 1.0f, interior: false,
+            out _, out _, out _, out float outdoorEmissionEnergy);
+        AssertThat(outdoorSigma).IsGreater(0.0f);
+        AssertThat(outdoorEmissionEnergy).IsLess(0.10f);
+
+        float interiorSigma = Engine_LevelLighting.ComputeVolumetricMediumParameters(
+            nightState, 1.0f, interior: true,
+            out _, out _, out _, out float interiorEmissionEnergy);
+        AssertThat(interiorSigma).IsGreater(0.0f);
+        AssertThat(interiorEmissionEnergy).IsGreater(0.80f);
+    }
+
 }

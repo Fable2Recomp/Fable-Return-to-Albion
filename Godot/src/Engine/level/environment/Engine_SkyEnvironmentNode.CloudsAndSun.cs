@@ -48,7 +48,9 @@ public partial class Engine_SkyEnvironmentNode
         // OUTSIDE the sky-material guard. The world is fogged whether or not this region drew a
         // dome, and a level whose sky material failed to build would otherwise lose its fog too —
         // which is the harder of the two failures to spot.
-        Engine_SkyEnvironment.ApplyAtmosphereGlobals(frame, Theme, domeState, domeLut, report);
+        Engine_SkyEnvironment.ApplyAtmosphereGlobals(
+            frame, Theme, domeState, domeLut, report,
+            hasSky: Lighting?.HasSky ?? !Refii.Lighting.Engine_LightingFrame.CurrentInterior);
 
         Node3D? water = ResolveWaterNode();
         if (water is not null)

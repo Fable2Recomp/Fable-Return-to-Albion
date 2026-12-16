@@ -189,7 +189,6 @@ public static class Engine_LevelLighting
 		return light;
 	}
 
-	private static float? _sunScale;
 	private static string? _volumetricFogQuality;
 	private static (int Size, int Depth) _lastVolumetricFogGrid = (-1, -1);
 
@@ -198,7 +197,6 @@ public static class Engine_LevelLighting
 		_sunFarDepth = null;
 		_activeSunShadowDistance = null;
 		_sunSplits = null;
-		_sunScale = null;
 		_giHalfResolution = null;
 		_sdfgiEnabled = null;
 		_volumetricFogQuality = null;
@@ -249,7 +247,7 @@ public static class Engine_LevelLighting
 			frame.HasSky,
 			frame.SunDirection[1],
 			frame.LightDirection[1]);
-		float energy = celestialEnergy * SunScale * activeToneCurveSunMultiplier;
+		float energy = celestialEnergy * activeToneCurveSunMultiplier;
 		if (light.LightEnergy != energy) light.LightEnergy = energy;
 		if (Refii.Level.Engine_DynamicSkyLighting.OverridesSun)
 		{
@@ -265,8 +263,8 @@ public static class Engine_LevelLighting
 
 	/// <summary>
 	/// Internal daylight boost matching the calibration pattern of <c>Engine_LevelLights.ModernBaseEnergyScale</c>
-	/// so <c>sun_light_scale = 1.0</c> delivers crisp physical HDR sunlight radiance without slamming daytime
-	/// auto-exposure or crushing shadows, while leaving sky-less caves and Classic mode untouched.
+	/// delivering crisp physical HDR sunlight radiance without slamming daytime auto-exposure or
+	/// crushing shadows, while leaving sky-less caves and Classic mode untouched.
 	/// </summary>
 	public const float ModernBaseDaylightSunBoost = 1.70f;
 
@@ -401,29 +399,6 @@ public static class Engine_LevelLighting
 		!Engine_LightingFrame.ModernModel
 			? 1.0f
 			: (Engine_PostFxParams.FilmicCurve ? 1.45f : (Engine_PostFxParams.AgxCurve ? 1.15f : 1.0f));
-
-	private static float SunScale
-	{
-		get
-		{
-			if (_sunScale is null)
-			{
-				try
-				{
-					_sunScale = Math.Clamp(
-						Refii.Core.Engine_RefiiConfig.Float(
-							Refii.Core.Engine_RefiiConfig.Read(out _), "sun_light_scale", 1.0f),
-						0.0f, 4.0f);
-				}
-				catch (Exception)
-				{
-					_sunScale = 1.0f;
-				}
-			}
-
-			return _sunScale.Value;
-		}
-	}
 
 	/// <summary>
 	/// Whether Godot's sun casts: the debug override, else the frame's. Never under classic: every
@@ -1145,6 +1120,7 @@ public static class Engine_LevelLighting
 			volBaseDensity = ComputeVolumetricMediumParameters(
 				atmosState,
 				effectiveFogScale,
+				interior,
 				out volAlbedo,
 				out volLinearTint,
 				out volEmission,
@@ -1215,7 +1191,7 @@ public static class Engine_LevelLighting
 
 		float ambientInject = interior ? 0.15f : 0.20f;
 		float giInject = interior ? 0.85f : 0.30f;
-		float skyAffect = interior ? 1.0f : 0.45f;
+		float skyAffect = ResolveVolumetricFogSkyAffect(interior);
 		if (environment.VolumetricFogLength != VolumetricFogEndMetres) environment.VolumetricFogLength = VolumetricFogEndMetres;
 		if (environment.VolumetricFogDetailSpread != 2.0f) environment.VolumetricFogDetailSpread = 2.0f;
 		if (environment.VolumetricFogAnisotropy != 0.65f) environment.VolumetricFogAnisotropy = 0.65f;
@@ -1224,6 +1200,17 @@ public static class Engine_LevelLighting
 		if (environment.VolumetricFogSkyAffect != skyAffect) environment.VolumetricFogSkyAffect = skyAffect;
 		if (!environment.VolumetricFogTemporalReprojectionEnabled) environment.VolumetricFogTemporalReprojectionEnabled = true;
 		if (environment.VolumetricFogTemporalReprojectionAmount != 0.90f) environment.VolumetricFogTemporalReprojectionAmount = 0.90f;
+	}
+
+	/// <summary>
+	/// Returns the fraction of Godot's 3D Volumetric Fog applied to the sky dome (<c>1.0f</c> both
+	/// indoors and outdoors so distant mountains and landmarks beyond <c>128 m</c> never sit in
+	/// fuller fog glow than the sky behind them). Pure.
+	/// </summary>
+	public static float ResolveVolumetricFogSkyAffect(bool interior)
+	{
+		_ = interior;
+		return 1.0f;
 	}
 
 	/// <summary>
@@ -1272,6 +1259,7 @@ public static class Engine_LevelLighting
 		ComputeVolumetricMediumParameters(
 			state,
 			effectiveFogScale,
+			interior: true,
 			out albedo,
 			out _,
 			out emission,
@@ -1284,6 +1272,28 @@ public static class Engine_LevelLighting
 	public static float ComputeVolumetricMediumParameters(
 		Refii.Level.AtmosphereState state,
 		float effectiveFogScale,
+		out Color albedo,
+		out Color linearTint,
+		out Color emission,
+		out float emissionEnergy) =>
+		ComputeVolumetricMediumParameters(
+			state,
+			effectiveFogScale,
+			interior: true,
+			out albedo,
+			out linearTint,
+			out emission,
+			out emissionEnergy);
+
+	/// <summary>
+	/// Derives Godot's 32-bit float <c>Environment.VolumetricFog*</c> uniform medium parameters
+	/// and the unclamped linear scattering tint from the solved <see cref="Refii.Level.AtmosphereState"/>,
+	/// separating interior cave contrast clamping from outdoor sky-matched emission.
+	/// </summary>
+	public static float ComputeVolumetricMediumParameters(
+		Refii.Level.AtmosphereState state,
+		float effectiveFogScale,
+		bool interior,
 		out Color albedo,
 		out Color linearTint,
 		out Color emission,
@@ -1336,19 +1346,19 @@ public static class Engine_LevelLighting
 		float closeB = MathF.Max(state.FogCloseColour[2], 0.0f);
 
 		// Blend CloseFogColour with the solved sky in-scatter LUT at representative near-field
-		// distance (16m * 1/CloseFogMaxDistance) whenever the sky LUT is brighter than CloseFogColour,
-		// so levels like Hall of Light (`templeoflight`) and Wraithmarsh retain their full near-field
-		// in-scatter luminance in scene-referred HDR space without dimming caves like Howling Halls
-		// where CloseFogColour carries the near-field fog brightness.
+		// distance (16m * 1/CloseFogMaxDistance). Inside caves (interior == true), keep MathF.Max so
+		// unlit rock contrast in levels like Howling Halls stays crisp; outdoors, lerp directly toward
+		// low-elevation extinguished sky radiance so dark nights do not inherit bright CloseFogColour.
 		Refii.Level.Engine_SkyAtmosphere.SampleInScatter(state, 0.50f, out float skyR, out float skyG, out float skyB);
-		skyR = MathF.Max(skyR, 0.0f);
-		skyG = MathF.Max(skyG, 0.0f);
-		skyB = MathF.Max(skyB, 0.0f);
+		float skyScale = interior ? 1.0f : 0.78f;
+		skyR = MathF.Max(skyR * skyScale, 0.0f);
+		skyG = MathF.Max(skyG * skyScale, 0.0f);
+		skyB = MathF.Max(skyB * skyScale, 0.0f);
 		float skyBlend = Math.Clamp(16.0f * state.ScatteringMisc[2], 0.0f, 1.0f);
 
-		float r = MathF.Max(closeR, Mathf.Lerp(closeR, skyR, skyBlend));
-		float g = MathF.Max(closeG, Mathf.Lerp(closeG, skyG, skyBlend));
-		float b = MathF.Max(closeB, Mathf.Lerp(closeB, skyB, skyBlend));
+		float r = interior ? MathF.Max(closeR, Mathf.Lerp(closeR, skyR, skyBlend)) : Mathf.Lerp(closeR, skyR, skyBlend);
+		float g = interior ? MathF.Max(closeG, Mathf.Lerp(closeG, skyG, skyBlend)) : Mathf.Lerp(closeG, skyG, skyBlend);
+		float b = interior ? MathF.Max(closeB, Mathf.Lerp(closeB, skyB, skyBlend)) : Mathf.Lerp(closeB, skyB, skyBlend);
 		float peak = MathF.Max(r, MathF.Max(g, b));
 
 		if (peak > 1e-4f)

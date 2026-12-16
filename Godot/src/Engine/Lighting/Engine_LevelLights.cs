@@ -448,7 +448,6 @@ public static partial class Engine_LevelLights
 		"sun_shadow_distance",
 		"sun_shadow_splits",
 		"sun_shadow_map",
-		"sun_light_scale",
 		"gi_half_resolution",
 		"sdfgi_enabled",
 		Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey,

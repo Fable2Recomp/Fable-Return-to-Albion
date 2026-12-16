@@ -1536,7 +1536,6 @@ public static class SettingMetadata
             ["placed_shadow_range"] = new(2.0, 100.0, 5.0, " m", AllowGreater: true),
             ["sun_shadow_distance"] = new(0.0, 600.0, 25.0, " m", "Off", AllowGreater: true),
             ["sun_shadow_reach_scale"] = new(0.2, 3.0, 0.05, "x"),
-            ["sun_light_scale"] = new(0.2, 3.0, 0.05, "x"),
             ["placed_light_limit"] = new(0, 64, 1, "", "All", AllowGreater: true),
             ["placed_light_scale"] = new(0.2, 3.0, 0.05, "x"),
             ["placed_light_reach_scale"] = new(0.25, 3.0, 0.05, "x"),
