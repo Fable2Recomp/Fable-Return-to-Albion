@@ -186,8 +186,9 @@ bool fable_atmosphere_terms_ex(
 
 	// Modern outdoor sky-matched extinction (atmos_range.w > 0.0; 0.0 in Classic/Fable and sky-less caves).
 	float aerial_strength = atmos_range.w;
+	float world_y = 0.0;
 	if (aerial_strength > 0.0) {
-		float world_y = (mat3(inv_view) * view_vertex).y * inv_radial;
+		world_y = (mat3(inv_view) * view_vertex).y * inv_radial;
 		float up = max(abs(world_y), 0.0001);
 		float h_sky = exp2(log2(up) * 0.2);
 		float k_sky = 1900.0 * (1.05 - h_sky);
@@ -248,19 +249,20 @@ bool fable_atmosphere_terms_ex(
 #endif
 
 	vec3 base_fog_c = close_fog_blend ? mix(atmos_close_fog, sky, clamp(d * atmos_range.z, 0.0, 1.0)) : sky;
-	if (aerial_strength > 0.0 && cancel_volumetric_froxels && radial_dist > 260.0) {
-		float far_t = smoothstep(260.0, 850.0, radial_dist) * aerial_strength;
+	if (aerial_strength > 0.0 && cancel_volumetric_froxels && radial_dist > 150.0) {
+		float far_t = smoothstep(150.0, 700.0, radial_dist) * aerial_strength;
 		float sun_elev = clamp(atmos_sun.z, -1.0, 1.0);
 		float day_factor = smoothstep(-0.10, 0.22, sun_elev);
 		float low_sun = (1.0 - smoothstep(0.05, 0.42, sun_elev)) * smoothstep(-0.22, -0.02, sun_elev);
 		float backlit = smoothstep(0.15, 0.88, sun_dot);
 
-		float base_veil = mix(0.22, 0.50, day_factor);
-		float backlit_drop = mix(0.28, 0.56, low_sun) * backlit;
-		float target_veil = max(base_veil * (1.0 - backlit_drop), 0.14);
+		float base_veil = mix(0.45, 0.68, day_factor);
+		float backlit_drop = mix(0.22, 0.48, low_sun) * backlit;
+		float horizon_soft = mix(1.0, 1.18, 1.0 - smoothstep(0.0, 0.14, abs(world_y)));
+		float target_veil = clamp(base_veil * (1.0 - backlit_drop) * horizon_soft, 0.26, 0.82);
 		float veil_scale = mix(1.0, target_veil, far_t);
 
-		float target_surf = mix(0.20, 0.45, day_factor) * (1.0 - (0.35 * low_sun));
+		float target_surf = mix(0.32, 0.55, day_factor) * (1.0 - (0.30 * low_sun));
 		float surface_atten = mix(1.0, target_surf, far_t);
 
 		vec3 t_eff = raw * surface_atten;
@@ -319,6 +321,14 @@ void fable_atmosphere_apply(
 		float alpha,
 		inout vec3 albedo,
 		inout vec3 emission) {
+	if (atmos_range.w > 0.0) {
+		float atm_depth = clamp(1.0 - dot(transmittance, vec3(0.2125, 0.7154, 0.0721)), 0.0, 1.0);
+		float desat = smoothstep(0.32, 0.78, atm_depth) * 0.72 * atmos_range.w;
+		float alb_lum = dot(albedo, vec3(0.2125, 0.7154, 0.0721));
+		float em_lum = dot(emission, vec3(0.2125, 0.7154, 0.0721));
+		albedo = mix(albedo, vec3(alb_lum), desat);
+		emission = mix(emission, vec3(em_lum), desat);
+	}
 	albedo *= transmittance;
 	emission = (emission * transmittance) + ((vec3(1.0) - transmittance) * fog_colour * alpha);
 }

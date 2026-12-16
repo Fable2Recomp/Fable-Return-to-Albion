@@ -68,9 +68,6 @@ public partial class Engine_PostFxEffect
             !TryBuild(RadialShaderPath, out _radialShader, out _radialPipeline) ||
             !TryBuild(SunLayerShaderPath, out _sunlayerShader, out _sunlayerPipeline) ||
             !TryBuild(AddLayerShaderPath, out _addlayerShader, out _addlayerPipeline) ||
-            !TryBuild(HighlightBlurShaderPath, out _highlightShader, out _highlightPipeline) ||
-            !TryBuild(HighlightPrepShaderPath, out _highlightPrepShader, out _highlightPrepPipeline) ||
-            !TryBuild(HighlightCompositeShaderPath, out _highlightCompositeShader, out _highlightCompositePipeline) ||
             !TryBuild(HaloLayerShaderPath, out _halolayerShader, out _halolayerPipeline) ||
             !TryBuild(BrightcutShaderPath, out _brightcutShader, out _brightcutPipeline) ||
             !TryBuild(GaussShaderPath, out _gaussShader, out _gaussPipeline) ||
@@ -78,6 +75,11 @@ public partial class Engine_PostFxEffect
         {
             return;
         }
+
+        // Optional overlay shaders: a failure here must never disable core tonemapping, bloom, or HDR output.
+        _ = TryBuild(HighlightBlurShaderPath, out _highlightShader, out _highlightPipeline);
+        _ = TryBuild(HighlightPrepShaderPath, out _highlightPrepShader, out _highlightPrepPipeline);
+        _ = TryBuild(HighlightCompositeShaderPath, out _highlightCompositeShader, out _highlightCompositePipeline);
 
         _ = TryBuild(VolumetricShaftsShaderPath, out _volShaftsShader, out _volShaftsPipeline);
         _ = TryBuild(VolumetricFarShaderPath, out _volFarShader, out _volFarPipeline);
@@ -456,7 +458,10 @@ public partial class Engine_PostFxEffect
             // (0x82197c98, 0x82197cac), then the outline composite in `sub_821B6B70`. Nothing
             // runs when nothing is targeted or every target is off screen, which is the guest
             // bailing on an empty list or an empty rect union at 0x82197ba8 / 0x82197bb4.
-            if (Refii.Entities.Engine_EntityHighlightLayer.TrySnapshot(
+            if (_highlightPipeline.IsValid &&
+                _highlightPrepPipeline.IsValid &&
+                _highlightCompositePipeline.IsValid &&
+                Refii.Entities.Engine_EntityHighlightLayer.TrySnapshot(
                     View, _rd, out Rid layer, out float scale, _highlightTargets) &&
                 HighlightLayerLive(layer) &&
                 EnsureGlow(layer) &&
@@ -1696,7 +1701,7 @@ public partial class Engine_PostFxEffect
         // Reversed-Z: the far plane is where the scene wrote nothing. Same convention the
         // celestial overlay derives in-shader from PROJECTION[2][2].
         float farValue = -projection.Z.Z >= 0.5f ? 1.0f : 0.0f;
-        float boost = Math.Max(Engine_PostFxParams.EmissionBoost, 1.0f);
+        float boost = Refii.Models.Engine_ClassicMaterial.Active ? 1.0f : Math.Max(Engine_PostFxParams.EmissionBoost, 1.0f);
         Engine_PostFxParams.GetVistaOcean(out bool oceanActive, out float oceanY);
         Vector4 waterPlane = Engine_PostFxParams.BuildWaterPlanePush(oceanActive, oceanY, camOrigin, camBasis, px, py);
 
@@ -1773,7 +1778,7 @@ public partial class Engine_PostFxEffect
         Vector3 right = camBasis.X;
         Vector3 up = camBasis.Y;
 
-        float boost = Math.Max(Engine_PostFxParams.EmissionBoost, 1.0f);
+        float boost = Refii.Models.Engine_ClassicMaterial.Active ? 1.0f : Math.Max(Engine_PostFxParams.EmissionBoost, 1.0f);
         foreach (Refii.Fx.Engine_PostFxHalos.WorldHalo halo in _haloSnapshot)
         {
             // ProjectSun's maths on a POSITION: the ratios are scale-free, so the camera-space
@@ -1872,7 +1877,9 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(push.AsSpan(0), _quarterSize.X);
         BitConverter.TryWriteBytes(push.AsSpan(4), _quarterSize.Y);
         BitConverter.TryWriteBytes(push.AsSpan(8), count);
-        float haloBoost = Refii.Models.Engine_ClassicMaterial.Active ? 1.0f : Engine_PostFxParams.EmissionBoost;
+        // PrepareHaloLayer already applies EmissionBoost to each halo's colour once; pass 1.0 here
+        // so fable_postfx_halolayer.glsl does not square EmissionBoost in HDR mode.
+        float haloBoost = 1.0f;
         BitConverter.TryWriteBytes(push.AsSpan(12), haloBoost);
         BitConverter.TryWriteBytes(push.AsSpan(16), inverse.Z.Z);
         BitConverter.TryWriteBytes(push.AsSpan(20), inverse.W.Z);

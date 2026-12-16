@@ -1,7 +1,10 @@
 namespace Refii.Tests.Level;
 
+using System;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using GdUnit4;
 using Godot;
 using static GdUnit4.Assertions;
@@ -138,6 +141,36 @@ public class EntityHighlightTests
 
         string composite = RepoFileText("Godot/src/Engine/Lighting/fable_postfx_highlightcomposite.glsl");
         AssertThat(composite).Contains("float test = depths.x;");
+        AssertThat(composite).Contains("uint remaining = hit_mask;");
+        AssertThat(composite.Contains("uint active")).IsFalse();
         AssertThat(composite.Contains("depths.z > 0.5 ? depths.y : depths.x")).IsFalse();
     }
+
+    [TestCase]
+    public void TestAllGlslComputeShadersAvoidReservedKeywords()
+    {
+        string repoRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(CurrentFilePath())!, "../../.."));
+        string srcRoot = Path.Combine(repoRoot, "src");
+        string[] reserved =
+        {
+            "active", "common", "partition", "resource", "fixed", "external",
+            "interface", "class", "union", "enum", "typedef", "template", "using", "namespace",
+        };
+        var declPattern = new Regex(
+            @"\b(?:uint|int|float|double|bool|vec[234]|ivec[234]|uvec[234]|mat[234]|mat[234]x[234])\s+("
+            + string.Join("|", reserved)
+            + @")\b",
+            RegexOptions.CultureInvariant);
+
+        foreach (string path in Directory.EnumerateFiles(srcRoot, "*.glsl", SearchOption.AllDirectories))
+        {
+            string stripped = Regex.Replace(System.IO.File.ReadAllText(path), @"//[^\n]*", string.Empty);
+            Match m = declPattern.Match(stripped);
+            AssertThat(m.Success)
+                .OverrideFailureMessage($"GLSL reserved keyword '{m.Groups[1].Value}' used as identifier in {path}")
+                .IsFalse();
+        }
+    }
+
+    private static string CurrentFilePath([CallerFilePath] string source = "") => source;
 }

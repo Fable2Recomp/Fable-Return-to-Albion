@@ -91,10 +91,10 @@ void main() {
 
 	float scene = linear_depth(texelFetch(depth_tex, coord, 0).r);
 	int passes = 0;
-	uint active = hit_mask;
-	while (active != 0u) {
-		int k = findLSB(active);
-		active &= active - 1u;
+	uint remaining = hit_mask;
+	while (remaining != 0u) {
+		int k = findLSB(remaining);
+		remaining &= remaining - 1u;
 		vec4 depths = objects.data[k * 3 + 2];
 		float test = depths.x;
 		if (test <= scene) {

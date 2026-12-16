@@ -295,4 +295,24 @@ public sealed class FogWaterSkyTests
         AssertThat(swampStrength).IsGreaterEqual(0.249f);
         AssertThat(swampStrength).IsLessEqual(0.30f);
     }
+
+    [TestCase]
+    public void PostFxAndCelestialPipelineInvariants()
+    {
+        string atmos = File("res://src/Engine/level/environment/fable_atmosphere.gdshaderinc");
+        AssertThat(atmos).Contains("if (atmos_range.w > 0.0)");
+        AssertThat(atmos).Contains("smoothstep(0.32, 0.78, atm_depth)");
+
+        string overlay = File("res://src/Engine/level/environment/celestial/celestial_overlay.gdshader");
+        AssertThat(overlay).Contains("global uniform float fable_emission_boost = 1.0;");
+        AssertThat(overlay).Contains("mix(1.0, max(fable_emission_boost, 1.0), 0.45)");
+
+        string celestialCs = File("res://src/Engine/level/environment/celestial/Engine_CelestialElements.cs");
+        AssertThat(celestialCs).Contains("isClassic ? 1.0f : 4.5f");
+        AssertThat(celestialCs).Contains("isClassic ? 1.0f : 2.2f");
+
+        string layers = File("res://src/Engine/Lighting/Engine_PostFxEffect.Layers.cs");
+        AssertThat(layers).Contains("_ = TryBuild(HighlightCompositeShaderPath");
+        AssertThat(layers).Contains("float haloBoost = 1.0f;");
+    }
 }

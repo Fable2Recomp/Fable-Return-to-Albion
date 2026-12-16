@@ -138,8 +138,13 @@ void fragment() {
 			: vec3(0.0);
 		ALPHA = (0.55 * edge_alpha) * v_colour.a * ocean_vis;
 	} else {
+		float r_sun = length(v_quad_pos);
+		float limb_feather = 1.0 - smoothstep(0.70, 0.98, r_sun);
+		float core_t = 1.0 - smoothstep(0.0, 0.62, r_sun);
 		vec3 raw_col = max(texel.rgb * v_colour.rgb * texel.a, vec3(0.0));
-		ALBEDO = (is_pbr ? raw_col * boost : fable_legacy_emissive_hdr(raw_col, boost)) * (sun_radiance_scale * ocean_vis);
-		ALPHA = texel.a * ocean_vis;
+		float peak_c = max(raw_col.r, max(raw_col.g, raw_col.b));
+		vec3 core_col = mix(raw_col, vec3(peak_c), core_t * 0.55);
+		ALBEDO = (is_pbr ? core_col * boost : fable_legacy_emissive_hdr(core_col, boost)) * (sun_radiance_scale * limb_feather * ocean_vis);
+		ALPHA = texel.a * limb_feather * ocean_vis;
 	}
 }
