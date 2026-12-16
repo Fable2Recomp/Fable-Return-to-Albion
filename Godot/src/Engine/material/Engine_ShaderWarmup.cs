@@ -1032,6 +1032,7 @@ public partial class Engine_ShaderWarmup : Node
 		Refii.Lighting.Engine_LevelAmbientOcclusion.EnsureFallbackTextureBound();
 		Refii.Lighting.Engine_LevelShadowMaps.EnsureFallbackAtlasBound();
 		Refii.Lighting.Engine_LevelStaticLighting.EnsureFallbackTexturesBound();
+		Refii.Lighting.Engine_BakedLightTable.EnsureFallbackBound();
 		Refii.Lighting.Engine_LightTable.EnsureFallbackBound();
 		Refii.Ui.Engine_UiParticles.WarmQuadShader();
 

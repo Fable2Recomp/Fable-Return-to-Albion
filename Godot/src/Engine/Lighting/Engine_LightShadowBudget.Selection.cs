@@ -50,7 +50,7 @@ public partial class Engine_LightShadowBudget
 			for (int i = 0; i < _lights.Count; i++)
 			{
 				Light3D light = _lights[i];
-				var fixture = new Fixture { Node = light, VisibilitySlot = -1, VolumetricSlot = -1 };
+				var fixture = new Fixture { Node = light, VisibilitySlot = -1, VolumetricSlot = -1, BakedSlot = -1 };
 				if (_index.TryGetValue(light, out int slot) && slot < _count && ReferenceEquals(was[slot].Node, light))
 				{
 					fixture.LightSeen0 = was[slot].LightSeen0;
@@ -60,6 +60,11 @@ public partial class Engine_LightShadowBudget
 					fixture.ShaftActive = was[slot].ShaftActive;
 					fixture.VisibilitySlot = was[slot].VisibilitySlot;
 					fixture.VolumetricSlot = was[slot].VolumetricSlot;
+					fixture.DynamicShare = was[slot].DynamicShare;
+					fixture.DynamicTarget = was[slot].DynamicTarget;
+					fixture.BakedVisible = was[slot].BakedVisible;
+					fixture.EyeDist = was[slot].EyeDist;
+					fixture.LastLightOracleFar = was[slot].LastLightOracleFar;
 					was[slot].VisibilitySlot = -1;
 					was[slot].VolumetricSlot = -1;
 				}
@@ -85,6 +90,12 @@ public partial class Engine_LightShadowBudget
 					: Engine_LevelLights.DefaultVolumetricFogScale;
 				fixture.FloatingAmbient = Engine_LevelLights.IsFloatingAmbient(light);
 				fixture.VolumetricSoftCore = Engine_LevelLights.VolumetricSoftCoreOf(light);
+				fixture.SoftCoreRadius = Engine_LevelLights.SurfaceSoftCoreOf(light);
+				fixture.LightKey = Engine_LightTable.GetKey(light);
+				fixture.BakedSlot = Engine_BakedLightTable.TryGetSlot(fixture.LightKey, out int bakedSlot) ? bakedSlot : -1;
+				fixture.ZoneMaskFloat = (fixture.IndoorBit && !fixture.OutdoorBit)
+					? 2.0f
+					: ((fixture.OutdoorBit && !fixture.IndoorBit) ? 1.0f : 0.0f);
 				if (light is SpotLight3D spot)
 				{
 					fixture.SpotCosHalfAngle = MathF.Cos(Mathf.DegToRad(Math.Clamp(spot.SpotAngle, 1.0f, 89.0f)));
@@ -125,9 +136,24 @@ public partial class Engine_LightShadowBudget
 			}
 		}
 
+		StaticLightingContainer? activeBaked = Engine_LevelStaticLighting.Current;
+		int mappedCount = Engine_BakedLightTable.MappedSlotCount;
+		bool bakedMappingChanged = !ReferenceEquals(_lastBakedContainer, activeBaked) || _lastBakedTableCount != mappedCount;
+		if (bakedMappingChanged)
+		{
+			_lastBakedContainer = activeBaked;
+			_lastBakedTableCount = mappedCount;
+		}
+
+		float activeLightFarCap = MathF.Max(MaxLightDistance, Engine_LevelStaticLighting.HasActiveBakedLights ? MaxBakedLightDistance : 0.0f);
 		for (int i = 0; i < _count; i++)
 		{
 			ref Fixture f = ref _fixtures[i];
+			if (bakedMappingChanged)
+			{
+				f.LightKey = Engine_LightTable.GetKey(f.Node);
+				f.BakedSlot = Engine_BakedLightTable.TryGetSlot(f.LightKey, out int bs) ? bs : -1;
+			}
 			bool wasInTree = f.InTree;
 			f.InTree = f.Node.IsInsideTree();
 			if (f.InTree)
@@ -137,9 +163,15 @@ public partial class Engine_LightShadowBudget
 				float fogCap = MaxLightDistance > 0f
 					? MathF.Min(Engine_VolumetricLightShafts.MaxFogRangeMetres, MaxLightDistance)
 					: Engine_VolumetricLightShafts.MaxFogRangeMetres;
+				if (Engine_LevelStaticLighting.HasActiveBakedLights && VolumetricFarShaftLimit > 0 && !Refii.Core.Engine_Platform.IsMobileRenderer)
+				{
+					fogCap = MathF.Max(fogCap, MathF.Min(MaxBakedLightDistance, Engine_VolumetricLightShafts.MaxFarVolumetricRangeMetres));
+				}
 				float volFar = fogCap + f.Range;
+				float lightFar = activeLightFarCap + f.Range;
 				bool needBounds = !f.OracleSynced || !wasInTree ||
 					f.VisibilitySlot < 0 ||
+					MathF.Abs(f.LastLightOracleFar - lightFar) > 0.01f ||
 					f.At.DistanceSquaredTo(pos) > 0.0625f ||
 					(wantVol && (f.VolumetricSlot < 0 || MathF.Abs(f.LastFogFar - volFar) > 0.01f)) ||
 					(!wantVol && f.VolumetricSlot >= 0);
@@ -155,12 +187,15 @@ public partial class Engine_LightShadowBudget
 							Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Light,
 							pos,
 							halfExt,
-							nearGuardMetres: nearGuard);
+							nearGuardMetres: nearGuard,
+							farDistanceMetres: lightFar);
 					}
 					else
 					{
-						Refii.Core.Engine_VisibilityOracle.UpdateBounds(f.VisibilitySlot, pos, halfExt, nearGuard);
+						Refii.Core.Engine_VisibilityOracle.UpdateBounds(f.VisibilitySlot, pos, halfExt, nearGuard, lightFar);
 					}
+
+					f.LastLightOracleFar = lightFar;
 
 					if (wantVol)
 					{
@@ -223,6 +258,12 @@ public partial class Engine_LightShadowBudget
 			Refii.Core.Engine_VisibilityOracle.BeginFrame(0, _views[0]);
 		}
 
+		if (Engine_LevelStaticLighting.HasActiveBakedLights)
+		{
+			ChooseCoupledDynamicAndBaked(views, nowMs);
+			return;
+		}
+
 		for (int v = 0; v < views; v++)
 		{
 			uint zone = ZoneOfView(v);
@@ -261,6 +302,11 @@ public partial class Engine_LightShadowBudget
 	/// <summary>Writes the visible set and the shadow set to the nodes, starting each fade.</summary>
 	private static void Apply()
 	{
+		if (Engine_LevelStaticLighting.HasActiveBakedLights)
+		{
+			ApplyCoupledMasksAndAtlas();
+			return;
+		}
 		int casting = 0;
 		int wanted = 0;
 		for (int i = 0; i < _count; i++)
@@ -625,6 +671,12 @@ public partial class Engine_LightShadowBudget
 	/// <summary>Steps every map and light visibility transition toward its target opacity/energy.</summary>
 	private static void Fade(float delta)
 	{
+		if (Engine_LevelStaticLighting.HasActiveBakedLights)
+		{
+			StepCoupledFadesAndSyncTable(delta);
+			return;
+		}
+
 		float step = delta / FadeSeconds;
 		float fadeInStep = delta / FadeInSeconds;
 		if (_visibilityTarget.Count != 0)
@@ -698,6 +750,397 @@ public partial class Engine_LightShadowBudget
 		{
 			_fading.Remove(light);
 		}
+	}
+
+	/// <summary>Result of a single frame's energy-conserving coupled dynamic/baked lighting evaluation. Pure.</summary>
+	public readonly record struct CoupledLightStepResult(
+		float NextDynamicShare,
+		bool GodotVisible,
+		float GodotEnergy,
+		bool GodotShadowEnabled,
+		float GodotShadowOpacity,
+		float BakedEnergy,
+		float BakedShadowFade,
+		float BakedAtlasScale);
+
+	/// <summary>
+	/// Evaluates one frame of the energy-conserving crossfade (<see cref="FadeSeconds"/> = 0.25s) between
+	/// a coupled live Godot <see cref="Light3D"/> (casting dynamic entity shadows) and its <see cref="Engine_BakedLightTable"/>
+	/// slot, keeping <c>GodotEnergy + BakedEnergy == BaseEnergy * flicker</c> and decoupling shadow range from light range. Pure.
+	/// </summary>
+	public static CoupledLightStepResult EvaluateCoupledBudgetStep(
+		float currentDynamicShare,
+		bool selectedDynamic,
+		bool isBakedLight,
+		bool guestActive,
+		bool bakedVisible,
+		float baseEnergy,
+		float flickerRatio,
+		float eyeDist,
+		float lightRange,
+		float maxBakedLightRange,
+		float maxBakedShadowRange,
+		float rawAtlasScale,
+		float deltaSeconds)
+	{
+		float safeBase = MathF.Max(baseEnergy, 0.0f);
+		float safeFlicker = MathF.Max(flickerRatio, 0.0f);
+		float targetShare = (guestActive && selectedDynamic) ? 1.0f : 0.0f;
+		float step = deltaSeconds > 0.0f ? deltaSeconds / FadeSeconds : 1.0f;
+		float nextShare = Mathf.MoveToward(Math.Clamp(currentDynamicShare, 0.0f, 1.0f), targetShare, step);
+
+		if (!isBakedLight)
+		{
+			bool dynVis = guestActive && (bakedVisible || nextShare > 0.001f);
+			return new CoupledLightStepResult(
+				NextDynamicShare: nextShare,
+				GodotVisible: dynVis,
+				GodotEnergy: dynVis ? safeBase * (bakedVisible ? 1.0f : nextShare) * safeFlicker : 0.0f,
+				GodotShadowEnabled: guestActive && nextShare > 0.001f,
+				GodotShadowOpacity: guestActive && nextShare > 0.001f ? nextShare : 0.0f,
+				BakedEnergy: 0.0f,
+				BakedShadowFade: 0.0f,
+				BakedAtlasScale: -1.0f);
+		}
+
+		bool godotVisible = guestActive && nextShare > 0.001f;
+		float godotEnergy = godotVisible ? safeBase * nextShare * safeFlicker : 0.0f;
+		bool godotShadow = godotVisible && nextShare > 0.001f;
+		float godotShadowOpacity = godotShadow ? nextShare : 0.0f;
+
+		float bakedDistFade = bakedVisible
+			? Math.Clamp((maxBakedLightRange + lightRange - eyeDist) / 12.0f, 0.0f, 1.0f)
+			: 0.0f;
+		float bakedShadowFade = (bakedVisible && maxBakedShadowRange > 0.01f)
+			? Math.Clamp((maxBakedShadowRange + lightRange - eyeDist) / 10.0f, 0.0f, 1.0f)
+			: 0.0f;
+		float bakedEnergy = bakedVisible
+			? safeBase * (1.0f - nextShare) * bakedDistFade * safeFlicker
+			: 0.0f;
+		float bakedAtlasScale = (rawAtlasScale > 0.0f && bakedShadowFade > 0.001f) ? rawAtlasScale : -1.0f;
+
+		return new CoupledLightStepResult(
+			NextDynamicShare: nextShare,
+			GodotVisible: godotVisible,
+			GodotEnergy: godotEnergy,
+			GodotShadowEnabled: godotShadow,
+			GodotShadowOpacity: godotShadowOpacity,
+			BakedEnergy: bakedEnergy,
+			BakedShadowFade: bakedShadowFade,
+			BakedAtlasScale: bakedAtlasScale);
+	}
+
+	/// <summary>
+	/// Single coupled dynamic + baked selection pass when `.lgi` v5 baked lights are active:
+	/// top <c>N = MaxDynamicEntityShadowLights</c> lights with nearby dynamic casters win both
+	/// live Godot illumination and live cubemap shadows (<see cref="OmniLight3D.ShadowMode.Cube"/>),
+	/// while all remaining lights execute in <see cref="Engine_BakedLightTable"/>.
+	/// </summary>
+	private static void ChooseCoupledDynamicAndBaked(int views, ulong nowMs)
+	{
+		bool interior = Engine_LightingFrame.CurrentInterior;
+		int maxDynamic = Budget > 0 ? Budget : MaxDynamicEntityShadowLights;
+		bool remasterShadows = Engine_LevelLights.PlacedShadowsEnabled;
+
+		int dynCandCount = 0;
+		for (int i = 0; i < _count; i++)
+		{
+			ref Fixture f = ref _fixtures[i];
+			f.BakedVisible = false;
+			f.DynamicTarget = 0.0f;
+			f.EyeDist = float.MaxValue;
+			if (!f.InTree || !f.GuestActive || f.BaseEnergy <= 1e-5f ||
+			    Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(f.Node.GetInstanceId()))
+			{
+				continue;
+			}
+
+			if (!LightsEnabled || !Refii.Renderer.Mobile.MobileNoSpotLights.Shown(f.Omni, Refii.Renderer.Mobile.MobileNoSpotLights.Active))
+			{
+				continue;
+			}
+
+			float minEyeDist = float.MaxValue;
+			bool anyViewZoneValid = false;
+			for (int v = 0; v < views; v++)
+			{
+				uint viewZone = ZoneOfView(v);
+				bool viewerIndoors = interior || Engine_LightZones.IsIndoors(viewZone);
+				if (!ShouldCullForBuildingZone(viewerIndoors, interior, f.IndoorBit, f.Zone, viewZone))
+				{
+					anyViewZoneValid = true;
+					float d = _views[v].GlobalPosition.DistanceTo(f.At);
+					if (d < minEyeDist)
+					{
+						minEyeDist = d;
+					}
+				}
+			}
+
+			if (!anyViewZoneValid)
+			{
+				continue;
+			}
+
+			f.EyeDist = minEyeDist;
+			Refii.Core.Engine_VisibilityOracle.VisibilityTier visTier = f.VisibilitySlot >= 0
+				? Refii.Core.Engine_VisibilityOracle.Query(f.VisibilitySlot)
+				: Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear;
+
+			bool nearEye = NearEligible(minEyeDist, f.Range);
+			if (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled && !nearEye)
+			{
+				continue;
+			}
+
+			if (ShouldCullLightByHiZ(minEyeDist, f.Range, visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded))
+			{
+				continue;
+			}
+
+			bool isBaked = f.BakedSlot >= 0;
+			float maxReach = isBaked
+				? (MaxBakedLightDistance + f.Range)
+				: (f.FadeEnd < float.MaxValue ? f.FadeEnd : MaxLightDistance + f.Range);
+			if (minEyeDist > maxReach)
+			{
+				continue;
+			}
+
+			f.BakedVisible = true;
+			f.InFrustumBy = 1;
+			f.VisibleBy = 1;
+			LightSeenOf(ref f, 0) = nowMs;
+
+			if (!isBaked)
+			{
+				// FullyDynamic lights (spells, unbaked movers) remain active outside the baked limit.
+				f.DynamicTarget = 1.0f;
+			}
+
+			if (maxDynamic <= 0 || (!remasterShadows && !f.Authored) || (f.FloatingAmbient && !f.Authored))
+			{
+				continue;
+			}
+
+			if (minEyeDist > MaxShadowDistance + f.Range)
+			{
+				continue;
+			}
+
+			float casterRadius = f.DynamicShare > 0.5f ? f.Range + 1.5f : f.Range;
+			if (!Refii.Game.GameEntities.HasDynamicCasterNear(f.At, casterRadius))
+			{
+				continue;
+			}
+
+			float bestScore = float.MaxValue;
+			for (int v = 0; v < views; v++)
+			{
+				Vector3 eye = _views[v].GlobalPosition;
+				Vector3 refPos = (v == 0 ? Refii.Game.GameEntities.HeroPosition : Refii.Game.GameEntities.PlayerTwoPosition) ?? eye;
+				uint viewZone = ZoneOfView(v);
+				bool viewerIndoors = interior || Engine_LightZones.IsIndoors(viewZone);
+				float score = ScoreDynamicEntityShadowLight(
+					f.At,
+					refPos,
+					f.Range,
+					f.BaseEnergy,
+					viewerIndoors,
+					interior,
+					f.IndoorBit,
+					f.Zone,
+					viewZone,
+					f.DynamicShare > 0.5f,
+					isFloatingAmbient: false);
+				if (score < bestScore)
+				{
+					bestScore = score;
+				}
+			}
+
+			if (bestScore >= float.MaxValue)
+			{
+				continue;
+			}
+
+			f.ScoredBy = 1;
+			if (dynCandCount < _candidates.Length)
+			{
+				_candidates[dynCandCount++] = new Candidate { Fixture = i, Key = bestScore };
+			}
+		}
+
+		Eligible = dynCandCount;
+		if (dynCandCount > 0 && maxDynamic > 0)
+		{
+			if (dynCandCount > 1)
+			{
+				Array.Sort(_candidates, 0, dynCandCount, CandidateOrder.Instance);
+			}
+
+			int taken = 0;
+			int slackReach = Math.Min(dynCandCount, SaturatingAdd(maxDynamic, 2));
+			for (int c = 0; c < slackReach && taken < maxDynamic; c++)
+			{
+				ref Fixture f = ref _fixtures[_candidates[c].Fixture];
+				if (f.DynamicShare > 0.5f && f.WantedBy == 0)
+				{
+					f.WantedBy = 1;
+					f.DynamicTarget = 1.0f;
+					taken++;
+				}
+			}
+
+			for (int c = 0; c < dynCandCount && taken < maxDynamic; c++)
+			{
+				ref Fixture f = ref _fixtures[_candidates[c].Fixture];
+				if (f.WantedBy == 0)
+				{
+					f.WantedBy = 1;
+					f.DynamicTarget = 1.0f;
+					taken++;
+				}
+			}
+		}
+	}
+
+	private static void ApplyCoupledMasksAndAtlas()
+	{
+		int casting = 0;
+		for (int i = 0; i < _count; i++)
+		{
+			ref Fixture f = ref _fixtures[i];
+			if (f.WantedBy == 0)
+			{
+				continue;
+			}
+
+			casting++;
+			uint desiredMask = Engine_LevelLights.CasterMaskOf(
+				includeDynamicEntities: !f.FloatingAmbient || f.Authored,
+				isIndoorLight: f.IndoorBit,
+				includeStaticWorld: !f.Omni && f.Authored,
+				isOutdoorLight: f.OutdoorBit);
+			if (f.ShadowMask != desiredMask)
+			{
+				f.Node.ShadowCasterMask = desiredMask;
+				f.ShadowMask = desiredMask;
+			}
+
+			ApplyMode(f.Node, f.Omni);
+		}
+
+		Casting = casting;
+		_wantedCount = casting;
+		CoupledDynamicLightCount = casting;
+		if (casting > 0)
+		{
+			EnsurePositionalAtlasAllocated(Engine.GetMainLoop() is SceneTree tree ? tree.Root : null);
+			EnsurePositionalAtlasAllocated(Refii.Core.Engine_Views.FirstViewport);
+			EnsurePositionalAtlasAllocated(Refii.Core.Engine_Views.SecondViewport);
+		}
+	}
+
+	private static void StepCoupledFadesAndSyncTable(float delta)
+	{
+		int activeBaked = 0;
+		int shadowSkipped = 0;
+		int coupledDynamic = 0;
+
+		for (int i = 0; i < _count; i++)
+		{
+			ref Fixture f = ref _fixtures[i];
+			if (!GodotObject.IsInstanceValid(f.Node))
+			{
+				continue;
+			}
+
+			bool isBaked = f.BakedSlot >= 0;
+			float flicker = Engine_LightFlicker.GetFlickerFactor(f.Node);
+			Engine_LightTable.TryGetAtlasRect(f.Node, out Vector4 atlasRect);
+			float statedRange = isBaked ? Engine_LightTable.StatedRangeOf(f.Node, f.Range) : f.Range;
+
+			CoupledLightStepResult step = EvaluateCoupledBudgetStep(
+				f.DynamicShare,
+				selectedDynamic: f.DynamicTarget > 0.5f,
+				isBakedLight: isBaked,
+				f.GuestActive,
+				f.BakedVisible,
+				f.BaseEnergy,
+				flicker,
+				f.EyeDist,
+				f.Range,
+				MaxBakedLightDistance,
+				MaxBakedShadowDistance,
+				atlasRect.Z,
+				delta);
+
+			f.DynamicShare = step.NextDynamicShare;
+			if (f.Node.Visible != step.GodotVisible)
+			{
+				f.Node.Visible = step.GodotVisible;
+				f.Shown = step.GodotVisible;
+			}
+
+			if (step.GodotVisible && MathF.Abs(f.Node.LightEnergy - step.GodotEnergy) > 1e-4f)
+			{
+				f.Node.LightEnergy = step.GodotEnergy;
+			}
+
+			bool allowShadows = step.GodotShadowEnabled && Refii.Models.Engine_ShaderSpecialisation.ShadowCast("a placed light");
+			if (f.Node.ShadowEnabled != allowShadows)
+			{
+				f.Node.ShadowEnabled = allowShadows;
+				f.Casting = allowShadows;
+			}
+
+			if (allowShadows && MathF.Abs(f.Node.ShadowOpacity - step.GodotShadowOpacity) > 1e-4f)
+			{
+				f.Node.ShadowOpacity = step.GodotShadowOpacity;
+			}
+
+			if (step.GodotVisible && step.GodotShadowEnabled)
+			{
+				coupledDynamic++;
+			}
+
+			if (isBaked)
+			{
+				if (step.BakedEnergy > 1e-5f)
+				{
+					activeBaked++;
+					if (step.BakedAtlasScale <= 0.0f)
+					{
+						shadowSkipped++;
+					}
+
+					Engine_BakedLightTable.UpdateSlot(
+						f.BakedSlot,
+						f.At,
+						f.Range,
+						f.LinearColor,
+						step.BakedEnergy,
+						statedRange,
+						atlasRect,
+						!f.Omni,
+						f.SpotDir,
+						f.SpotCosHalfAngle,
+						f.SoftCoreRadius,
+						f.ZoneMaskFloat,
+						step.BakedShadowFade);
+				}
+				else
+				{
+					Engine_BakedLightTable.ZeroSlot(f.BakedSlot);
+				}
+			}
+		}
+
+		ActiveBakedLightCount = activeBaked;
+		ShadowSkippedBakedLightCount = shadowSkipped;
+		CoupledDynamicLightCount = coupledDynamic;
+		Engine_BakedLightTable.FlushIfDirty();
 	}
 
 	/// <summary>

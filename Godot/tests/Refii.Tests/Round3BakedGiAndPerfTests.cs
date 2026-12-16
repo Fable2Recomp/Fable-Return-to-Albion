@@ -44,14 +44,13 @@ public sealed class Round3BakedGiAndPerfTests
     }
 
     [TestCase]
-    public void BakedGi_ConstantsAndAlwaysOnChannel_MatchV4FullBrightnessSpec()
+    public void BakedGi_ConstantsAndAlwaysOnChannel_MatchV5CoupledPerLightSpec()
     {
-        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(4u);
+        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(5u);
         AssertThat(Engine_LevelLights.StationaryBakedDirectShare).IsEqual(1.0f);
-        AssertThat(Engine_LevelLights.StationaryDynamicHeroScale).IsEqual(0.65f);
 
         AssertThat(Engine_LevelLights.ComputeBakedGiDynamicEnergyScale(isStationaryHero: true, bakedGiActive: true))
-            .IsEqual(0.65f);
+            .IsEqual(1.0f);
         AssertThat(Engine_LevelLights.ComputeBakedGiDynamicEnergyScale(isStationaryHero: true, bakedGiActive: false))
             .IsEqual(1.0f);
         AssertThat(Engine_LevelLights.ComputeBakedGiDynamicEnergyScale(isStationaryHero: false, bakedGiActive: true))
@@ -119,32 +118,34 @@ public sealed class Round3BakedGiAndPerfTests
     }
 
     [TestCase]
-    public void GraphicsPresets_Rev36_DesktopTiersReflectRound3Optimizations()
+    public void GraphicsPresets_Rev37_DesktopTiersReflectCoupledLightingAndPresets()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(36);
+        AssertThat(GraphicsPresets.Revision).IsEqual(37);
 
         IReadOnlyDictionary<string, string> low = GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.DesktopForwardPlus)!;
         AssertThat(low[Engine_ShaderSpecialisation.TerrainMaxLayersKey]).IsEqual("2");
         AssertThat(low[Engine_ShaderSpecialisation.TerrainMinWeightKey]).IsEqual("0.06");
+        AssertThat(low["placed_light_limit"]).IsEqual("1");
         AssertThat(low["placed_shadow_limit"]).IsEqual("1");
         AssertThat(low[Engine_MdlAutoLod.SkinnedKey]).IsEqual("true");
 
         IReadOnlyDictionary<string, string> balanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
         AssertThat(balanced[Engine_ShaderSpecialisation.TerrainMaxLayersKey]).IsEqual("3");
         AssertThat(balanced[Engine_ShaderSpecialisation.TerrainMinWeightKey]).IsEqual("0.04");
-        AssertThat(balanced["placed_light_limit"]).IsEqual("4");
-        AssertThat(balanced["placed_shadow_limit"]).IsEqual("1");
+        AssertThat(balanced["placed_light_limit"]).IsEqual("2");
+        AssertThat(balanced["placed_shadow_limit"]).IsEqual("2");
         AssertThat(balanced[Engine_MdlAutoLod.SkinnedKey]).IsEqual("true");
 
         IReadOnlyDictionary<string, string> high = GraphicsPresets.Values(GraphicsPresets.High, SettingMetadata.DesktopForwardPlus)!;
         AssertThat(high[Engine_ShaderSpecialisation.TerrainMaxLayersKey]).IsEqual("4");
         AssertThat(high[Engine_ShaderSpecialisation.TerrainMinWeightKey]).IsEqual("0.02");
-        AssertThat(high["placed_shadow_limit"]).IsEqual("2");
+        AssertThat(high["placed_light_limit"]).IsEqual("3");
+        AssertThat(high["placed_shadow_limit"]).IsEqual("3");
         AssertThat(high[Engine_MdlAutoLod.SkinnedKey]).IsEqual("false");
 
         IReadOnlyDictionary<string, string> ultra = GraphicsPresets.Values(GraphicsPresets.Ultra, SettingMetadata.DesktopForwardPlus)!;
         AssertThat(ultra["sun_shadow_map"]).IsEqual("8192");
-        AssertThat(ultra["placed_light_limit"]).IsEqual("7");
+        AssertThat(ultra["placed_light_limit"]).IsEqual("4");
         AssertThat(ultra["placed_shadow_limit"]).IsEqual("4");
     }
 }

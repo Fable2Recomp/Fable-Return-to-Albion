@@ -63,6 +63,7 @@ public partial class Engine_PostFxEffect
         }
 
         _shaftHistoryValid = false;
+        _farShaftHistoryValid = false;
         _raysZeroCleared = true;
         _occlZeroCleared = true;
         _bloomZeroCleared = true;
@@ -188,6 +189,10 @@ public partial class Engine_PostFxEffect
                 for (int i = 0; i < 2; i++)
                 {
                     _volShaftsSets[i].Release(_rd);
+                    _volFarSets[i].Release(_rd);
+                }
+                for (int i = 0; i < _volUpsampleSets.Length; i++)
+                {
                     _volUpsampleSets[i].Release(_rd);
                 }
             }
@@ -210,9 +215,13 @@ public partial class Engine_PostFxEffect
                 FreeTexture(ref _glow[i]);
                 FreeTexture(ref _shaftHalf[i]);
                 FreeTexture(ref _shaftDepthHalf[i]);
+                FreeTexture(ref _farShaftQuarter[i]);
+                FreeTexture(ref _farShaftDepthQuarter[i]);
             }
 
             _shaftHistoryValid = false;
+        _farShaftHistoryValid = false;
+            _farShaftHistoryValid = false;
             _raysZeroCleared = true;
             _occlZeroCleared = true;
             _bloomZeroCleared = true;
@@ -338,6 +347,9 @@ public partial class Engine_PostFxEffect
             _immediateFree = prevImmediate;
         }
         Free(ref _shaftBuffer);
+        Free(ref _farBuffer);
+        FreeTexture(ref _farFallbackTex);
+        FreeTexture(ref _farFallbackDepthTex);
         Free(ref _highlightBuffer);
         Free(ref _paramsBuffer);
         Free(ref _stateBuffer);
@@ -355,6 +367,7 @@ public partial class Engine_PostFxEffect
         Free(ref _highlightCompositePipeline);
         Free(ref _halolayerPipeline);
         Free(ref _volShaftsPipeline);
+        Free(ref _volFarPipeline);
         Free(ref _volUpsamplePipeline);
         Free(ref _downscale4Pipeline);
         Free(ref _histogramPipeline);
@@ -373,6 +386,7 @@ public partial class Engine_PostFxEffect
         Free(ref _highlightCompositeShader);
         Free(ref _halolayerShader);
         Free(ref _volShaftsShader);
+        Free(ref _volFarShader);
         Free(ref _volUpsampleShader);
         Free(ref _downscale4Shader);
         Free(ref _histogramShader);

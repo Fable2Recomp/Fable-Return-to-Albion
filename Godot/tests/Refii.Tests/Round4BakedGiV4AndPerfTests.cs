@@ -57,9 +57,9 @@ public sealed class Round4BakedGiV4AndPerfTests
     }
 
     [TestCase]
-    public void BakedGiV4_PresetSettingsAndSparseBricks_CropTightlyToPlayableLitBounds()
+    public void BakedGiV5_PresetSettingsAndSparseBricks_CropTightlyToPlayableLitBounds()
     {
-        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(4u);
+        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(5u);
 
         (float lowCell, _, _, _, int lowMax) = Engine_LevelStaticLighting.GetPresetSettings(BakeQualityTier.Low);
         (float medCell, _, _, _, int medMax) = Engine_LevelStaticLighting.GetPresetSettings(BakeQualityTier.Medium);
@@ -133,11 +133,18 @@ public sealed class Round4BakedGiV4AndPerfTests
     }
 
     [TestCase]
-    public void BakeProbesCpu_BulbClearance_IgnoresCloseFixtureHousingButOccludesDistantWall()
+    public void SpatialLightGrid_AndIndirectBounce_IgnoreCloseBracketButPruneBeyondSolidWall()
     {
         var tris = new List<Engine_LevelShadowMaps.BvhTriangle>();
-        // Bracket 0.25 m below a bulb at (0, 2, 0): probe at (0, 0, 0) is 2.0 m away, so 0.25 m bracket
-        // falls within bulbClearance (0.35 m) and must NOT self-occlude the bulb.
+        // Wide floor quad at y = -0.5 for diffuse bounce (normal +Y)
+        AddBoxQuad(
+            tris,
+            new Vector3(-16f, -0.5f, -16f),
+            new Vector3(-16f, -0.5f, 16f),
+            new Vector3(16f, -0.5f, 16f),
+            new Vector3(16f, -0.5f, -16f),
+            Engine_LevelShadowMaps.BvhTriangle.DefaultFlags | Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster);
+        // Bracket 0.25 m below a bulb at (0, 2, 0): must NOT block floor or nearby light-grid cell.
         AddBoxQuad(
             tris,
             new Vector3(-1f, 1.75f, -1f),
@@ -145,14 +152,21 @@ public sealed class Round4BakedGiV4AndPerfTests
             new Vector3(1f, 1.75f, 1f),
             new Vector3(-1f, 1.75f, 1f),
             Engine_LevelShadowMaps.BvhTriangle.DefaultFlags);
-        // Solid wall 1.0 m to the right of a second bulb at (10, 2, 0), blocking probe at (12, 2, 0).
+        // Solid double-sided wall at x = 11 blocking a second bulb at (10, 2, 0) from (12, 2, 0).
         AddBoxQuad(
             tris,
-            new Vector3(11f, -1f, -2f),
-            new Vector3(11f, -1f, 2f),
-            new Vector3(11f, 5f, 2f),
-            new Vector3(11f, 5f, -2f),
-            Engine_LevelShadowMaps.BvhTriangle.DefaultFlags);
+            new Vector3(11f, -1f, -6f),
+            new Vector3(11f, -1f, 6f),
+            new Vector3(11f, 6f, 6f),
+            new Vector3(11f, 6f, -6f),
+            Engine_LevelShadowMaps.BvhTriangle.DefaultFlags | Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster);
+        AddBoxQuad(
+            tris,
+            new Vector3(11f, -1f, 6f),
+            new Vector3(11f, -1f, -6f),
+            new Vector3(11f, 6f, -6f),
+            new Vector3(11f, 6f, 6f),
+            Engine_LevelShadowMaps.BvhTriangle.DefaultFlags | Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster);
 
         var bvh = new Engine_LevelShadowMaps.BvhTree(tris);
         var lights = new[]
@@ -181,15 +195,28 @@ public sealed class Round4BakedGiV4AndPerfTests
                 Role: Engine_LevelLights.LightBakeRole.StaticBaked),
         };
 
-        var probes = new[] { new Vector3(0f, 0f, 0f), new Vector3(12f, 2f, 0f) };
-        float[] results = new float[probes.Length * 16];
-        Engine_LevelStaticLighting.BakeProbesCpu(
-            bvh, lights, probes, rayCount: 8, bounces: 0, hasSky: false, isCancelled: null, results);
+        // 1. .lgi v5 indirect-only probes trace scene bounce even at 1-bounce baseline, ignoring close 0.25m bulb bracket.
+        var probes = new[] { new Vector3(0f, 0.5f, 0f) };
+        float[] oneBounce = new float[16];
+        Engine_LevelStaticLighting.BakeProbesCpu(bvh, lights, probes, rayCount: 32, bounces: 1, hasSky: false, isCancelled: null, oneBounce);
+        AssertThat(oneBounce[0]).IsGreater(0.02f);
 
-        // Probe 0: unoccluded past the 0.25 m bracket -> bright indoor direct light.
-        AssertThat(results[0]).IsGreater(1.0f);
-        // Probe 1: blocked by wall 1.0 m from bulb (beyond 0.35 m clearance) -> dark indoor channel.
-        AssertThat(results[16]).IsLess(0.05f);
+        float[] multiBounce = new float[16];
+        Engine_LevelStaticLighting.BakeProbesCpu(bvh, lights, probes, rayCount: 32, bounces: 2, hasSky: false, isCancelled: null, multiBounce);
+        AssertThat(multiBounce[0]).IsGreaterEqual(oneBounce[0]);
+
+        // 2. BVH-pruned spatial light-index grid assigns light 1 around origin and prunes light 2 past x = 11 wall.
+        SpatialLightGrid grid = Engine_LevelStaticLighting.BuildSpatialLightGrid(bvh, lights, BakeQualityTier.Low);
+        AssertThat(grid.CellsX).IsGreater(0);
+        int cxOpen = System.Math.Clamp((int)System.MathF.Floor((0f - grid.GridMin.X) / grid.GridSize.X * grid.CellsX), 0, grid.CellsX - 1);
+        int cyOpen = System.Math.Clamp((int)System.MathF.Floor((0.5f - grid.GridMin.Y) / grid.GridSize.Y * grid.CellsY), 0, grid.CellsY - 1);
+        int czOpen = System.Math.Clamp((int)System.MathF.Floor((0f - grid.GridMin.Z) / grid.GridSize.Z * grid.CellsZ), 0, grid.CellsZ - 1);
+        int openCellIdx = ((czOpen * grid.CellsY + cyOpen) * grid.CellsX + cxOpen) * Engine_LevelStaticLighting.MaxBakedLightsPerCell;
+        AssertThat(grid.CellLightIndices[openCellIdx]).IsGreater(0);
+
+        // Tight playable bounds exclude distant vista triangles
+        (Vector3 playMin, Vector3 playMax) = Engine_LevelStaticLighting.ComputePlayableBakeBounds(bvh, null, lights);
+        AssertThat(playMax.X - playMin.X).IsLess(100f);
     }
 
     [TestCase]

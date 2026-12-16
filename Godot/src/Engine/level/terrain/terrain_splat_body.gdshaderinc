@@ -904,6 +904,33 @@ void fragment() {
 	}
 #endif
 
+	if (FABLE_UNIFIED > 0.5) {
+		vec3 terrain_world_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+#ifndef FABLE_LITE_FLAT_TERRAIN
+		if (has_normals) {
+			vec3 world_geom_b = normalize((MODEL_MATRIX * vec4(geom_normal, 0.0)).xyz);
+			vec3 world_t_b = normalize((MODEL_MATRIX * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
+			vec3 world_b_b = cross(world_geom_b, world_t_b);
+			terrain_world_n = normalize((world_t_b * mapped_normal.x) + (world_b_b * mapped_normal.y) + (world_geom_b * mapped_normal.z));
+		}
+#endif
+		vec3 view_world = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+		vec3 baked_diff;
+		vec3 baked_spec;
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
+		vec3 w_spec_col = v_weather_specular > 0.001 ? vec3(0.04 * v_weather_specular) : vec3(0.0);
+		float w_spec_pow = v_weather_power;
+#else
+		vec3 w_spec_col = vec3(0.0);
+		float w_spec_pow = 4.0;
+#endif
+		fable_sample_baked_direct_lights(
+			fable_world, terrain_world_n, view_world,
+			w_spec_col, w_spec_pow, combined_ao, 0.0,
+			baked_diff, baked_spec);
+		EMISSION += max((final * baked_diff) + baked_spec, vec3(0.0));
+	}
+
 	// LAST, because it attenuates everything above it. Exact here: the ground is
 	// `specular_disabled`, so ALBEDO and EMISSION between them carry the whole surface, and the
 	// guest's landscape pixel shader (blob 0007) runs the same block instruction for instruction

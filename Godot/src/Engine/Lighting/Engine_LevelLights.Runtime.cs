@@ -211,6 +211,7 @@ public static partial class Engine_LevelLights
 	}
 
 	public static bool IsHiddenByBakedGi(Light3D node) =>
+		!Engine_LevelStaticLighting.HasActiveBakedLights &&
 		Engine_LevelStaticLighting.HasActiveVolume &&
 		node.HasMeta(StaticBakedMeta) &&
 		node.GetMeta(StaticBakedMeta).AsBool();

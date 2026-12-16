@@ -133,11 +133,11 @@ public static class AndroidGraphicsOptions
         // 0 lights every one within the range. The range moves with the count: the presets reach further
         // as dynamic hero lamps increase alongside baked GI.
         new("placed_light_limit", "Lamps", AndroidGraphicsImpact.Low,
-            "How many of the nearest lamps, torches and fires light their surroundings at once, and from how far; the rest are covered by baked GI until you come near. All lights every one.",
-            new[] { "2", "3", "4", "5", "7", "16", "32", "0" },
-            v => v == 0 ? "All" : Number(v))
+            "How many of the nearest lamps, torches and fires light their surroundings at once, and from how far; the rest are covered by baked lighting until you come near.",
+            new[] { "0", "1", "2", "3", "4", "16", "32" },
+            v => v == 0 ? "0" : Number(v))
         {
-            Linked = new[] { ("placed_light_range", new[] { "35.0", "40.0", "45.0", "65.0", "65.0", "65.0", "65.0", "85.0" }) },
+            Linked = new[] { ("placed_light_range", new[] { "40.0", "55.0", "65.0", "65.0", "65.0", "65.0", "65.0" }) },
         },
         new("placed_light_shadows", "Lamp shadows", AndroidGraphicsImpact.High,
             "Lets lamps and torches near you cast moving shadows. Each one draws its own shadow, so it costs a lot.",
@@ -272,10 +272,10 @@ internal static class AndroidGraphicsPresets
         Set("sun_shadow_map", "1024", "1024", "1024", "2048", "2048");
         Set("sun_shadow_filter", "0", "0", "1", "2", "2");
         Set(Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey, "true", "true", "false", "false", "false");
-        Set("placed_light_limit", "2", "3", "4", "5", "7");
+        Set("placed_light_limit", "0", "0", "1", "1", "2");
         All("placed_light_shadows", "false");
-        Set("placed_light_range", "35.0", "40.0", "45.0", "65.0", "65.0");
-        All("placed_shadow_limit", "2");
+        Set("placed_light_range", "40.0", "40.0", "55.0", "55.0", "65.0");
+        Set("placed_shadow_limit", "0", "0", "1", "1", "2");
         All("placed_shadow_range", "30.0");
 
         All("tree_card_lod", "true");
@@ -375,11 +375,11 @@ internal static class AndroidGraphicsPresets
     /// <param name="preset">Canonical preset name.</param>
     internal static string? Summary(string preset) => preset switch
     {
-        GraphicsPresets.UltraLow => "40% of 720p, simple surfaces and leaves, 2 hero lamps + baked GI and no moving sun shadows.",
-        GraphicsPresets.Low => "45% of 720p, surface detail, 3 hero lamps + baked GI and no moving sun shadows.",
-        GraphicsPresets.Balanced => "50% of 720p, 4 hero lamps + baked GI and up to 50 m of sun shadows.",
-        GraphicsPresets.High => "67% of screen resolution, full foliage, detailed terrain, 5 hero lamps + baked GI and up to 100 m of sun shadows.",
-        GraphicsPresets.Ultra => "75% of screen resolution, finer meshes, high-quality water, fur and glass, 16× filtering, 7 hero lamps and 100 m of sun shadows.",
+        GraphicsPresets.UltraLow => "40% of 720p, simple surfaces and leaves, baked lighting and no moving sun shadows.",
+        GraphicsPresets.Low => "45% of 720p, surface detail, baked lighting and no moving sun shadows.",
+        GraphicsPresets.Balanced => "50% of 720p, 1 hero lamp + baked lighting and up to 50 m of sun shadows.",
+        GraphicsPresets.High => "67% of screen resolution, full foliage, detailed terrain, 1 hero lamp + baked lighting and up to 100 m of sun shadows.",
+        GraphicsPresets.Ultra => "75% of screen resolution, finer meshes, high-quality water, fur and glass, 16× filtering, 2 hero lamps and 100 m of sun shadows.",
         _ => null,
     };
 }

@@ -515,3 +515,27 @@ fable_baked_gi_sky_tint={
 "type": "vec4",
 "value": Vector4(1, 1, 1, 1)
 }
+fable_baked_light_grid_0={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_light_grid_1={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_light_table={
+"type": "sampler2D",
+"value": ""
+}
+fable_baked_light_grid_min={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+fable_baked_light_grid_inv={
+"type": "vec4",
+"value": Vector4(1, 1, 1, 0)
+}
+fable_baked_light_grid_dims={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}

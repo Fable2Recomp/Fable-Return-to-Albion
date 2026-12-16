@@ -12,9 +12,51 @@ namespace Refii.Lighting;
 public static class Engine_VolumetricLightShafts
 {
 	public const int MaxShaftLights = 64;
+	public const int MaxFarLights = 48;
 	public const int MaxMistVolumes = 16;
 	public const int MaxCapsules = 32;
 	public const float MaxFogRangeMetres = 80.0f;
+	public const float DefaultNearVolumetricRange = 45.0f;
+	public const float MaxFarVolumetricRangeMetres = 160.0f;
+	public const float TierCrossfadeBandMetres = 10.0f;
+	public const float MinOpenAirFraction = 0.04f;
+
+	/// <summary>
+	/// Computes energy-conserving crossfade weights (<c>nearWeight + farWeight == 1.0</c>) across the
+	/// Tier-1 (near dynamic) / Tier-2 (far static) transition band. Pure.
+	/// </summary>
+	public static void ComputeTierCrossfadeWeights(
+		float distanceToEye,
+		float nearRange,
+		float bandWidth,
+		out float nearWeight,
+		out float farWeight)
+	{
+		if (nearRange <= 0.0f)
+		{
+			nearWeight = 0.0f;
+			farWeight = 1.0f;
+			return;
+		}
+
+		float safeBand = MathF.Max(bandWidth, 0.01f);
+		if (distanceToEye <= nearRange - safeBand)
+		{
+			nearWeight = 1.0f;
+			farWeight = 0.0f;
+			return;
+		}
+
+		if (distanceToEye >= nearRange)
+		{
+			nearWeight = 0.0f;
+			farWeight = 1.0f;
+			return;
+		}
+
+		nearWeight = Math.Clamp((nearRange - distanceToEye) / safeBand, 0.0f, 1.0f);
+		farWeight = 1.0f - nearWeight;
+	}
 
 	/// <summary>
 	/// Maximum local volumetric shaft lights uploaded per frame (scored by camera-apparent flux with
@@ -253,7 +295,27 @@ public static class Engine_VolumetricLightShafts
 		Vector3 LinearAlbedo,
 		Vector4 NoiseScaleOffset);
 
+	public readonly record struct FarVolumetricLightGpu(
+		Vector3 Position,
+		float NodeRange,
+		Vector3 LinearColor,
+		float Energy,
+		float FogEnergyScale,
+		float StatedRange,
+		Vector4 AtlasRect,
+		Vector3 SpotDir,
+		float SpotCosHalfAngle);
+
 	private static readonly object SyncRoot = new();
+
+	private static bool _farActive;
+	private static int _farLightCount;
+	private static float _farMaxRange = MaxFarVolumetricRangeMetres;
+	private static Vector3 _farScattering;
+	private static float _farExtinction;
+	private static float _farAnisotropy = 0.65f;
+	private static float _farFogStart;
+	private static readonly FarVolumetricLightGpu[] SnapshotFarLights = new FarVolumetricLightGpu[MaxFarLights];
 
 	private static Vector3 _mediumScattering;
 	private static float _mediumExtinction;
@@ -459,6 +521,85 @@ public static class Engine_VolumetricLightShafts
 			_lightCount = 0;
 			_mistCount = 0;
 			_capsuleCount = 0;
+			_farActive = false;
+			_farLightCount = 0;
+		}
+	}
+
+	/// <summary>Clears only the Tier-2 far static shaft snapshot.</summary>
+	public static void HideFarVolume()
+	{
+		lock (SyncRoot)
+		{
+			_farActive = false;
+			_farLightCount = 0;
+		}
+	}
+
+	/// <summary>Publishes the Tier-2 distant static baked volumetric lights for quarter-res raymarching.</summary>
+	public static void UpdateFar(
+		float farMaxRange,
+		ReadOnlySpan<FarVolumetricLightGpu> farLights)
+	{
+		lock (SyncRoot)
+		{
+			bool hasMed = _mediumScattering.X > 1e-6f || _mediumScattering.Y > 1e-6f || _mediumScattering.Z > 1e-6f;
+			if (!hasMed || farLights.IsEmpty)
+			{
+				_farActive = false;
+				_farLightCount = 0;
+				return;
+			}
+
+			int count = Math.Min(farLights.Length, MaxFarLights);
+			farLights.Slice(0, count).CopyTo(SnapshotFarLights);
+			_farLightCount = count;
+			_farMaxRange = MathF.Max(farMaxRange, DefaultNearVolumetricRange);
+			_farScattering = _mediumScattering;
+			_farExtinction = _mediumExtinction;
+			_farAnisotropy = _mediumAnisotropy;
+			_farFogStart = _fogStart;
+			_farActive = true;
+		}
+	}
+
+	/// <summary>Copies the active Tier-2 far static volumetric snapshot onto the render thread.</summary>
+	public static bool TrySnapshotFar(
+		Span<FarVolumetricLightGpu> lightsDst,
+		out int lightCount,
+		out float farMaxRange,
+		out Vector3 mediumScattering,
+		out float mediumExtinction,
+		out float mediumAnisotropy,
+		out float fogStart)
+	{
+		lightCount = 0;
+		farMaxRange = MaxFarVolumetricRangeMetres;
+		mediumScattering = Vector3.Zero;
+		mediumExtinction = 0.0f;
+		mediumAnisotropy = 0.65f;
+		fogStart = 0.0f;
+
+		if (Refii.Models.Engine_ClassicMaterial.Active || !Engine_LightingFrame.VolumetricFogEnabled)
+		{
+			return false;
+		}
+
+		lock (SyncRoot)
+		{
+			if (!_farActive || _farLightCount <= 0)
+			{
+				return false;
+			}
+
+			lightCount = Math.Min(_farLightCount, lightsDst.Length);
+			SnapshotFarLights.AsSpan(0, lightCount).CopyTo(lightsDst);
+			farMaxRange = _farMaxRange;
+			mediumScattering = _farScattering;
+			mediumExtinction = _farExtinction;
+			mediumAnisotropy = _farAnisotropy;
+			fogStart = _farFogStart;
+			return true;
 		}
 	}
 

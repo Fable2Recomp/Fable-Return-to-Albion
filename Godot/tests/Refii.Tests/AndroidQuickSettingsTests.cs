@@ -181,7 +181,7 @@ public class AndroidQuickSettingsTests
         AssertThat(AndroidGraphicsOptions.CanStep(scale, "101", 1)).IsTrue();
         AssertThat(AndroidGraphicsOptions.Label(scale, "67")).IsEqual("67%");
         // Each row's own words: All, Off, the detail names, booleans.
-        AssertThat(AndroidGraphicsOptions.Label(Row("placed_light_limit"), "0")).IsEqual("All");
+        AssertThat(AndroidGraphicsOptions.Label(Row("placed_light_limit"), "0")).IsEqual("0");
         AssertThat(AndroidGraphicsOptions.Label(Row("sun_shadow_distance"), "0")).IsEqual("Off");
         AssertThat(AndroidGraphicsOptions.Label(Row("sun_shadow_distance"), "120")).IsEqual("120 m");
         AssertThat(AndroidGraphicsOptions.Label(Row("mesh_lod_pixels"), "2")).IsEqual("High");
@@ -288,7 +288,7 @@ public class AndroidQuickSettingsTests
             AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.UltraLow, (_, _) => { });
             AssertThat(AndroidQuickSettings.Value(config, "render_scale_percent")).IsEqual("40");
             AssertThat(AndroidQuickSettings.Value(config, "sun_shadow_distance")).IsEqual("0");
-            AssertThat(AndroidQuickSettings.Value(config, "placed_light_limit")).IsEqual("2");
+            AssertThat(AndroidQuickSettings.Value(config, "placed_light_limit")).IsEqual("0");
             AssertThat(AndroidQuickSettings.Value(config, "bloom_scale")).IsEqual("0.5");
             AssertThat(AndroidQuickSettings.FrameCap(config)).IsEqual(30);
             AssertThat(AndroidQuickSettings.Value(config, "placed_light_shadows")).IsEqual("false");

@@ -334,9 +334,11 @@ public static class Engine_LevelShadowPrebuild
 								resolvedLights,
 								isFable3: Engine_Title.Active == Engine_Title.Fable3,
 								modernModel: true);
+							GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
 							giContainer = Engine_LevelStaticLighting.BakeFromBvh(
 								worldBvh, giLights, giTier, hasSky,
-								() => cancel.IsCancellationRequested, liveGameplayPaced: false, gpuSession);
+								() => cancel.IsCancellationRequested, liveGameplayPaced: false, gpuSession,
+								primaryTerrain: primaryTerrain, shadowContainer: shadowContainer);
 						}
 					}
 				}
@@ -406,6 +408,7 @@ public static class Engine_LevelShadowPrebuild
 							giContainer.NightRgb9E5 = Array.Empty<uint>();
 							giContainer.SkyRgb9E5 = Array.Empty<uint>();
 							giContainer.DirRgba8 = Array.Empty<byte>();
+							giContainer.LightGridIndices = Array.Empty<ushort>();
 							if (resolvedGdb.Length != 0)
 							{
 								bakedGiPathCache[$"{scenarioEntry.HeightfieldPath}|{resolvedGdb}|{giTier}"] = giDiskPath;
@@ -665,15 +668,23 @@ public static class Engine_LevelShadowPrebuild
 			using Engine_GpuBvhBaker.GpuBakeSession? gpuSession =
 				passesNeeded > 1 ? Engine_GpuBvhBaker.TryCreateSession(worldBvh) : null;
 
+			StaticShadowMapContainer? giShadowContainer = null;
 			if (!shadowValid)
 			{
 				StaticShadowMapContainer shadowContainer = Engine_LevelShadowMaps.BakeFromBvh(
 					worldBvh, bakeLights, resolution, lightsPerMap, placedReach, interiorReach,
 					isCancelled: null, liveGameplayPaced: false, gpuSession: gpuSession);
+				if (!giValid)
+				{
+					giShadowContainer = shadowContainer;
+				}
 				try
 				{
 					Engine_LevelShadowMaps.WriteToFileAtomic(diskPath, shadowContainer);
-					shadowContainer.Texels = Array.Empty<ushort>();
+					if (giShadowContainer is null)
+					{
+						shadowContainer.Texels = Array.Empty<ushort>();
+					}
 				}
 				catch (Exception ex)
 				{
@@ -681,9 +692,9 @@ public static class Engine_LevelShadowPrebuild
 				}
 			}
 
+			GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
 			if (!aoValid)
 			{
-				GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
 				StaticAoContainer aoContainer = Engine_LevelAmbientOcclusion.BakeFromBvh(
 					worldBvh, propBlocks, lightHosts, fixtureModelPaths, primaryTerrain, read,
 					isCancelled: null, liveGameplayPaced: false, gpuSession: gpuSession);
@@ -708,7 +719,12 @@ public static class Engine_LevelShadowPrebuild
 					modernModel: true);
 				StaticLightingContainer giContainer = Engine_LevelStaticLighting.BakeFromBvh(
 					worldBvh, giLights, giTier, hasSky,
-					isCancelled: null, liveGameplayPaced: false, gpuSession: gpuSession);
+					isCancelled: null, liveGameplayPaced: false, gpuSession: gpuSession,
+					primaryTerrain: primaryTerrain, shadowContainer: giShadowContainer);
+				if (giShadowContainer is not null)
+				{
+					giShadowContainer.Texels = Array.Empty<ushort>();
+				}
 				try
 				{
 					Engine_LevelStaticLighting.WriteToFileAtomic(giDiskPath, giContainer);
@@ -717,6 +733,7 @@ public static class Engine_LevelShadowPrebuild
 					giContainer.NightRgb9E5 = Array.Empty<uint>();
 					giContainer.SkyRgb9E5 = Array.Empty<uint>();
 					giContainer.DirRgba8 = Array.Empty<byte>();
+					giContainer.LightGridIndices = Array.Empty<ushort>();
 				}
 				catch (Exception ex)
 				{
@@ -847,6 +864,8 @@ public static class Engine_LevelShadowPrebuild
 
 			System.Threading.Tasks.Task? shadowDiskWriteTask = null;
 			StaticShadowMapContainer? pendingShadowBind = null;
+			IReadOnlyDictionary<ulong, BakedLightVolumetricMeta>? precomputedVolMeta = null;
+			List<BakeGiLightSpec>? preCollectedGiLights = null;
 
 			try
 			{
@@ -934,6 +953,15 @@ public static class Engine_LevelShadowPrebuild
 						gpuSession);
 					if (!IsCancelled())
 					{
+						if (!giValid)
+						{
+							preCollectedGiLights ??= Engine_LevelStaticLighting.CollectGiLights(
+								resolvedLights,
+								isFable3: Engine_Title.Active == Engine_Title.Fable3,
+								modernModel: Engine_LightingFrame.ModernModel);
+							precomputedVolMeta = Engine_LevelStaticLighting.BuildVolumetricMetaLookup(preCollectedGiLights, shadowContainer);
+						}
+
 						if (!aoValid)
 						{
 							// Overlap streaming .shadows to disk while Ground AO traces on the GPU.
@@ -1047,10 +1075,11 @@ public static class Engine_LevelShadowPrebuild
 					SetStatus($"baking static GI ({giTier})");
 					Engine_BakePolicy.Stage("in-game static GI start");
 					bool hasSky = InferLevelHasSky(snapshot, read);
-					List<BakeGiLightSpec> giLights = Engine_LevelStaticLighting.CollectGiLights(
+					List<BakeGiLightSpec> giLights = preCollectedGiLights ?? Engine_LevelStaticLighting.CollectGiLights(
 						resolvedLights,
 						isFable3: Engine_Title.Active == Engine_Title.Fable3,
 						modernModel: Engine_LightingFrame.ModernModel);
+					GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
 					StaticLightingContainer giContainer = Engine_LevelStaticLighting.BakeFromBvh(
 						worldBvh,
 						giLights,
@@ -1058,7 +1087,10 @@ public static class Engine_LevelShadowPrebuild
 						hasSky,
 						IsCancelled,
 						liveGameplayPaced: true,
-						gpuSession);
+						gpuSession,
+						primaryTerrain: primaryTerrain,
+						shadowContainer: null,
+						precomputedVolMeta: precomputedVolMeta);
 					Engine_BakePolicy.Stage("in-game static GI done");
 
 					if (!IsCancelled())
@@ -1082,6 +1114,7 @@ public static class Engine_LevelShadowPrebuild
 						giContainer.NightRgb9E5 = Array.Empty<uint>();
 						giContainer.SkyRgb9E5 = Array.Empty<uint>();
 						giContainer.DirRgba8 = Array.Empty<byte>();
+						giContainer.LightGridIndices = Array.Empty<ushort>();
 					}
 				}
 

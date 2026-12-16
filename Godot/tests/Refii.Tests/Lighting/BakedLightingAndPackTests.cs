@@ -168,12 +168,12 @@ public sealed class BakedLightingAndPackTests
 		Engine_LevelStaticLighting.BakeProbesCpu(
 			bvh, new[] { staticLamp }, probePos, rayCount: 16, bounces: 2, hasSky: false, isCancelled: null, staticOut);
 
-		// Both StaticBaked and StationaryHero bake 100% direct + bounce into .lgi (StationaryHero illuminates dynamic entities only at runtime)
+		// Both StaticBaked and StationaryHero bake 100% bounce into .lgi indirect brickmap
 		AssertThat(heroOnlyOut[0]).IsEqualApprox(staticOut[0], 1e-4f);
-		// StationaryHero receives full baked direct + warm bounce reflected off the warm brick floor/walls
+		// Indirect bounce reflected off the warm brick floor/walls produces positive indirect radiance
 		AssertThat(heroOnlyOut[0]).IsGreater(0.005f);
 
-		// Binary Serialize / TryDeserialize roundtrip
+		// Binary Serialize / TryDeserialize v5 roundtrip (including spatial light grid + volumetric meta)
 		byte[] serialized = Engine_LevelStaticLighting.Serialize(staticContainer);
 		AssertThat(Engine_LevelStaticLighting.TryDeserialize(serialized, out StaticLightingContainer? decoded)).IsTrue();
 		AssertThat(decoded).IsNotNull();
@@ -182,6 +182,16 @@ public sealed class BakedLightingAndPackTests
 		AssertThat(decoded.CellsX).IsEqual(staticContainer.CellsX);
 		AssertThat(decoded.IndirectionRgba8.Length).IsEqual(staticContainer.IndirectionRgba8.Length);
 		AssertThat(decoded.IndoorRgb9E5.Length).IsEqual(staticContainer.IndoorRgb9E5.Length);
+		AssertThat(decoded.LightGridCellsX).IsEqual(staticContainer.LightGridCellsX);
+		AssertThat(decoded.LightGridCellsY).IsEqual(staticContainer.LightGridCellsY);
+		AssertThat(decoded.LightGridCellsZ).IsEqual(staticContainer.LightGridCellsZ);
+		AssertThat(decoded.LightKeys.Length).IsEqual(staticContainer.LightKeys.Length);
+		AssertThat(decoded.LightGridIndices.Length).IsEqual(staticContainer.LightGridIndices.Length);
+		AssertThat(decoded.VolumetricMeta.Length).IsEqual(staticContainer.VolumetricMeta.Length);
+
+		// Always-on baked lighting clamps legacy "off" quality values to BakeQualityTier.Low
+		AssertThat(Engine_BakePackResolver.ParseQualityTier("off")).IsEqual(BakeQualityTier.Low);
+		AssertThat(Engine_BakePackResolver.ParseQualityTier("none")).IsEqual(BakeQualityTier.Low);
 
 		// Buried-probe infill fills invalid neighbor (alpha == 0 at voxel 0,0,0) from valid neighbor (alpha == 1 at voxel 1,0,0)
 		float[] brickProbes = new float[Engine_LevelStaticLighting.BrickVoxels * 16];

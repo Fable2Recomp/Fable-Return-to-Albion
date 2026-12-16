@@ -31,6 +31,8 @@ public partial class Engine_PostFxEffect
 
     public const string VolumetricShaftsShaderPath = "res://src/Engine/Lighting/fable_postfx_volumetric_shafts.glsl";
 
+    public const string VolumetricFarShaderPath = "res://src/Engine/Lighting/fable_postfx_volumetric_far.glsl";
+
     /// <summary>Three vec4s per highlight slot: colour, screen rect, nearest depth.</summary>
     public const int HighlightFloats = 12;
 
@@ -78,6 +80,7 @@ public partial class Engine_PostFxEffect
         }
 
         _ = TryBuild(VolumetricShaftsShaderPath, out _volShaftsShader, out _volShaftsPipeline);
+        _ = TryBuild(VolumetricFarShaderPath, out _volFarShader, out _volFarPipeline);
         _ = TryBuild(VolumetricUpsampleShaderPath, out _volUpsampleShader, out _volUpsamplePipeline);
 
         _histogramBuffer = _rd.StorageBufferCreate(HistogramBytes, new byte[HistogramBytes]);
@@ -86,6 +89,10 @@ public partial class Engine_PostFxEffect
         _haloBuffer = _rd.StorageBufferCreate(HaloBufferBytes, new byte[HaloBufferBytes]);
         _highlightBuffer = _rd.StorageBufferCreate(HighlightBufferBytes, new byte[HighlightBufferBytes]);
         _shaftBuffer = _rd.StorageBufferCreate(ShaftBufferBytes, new byte[ShaftBufferBytes]);
+        _farBuffer = _rd.StorageBufferCreate(FarBufferBytes, new byte[FarBufferBytes]);
+
+        _farFallbackTex = CreateTexture(1, 1, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
+        _farFallbackDepthTex = CreateTexture(1, 1, RenderingDevice.DataFormat.R16Sfloat);
 
         byte[] shadowFallbackBytes = new byte[32];
         for (int i = 0; i < 16; i++)
@@ -165,7 +172,8 @@ public partial class Engine_PostFxEffect
 
         bool ready = _histogramBuffer.IsValid && _stateBuffer.IsValid && _paramsBuffer.IsValid &&
             _haloBuffer.IsValid && _highlightBuffer.IsValid && _haloFallbackArray.IsValid &&
-            _shaftBuffer.IsValid && _shadowFallbackArray.IsValid && _linearSampler.IsValid &&
+            _shaftBuffer.IsValid && _farBuffer.IsValid && _farFallbackTex.IsValid &&
+            _farFallbackDepthTex.IsValid && _shadowFallbackArray.IsValid && _linearSampler.IsValid &&
             _nearestSampler.IsValid && _exposureRd.IsValid;
         if (!ready)
         {
@@ -400,6 +408,31 @@ public partial class Engine_PostFxEffect
                 _shaftHistoryValid = false;
             }
 
+            int farLightCount = 0;
+            Rid farShadowAtlas = default;
+            float farPx = 0f;
+            float farPy = 0f;
+            Vector3 farForward = Vector3.Zero;
+            Vector3 farRight = Vector3.Zero;
+            Vector3 farUp = Vector3.Zero;
+            bool runFarShafts = !ultraLowPost && !Refii.Core.Engine_RendererMode.ClassicActive &&
+                PrepareFarVolumetricShafts(
+                    camBasis,
+                    camOrigin,
+                    projection,
+                    in invProjection,
+                    out farLightCount,
+                    out farShadowAtlas,
+                    out farPx,
+                    out farPy,
+                    out farForward,
+                    out farRight,
+                    out farUp);
+            if (!runFarShafts)
+            {
+                _farShaftHistoryValid = false;
+            }
+
             Rid haloSpriteArray = default;
             int haloCount = 0;
             float haloPx = 0f;
@@ -447,25 +480,55 @@ public partial class Engine_PostFxEffect
                 AddLayer(colour, size, additive);
             }
 
-            if (runShafts)
+            if (runShafts || runFarShafts)
             {
                 BeginBatch();
-                DispatchVolumetricShafts(
+                int nearSlot = 0;
+                int farSlot = 0;
+                if (runShafts)
+                {
+                    nearSlot = DispatchVolumetricShaftsPass(
+                        depth,
+                        size,
+                        camOrigin,
+                        shaftLightCount,
+                        shaftMistCount,
+                        shaftCapsuleCount,
+                        shaftShadowAtlas,
+                        shaftPx,
+                        shaftPy,
+                        shaftForward,
+                        shaftRight,
+                        shaftUp);
+                }
+                if (runFarShafts)
+                {
+                    farSlot = DispatchFarVolumetricShaftsPass(
+                        depth,
+                        size,
+                        camOrigin,
+                        farLightCount,
+                        farShadowAtlas,
+                        farPx,
+                        farPy,
+                        farForward,
+                        farRight,
+                        farUp);
+                }
+
+                float usePx = runShafts ? shaftPx : farPx;
+                float usePy = runShafts ? shaftPy : farPy;
+                DispatchVolumetricUpsample(
                     colour,
                     depth,
                     size,
-                    camBasis,
-                    camOrigin,
                     in invProjection,
-                    shaftLightCount,
-                    shaftMistCount,
-                    shaftCapsuleCount,
-                    shaftShadowAtlas,
-                    shaftPx,
-                    shaftPy,
-                    shaftForward,
-                    shaftRight,
-                    shaftUp);
+                    usePx,
+                    usePy,
+                    runShafts,
+                    nearSlot,
+                    runFarShafts,
+                    farSlot);
             }
 
             if (meterThisFrame || bloomOn || dofOn || raysOn)
@@ -852,13 +915,10 @@ public partial class Engine_PostFxEffect
         return true;
     }
 
-    private void DispatchVolumetricShafts(
-        Rid colour,
+    private int DispatchVolumetricShaftsPass(
         Rid depth,
         Vector2I size,
-        Basis camBasis,
         Vector3 camOrigin,
-        in Projection inverse,
         int lightCount,
         int mistCount,
         int capsuleCount,
@@ -909,15 +969,209 @@ public partial class Engine_PostFxEffect
             (_halfSize.X + 7) / 8,
             (_halfSize.Y + 7) / 8);
 
-        KeyedSet upsampleSet = _volUpsampleSets[currIdx];
-        if (!upsampleSet.Matches(rd, colour, depth))
+        _prevShaftCamOrigin = camOrigin;
+        _prevShaftForward = forward;
+        _prevShaftRight = right;
+        _prevShaftUp = up;
+        _prevShaftPx = px;
+        _prevShaftPy = py;
+        _shaftHistoryValid = true;
+        return currIdx;
+    }
+
+    private bool PrepareFarVolumetricShafts(
+        Basis camBasis,
+        Vector3 camOrigin,
+        Projection projection,
+        in Projection inverse,
+        out int farLightCount,
+        out Rid shadowAtlas,
+        out float px,
+        out float py,
+        out Vector3 forward,
+        out Vector3 right,
+        out Vector3 up)
+    {
+        farLightCount = 0;
+        shadowAtlas = default;
+        px = 0f;
+        py = 0f;
+        forward = Vector3.Zero;
+        right = Vector3.Zero;
+        up = Vector3.Zero;
+
+        long frame = Engine.GetFramesDrawn();
+        if (_farShaftFrame < 0 || frame - _farShaftFrame > 1)
         {
-            upsampleSet.Replace(rd, colour, depth, _volUpsampleShader, new[]
+            _farShaftHistoryValid = false;
+        }
+
+        _farShaftFrame = frame;
+        if (Engine_PostFxParams.VolumetricShaftScale <= 1e-4f ||
+            !_volFarPipeline.IsValid || !_volUpsamplePipeline.IsValid ||
+            !Engine_VolumetricLightShafts.TrySnapshotFar(
+                _farLightScratch,
+                out farLightCount,
+                out float farMaxRange,
+                out Vector3 medScattering,
+                out float medExtinction,
+                out float medAnisotropy,
+                out float fogStart) ||
+            !EnsureFarShaftTargets())
+        {
+            return false;
+        }
+
+        px = MathF.Abs(projection.X.X);
+        py = MathF.Abs(projection.Y.Y);
+        if (px <= 1e-8f || py <= 1e-8f)
+        {
+            return false;
+        }
+
+        _farMaxRangeCached = farMaxRange;
+        RenderingDevice rd = _rd!;
+        shadowAtlas = Engine_LevelShadowMaps.ActiveAtlasRdRid;
+        int atlasRes = Engine_LevelShadowMaps.ActiveAtlasSize;
+        if (!shadowAtlas.IsValid || !rd.TextureIsValid(shadowAtlas))
+        {
+            shadowAtlas = _shadowFallbackArray;
+            atlasRes = 4;
+        }
+
+        forward = (-camBasis.Z).Normalized();
+        right = camBasis.X.Normalized();
+        up = camBasis.Y.Normalized();
+        float invAtlasSize = 1.0f / Math.Max(atlasRes, 1);
+
+        float[] s = _farScratch;
+        Set(s, 0, camOrigin.X, camOrigin.Y, camOrigin.Z, fogStart);
+        Set(s, 1, forward.X, forward.Y, forward.Z, px);
+        Set(s, 2, right.X, right.Y, right.Z, py);
+        Set(s, 3, up.X, up.Y, up.Z, medExtinction);
+        Set(s, 4, medScattering.X, medScattering.Y, medScattering.Z, medAnisotropy);
+        Set(s, 5, _prevFarCamOrigin.X, _prevFarCamOrigin.Y, _prevFarCamOrigin.Z, _farShaftHistoryValid ? 1.0f : 0.0f);
+        Set(s, 6, _prevFarForward.X, _prevFarForward.Y, _prevFarForward.Z, _prevFarPx);
+        Set(s, 7, _prevFarRight.X, _prevFarRight.Y, _prevFarRight.Z, _prevFarPy);
+        Set(s, 8, _prevFarUp.X, _prevFarUp.Y, _prevFarUp.Z, invAtlasSize);
+        Set(s, 9, inverse.Z.Z, inverse.W.Z, inverse.Z.W, inverse.W.W);
+
+        const int baseLights = 10;
+        for (int i = 0; i < farLightCount; i++)
+        {
+            ref readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu l = ref _farLightScratch[i];
+            float fluxScale = l.Energy * l.FogEnergyScale;
+            float nodeRange = MathF.Max(l.NodeRange, 0.01f);
+            float statedRange = MathF.Max(l.StatedRange, 0.01f);
+            float invStatedR2 = 1.0f / (statedRange * statedRange);
+            int slot = baseLights + (i * 4);
+            Set(s, slot + 0, l.Position.X, l.Position.Y, l.Position.Z, nodeRange);
+            Set(s, slot + 1,
+                l.LinearColor.X * fluxScale,
+                l.LinearColor.Y * fluxScale,
+                l.LinearColor.Z * fluxScale,
+                l.SpotCosHalfAngle);
+            Set(s, slot + 2, l.AtlasRect.X, l.AtlasRect.Y, l.AtlasRect.Z, l.AtlasRect.W);
+            Set(s, slot + 3, l.SpotDir.X, l.SpotDir.Y, l.SpotDir.Z, invStatedR2);
+        }
+
+        int activeBytes = Math.Clamp((baseLights + (farLightCount * 4)) * 16, 160, FarBufferBytes);
+        System.Buffer.BlockCopy(s, 0, _farBytes, 0, activeBytes);
+        EndBatch();
+        rd.BufferUpdate(_farBuffer, 0, (uint)activeBytes, _farBytes.AsSpan(0, activeBytes));
+        return true;
+    }
+
+    private int DispatchFarVolumetricShaftsPass(
+        Rid depth,
+        Vector2I size,
+        Vector3 camOrigin,
+        int farLightCount,
+        Rid shadowAtlas,
+        float px,
+        float py,
+        Vector3 forward,
+        Vector3 right,
+        Vector3 up)
+    {
+        RenderingDevice rd = _rd!;
+
+        int currIdx = _farShaftPingPong & 1;
+        int prevIdx = 1 - currIdx;
+        _farShaftPingPong ^= 1;
+
+        KeyedSet farSet = _volFarSets[currIdx];
+        if (!farSet.Matches(rd, depth, shadowAtlas))
+        {
+            farSet.Replace(rd, depth, shadowAtlas, _volFarShader, new[]
+            {
+                Sampler(_nearestSampler, depth, 0),
+                Sampler(_nearestSampler, shadowAtlas, 1),
+                Sampler(_linearSampler, _farShaftQuarter[prevIdx], 2),
+                Sampler(_nearestSampler, _farShaftDepthQuarter[prevIdx], 3),
+                Image(_farShaftQuarter[currIdx], 4),
+                Image(_farShaftDepthQuarter[currIdx], 5),
+                Buffer(_farBuffer, 6),
+            });
+        }
+
+        Span<byte> pushFar = _pushFarShafts;
+        BitConverter.TryWriteBytes(pushFar.Slice(0, 4), _quarterSize.X);
+        BitConverter.TryWriteBytes(pushFar.Slice(4, 4), _quarterSize.Y);
+        BitConverter.TryWriteBytes(pushFar.Slice(8, 4), size.X);
+        BitConverter.TryWriteBytes(pushFar.Slice(12, 4), size.Y);
+        BitConverter.TryWriteBytes(pushFar.Slice(16, 4), farLightCount);
+        BitConverter.TryWriteBytes(pushFar.Slice(20, 4), (int)(_frameIndex & 0x7FFFFFFF));
+        BitConverter.TryWriteBytes(pushFar.Slice(24, 4), Engine_PostFxParams.VolumetricShaftScale);
+        BitConverter.TryWriteBytes(pushFar.Slice(28, 4), _farMaxRangeCached);
+
+        Dispatch(
+            _volFarPipeline,
+            farSet.Set,
+            _pushFarShafts,
+            (_quarterSize.X + 7) / 8,
+            (_quarterSize.Y + 7) / 8);
+
+        _prevFarCamOrigin = camOrigin;
+        _prevFarForward = forward;
+        _prevFarRight = right;
+        _prevFarUp = up;
+        _prevFarPx = px;
+        _prevFarPy = py;
+        _farShaftHistoryValid = true;
+        return currIdx;
+    }
+
+    private void DispatchVolumetricUpsample(
+        Rid colour,
+        Rid depth,
+        Vector2I size,
+        in Projection inverse,
+        float px,
+        float py,
+        bool nearEnabled,
+        int nearIdx,
+        bool farEnabled,
+        int farIdx)
+    {
+        RenderingDevice rd = _rd!;
+        Rid nearTex = nearEnabled ? _shaftHalf[nearIdx] : _farFallbackTex;
+        Rid nearDepth = nearEnabled ? _shaftDepthHalf[nearIdx] : _farFallbackDepthTex;
+        Rid farTex = farEnabled ? _farShaftQuarter[farIdx] : _farFallbackTex;
+        Rid farDepth = farEnabled ? _farShaftDepthQuarter[farIdx] : _farFallbackDepthTex;
+
+        int setIdx = ((nearEnabled ? nearIdx : 0) << 1) | (farEnabled ? farIdx : 0);
+        KeyedSet upsampleSet = _volUpsampleSets[setIdx];
+        if (!upsampleSet.Matches(rd, colour, depth, nearTex, farTex))
+        {
+            upsampleSet.Replace(rd, colour, depth, nearTex, farTex, _volUpsampleShader, new[]
             {
                 Image(colour, 0),
                 Sampler(_nearestSampler, depth, 1),
-                Sampler(_nearestSampler, _shaftHalf[currIdx], 2),
-                Sampler(_nearestSampler, _shaftDepthHalf[currIdx], 3),
+                Sampler(_nearestSampler, nearTex, 2),
+                Sampler(_nearestSampler, nearDepth, 3),
+                Sampler(_nearestSampler, farTex, 4),
+                Sampler(_nearestSampler, farDepth, 5),
             });
         }
 
@@ -933,7 +1187,11 @@ public partial class Engine_PostFxEffect
         BitConverter.TryWriteBytes(pushUp.Slice(32, 4), 1.0f / px);
         BitConverter.TryWriteBytes(pushUp.Slice(36, 4), 1.0f / py);
         BitConverter.TryWriteBytes(pushUp.Slice(40, 4), Engine_VolumetricLightShafts.MaxFogRangeMetres);
-        BitConverter.TryWriteBytes(pushUp.Slice(44, 4), 0.0f);
+        BitConverter.TryWriteBytes(pushUp.Slice(44, 4), _farMaxRangeCached);
+        BitConverter.TryWriteBytes(pushUp.Slice(48, 4), _quarterSize.X);
+        BitConverter.TryWriteBytes(pushUp.Slice(52, 4), _quarterSize.Y);
+        BitConverter.TryWriteBytes(pushUp.Slice(56, 4), nearEnabled ? 1 : 0);
+        BitConverter.TryWriteBytes(pushUp.Slice(60, 4), farEnabled ? 1 : 0);
 
         Dispatch(
             _volUpsamplePipeline,
@@ -941,14 +1199,6 @@ public partial class Engine_PostFxEffect
             _pushShaftUpsample,
             (size.X + 7) / 8,
             (size.Y + 7) / 8);
-
-        _prevShaftCamOrigin = camOrigin;
-        _prevShaftForward = forward;
-        _prevShaftRight = right;
-        _prevShaftUp = up;
-        _prevShaftPx = px;
-        _prevShaftPy = py;
-        _shaftHistoryValid = true;
     }
 
     /// <summary>

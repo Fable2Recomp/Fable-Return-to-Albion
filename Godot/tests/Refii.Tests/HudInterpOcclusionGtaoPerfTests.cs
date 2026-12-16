@@ -201,7 +201,7 @@ public sealed class HudInterpOcclusionGtaoPerfTests
         AssertThat(int.Parse(low["placed_light_limit"])).IsLess(int.Parse(balanced["placed_light_limit"]));
         AssertThat(int.Parse(balanced["placed_light_limit"])).IsLess(int.Parse(high["placed_light_limit"]));
         AssertThat(int.Parse(high["placed_light_limit"])).IsLess(int.Parse(ultra["placed_light_limit"]));
-        AssertThat(ultra["placed_light_limit"]).IsEqual("7");
+        AssertThat(ultra["placed_light_limit"]).IsEqual("4");
 
         AssertThat(balanced["debanding"]).IsEqual("true");
         AssertThat(high["debanding"]).IsEqual("true");

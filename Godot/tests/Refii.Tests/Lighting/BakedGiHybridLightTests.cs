@@ -28,10 +28,10 @@ public sealed class BakedGiHybridLightTests
 	}
 
 	[TestCase]
-	public void ComputeBakedGiDynamicEnergyScale_ScalesOnlyHeroLightsWhenActive()
+	public void ComputeBakedGiDynamicEnergyScale_AlwaysReturnsFullUnity()
 	{
 		AssertThat(Engine_LevelLights.ComputeBakedGiDynamicEnergyScale(isStationaryHero: true, bakedGiActive: true))
-			.IsEqual(Engine_LevelLights.StationaryDynamicHeroScale);
+			.IsEqual(1.0f);
 		AssertThat(Engine_LevelLights.ComputeBakedGiDynamicEnergyScale(isStationaryHero: true, bakedGiActive: false))
 			.IsEqual(1.0f);
 		AssertThat(Engine_LevelLights.ComputeBakedGiDynamicEnergyScale(isStationaryHero: false, bakedGiActive: true))

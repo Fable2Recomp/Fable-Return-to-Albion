@@ -82,7 +82,7 @@ public sealed class GraphicsPresetMigrationTests
         AssertThat(GraphicsPresets.Upgrade(rev1Balanced, SettingMetadata.DesktopForwardPlus)).IsTrue();
         AssertThat(rev1Balanced[GraphicsPresets.Key]).IsEqual(GraphicsPresets.Balanced);
         AssertThat(rev1Balanced[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-        AssertThat(rev1Balanced["placed_shadow_limit"]).IsEqual("1");
+        AssertThat(rev1Balanced["placed_shadow_limit"]).IsEqual("2");
         AssertThat(rev1Balanced["water_quality"]).IsEqual("balanced");
         AssertThat(rev1Balanced["fur_quality"]).IsEqual("balanced");
         AssertThat(rev1Balanced["corpse_lifetime_seconds"]).IsEqual("45");

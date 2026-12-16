@@ -123,6 +123,12 @@ public static partial class RuntimeCVarsGodot
             + "uses what the display reports; set it when that report is wrong.",
             Capabilities: SettingCapabilities.ForwardPlus),
 
+        new("baked_light_range", LightingCategory, RuntimeCVarType.Double, "150.0",
+            "Maximum distance from the eye in metres beyond which baked static lights fade and cull (UltraLow: 90m, Low: 110m, Balanced: 150m, High: 200m, Ultra: 260m)."),
+
+        new("baked_shadow_range", LightingCategory, RuntimeCVarType.Double, "60.0",
+            "Maximum distance from the eye in metres beyond which baked static light shadows are sampled (UltraLow: 30m, Low: 45m, Balanced: 60m, High: 80m, Ultra: 110m)."),
+
         new("placed_shadow_range", LightingCategory, RuntimeCVarType.Double, "50.0",
             "Maximum distance from the eye in metres beyond which placed light shadows fade and cull (Performance: 30m, Balanced: 50m, Quality: 70m)."),
 
@@ -199,13 +205,9 @@ public static partial class RuntimeCVarsGodot
             + "Off follows the shipped data, where only the few spot lights marked to cast do."),
 
         new("placed_shadow_limit", LightingCategory, RuntimeCVarType.Int, "2",
-            "Maximum number of nearby torches, lamps, and braziers that cast dynamic cubemap shadows on "
-            + "characters at once within placed_shadow_range (Low: 1, Balanced: 2, High: 4, Ultra: 8). "
-            + "Static world shadows are pre-baked separately at zero per-light pass cost."),
-
-        new("baked_gi_dynamic_lights_entities_only", LightingCategory, RuntimeCVarType.Bool, "true",
-            "When .lgi baked GI is active, restrict runtime StationaryHero dynamic lights to dynamic "
-            + "characters, creatures, and particles while static geometry receives full 1.0x baked GI."),
+            "Maximum number of nearby torches, lamps, and braziers that cast dynamic lights and dynamic cubemap shadows "
+            + "on characters and static world at once within placed_shadow_range (UltraLow: 0, Low: 1, Balanced: 2, High: 3, Ultra: 4). "
+            + "All remaining static fixtures render via per-light baked direct lighting and static octahedral shadows."),
 
         new("sdfgi_enabled", LightingCategory, RuntimeCVarType.Bool, "false",
             "Legacy fallback only: enable Godot voxel SDFGI when no pre-baked .lgi GI volume is active. "
@@ -322,10 +324,10 @@ public static partial class RuntimeCVarsGodot
             "How strongly ambient occlusion (GTAO / SSAO and baked AO) attenuates direct lights in crevices (0.0 to 1.0)."),
 
         new("baked_lighting_quality", LightingCategory, RuntimeCVarType.String, "medium",
-            "Quality preset for GPU-BVH multi-bounce baked lighting (.lgi sparse 3D L1-SH GI brickmap): "
+            "Quality preset for GPU-BVH multi-bounce baked lighting (.lgi sparse 3D L1-SH GI brickmap and spatial light grid): "
             + "Low/Balanced/High/Ultra control probe spacing and ray bounces when baking locally. "
             + "If a native .rfbake prebaked pack is present, it is used automatically regardless of preset.",
-            "off|Off,low|Low,medium|Balanced,high|High,ultra|Ultra"),
+            "low|Low,medium|Balanced,high|High,ultra|Ultra"),
 
         new("prefer_prebaked_packs", LightingCategory, RuntimeCVarType.Bool, "true",
             "Accept native prebaked .rfbake packs (and <app>/prebaked files) unconditionally at their full "
@@ -433,8 +435,13 @@ public static partial class RuntimeCVarsGodot
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("volumetric_shaft_limit", LightingCategory, RuntimeCVarType.Int, "4",
-            "Maximum active local volumetric light shafts ray-marched per frame on Forward+ (0 to 16).",
+            "Maximum active near volumetric light shafts ray-marched per frame on Forward+ (0 to 16).",
             "0|Off (0),2|2,4|4 (Balanced),6|6 (High),8|8 (Ultra),12|12,16|16",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_far_shaft_limit", LightingCategory, RuntimeCVarType.Int, "16",
+            "Maximum distant quarter-resolution static baked light shafts active simultaneously on Forward+ (0 to 48).",
+            "0|Off (0),8|8,16|16 (Balanced),24|24,32|32 (High),48|48 (Ultra)",
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("baked_light_weight", LightingCategory, RuntimeCVarType.Double, "0.45",

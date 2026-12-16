@@ -23,10 +23,27 @@ public readonly record struct BakeGiLightSpec(
 	bool IsIndoor,
 	Engine_LevelLights.LightBakeRole Role);
 
+/// <summary>Bake-time per-light air visibility metadata derived from the octahedral shadow atlas or BVH.</summary>
+public readonly record struct BakedLightVolumetricMeta(
+	ulong LightKey,
+	float OpenAirFraction,
+	float EffectiveAirRadius);
+
+/// <summary>BVH-pruned playable-bounds 3D spatial light-index grid covering all active baked lights.</summary>
+public readonly record struct SpatialLightGrid(
+	int CellsX,
+	int CellsY,
+	int CellsZ,
+	Vector3 GridMin,
+	Vector3 GridSize,
+	ushort[] CellLightIndices,
+	ulong[] LightKeys,
+	bool HasSecondSlice);
+
 /// <summary>
-/// Deserialized sparse 3D Directional L1-SH brickmap static lighting container (<c>.lgi</c>) for one scenario.
-/// Separates Indoor/Always-On lamp radiance, Night lamp radiance, Sky bounce, and dominant incoming direction
-/// so runtime time-of-day and dusk/night switches modulate baked GI in O(1) without re-baking.
+/// Deserialized sparse 3D Directional L1-SH brickmap static lighting container (<c>.lgi</c> v5) for one scenario.
+/// Combines a cropped indirect-only GI brickmap (indoor/night/sky bounce) with a BVH-pruned 3D spatial
+/// light-index grid and per-light volumetric air metadata.
 /// </summary>
 public sealed class StaticLightingContainer
 {
@@ -44,10 +61,10 @@ public sealed class StaticLightingContainer
 	/// <summary>CellsX * CellsY * CellsZ RGBA8 indirection entries.</summary>
 	public required byte[] IndirectionRgba8 { get; set; }
 
-	/// <summary>BrickCount * 64 packed RGB9E5 words for indoor static + bounce lamp lighting.</summary>
+	/// <summary>BrickCount * 64 packed RGB9E5 words for indirect indoor/always-on lamp bounce.</summary>
 	public required uint[] IndoorRgb9E5 { get; set; }
 
-	/// <summary>BrickCount * 64 packed RGB9E5 words for outdoor/night static + bounce lamp lighting.</summary>
+	/// <summary>BrickCount * 64 packed RGB9E5 words for indirect outdoor/night lamp bounce.</summary>
 	public required uint[] NightRgb9E5 { get; set; }
 
 	/// <summary>BrickCount * 64 packed RGB9E5 words for normalized indirect sky bounce.</summary>
@@ -56,11 +73,69 @@ public sealed class StaticLightingContainer
 	/// <summary>BrickCount * 64 packed RGBA8 dominant incoming light direction + strength.</summary>
 	public required byte[] DirRgba8 { get; set; }
 
+	/// <summary>Deterministic 64-bit light keys indexed by <see cref="LightGridIndices"/> (slot + 1).</summary>
+	public ulong[] LightKeys { get; init; } = Array.Empty<ulong>();
+
+	public int LightGridCellsX { get; init; }
+	public int LightGridCellsY { get; init; }
+	public int LightGridCellsZ { get; init; }
+	public Vector3 LightGridMin { get; init; }
+	public Vector3 LightGridSize { get; init; }
+	public bool LightGridHasSecondSlice { get; init; }
+
+	/// <summary>LightGridCellsX * LightGridCellsY * LightGridCellsZ * 8 packed indices (0 = empty, 1..N = slot + 1).</summary>
+	public ushort[] LightGridIndices { get; set; } = Array.Empty<ushort>();
+
+	/// <summary>Bake-time volumetric air-visibility metadata aligned with <see cref="LightKeys"/>.</summary>
+	public BakedLightVolumetricMeta[] VolumetricMeta { get; init; } = Array.Empty<BakedLightVolumetricMeta>();
+
+	private Dictionary<ulong, int>? _keyToSlot;
+
+	public bool TryGetLightSlot(ulong key, out int slot)
+	{
+		if (key == 0UL || LightKeys.Length == 0)
+		{
+			slot = -1;
+			return false;
+		}
+
+		Dictionary<ulong, int>? map = _keyToSlot;
+		if (map is null)
+		{
+			map = new Dictionary<ulong, int>(LightKeys.Length);
+			for (int i = 0; i < LightKeys.Length; i++)
+			{
+				if (LightKeys[i] != 0UL)
+				{
+					map[LightKeys[i]] = i;
+				}
+			}
+
+			_keyToSlot = map;
+		}
+
+		return map.TryGetValue(key, out slot);
+	}
+
+	public bool TryGetVolumetricMeta(ulong key, out BakedLightVolumetricMeta meta)
+	{
+		if (TryGetLightSlot(key, out int slot) && (uint)slot < (uint)VolumetricMeta.Length)
+		{
+			meta = VolumetricMeta[slot];
+			return true;
+		}
+
+		meta = default;
+		return false;
+	}
+
 	public ImageTexture3D? RuntimeIndirectionTex { get; set; }
 	public ImageTexture3D? RuntimeIndoorTex { get; set; }
 	public ImageTexture3D? RuntimeNightTex { get; set; }
 	public ImageTexture3D? RuntimeSkyTex { get; set; }
 	public ImageTexture3D? RuntimeDirTex { get; set; }
+	public ImageTexture3D? RuntimeLightGrid0Tex { get; set; }
+	public ImageTexture3D? RuntimeLightGrid1Tex { get; set; }
 }
 
 /// <summary>
@@ -71,10 +146,12 @@ public sealed class StaticLightingContainer
 public static class Engine_LevelStaticLighting
 {
 	public const uint Magic = 0x49474652u; // "RFGI" little-endian
-	public const uint Version = 4u;
+	public const uint Version = 5u;
 	public const int BrickDim = 4;
 	public const int BrickVoxels = BrickDim * BrickDim * BrickDim;
+	public const int MaxBakedLightsPerCell = 8;
 	private const int HeaderBytes = 64;
+	private const int V5ExtensionHeaderBytes = 44;
 
 	public readonly record struct SparseBrickLayout(
 		int CellsX,
@@ -106,6 +183,11 @@ public static class Engine_LevelStaticLighting
 	private static StringName? _paramGrid;
 	private static StringName? _paramWeights;
 	private static StringName? _paramSkyTint;
+	private static StringName? _paramLightGrid0;
+	private static StringName? _paramLightGrid1;
+	private static StringName? _paramLightGridMin;
+	private static StringName? _paramLightGridInv;
+	private static StringName? _paramLightGridDims;
 
 	private static StringName ParamIndirection => _paramIndirection ??= new StringName("fable_baked_gi_indirection");
 	private static StringName ParamIndoor => _paramIndoor ??= new StringName("fable_baked_gi_indoor");
@@ -117,20 +199,31 @@ public static class Engine_LevelStaticLighting
 	private static StringName ParamGrid => _paramGrid ??= new StringName("fable_baked_gi_grid");
 	private static StringName ParamWeights => _paramWeights ??= new StringName("fable_baked_gi_weights");
 	private static StringName ParamSkyTint => _paramSkyTint ??= new StringName("fable_baked_gi_sky_tint");
+	private static StringName ParamLightGrid0 => _paramLightGrid0 ??= new StringName("fable_baked_light_grid_0");
+	private static StringName ParamLightGrid1 => _paramLightGrid1 ??= new StringName("fable_baked_light_grid_1");
+	private static StringName ParamLightGridMin => _paramLightGridMin ??= new StringName("fable_baked_light_grid_min");
+	private static StringName ParamLightGridInv => _paramLightGridInv ??= new StringName("fable_baked_light_grid_inv");
+	private static StringName ParamLightGridDims => _paramLightGridDims ??= new StringName("fable_baked_light_grid_dims");
 
 	private static ImageTexture3D? _fallback3dRgba8;
 	private static ImageTexture3D? _fallback3dRgbe;
+	private static ImageTexture3D? _fallback3dRgba16f;
 	private static StaticLightingContainer? _current;
 
 	public static StaticLightingContainer? Current => _current;
 
 	public static bool Enabled =>
 		Engine_LightingFrame.ModernModel &&
-		!Refii.Models.Engine_ClassicMaterial.Active &&
-		Engine_BakePackResolver.BakedLightingQuality != BakeQualityTier.Off;
+		!Refii.Models.Engine_ClassicMaterial.Active;
 
 	public static bool HasActiveVolume =>
 		_current is not null && Enabled;
+
+	public static bool HasActiveBakedLights =>
+		_current is not null &&
+		Enabled &&
+		_current.LightKeys.Length > 0 &&
+		_current.LightGridCellsX > 0;
 
 	public static string CacheLightingDirectory =>
 		Path.Combine(Engine_Title.Active.CacheDirectory, "lighting");
@@ -258,54 +351,166 @@ public static class Engine_LevelStaticLighting
 	}
 
 	/// <summary>
-	/// Allocates a sparse 3D brickmap over grid cells within reach of world BVH geometry so
-	/// empty sky voids consume zero brick pool memory.
+	/// Computes tight playable bake bounds matching playable terrain (<see cref="GhfHeights"/>) and
+	/// active light spheres while excluding distant vista geometry. Pure.
 	/// </summary>
-	public static SparseBrickLayout AllocateSparseBricks(
+	public static (Vector3 Min, Vector3 Max) ComputePlayableBakeBounds(
 		Engine_LevelShadowMaps.BvhTree worldBvh,
-		BakeQualityTier tier,
+		GhfHeights? primaryTerrain = null,
 		IReadOnlyList<BakeGiLightSpec>? lights = null)
 	{
-		(float baseCell, _, _, int maxCellsPerAxis, int maxBricks) = GetPresetSettings(tier);
-		Vector3 rawMin = worldBvh.HasPropBounds ? worldBvh.PropMin : worldBvh.RootMin;
-		Vector3 rawMax = worldBvh.HasPropBounds ? worldBvh.PropMax : worldBvh.RootMax;
-		if (worldBvh.TriangleCount == 0)
-		{
-			rawMin = Vector3.Zero;
-			rawMax = Vector3.One * 4.0f;
-		}
+		Vector3 infMin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+		Vector3 infMax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
 
-		if (lights is { Count: > 0 })
+		bool hasLights = lights is { Count: > 0 };
+		Vector3 lightMin = infMin;
+		Vector3 lightMax = infMax;
+		if (hasLights)
 		{
-			Vector3 lightMin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
-			Vector3 lightMax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
-			for (int i = 0; i < lights.Count; i++)
+			for (int i = 0; i < lights!.Count; i++)
 			{
 				BakeGiLightSpec l = lights[i];
 				Vector3 reach = new(l.MaxRange, l.MaxRange, l.MaxRange);
 				lightMin = lightMin.Min(l.WorldOrigin - reach);
 				lightMax = lightMax.Max(l.WorldOrigin + reach);
 			}
+		}
 
-			// Keep playable town bricks focused near the lit core rather than letting distant un-tagged
-			// backdrop props stretch cells out to multi-kilometre vista spans.
-			Vector3 litClampMin = lightMin - new Vector3(48.0f, 24.0f, 48.0f);
-			Vector3 litClampMax = lightMax + new Vector3(48.0f, 32.0f, 48.0f);
-			Vector3 clampedMin = rawMin.Max(litClampMin).Min(lightMin);
-			Vector3 clampedMax = rawMax.Min(litClampMax).Max(lightMax);
-			if (clampedMax.X - clampedMin.X >= 16.0f &&
-			    clampedMax.Y - clampedMin.Y >= 8.0f &&
-			    clampedMax.Z - clampedMin.Z >= 16.0f)
+		bool hasTerrain = primaryTerrain is { Width: >= 2, Height: >= 2, Spacing: > 0.0f } validGhf &&
+		                  validGhf.Values.Length >= validGhf.Width * validGhf.Height;
+		Vector3 terrainMin = infMin;
+		Vector3 terrainMax = infMax;
+		if (hasTerrain)
+		{
+			GhfHeights ghf = primaryTerrain!;
+			float spanX = (ghf.Width - 1) * ghf.Spacing;
+			float spanZ = (ghf.Height - 1) * ghf.Spacing;
+			float minH = float.PositiveInfinity;
+			float maxH = float.NegativeInfinity;
+			for (int i = 0; i < ghf.Values.Length; i++)
 			{
-				rawMin = clampedMin;
-				rawMax = clampedMax;
+				float h = ghf.Values[i];
+				if (float.IsFinite(h))
+				{
+					if (h < minH) minH = h;
+					if (h > maxH) maxH = h;
+				}
 			}
-			else
+
+			if (!float.IsFinite(minH)) minH = 0.0f;
+			if (!float.IsFinite(maxH)) maxH = 0.0f;
+
+			// MirrorX convention: worldX = -localX.
+			terrainMin = new Vector3(-(ghf.OriginX + spanX), minH - 4.0f, ghf.OriginZ);
+			terrainMax = new Vector3(-ghf.OriginX, maxH + 36.0f, ghf.OriginZ + spanZ);
+
+			// If a level heightfield includes >550 m of outer sea/hill vista while lights define
+			// the playable settlement, crop the heightfield XZ to the lit zone + margin.
+			if (hasLights && (spanX > 550.0f || spanZ > 550.0f))
 			{
-				rawMin = rawMin.Min(lightMin);
-				rawMax = rawMax.Max(lightMax);
+				Vector3 padLMin = lightMin - new Vector3(64.0f, 32.0f, 64.0f);
+				Vector3 padLMax = lightMax + new Vector3(64.0f, 48.0f, 64.0f);
+				terrainMin = new Vector3(MathF.Max(terrainMin.X, padLMin.X), terrainMin.Y, MathF.Max(terrainMin.Z, padLMin.Z));
+				terrainMax = new Vector3(MathF.Min(terrainMax.X, padLMax.X), terrainMax.Y, MathF.Min(terrainMax.Z, padLMax.Z));
+				if (terrainMax.X <= terrainMin.X || terrainMax.Z <= terrainMin.Z)
+				{
+					hasTerrain = false;
+				}
 			}
 		}
+
+		// Collect non-vista triangles anchored inside the playable region.
+		Vector3 anchorMin = hasLights
+			? (hasTerrain ? lightMin.Min(terrainMin) : lightMin) - new Vector3(48.0f, 24.0f, 48.0f)
+			: (hasTerrain ? terrainMin - new Vector3(16.0f, 24.0f, 16.0f) : infMin);
+		Vector3 anchorMax = hasLights
+			? (hasTerrain ? lightMax.Max(terrainMax) : lightMax) + new Vector3(48.0f, 36.0f, 48.0f)
+			: (hasTerrain ? terrainMax + new Vector3(16.0f, 36.0f, 16.0f) : infMax);
+
+		bool hasGeom = false;
+		Vector3 geomMin = infMin;
+		Vector3 geomMax = infMax;
+		ReadOnlySpan<Engine_LevelShadowMaps.BvhTriangle> tris = worldBvh.Triangles;
+		for (int i = 0; i < tris.Length; i++)
+		{
+			ref readonly Engine_LevelShadowMaps.BvhTriangle tri = ref tris[i];
+			if ((tri.Flags & Engine_LevelShadowMaps.BvhTriangle.FlagVista) != 0u)
+			{
+				continue;
+			}
+
+			Vector3 tMin = tri.Min;
+			Vector3 tMax = tri.Max;
+			if ((hasLights || hasTerrain) &&
+			    (tMax.X < anchorMin.X || tMin.X > anchorMax.X ||
+			     tMax.Z < anchorMin.Z || tMin.Z > anchorMax.Z))
+			{
+				continue;
+			}
+
+			geomMin = geomMin.Min(tMin);
+			geomMax = geomMax.Max(tMax);
+			hasGeom = true;
+		}
+
+		Vector3 rawMin = infMin;
+		Vector3 rawMax = infMax;
+		if (hasTerrain)
+		{
+			rawMin = rawMin.Min(terrainMin);
+			rawMax = rawMax.Max(terrainMax);
+		}
+		if (hasLights)
+		{
+			rawMin = rawMin.Min(lightMin);
+			rawMax = rawMax.Max(lightMax);
+		}
+		if (hasGeom)
+		{
+			rawMin = rawMin.Min(geomMin);
+			rawMax = rawMax.Max(geomMax);
+		}
+
+		if (!float.IsFinite(rawMin.X) || !float.IsFinite(rawMax.X))
+		{
+			if (worldBvh.TriangleCount == 0)
+			{
+				return (Vector3.Zero, Vector3.One * 4.0f);
+			}
+
+			rawMin = worldBvh.HasPropBounds ? worldBvh.PropMin : worldBvh.RootMin;
+			rawMax = worldBvh.HasPropBounds ? worldBvh.PropMax : worldBvh.RootMax;
+			Vector3 center = (rawMin + rawMax) * 0.5f;
+			Vector3 halfSpan = (rawMax - rawMin) * 0.5f;
+			Vector3 cappedHalf = new(
+				MathF.Min(halfSpan.X, 250.0f),
+				MathF.Min(halfSpan.Y, 125.0f),
+				MathF.Min(halfSpan.Z, 250.0f));
+			rawMin = center - cappedHalf;
+			rawMax = center + cappedHalf;
+		}
+
+		return (rawMin, rawMax);
+	}
+
+	/// <summary>
+	/// Allocates a sparse 3D brickmap over grid cells within reach of playable world geometry so
+	/// empty sky voids and distant vistas consume zero brick pool memory.
+	/// </summary>
+	public static SparseBrickLayout AllocateSparseBricks(
+		Engine_LevelShadowMaps.BvhTree worldBvh,
+		BakeQualityTier tier,
+		IReadOnlyList<BakeGiLightSpec>? lights = null) =>
+		AllocateSparseBricks(worldBvh, tier, lights, primaryTerrain: null);
+
+	public static SparseBrickLayout AllocateSparseBricks(
+		Engine_LevelShadowMaps.BvhTree worldBvh,
+		BakeQualityTier tier,
+		IReadOnlyList<BakeGiLightSpec>? lights,
+		GhfHeights? primaryTerrain)
+	{
+		(float baseCell, _, _, int maxCellsPerAxis, int maxBricks) = GetPresetSettings(tier);
+		(Vector3 rawMin, Vector3 rawMax) = ComputePlayableBakeBounds(worldBvh, primaryTerrain, lights);
 
 		Vector3 bMin = rawMin - new Vector3(2.0f, 2.0f, 2.0f);
 		Vector3 bMax = rawMax + new Vector3(2.0f, 4.0f, 2.0f);
@@ -484,6 +689,354 @@ public static class Engine_LevelStaticLighting
 	}
 
 	/// <summary>
+	/// Builds a BVH-pruned 3D spatial light-index grid covering all active baked lights (<see cref="MaxBakedLightsPerCell"/>
+	/// sorted slots per cell, 0-terminated). Pure.
+	/// </summary>
+	public static SpatialLightGrid BuildSpatialLightGrid(
+		Engine_LevelShadowMaps.BvhTree worldBvh,
+		IReadOnlyList<BakeGiLightSpec> lights,
+		BakeQualityTier tier)
+	{
+		if (lights.Count == 0)
+		{
+			return new SpatialLightGrid(0, 0, 0, Vector3.Zero, Vector3.One, Array.Empty<ushort>(), Array.Empty<ulong>(), false);
+		}
+
+		int lightCount = Math.Min(lights.Count, Engine_BakedLightTable.Capacity);
+		var keys = new ulong[lightCount];
+		Vector3 gridMin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+		Vector3 gridMax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+
+		for (int i = 0; i < lightCount; i++)
+		{
+			BakeGiLightSpec l = lights[i];
+			keys[i] = l.Key;
+			Vector3 r = new(l.MaxRange + 0.5f, l.MaxRange + 0.5f, l.MaxRange + 0.5f);
+			gridMin = gridMin.Min(l.WorldOrigin - r);
+			gridMax = gridMax.Max(l.WorldOrigin + r);
+		}
+
+		Vector3 span = (gridMax - gridMin).Max(Vector3.One);
+		float targetCell = tier >= BakeQualityTier.High ? 3.0f : 3.5f;
+		const int maxX = 128;
+		const int maxY = 48;
+		const int maxZ = 128;
+
+		float cellX = MathF.Max(targetCell, span.X / maxX);
+		float cellY = MathF.Max(targetCell, span.Y / maxY);
+		float cellZ = MathF.Max(targetCell, span.Z / maxZ);
+		float cellSize = MathF.Max(cellX, MathF.Max(cellY, cellZ));
+
+		int cellsX = Math.Clamp((int)MathF.Ceiling(span.X / cellSize), 1, maxX);
+		int cellsY = Math.Clamp((int)MathF.Ceiling(span.Y / cellSize), 1, maxY);
+		int cellsZ = Math.Clamp((int)MathF.Ceiling(span.Z / cellSize), 1, maxZ);
+		Vector3 gridSize = new(cellsX * cellSize, cellsY * cellSize, cellsZ * cellSize);
+
+		int totalCells = cellsX * cellsY * cellsZ;
+		var cellSlots = new ushort[totalCells * MaxBakedLightsPerCell];
+		var cellScores = new float[totalCells * MaxBakedLightsPerCell];
+		var cellCounts = new byte[totalCells];
+		bool checkBvh = worldBvh.TriangleCount > 0;
+		bool hasSecondSlice = false;
+
+		Span<Vector3> sampleOffsets = stackalloc Vector3[5];
+		sampleOffsets[0] = new Vector3(0.5f, 0.5f, 0.5f);
+		sampleOffsets[1] = new Vector3(0.2f, 0.2f, 0.2f);
+		sampleOffsets[2] = new Vector3(0.8f, 0.2f, 0.8f);
+		sampleOffsets[3] = new Vector3(0.2f, 0.8f, 0.8f);
+		sampleOffsets[4] = new Vector3(0.8f, 0.8f, 0.2f);
+
+		for (int li = 0; li < lightCount; li++)
+		{
+			BakeGiLightSpec l = lights[li];
+			float range = MathF.Max(l.MaxRange, 0.1f);
+			float rangeSq = range * range;
+			float peakRgb = MathF.Max(l.LinearColor.X, MathF.Max(l.LinearColor.Y, l.LinearColor.Z)) * MathF.Max(l.EffectiveEnergy, 0.0f);
+			if (peakRgb <= 1e-5f)
+			{
+				continue;
+			}
+
+			int x0 = Math.Clamp((int)MathF.Floor(((l.WorldOrigin.X - range) - gridMin.X) / cellSize), 0, cellsX - 1);
+			int x1 = Math.Clamp((int)MathF.Floor(((l.WorldOrigin.X + range) - gridMin.X) / cellSize), 0, cellsX - 1);
+			int y0 = Math.Clamp((int)MathF.Floor(((l.WorldOrigin.Y - range) - gridMin.Y) / cellSize), 0, cellsY - 1);
+			int y1 = Math.Clamp((int)MathF.Floor(((l.WorldOrigin.Y + range) - gridMin.Y) / cellSize), 0, cellsY - 1);
+			int z0 = Math.Clamp((int)MathF.Floor(((l.WorldOrigin.Z - range) - gridMin.Z) / cellSize), 0, cellsZ - 1);
+			int z1 = Math.Clamp((int)MathF.Floor(((l.WorldOrigin.Z + range) - gridMin.Z) / cellSize), 0, cellsZ - 1);
+
+			int startNode = 0;
+			if (checkBvh)
+			{
+				Vector3 reach = new(range, range, range);
+				startNode = worldBvh.FindLocalSubtreeRoot(l.WorldOrigin - reach, l.WorldOrigin + reach, Engine_LevelShadowMaps.BvhTree.SubtreeHasShadowCaster);
+			}
+
+			for (int cz = z0; cz <= z1; cz++)
+			{
+				float cellMinZ = gridMin.Z + (cz * cellSize);
+				float cellMaxZ = cellMinZ + cellSize;
+				float dzBox = l.WorldOrigin.Z < cellMinZ ? cellMinZ - l.WorldOrigin.Z : (l.WorldOrigin.Z > cellMaxZ ? l.WorldOrigin.Z - cellMaxZ : 0.0f);
+				int zOff = cz * cellsY * cellsX;
+				for (int cy = y0; cy <= y1; cy++)
+				{
+					float cellMinY = gridMin.Y + (cy * cellSize);
+					float cellMaxY = cellMinY + cellSize;
+					float dyBox = l.WorldOrigin.Y < cellMinY ? cellMinY - l.WorldOrigin.Y : (l.WorldOrigin.Y > cellMaxY ? l.WorldOrigin.Y - cellMaxY : 0.0f);
+					int yOff = zOff + (cy * cellsX);
+					for (int cx = x0; cx <= x1; cx++)
+					{
+						float cellMinX = gridMin.X + (cx * cellSize);
+						float cellMaxX = cellMinX + cellSize;
+						float dxBox = l.WorldOrigin.X < cellMinX ? cellMinX - l.WorldOrigin.X : (l.WorldOrigin.X > cellMaxX ? l.WorldOrigin.X - cellMaxX : 0.0f);
+						float minDistSq = (dxBox * dxBox) + (dyBox * dyBox) + (dzBox * dzBox);
+						if (minDistSq >= rangeSq)
+						{
+							continue;
+						}
+
+						if (checkBvh && startNode >= 0)
+						{
+							bool anyUnoccluded = false;
+							for (int s = 0; s < sampleOffsets.Length; s++)
+							{
+								Vector3 samplePt = new(
+									cellMinX + (sampleOffsets[s].X * cellSize),
+									cellMinY + (sampleOffsets[s].Y * cellSize),
+									cellMinZ + (sampleOffsets[s].Z * cellSize));
+								Vector3 delta = samplePt - l.WorldOrigin;
+								float segLen = delta.Length();
+								if (segLen <= 0.30f)
+								{
+									anyUnoccluded = true;
+									break;
+								}
+
+								Vector3 dir = delta / segLen;
+								float tLimit = segLen - 0.15f;
+								if (tLimit <= 0.15f || !worldBvh.TraceClosestHit(
+									    l.WorldOrigin,
+									    dir,
+									    0.15f,
+									    tLimit,
+									    out _,
+									    out _,
+									    Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster,
+									    Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster,
+									    startNode,
+									    Engine_LevelShadowMaps.BvhTree.SubtreeHasShadowCaster))
+								{
+									anyUnoccluded = true;
+									break;
+								}
+							}
+
+							if (!anyUnoccluded)
+							{
+								continue;
+							}
+						}
+
+						float minDist = MathF.Sqrt(minDistSq);
+						float u = minDist / range;
+						float u2 = u * u;
+						float win = MathF.Max(1.0f - (u2 * u2), 0.0f);
+						float score = peakRgb * (win * win) / MathF.Max(minDist, 0.25f);
+
+						int cellIdx = yOff + cx;
+						int count = cellCounts[cellIdx];
+						int baseOff = cellIdx * MaxBakedLightsPerCell;
+						ushort encodedSlot = (ushort)(li + 1);
+
+						if (count < MaxBakedLightsPerCell)
+						{
+							int insertAt = count;
+							while (insertAt > 0 && cellScores[baseOff + insertAt - 1] < score)
+							{
+								cellScores[baseOff + insertAt] = cellScores[baseOff + insertAt - 1];
+								cellSlots[baseOff + insertAt] = cellSlots[baseOff + insertAt - 1];
+								insertAt--;
+							}
+
+							cellScores[baseOff + insertAt] = score;
+							cellSlots[baseOff + insertAt] = encodedSlot;
+							count++;
+							cellCounts[cellIdx] = (byte)count;
+							if (count > 4)
+							{
+								hasSecondSlice = true;
+							}
+						}
+						else if (score > cellScores[baseOff + MaxBakedLightsPerCell - 1])
+						{
+							int insertAt = MaxBakedLightsPerCell - 1;
+							while (insertAt > 0 && cellScores[baseOff + insertAt - 1] < score)
+							{
+								cellScores[baseOff + insertAt] = cellScores[baseOff + insertAt - 1];
+								cellSlots[baseOff + insertAt] = cellSlots[baseOff + insertAt - 1];
+								insertAt--;
+							}
+
+							cellScores[baseOff + insertAt] = score;
+							cellSlots[baseOff + insertAt] = encodedSlot;
+						}
+					}
+				}
+			}
+		}
+
+		return new SpatialLightGrid(cellsX, cellsY, cellsZ, gridMin, gridSize, cellSlots, keys, hasSecondSlice);
+	}
+
+	/// <summary>Builds a lookup dictionary of volumetric air-visibility metadata from a populated shadow atlas before its CPU texels are freed. Pure.</summary>
+	public static Dictionary<ulong, BakedLightVolumetricMeta> BuildVolumetricMetaLookup(
+		IReadOnlyList<BakeGiLightSpec> lights,
+		StaticShadowMapContainer shadowContainer)
+	{
+		BakedLightVolumetricMeta[] items = BuildVolumetricMeta(lights, shadowContainer, worldBvh: null, precomputed: null);
+		var lookup = new Dictionary<ulong, BakedLightVolumetricMeta>(items.Length);
+		for (int i = 0; i < items.Length; i++)
+		{
+			lookup[items[i].LightKey] = items[i];
+		}
+
+		return lookup;
+	}
+
+	/// <summary>
+	/// Computes per-light volumetric air-visibility metadata directly from an already-baked octahedral
+	/// shadow atlas (<paramref name="shadowContainer"/>), falling back to a fast 16-ray Fibonacci BVH
+	/// probe when <paramref name="shadowContainer"/> texels are unavailable. Pure.
+	/// </summary>
+	public static BakedLightVolumetricMeta[] BuildVolumetricMeta(
+		IReadOnlyList<BakeGiLightSpec> lights,
+		StaticShadowMapContainer? shadowContainer,
+		Engine_LevelShadowMaps.BvhTree? worldBvh,
+		IReadOnlyDictionary<ulong, BakedLightVolumetricMeta>? precomputed = null)
+	{
+		if (lights.Count == 0)
+		{
+			return Array.Empty<BakedLightVolumetricMeta>();
+		}
+
+		int lightCount = Math.Min(lights.Count, Engine_BakedLightTable.Capacity);
+		var result = new BakedLightVolumetricMeta[lightCount];
+		bool hasAtlasTexels = shadowContainer is not null &&
+		                      shadowContainer.AtlasSize >= 4 &&
+		                      shadowContainer.Texels.Length >= Math.Max(1, shadowContainer.SliceCount) * shadowContainer.AtlasSize * shadowContainer.AtlasSize;
+
+		Span<float> distSamples = stackalloc float[64];
+
+		for (int i = 0; i < lightCount; i++)
+		{
+			BakeGiLightSpec l = lights[i];
+			if (precomputed is not null && precomputed.TryGetValue(l.Key, out BakedLightVolumetricMeta cached))
+			{
+				result[i] = cached;
+				continue;
+			}
+
+			float range = MathF.Max(l.MaxRange, 0.1f);
+			float threshold = MathF.Min(1.5f, range * 0.25f);
+
+			if (hasAtlasTexels && shadowContainer!.LightRects.TryGetValue(l.Key, out Vector4 rect) && rect.Z > 0.0f)
+			{
+				int atlasSize = shadowContainer.AtlasSize;
+				int sliceIdx = Math.Clamp((int)MathF.Round(rect.W), 0, Math.Max(0, shadowContainer.SliceCount - 1));
+				int xStart = Math.Clamp((int)MathF.Round(rect.X * atlasSize), 0, atlasSize - 1);
+				int yStart = Math.Clamp((int)MathF.Round(rect.Y * atlasSize), 0, atlasSize - 1);
+				int inner = Math.Clamp((int)MathF.Round(rect.Z * atlasSize), 1, atlasSize);
+				int step = Math.Max(1, inner / 8);
+				int sliceOff = sliceIdx * atlasSize * atlasSize;
+
+				int n = 0;
+				int open = 0;
+				for (int dy = 0; dy < inner && n < distSamples.Length; dy += step)
+				{
+					int py = Math.Min(yStart + dy, atlasSize - 1);
+					int rowOff = sliceOff + (py * atlasSize);
+					for (int dx = 0; dx < inner && n < distSamples.Length; dx += step)
+					{
+						int px = Math.Min(xStart + dx, atlasSize - 1);
+						float hDist = (float)BitConverter.UInt16BitsToHalf(shadowContainer.Texels[rowOff + px]);
+						float clamped = float.IsFinite(hDist) ? Math.Clamp(hDist, 0.0f, range) : range;
+						distSamples[n++] = clamped;
+						if (clamped >= threshold)
+						{
+							open++;
+						}
+					}
+				}
+
+				result[i] = FinalizeVolumetricMeta(l.Key, distSamples.Slice(0, n), open, range);
+				continue;
+			}
+
+			if (worldBvh is not null && worldBvh.TriangleCount > 0)
+			{
+				Vector3 reach = new(range, range, range);
+				int startNode = worldBvh.FindLocalSubtreeRoot(l.WorldOrigin - reach, l.WorldOrigin + reach, Engine_LevelShadowMaps.BvhTree.SubtreeHasShadowCaster);
+				int n = 16;
+				int open = 0;
+				for (int r = 0; r < n; r++)
+				{
+					float fi = r + 0.5f;
+					float z = 1.0f - (2.0f * fi / n);
+					float rad = MathF.Sqrt(MathF.Max(1.0f - z * z, 0.0f));
+					float phi = 2.39996323f * fi;
+					Vector3 dir = new(rad * MathF.Cos(phi), z, rad * MathF.Sin(phi));
+					float d = range;
+					if (startNode >= 0 && worldBvh.TraceClosestHit(
+						    l.WorldOrigin,
+						    dir,
+						    0.15f,
+						    range,
+						    out float hitDist,
+						    out _,
+						    Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster,
+						    Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster,
+						    startNode,
+						    Engine_LevelShadowMaps.BvhTree.SubtreeHasShadowCaster))
+					{
+						d = Math.Clamp(hitDist, 0.0f, range);
+					}
+
+					distSamples[r] = d;
+					if (d >= threshold)
+					{
+						open++;
+					}
+				}
+
+				result[i] = FinalizeVolumetricMeta(l.Key, distSamples.Slice(0, n), open, range);
+				continue;
+			}
+
+			result[i] = new BakedLightVolumetricMeta(l.Key, 1.0f, range);
+		}
+
+		return result;
+	}
+
+	private static BakedLightVolumetricMeta FinalizeVolumetricMeta(
+		ulong key,
+		Span<float> samples,
+		int openCount,
+		float range)
+	{
+		if (samples.Length == 0)
+		{
+			return new BakedLightVolumetricMeta(key, 1.0f, range);
+		}
+
+		samples.Sort();
+		int idx90 = Math.Clamp((int)MathF.Floor((samples.Length - 1) * 0.90f), 0, samples.Length - 1);
+		return new BakedLightVolumetricMeta(
+			key,
+			Math.Clamp((float)openCount / samples.Length, 0.0f, 1.0f),
+			Math.Clamp(samples[idx90], 0.0f, range));
+	}
+
+	/// <summary>
 	/// Bakes a <see cref="StaticLightingContainer"/> using the GPU BVH session when available,
 	/// falling back to the CPU BVH raytracer in headless test hosts or software renderers.
 	/// </summary>
@@ -493,7 +1046,7 @@ public static class Engine_LevelStaticLighting
 		BakeQualityTier tier,
 		bool hasSky,
 		Func<bool>? isCancelled = null) =>
-		BakeFromBvh(worldBvh, lights, tier, hasSky, isCancelled, liveGameplayPaced: false, gpuSession: null);
+		BakeFromBvh(worldBvh, lights, tier, hasSky, isCancelled, liveGameplayPaced: false, gpuSession: null, primaryTerrain: null, shadowContainer: null, precomputedVolMeta: null);
 
 	internal static StaticLightingContainer BakeFromBvh(
 		Engine_LevelShadowMaps.BvhTree worldBvh,
@@ -502,9 +1055,14 @@ public static class Engine_LevelStaticLighting
 		bool hasSky,
 		Func<bool>? isCancelled,
 		bool liveGameplayPaced,
-		Engine_GpuBvhBaker.GpuBakeSession? gpuSession)
+		Engine_GpuBvhBaker.GpuBakeSession? gpuSession,
+		GhfHeights? primaryTerrain = null,
+		StaticShadowMapContainer? shadowContainer = null,
+		IReadOnlyDictionary<ulong, BakedLightVolumetricMeta>? precomputedVolMeta = null)
 	{
-		SparseBrickLayout layout = AllocateSparseBricks(worldBvh, tier, lights);
+		SparseBrickLayout layout = AllocateSparseBricks(worldBvh, tier, lights, primaryTerrain);
+		SpatialLightGrid lightGrid = BuildSpatialLightGrid(worldBvh, lights, tier);
+		BakedLightVolumetricMeta[] volMeta = BuildVolumetricMeta(lights, shadowContainer, worldBvh, precomputedVolMeta);
 		(_, int rayCount, int bounces, _, _) = GetPresetSettings(tier);
 		int probeCount = layout.ProbePositions.Length;
 		float[] gpuProbeResults = new float[probeCount * 16]; // 4 vec4s per probe
@@ -528,7 +1086,7 @@ public static class Engine_LevelStaticLighting
 		}
 
 		InfillBuriedBrickProbes(layout.BrickCount, gpuProbeResults);
-		return BuildContainerFromFloatProbes(layout, tier, hasSky, gpuProbeResults);
+		return BuildContainerFromFloatProbes(layout, tier, hasSky, gpuProbeResults, in lightGrid, volMeta);
 	}
 
 	/// <summary>Deterministic CPU reference fallback matching <c>bvh_static_gi.glsl</c> for tests &amp; non-GPU hosts.</summary>
@@ -554,14 +1112,11 @@ public static class Engine_LevelStaticLighting
 			}
 
 			Vector3 origin = probePositions[p];
-			Vector3 directIndoor = Vector3.Zero;
-			Vector3 directNight = Vector3.Zero;
 			Vector3 dirAcc = Vector3.Zero;
 			float dirW = 0.0f;
 
-			EvalDirectLightsCpu(triArray, lights, origin, Vector3.Up, directStaticOnly: true, useNormal: false,
-				out directIndoor, out directNight, ref dirAcc, ref dirW);
-
+			// .lgi v5 stores pure multi-bounce indirect lamp light and sky bounce (direct lighting
+			// is evaluated per pixel at full surface resolution via fable_baked_light_grid).
 			Vector3 bounceIndoor = Vector3.Zero;
 			Vector3 bounceNight = Vector3.Zero;
 			Vector3 skyAcc = Vector3.Zero;
@@ -623,8 +1178,8 @@ public static class Engine_LevelStaticLighting
 
 			float isValid = (valid > 0 && valid >= backface) ? 1.0f : 0.0f;
 			float inv = 1.0f / Math.Max(valid, 1);
-			Vector3 finalIn = directIndoor + (bounceIndoor * inv * 2.5f);
-			Vector3 finalNi = directNight + (bounceNight * inv * 2.5f);
+			Vector3 finalIn = bounceIndoor * inv * 2.5f;
+			Vector3 finalNi = bounceNight * inv * 2.5f;
 			Vector3 finalSky = skyAcc * inv;
 			Vector3 domDir = dirW > 1e-5f ? dirAcc.Normalized() : Vector3.Up;
 			float dirStrength = dirW > 1e-5f ? Math.Clamp(dirAcc.Length() / dirW, 0.0f, 1.0f) : 0.0f;
@@ -926,7 +1481,9 @@ public static class Engine_LevelStaticLighting
 		SparseBrickLayout layout,
 		BakeQualityTier tier,
 		bool hasSky,
-		float[] probes)
+		float[] probes,
+		in SpatialLightGrid lightGrid,
+		BakedLightVolumetricMeta[] volMeta)
 	{
 		int total = layout.BrickCount * BrickVoxels;
 		var indoor = new uint[total];
@@ -965,6 +1522,15 @@ public static class Engine_LevelStaticLighting
 			NightRgb9E5 = night,
 			SkyRgb9E5 = sky,
 			DirRgba8 = dir,
+			LightKeys = lightGrid.LightKeys,
+			LightGridCellsX = lightGrid.CellsX,
+			LightGridCellsY = lightGrid.CellsY,
+			LightGridCellsZ = lightGrid.CellsZ,
+			LightGridMin = lightGrid.GridMin,
+			LightGridSize = lightGrid.GridSize,
+			LightGridHasSecondSlice = lightGrid.HasSecondSlice,
+			LightGridIndices = lightGrid.CellLightIndices,
+			VolumetricMeta = volMeta,
 		};
 	}
 
@@ -972,7 +1538,12 @@ public static class Engine_LevelStaticLighting
 	{
 		int indBytes = container.CellsX * container.CellsY * container.CellsZ * 4;
 		int poolVoxels = container.BrickCount * BrickVoxels;
-		int total = HeaderBytes + indBytes + (poolVoxels * 16);
+		int lightCount = container.LightKeys.Length;
+		int lgCells = container.LightGridCellsX * container.LightGridCellsY * container.LightGridCellsZ;
+		int lgIndexBytes = lgCells * MaxBakedLightsPerCell * sizeof(ushort);
+		int v5Bytes = V5ExtensionHeaderBytes + (lightCount * (sizeof(ulong) + 16)) + lgIndexBytes;
+
+		int total = HeaderBytes + indBytes + (poolVoxels * 16) + v5Bytes;
 		byte[] bytes = new byte[total];
 		Span<byte> span = bytes.AsSpan();
 
@@ -1005,6 +1576,44 @@ public static class Engine_LevelStaticLighting
 		MemoryMarshal.AsBytes(container.SkyRgb9E5.AsSpan(0, poolVoxels)).CopyTo(span.Slice(off, wordBytes));
 		off += wordBytes;
 		container.DirRgba8.AsSpan(0, wordBytes).CopyTo(span.Slice(off, wordBytes));
+		off += wordBytes;
+
+		// v5 extension header (44 bytes)
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(off + 0, 4), lightCount);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(off + 4, 4), container.LightGridCellsX);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(off + 8, 4), container.LightGridCellsY);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(off + 12, 4), container.LightGridCellsZ);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(off + 16, 4), container.LightGridMin.X);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(off + 20, 4), container.LightGridMin.Y);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(off + 24, 4), container.LightGridMin.Z);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(off + 28, 4), container.LightGridSize.X);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(off + 32, 4), container.LightGridSize.Y);
+		BinaryPrimitives.WriteSingleLittleEndian(span.Slice(off + 36, 4), container.LightGridSize.Z);
+		BinaryPrimitives.WriteInt32LittleEndian(span.Slice(off + 40, 4), container.LightGridHasSecondSlice ? 1 : 0);
+		off += V5ExtensionHeaderBytes;
+
+		for (int i = 0; i < lightCount; i++)
+		{
+			BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(off, 8), container.LightKeys[i]);
+			off += 8;
+		}
+
+		for (int i = 0; i < lightCount; i++)
+		{
+			BakedLightVolumetricMeta meta = (uint)i < (uint)container.VolumetricMeta.Length
+				? container.VolumetricMeta[i]
+				: new BakedLightVolumetricMeta(container.LightKeys[i], 1.0f, 0.0f);
+			BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(off, 8), meta.LightKey);
+			BinaryPrimitives.WriteSingleLittleEndian(span.Slice(off + 8, 4), meta.OpenAirFraction);
+			BinaryPrimitives.WriteSingleLittleEndian(span.Slice(off + 12, 4), meta.EffectiveAirRadius);
+			off += 16;
+		}
+
+		if (lgIndexBytes > 0)
+		{
+			MemoryMarshal.AsBytes(container.LightGridIndices.AsSpan(0, lgCells * MaxBakedLightsPerCell)).CopyTo(span.Slice(off, lgIndexBytes));
+		}
+
 		return bytes;
 	}
 
@@ -1053,8 +1662,26 @@ public static class Engine_LevelStaticLighting
 
 		long indBytesL = (long)cx * cy * cz * 4L;
 		long poolVoxelsL = (long)bricks * BrickVoxels;
-		long expected = HeaderBytes + indBytesL + (poolVoxelsL * 16L);
-		if (bytes.Length < expected)
+		long v4EndL = HeaderBytes + indBytesL + (poolVoxelsL * 16L);
+		if (bytes.Length < v4EndL + V5ExtensionHeaderBytes)
+		{
+			return false;
+		}
+
+		int offV5 = (int)v4EndL;
+		int lightCount = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(offV5 + 0, 4));
+		int lgCx = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(offV5 + 4, 4));
+		int lgCy = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(offV5 + 8, 4));
+		int lgCz = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(offV5 + 12, 4));
+		if (lightCount < 0 || lightCount > Engine_BakedLightTable.Capacity || lgCx < 0 || lgCy < 0 || lgCz < 0)
+		{
+			return false;
+		}
+
+		long lgCellsL = (long)lgCx * lgCy * lgCz;
+		long lgIndexBytesL = lgCellsL * MaxBakedLightsPerCell * sizeof(ushort);
+		long expectedTotal = v4EndL + V5ExtensionHeaderBytes + ((long)lightCount * 24L) + lgIndexBytesL;
+		if (bytes.Length < expectedTotal)
 		{
 			return false;
 		}
@@ -1068,6 +1695,16 @@ public static class Engine_LevelStaticLighting
 			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(52, 4)),
 			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(56, 4)));
 		bool hasSky = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(60, 4)) != 0;
+
+		var lgMin = new Vector3(
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(offV5 + 16, 4)),
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(offV5 + 20, 4)),
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(offV5 + 24, 4)));
+		var lgSize = new Vector3(
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(offV5 + 28, 4)),
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(offV5 + 32, 4)),
+			BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(offV5 + 36, 4)));
+		bool hasSecondSlice = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(offV5 + 40, 4)) != 0;
 
 		int indBytes = (int)indBytesL;
 		int poolVoxels = (int)poolVoxelsL;
@@ -1090,6 +1727,30 @@ public static class Engine_LevelStaticLighting
 		off += wordBytes;
 
 		byte[] dir = bytes.Slice(off, wordBytes).ToArray();
+		off += wordBytes + V5ExtensionHeaderBytes;
+
+		ulong[] lightKeys = lightCount > 0 ? new ulong[lightCount] : Array.Empty<ulong>();
+		for (int i = 0; i < lightCount; i++)
+		{
+			lightKeys[i] = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(off, 8));
+			off += 8;
+		}
+
+		BakedLightVolumetricMeta[] volMeta = lightCount > 0 ? new BakedLightVolumetricMeta[lightCount] : Array.Empty<BakedLightVolumetricMeta>();
+		for (int i = 0; i < lightCount; i++)
+		{
+			ulong k = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(off, 8));
+			float openFrac = BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(off + 8, 4));
+			float effRad = BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(off + 12, 4));
+			volMeta[i] = new BakedLightVolumetricMeta(k, openFrac, effRad);
+			off += 16;
+		}
+
+		ushort[] lgIndices = lgCellsL > 0 ? new ushort[(int)lgCellsL * MaxBakedLightsPerCell] : Array.Empty<ushort>();
+		if (lgIndexBytesL > 0)
+		{
+			bytes.Slice(off, (int)lgIndexBytesL).CopyTo(MemoryMarshal.AsBytes(lgIndices.AsSpan()));
+		}
 
 		container = new StaticLightingContainer
 		{
@@ -1108,17 +1769,21 @@ public static class Engine_LevelStaticLighting
 			NightRgb9E5 = night,
 			SkyRgb9E5 = sky,
 			DirRgba8 = dir,
+			LightKeys = lightKeys,
+			LightGridCellsX = lgCx,
+			LightGridCellsY = lgCy,
+			LightGridCellsZ = lgCz,
+			LightGridMin = lgMin,
+			LightGridSize = lgSize,
+			LightGridHasSecondSlice = hasSecondSlice,
+			LightGridIndices = lgIndices,
+			VolumetricMeta = volMeta,
 		};
 		return true;
 	}
 
 	public static bool IsFileValid(string filePath, BakeQualityTier expectedTier)
 	{
-		if (expectedTier == BakeQualityTier.Off)
-		{
-			return true;
-		}
-
 		if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
 		{
 			return false;
@@ -1148,8 +1813,26 @@ public static class Engine_LevelStaticLighting
 				return false;
 			}
 
-			long expectedLen = HeaderBytes + ((long)cx * cy * cz * 4L) + ((long)bricks * BrickVoxels * 16L);
-			if (fs.Length < expectedLen)
+			long v4EndLen = HeaderBytes + ((long)cx * cy * cz * 4L) + ((long)bricks * BrickVoxels * 16L);
+			if (fs.Length < v4EndLen + V5ExtensionHeaderBytes)
+			{
+				return false;
+			}
+
+			fs.Seek(v4EndLen, SeekOrigin.Begin);
+			Span<byte> v5h = stackalloc byte[V5ExtensionHeaderBytes];
+			fs.ReadExactly(v5h);
+			int lightCount = BinaryPrimitives.ReadInt32LittleEndian(v5h.Slice(0, 4));
+			int lgCx = BinaryPrimitives.ReadInt32LittleEndian(v5h.Slice(4, 4));
+			int lgCy = BinaryPrimitives.ReadInt32LittleEndian(v5h.Slice(8, 4));
+			int lgCz = BinaryPrimitives.ReadInt32LittleEndian(v5h.Slice(12, 4));
+			if (lightCount < 0 || lightCount > Engine_BakedLightTable.Capacity || lgCx < 0 || lgCy < 0 || lgCz < 0)
+			{
+				return false;
+			}
+
+			long expectedTotal = v4EndLen + V5ExtensionHeaderBytes + ((long)lightCount * 24L) + ((long)lgCx * lgCy * lgCz * MaxBakedLightsPerCell * sizeof(ushort));
+			if (fs.Length < expectedTotal)
 			{
 				return false;
 			}
@@ -1324,6 +2007,8 @@ public static class Engine_LevelStaticLighting
 		c.RuntimeNightTex = null;
 		c.RuntimeSkyTex = null;
 		c.RuntimeDirTex = null;
+		c.RuntimeLightGrid0Tex = null;
+		c.RuntimeLightGrid1Tex = null;
 	}
 
 	private static void ReleasePayloadArrays(StaticLightingContainer c)
@@ -1333,6 +2018,7 @@ public static class Engine_LevelStaticLighting
 		c.NightRgb9E5 = Array.Empty<uint>();
 		c.SkyRgb9E5 = Array.Empty<uint>();
 		c.DirRgba8 = Array.Empty<byte>();
+		c.LightGridIndices = Array.Empty<ushort>();
 	}
 
 	public static void EnsureFallbackTexturesBound()
@@ -1343,6 +2029,7 @@ public static class Engine_LevelStaticLighting
 		}
 
 		EnsureFallback3dTextures();
+		Engine_BakedLightTable.EnsureFallbackBound();
 		if (_current is null)
 		{
 			ApplyShaderClearOnMainThread();
@@ -1415,6 +2102,29 @@ public static class Engine_LevelStaticLighting
 		container.RuntimeSkyTex = CreateTexture3D(poolVoxelsEdge, poolVoxelsEdge, poolVoxelsEdge, Image.Format.Rgbe9995, skyBytes);
 		container.RuntimeDirTex = CreateTexture3D(poolVoxelsEdge, poolVoxelsEdge, poolVoxelsEdge, Image.Format.Rgba8, dirBytes);
 
+		int lgCells = container.LightGridCellsX * container.LightGridCellsY * container.LightGridCellsZ;
+		bool hasLightGrid = lgCells > 0 && container.LightGridIndices.Length >= lgCells * MaxBakedLightsPerCell;
+		if (hasLightGrid)
+		{
+			PackLightGridSlicesRgba16F(
+				container.LightGridIndices,
+				lgCells,
+				container.LightGridHasSecondSlice,
+				out byte[] g0Bytes,
+				out byte[]? g1Bytes);
+			container.RuntimeLightGrid0Tex = CreateTexture3D(
+				container.LightGridCellsX, container.LightGridCellsY, container.LightGridCellsZ,
+				Image.Format.Rgbah, g0Bytes, bytesPerTexel: 8);
+			container.RuntimeLightGrid1Tex = g1Bytes is not null
+				? CreateTexture3D(container.LightGridCellsX, container.LightGridCellsY, container.LightGridCellsZ, Image.Format.Rgbah, g1Bytes, bytesPerTexel: 8)
+				: _fallback3dRgba16f;
+		}
+		else
+		{
+			container.RuntimeLightGrid0Tex = _fallback3dRgba16f;
+			container.RuntimeLightGrid1Tex = _fallback3dRgba16f;
+		}
+
 		StaticLightingContainer? prev = _current;
 		_current = container;
 		if (prev is not null && !ReferenceEquals(prev, container))
@@ -1424,11 +2134,26 @@ public static class Engine_LevelStaticLighting
 		}
 		ReleasePayloadArrays(container);
 
+		Engine_BakedLightTable.BindBakedContainer(container);
 		RenderingServer.GlobalShaderParameterSet(ParamIndirection, container.RuntimeIndirectionTex);
 		RenderingServer.GlobalShaderParameterSet(ParamIndoor, container.RuntimeIndoorTex);
 		RenderingServer.GlobalShaderParameterSet(ParamNight, container.RuntimeNightTex);
 		RenderingServer.GlobalShaderParameterSet(ParamSky, container.RuntimeSkyTex);
 		RenderingServer.GlobalShaderParameterSet(ParamDir, container.RuntimeDirTex);
+		RenderingServer.GlobalShaderParameterSet(ParamLightGrid0, container.RuntimeLightGrid0Tex!);
+		RenderingServer.GlobalShaderParameterSet(ParamLightGrid1, container.RuntimeLightGrid1Tex!);
+		RenderingServer.GlobalShaderParameterSet(ParamLightGridMin, new Vector4(
+			container.LightGridMin.X, container.LightGridMin.Y, container.LightGridMin.Z, 0.0f));
+		RenderingServer.GlobalShaderParameterSet(ParamLightGridInv, new Vector4(
+			1.0f / MathF.Max(container.LightGridSize.X, 1e-4f),
+			1.0f / MathF.Max(container.LightGridSize.Y, 1e-4f),
+			1.0f / MathF.Max(container.LightGridSize.Z, 1e-4f),
+			0.0f));
+		RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, new Vector4(
+			container.LightGridCellsX,
+			container.LightGridCellsY,
+			container.LightGridCellsZ,
+			!hasLightGrid ? 0.0f : (container.LightGridHasSecondSlice ? 2.0f : 1.0f)));
 		RenderingServer.GlobalShaderParameterSet(ParamBoundsMin, new Vector4(container.BoundsMin.X, container.BoundsMin.Y, container.BoundsMin.Z, BrickDim));
 		RenderingServer.GlobalShaderParameterSet(ParamBoundsInv, new Vector4(
 			1.0f / MathF.Max(container.BoundsSize.X, 1e-4f),
@@ -1485,10 +2210,41 @@ public static class Engine_LevelStaticLighting
 		}
 	}
 
-	private static ImageTexture3D CreateTexture3D(int w, int h, int d, Image.Format fmt, byte[] bytes)
+	private static void PackLightGridSlicesRgba16F(
+		ushort[] indices,
+		int cellCount,
+		bool includeSecondSlice,
+		out byte[] slice0Bytes,
+		out byte[]? slice1Bytes)
+	{
+		slice0Bytes = new byte[cellCount * 8];
+		Span<ushort> dst0 = MemoryMarshal.Cast<byte, ushort>(slice0Bytes.AsSpan());
+		slice1Bytes = includeSecondSlice ? new byte[cellCount * 8] : null;
+		Span<ushort> dst1 = slice1Bytes is not null ? MemoryMarshal.Cast<byte, ushort>(slice1Bytes.AsSpan()) : Span<ushort>.Empty;
+
+		for (int i = 0; i < cellCount; i++)
+		{
+			int s = i * MaxBakedLightsPerCell;
+			int d = i * 4;
+			dst0[d + 0] = BitConverter.HalfToUInt16Bits((Half)indices[s + 0]);
+			dst0[d + 1] = BitConverter.HalfToUInt16Bits((Half)indices[s + 1]);
+			dst0[d + 2] = BitConverter.HalfToUInt16Bits((Half)indices[s + 2]);
+			dst0[d + 3] = BitConverter.HalfToUInt16Bits((Half)indices[s + 3]);
+
+			if (includeSecondSlice)
+			{
+				dst1[d + 0] = BitConverter.HalfToUInt16Bits((Half)indices[s + 4]);
+				dst1[d + 1] = BitConverter.HalfToUInt16Bits((Half)indices[s + 5]);
+				dst1[d + 2] = BitConverter.HalfToUInt16Bits((Half)indices[s + 6]);
+				dst1[d + 3] = BitConverter.HalfToUInt16Bits((Half)indices[s + 7]);
+			}
+		}
+	}
+
+	private static ImageTexture3D CreateTexture3D(int w, int h, int d, Image.Format fmt, byte[] bytes, int bytesPerTexel = 4)
 	{
 		var slices = new Godot.Collections.Array<Image>();
-		int sliceBytes = w * h * 4;
+		int sliceBytes = w * h * bytesPerTexel;
 		for (int z = 0; z < d; z++)
 		{
 			byte[] sliceData = new byte[sliceBytes];
@@ -1511,10 +2267,15 @@ public static class Engine_LevelStaticLighting
 		{
 			_fallback3dRgbe = CreateTexture3D(1, 1, 1, Image.Format.Rgbe9995, new byte[] { 0, 0, 0, 0 });
 		}
+		if (_fallback3dRgba16f is null)
+		{
+			_fallback3dRgba16f = CreateTexture3D(1, 1, 1, Image.Format.Rgbah, new byte[8], bytesPerTexel: 8);
+		}
 	}
 
 	private static void ApplyShaderClear()
 	{
+		Engine_BakedLightTable.BindBakedContainer(null);
 		if (OS.GetThreadCallerId() == OS.GetMainThreadId())
 		{
 			ApplyShaderClearOnMainThread();
@@ -1528,11 +2289,17 @@ public static class Engine_LevelStaticLighting
 	private static void ApplyShaderClearOnMainThread()
 	{
 		EnsureFallback3dTextures();
+		Engine_BakedLightTable.EnsureFallbackBound();
 		RenderingServer.GlobalShaderParameterSet(ParamIndirection, _fallback3dRgba8!);
 		RenderingServer.GlobalShaderParameterSet(ParamIndoor, _fallback3dRgbe!);
 		RenderingServer.GlobalShaderParameterSet(ParamNight, _fallback3dRgbe!);
 		RenderingServer.GlobalShaderParameterSet(ParamSky, _fallback3dRgbe!);
 		RenderingServer.GlobalShaderParameterSet(ParamDir, _fallback3dRgba8!);
+		RenderingServer.GlobalShaderParameterSet(ParamLightGrid0, _fallback3dRgba16f!);
+		RenderingServer.GlobalShaderParameterSet(ParamLightGrid1, _fallback3dRgba16f!);
+		RenderingServer.GlobalShaderParameterSet(ParamLightGridMin, Vector4.Zero);
+		RenderingServer.GlobalShaderParameterSet(ParamLightGridInv, Vector4.Zero);
+		RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, Vector4.Zero);
 		RenderingServer.GlobalShaderParameterSet(ParamWeights, Vector4.Zero);
 	}
 }

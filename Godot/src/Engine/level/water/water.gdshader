@@ -5,6 +5,7 @@ render_mode blend_mix, cull_disabled, depth_draw_never, fog_disabled;
 #include "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc"
 #include "res://src/Engine/material/fable_dither.gdshaderinc"
 #include "res://src/Engine/level/environment/dynamic/dynamic_cloud_receiver.gdshaderinc"
+#include "res://src/Engine/material/fable_baked_light_globals.gdshaderinc"
 
 // Water surface normal maps. normal_map_b cross-fades live theme slot transitions cleanly.
 uniform sampler2D normal_map : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -615,6 +616,153 @@ float water_placed_light_attenuation(float godot_atten, float specular_amount, v
 	return atten;
 }
 
+void water_eval_one_baked_light(
+	int slot,
+	vec3 world_pos,
+	vec3 world_normal,
+	vec3 view_world,
+	float roughness,
+	inout vec3 lit_albedo_accum,
+	inout vec3 lit_spec_accum
+) {
+	if (slot < 0 || slot >= 1000) {
+		return;
+	}
+
+	vec4 r1 = texelFetch(fable_baked_light_table, ivec2(slot, 1), 0);
+	if (max(r1.r, max(r1.g, r1.b)) <= 1e-5) {
+		return;
+	}
+
+	vec4 r4 = texelFetch(fable_baked_light_table, ivec2(slot, 4), 0);
+	if (r4.y > 1.5) {
+		return;
+	}
+
+	vec4 r0 = texelFetch(fable_baked_light_table, ivec2(slot, 0), 0);
+	vec3 to_light = r0.xyz - world_pos;
+	float dist_sq = dot(to_light, to_light);
+	float stated_range = r1.w;
+	float node_range = max(r0.w, 1e-3);
+	if (stated_range <= 1e-3 || dist_sq >= stated_range * stated_range) {
+		return;
+	}
+
+	float dist = sqrt(max(dist_sq, 1e-8));
+	vec3 L = to_light / dist;
+	float ndl = dot(world_normal, L);
+	float wrap_diff = clamp((ndl + 0.35) / 1.35, 0.0, 1.0);
+	if (wrap_diff <= 1e-5) {
+		return;
+	}
+
+	float cone_atten = 1.0;
+	vec4 r3 = texelFetch(fable_baked_light_table, ivec2(slot, 3), 0);
+	if (r3.w > -1.5) {
+		float cos_a = dot(-L, r3.xyz);
+		cone_atten = clamp((cos_a - r3.w) / max(1.0 - r3.w, 1e-4), 0.0, 1.0);
+		if (cone_atten <= 1e-4) {
+			return;
+		}
+	}
+
+	float u_s = clamp(dist / max(stated_range, 1e-3), 0.0, 1.0);
+	float w_s = 1.0 - (u_s * u_s * u_s * u_s);
+	w_s *= w_s;
+	float u_n = clamp(dist / node_range, 0.0, 1.0);
+	float w_n = 1.0 - (u_n * u_n * u_n * u_n);
+	w_n *= w_n;
+	float atten = clamp(w_n, 0.0, 1.0) * cone_atten;
+	if (stated_range < node_range - 1e-3) {
+		atten *= clamp(w_s / max(w_n, 1e-4), 0.0, 1.0);
+	}
+	if (atten <= 1e-4) {
+		return;
+	}
+
+	float shadow = 1.0;
+	vec4 r2 = texelFetch(fable_baked_light_table, ivec2(slot, 2), 0);
+	if (r2.z > 0.0 && r4.z > 0.001) {
+		float raw_shadow = water_sample_static_shadow(-to_light, dist, atten, r2.xyz, r2.w);
+		shadow = mix(1.0, raw_shadow, r4.z);
+		if (shadow <= 1e-4) {
+			return;
+		}
+	}
+
+	vec3 radiance = r1.rgb * (atten * shadow);
+	lit_albedo_accum += radiance * wrap_diff;
+
+	if (ndl > 0.001) {
+		vec3 H = normalize(L + view_world);
+		float ndh = clamp(dot(world_normal, H), 0.0, 1.0);
+		float ndv = clamp(dot(world_normal, view_world), 0.001, 1.0);
+		float ndl_s = clamp(ndl, 0.0, 1.0);
+		float vdh = clamp(dot(view_world, H), 0.0, 1.0);
+
+		float a_sharp = clamp(roughness * 0.80, 0.042, 0.36);
+		float a2_s = a_sharp * a_sharp;
+		float denom_s = (ndh * ndh * (a2_s - 1.0)) + 1.0;
+		float D_s = a2_s / max(PI * denom_s * denom_s, 1e-5);
+		float gv_s = ndl_s * sqrt((ndv * ndv * (1.0 - a2_s)) + a2_s);
+		float gl_s = ndv * sqrt((ndl_s * ndl_s * (1.0 - a2_s)) + a2_s);
+		float Vis_s = min(0.5 / max(gv_s + gl_s, 0.18), 1.45);
+		float f_lamp = 0.16 + (0.84 * pow(1.0 - vdh, 4.0));
+		float a_lamp = clamp((roughness * 1.8) + 0.12, 0.14, 0.45);
+		float a2_l = a_lamp * a_lamp;
+		float denom_l = (ndh * ndh * (a2_l - 1.0)) + 1.0;
+		float D_l = a2_l / max(PI * denom_l * denom_l, 1e-5);
+		float spec_brdf = ((min(D_s * Vis_s, 36.0) * 0.78) + (D_l * 0.42)) * f_lamp;
+		lit_spec_accum += radiance * (spec_brdf * ndl_s);
+	}
+}
+
+void water_add_baked_direct_lights(
+	vec3 world_pos,
+	vec3 world_normal,
+	vec3 view_world,
+	float roughness,
+	float refl_open_w,
+	vec3 base_albedo,
+	inout vec3 lit_emissive
+) {
+	vec4 g0;
+	vec4 g1;
+	bool has_g1;
+	if (!fable_baked_grid_fetch_cell(world_pos, g0, g1, has_g1)) {
+		return;
+	}
+
+	vec3 diff_accum = vec3(0.0);
+	vec3 spec_accum = vec3(0.0);
+	water_eval_one_baked_light(int(round(g0.x)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
+	if (g0.y >= 0.5) {
+		water_eval_one_baked_light(int(round(g0.y)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
+	}
+	if (g0.z >= 0.5) {
+		water_eval_one_baked_light(int(round(g0.z)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
+	}
+	if (g0.w >= 0.5) {
+		water_eval_one_baked_light(int(round(g0.w)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
+		if (has_g1) {
+			if (g1.x >= 0.5) {
+				water_eval_one_baked_light(int(round(g1.x)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
+			}
+			if (g1.y >= 0.5) {
+				water_eval_one_baked_light(int(round(g1.y)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
+			}
+			if (g1.z >= 0.5) {
+				water_eval_one_baked_light(int(round(g1.z)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
+			}
+			if (g1.w >= 0.5) {
+				water_eval_one_baked_light(int(round(g1.w)) - 1, world_pos, world_normal, view_world, roughness, diff_accum, spec_accum);
+			}
+		}
+	}
+
+	lit_emissive += max((base_albedo * diff_accum) + (spec_accum * mix(0.25, 1.0, refl_open_w)), vec3(0.0));
+}
+
 #ifndef FABLE_WATER_LOW
 // Sparkle-gated 3D screen-space ray blocker check along a directional light ray (`rd` in view space).
 // Uses explicit `textureLod(depth_tex, ..., 0.0)` so it is DXIL-safe in both `fragment()` and `light()`.
@@ -861,6 +1009,7 @@ void fragment() {
 
 		vec3 lit_emissive = sky_refl * F;
 		vec3 lit_albedo = volume_albedo * (1.0 - F);
+		water_add_baked_direct_lights(v_world, world_nf, -eye_dir_w, roughness, 1.0, lit_albedo, lit_emissive);
 
 		vec3 fog_t = vec3(1.0);
 		vec3 fog_c = vec3(0.0);
@@ -1437,6 +1586,8 @@ void fragment() {
 					}
 				}
 			}
+
+			water_add_baked_direct_lights(v_world, world_nf, -eye_dir_w, roughness, refl_open, lit_albedo, lit_emissive);
 
 			vec3 fog_t = vec3(1.0);
 			vec3 fog_c = vec3(0.0);

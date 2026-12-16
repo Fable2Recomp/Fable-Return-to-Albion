@@ -74,6 +74,12 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     public const int ShaftBufferBytes = ShaftBufferFloats * sizeof(float);
 
+    public const int FarBufferVec4s = 10 + (Engine_VolumetricLightShafts.MaxFarLights * 4);
+
+    public const int FarBufferFloats = FarBufferVec4s * 4;
+
+    public const int FarBufferBytes = FarBufferFloats * sizeof(float);
+
     public const float BloomSigmaScale = 2.2f;
 
     public const float DofSigmaScale = 2.0f;
@@ -122,24 +128,31 @@ public partial class Engine_PostFxEffect : CompositorEffect
         private Rid _a;
         private Rid _b;
         private Rid _c;
+        private Rid _d;
 
         public Rid Set { get; private set; }
 
-        public bool Matches(RenderingDevice rd, Rid a, Rid b) => Matches(rd, a, b, default);
+        public bool Matches(RenderingDevice rd, Rid a, Rid b) => Matches(rd, a, b, default, default);
 
-        public bool Matches(RenderingDevice rd, Rid a, Rid b, Rid c) =>
-            Set.IsValid && a == _a && b == _b && c == _c && rd.UniformSetIsValid(Set);
+        public bool Matches(RenderingDevice rd, Rid a, Rid b, Rid c) => Matches(rd, a, b, c, default);
+
+        public bool Matches(RenderingDevice rd, Rid a, Rid b, Rid c, Rid d) =>
+            Set.IsValid && a == _a && b == _b && c == _c && d == _d && rd.UniformSetIsValid(Set);
 
         public void Replace(RenderingDevice rd, Rid a, Rid b, Rid shader, RDUniform[] uniforms) =>
-            Replace(rd, a, b, default, shader, uniforms);
+            Replace(rd, a, b, default, default, shader, uniforms);
 
-        public void Replace(RenderingDevice rd, Rid a, Rid b, Rid c, Rid shader, RDUniform[] uniforms)
+        public void Replace(RenderingDevice rd, Rid a, Rid b, Rid c, Rid shader, RDUniform[] uniforms) =>
+            Replace(rd, a, b, c, default, shader, uniforms);
+
+        public void Replace(RenderingDevice rd, Rid a, Rid b, Rid c, Rid d, Rid shader, RDUniform[] uniforms)
         {
             Release(rd);
             Set = rd.UniformSet(uniforms, shader, 0);
             _a = a;
             _b = b;
             _c = c;
+            _d = d;
         }
 
         public void Release(RenderingDevice rd)
@@ -153,6 +166,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
             _a = default;
             _b = default;
             _c = default;
+            _d = default;
         }
     }
 
@@ -244,6 +258,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private Rid _volShaftsPipeline;
 
+    private Rid _volFarShader;
+
+    private Rid _volFarPipeline;
+
     private Rid _volUpsampleShader;
 
     private Rid _volUpsamplePipeline;
@@ -276,6 +294,12 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private Rid _shaftBuffer;
 
+    private Rid _farBuffer;
+
+    private Rid _farFallbackTex;
+
+    private Rid _farFallbackDepthTex;
+
     private Rid _shadowFallbackArray;
 
     private Rid _linearSampler;
@@ -302,6 +326,10 @@ public partial class Engine_PostFxEffect : CompositorEffect
     private readonly Rid[] _shaftHalf = new Rid[2];
 
     private readonly Rid[] _shaftDepthHalf = new Rid[2];
+
+    private readonly Rid[] _farShaftQuarter = new Rid[2];
+
+    private readonly Rid[] _farShaftDepthQuarter = new Rid[2];
 
     /// <summary>The highlight blur's ping-pong, at the layer's own half resolution: the guest
     /// counts its blur width in texels of that buffer, so blurring at any other size would
@@ -370,7 +398,9 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private readonly KeyedSet[] _volShaftsSets = { new(), new() };
 
-    private readonly KeyedSet[] _volUpsampleSets = { new(), new() };
+    private readonly KeyedSet[] _volFarSets = { new(), new() };
+
+    private readonly KeyedSet[] _volUpsampleSets = { new(), new(), new(), new() };
 
     private readonly byte[] _pushSmall = new byte[SmallPushBytes];
 
@@ -384,14 +414,23 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private readonly byte[] _pushShafts = new byte[40];
 
-    private readonly byte[] _pushShaftUpsample = new byte[48];
+    private readonly byte[] _pushFarShafts = new byte[32];
+
+    private readonly byte[] _pushShaftUpsample = new byte[64];
 
     private readonly float[] _shaftScratch = new float[ShaftBufferFloats];
 
     private readonly byte[] _shaftBytes = new byte[ShaftBufferBytes];
 
+    private readonly float[] _farScratch = new float[FarBufferFloats];
+
+    private readonly byte[] _farBytes = new byte[FarBufferBytes];
+
     private readonly Engine_VolumetricLightShafts.ShaftLightInput[] _shaftLightScratch =
         new Engine_VolumetricLightShafts.ShaftLightInput[Engine_VolumetricLightShafts.MaxShaftLights];
+
+    private readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _farLightScratch =
+        new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxFarLights];
 
     private readonly Engine_VolumetricLightShafts.MistVolumeSnapshot[] _shaftMistScratch =
         new Engine_VolumetricLightShafts.MistVolumeSnapshot[Engine_VolumetricLightShafts.MaxMistVolumes];
@@ -401,7 +440,27 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     private int _shaftPingPong;
 
+    private int _farShaftPingPong;
+
     private bool _shaftHistoryValid;
+
+    private bool _farShaftHistoryValid;
+
+    private long _farShaftFrame = -1;
+
+    private float _farMaxRangeCached = Engine_VolumetricLightShafts.MaxFarVolumetricRangeMetres;
+
+    private Vector3 _prevFarCamOrigin;
+
+    private Vector3 _prevFarForward;
+
+    private Vector3 _prevFarRight;
+
+    private Vector3 _prevFarUp;
+
+    private float _prevFarPx;
+
+    private float _prevFarPy;
 
     /// <summary>
     /// The frame (Engine.GetFramesDrawn) this effect last marched its shafts, or -1. A view that was not
@@ -777,8 +836,43 @@ public partial class Engine_PostFxEffect : CompositorEffect
         }
 
         _shaftHistoryValid = false;
+        _farShaftHistoryValid = false;
         return _shaftHalf[0].IsValid && _shaftHalf[1].IsValid &&
             _shaftDepthHalf[0].IsValid && _shaftDepthHalf[1].IsValid;
+    }
+
+    private bool EnsureFarShaftTargets()
+    {
+        if (Refii.Core.Engine_RdHealth.IsDeviceLost || _rd is null)
+        {
+            return false;
+        }
+
+        if (_farShaftQuarter[0].IsValid && _farShaftQuarter[1].IsValid &&
+            _farShaftDepthQuarter[0].IsValid && _farShaftDepthQuarter[1].IsValid)
+        {
+            return true;
+        }
+
+        for (int i = 0; i < 2; i++)
+        {
+            _volFarSets[i].Release(_rd);
+            _volUpsampleSets[i].Release(_rd);
+            FreeTexture(ref _farShaftQuarter[i]);
+            FreeTexture(ref _farShaftDepthQuarter[i]);
+            _farShaftQuarter[i] = CreateTexture(_quarterSize.X, _quarterSize.Y, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
+            _farShaftDepthQuarter[i] = CreateTexture(_quarterSize.X, _quarterSize.Y, RenderingDevice.DataFormat.R16Sfloat);
+            if (!Refii.Core.Engine_RdHealth.CheckRdValid(_farShaftQuarter[i], "Engine_PostFxEffect.EnsureFarShaftTargets.quarter") ||
+                !Refii.Core.Engine_RdHealth.CheckRdValid(_farShaftDepthQuarter[i], "Engine_PostFxEffect.EnsureFarShaftTargets.depth"))
+            {
+                _farShaftHistoryValid = false;
+                return false;
+            }
+        }
+
+        _farShaftHistoryValid = false;
+        return _farShaftQuarter[0].IsValid && _farShaftQuarter[1].IsValid &&
+            _farShaftDepthQuarter[0].IsValid && _farShaftDepthQuarter[1].IsValid;
     }
 
     private Rid GaussSet(Rid src, Rid dst) => _rd!.UniformSet(new RDUniform[]

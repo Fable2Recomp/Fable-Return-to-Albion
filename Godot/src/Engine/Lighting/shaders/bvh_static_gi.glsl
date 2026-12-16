@@ -370,12 +370,8 @@ void main() {
 	vec3 dir_acc = vec3(0.0);
 	float dir_weight = 0.0;
 
-	// 1. Direct StaticBaked lighting at probe P (StationaryHero excluded to prevent double counting).
-	vec3 direct_indoor = vec3(0.0);
-	vec3 direct_night = vec3(0.0);
-	eval_direct_lights(P, vec3(0.0, 1.0, 0.0), true, false, direct_indoor, direct_night, dir_acc, dir_weight);
-
-	// 2. Multi-bounce indirect gather + sky visibility via BVH rays.
+	// .lgi v5 stores pure multi-bounce indirect lamp light and sky bounce (direct illumination is
+	// evaluated per pixel at full normal/specular/octahedral-shadow resolution via fable_baked_light_grid).
 	float seed = fract(sin(dot(P, vec3(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2831853;
 	vec3 bounce_indoor = vec3(0.0);
 	vec3 bounce_night = vec3(0.0);
@@ -439,8 +435,8 @@ void main() {
 
 	float is_valid = (valid_rays > 0 && valid_rays >= backface_hits) ? 1.0 : 0.0;
 	float inv_rays = 1.0 / float(max(valid_rays, 1));
-	vec3 final_indoor = direct_indoor + (bounce_indoor * inv_rays * 2.5);
-	vec3 final_night = direct_night + (bounce_night * inv_rays * 2.5);
+	vec3 final_indoor = bounce_indoor * inv_rays * 2.5;
+	vec3 final_night = bounce_night * inv_rays * 2.5;
 	vec3 final_sky = sky_acc * inv_rays;
 
 	vec3 dom_dir = dir_weight > 1e-5 ? normalize(dir_acc) : vec3(0.0, 1.0, 0.0);

@@ -235,6 +235,33 @@ public static class Engine_LightTable
 		return false;
 	}
 
+	/// <summary>Returns the deterministic 64-bit light key for <paramref name="light"/> in O(1), or 0 if unregistered.</summary>
+	public static ulong GetKey(Light3D light)
+	{
+		int slot = (int)MathF.Round(light.LightSpecular - SlotBase);
+		lock (Gate)
+		{
+			return slot >= 0 && slot < Capacity && ReferenceEquals(Slots[slot], light) ? Keys[slot] : 0UL;
+		}
+	}
+
+	/// <summary>Returns the static octahedral shadow atlas rect for <paramref name="light"/> in O(1).</summary>
+	public static bool TryGetAtlasRect(Light3D light, out Vector4 atlasRect)
+	{
+		int slot = (int)MathF.Round(light.LightSpecular - SlotBase);
+		lock (Gate)
+		{
+			if (slot >= 0 && slot < Capacity && ReferenceEquals(Slots[slot], light))
+			{
+				atlasRect = !Refii.Models.Engine_ClassicMaterial.Active ? AtlasRects[slot] : Vector4.Zero;
+				return atlasRect.Z > 0.0f;
+			}
+		}
+
+		atlasRect = Vector4.Zero;
+		return false;
+	}
+
 	private static ImageTexture? _texture;
 
 	private static int _live;

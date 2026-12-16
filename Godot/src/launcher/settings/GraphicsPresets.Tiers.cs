@@ -24,6 +24,8 @@ public static partial class GraphicsPresets
         string sunShadowReachScale,
         string placedLightRange,
         string placedShadowRange,
+        string bakedLightRange,
+        string bakedShadowRange,
         string terrainAoResolution,
         string staticShadowResolution,
         string fxFreezeDistance,
@@ -54,6 +56,8 @@ public static partial class GraphicsPresets
             ["sun_shadow_reach_scale"] = sunShadowReachScale,
             ["placed_light_range"] = placedLightRange,
             ["placed_shadow_range"] = placedShadowRange,
+            ["baked_light_range"] = bakedLightRange,
+            ["baked_shadow_range"] = bakedShadowRange,
             ["terrain_ao_resolution"] = terrainAoResolution,
             ["static_shadow_resolution"] = staticShadowResolution,
             ["baked_lighting_quality"] = bakedLightingQuality,
@@ -74,6 +78,7 @@ public static partial class GraphicsPresets
             treeBillboards: "true", treeBillboardStartScale: "1", treeCardLod: "true", treeCardFarLevels: "true",
             characterLodBias: "0.5", entityPropLodBias: "0.5", entityPropDistanceScale: "0.6", entityDrawDistanceScale: "1",
             sunShadowReachScale: "0.5", placedLightRange: "35.0", placedShadowRange: "30.0",
+            bakedLightRange: "90.0", bakedShadowRange: "30.0",
             terrainAoResolution: "2048", staticShadowResolution: "2048",
             fxFreezeDistance: "25", decalFadeDistance: "24", animFacialDistance: "6", fxLightLimit: "4",
             screenSpaceAo: "false", propFarShadingMetres: "25", anisotropicFiltering: "4",
@@ -84,6 +89,7 @@ public static partial class GraphicsPresets
             treeBillboards: "true", treeBillboardStartScale: "1", treeCardLod: "true", treeCardFarLevels: "true",
             characterLodBias: "0.75", entityPropLodBias: "0.75", entityPropDistanceScale: "0.8", entityDrawDistanceScale: "1.25",
             sunShadowReachScale: "0.75", placedLightRange: "40.0", placedShadowRange: "30.0",
+            bakedLightRange: "110.0", bakedShadowRange: "45.0",
             terrainAoResolution: "2048", staticShadowResolution: "2048",
             fxFreezeDistance: "35", decalFadeDistance: "40", animFacialDistance: "10", fxLightLimit: "8",
             screenSpaceAo: "false", propFarShadingMetres: "40", anisotropicFiltering: "8",
@@ -94,6 +100,7 @@ public static partial class GraphicsPresets
             treeBillboards: "true", treeBillboardStartScale: "1.5", treeCardLod: "true", treeCardFarLevels: "false",
             characterLodBias: "1", entityPropLodBias: "1", entityPropDistanceScale: "1", entityDrawDistanceScale: "1.5",
             sunShadowReachScale: "1", placedLightRange: "50.0", placedShadowRange: "50.0",
+            bakedLightRange: "150.0", bakedShadowRange: "60.0",
             terrainAoResolution: "4096", staticShadowResolution: "2048",
             fxFreezeDistance: "50", decalFadeDistance: "64", animFacialDistance: "15", fxLightLimit: "16",
             screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "16",
@@ -104,6 +111,7 @@ public static partial class GraphicsPresets
             treeBillboards: "false", treeBillboardStartScale: "1", treeCardLod: "false", treeCardFarLevels: "false",
             characterLodBias: "1.35", entityPropLodBias: "1.35", entityPropDistanceScale: "1.25", entityDrawDistanceScale: "2.25",
             sunShadowReachScale: "1.35", placedLightRange: "65.0", placedShadowRange: "60.0",
+            bakedLightRange: "200.0", bakedShadowRange: "80.0",
             terrainAoResolution: "4096", staticShadowResolution: "4096",
             fxFreezeDistance: "90", decalFadeDistance: "100", animFacialDistance: "22", fxLightLimit: "32",
             screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "16",
@@ -114,6 +122,7 @@ public static partial class GraphicsPresets
             treeBillboards: "false", treeBillboardStartScale: "1", treeCardLod: "false", treeCardFarLevels: "false",
             characterLodBias: "1.75", entityPropLodBias: "1.75", entityPropDistanceScale: "1.5", entityDrawDistanceScale: "3",
             sunShadowReachScale: "1.75", placedLightRange: "80.0", placedShadowRange: "70.0",
+            bakedLightRange: "260.0", bakedShadowRange: "110.0",
             terrainAoResolution: "8192", staticShadowResolution: "4096",
             fxFreezeDistance: "140", decalFadeDistance: "150", animFacialDistance: "32", fxLightLimit: "0",
             screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "16",
@@ -142,7 +151,9 @@ public static partial class GraphicsPresets
         string fxLightLimit,
         string propFarShadingMetres,
         string treeCardFarLevels,
-        string bakedLightingQuality) =>
+        string bakedLightingQuality,
+        string bakedLightRange,
+        string bakedShadowRange) =>
         new(StringComparer.Ordinal)
         {
             ["prop_draw_distance_scale"] = propDrawScale,
@@ -166,6 +177,8 @@ public static partial class GraphicsPresets
             ["prop_far_shading_metres"] = propFarShadingMetres,
             ["tree_card_far_levels"] = treeCardFarLevels,
             ["baked_lighting_quality"] = bakedLightingQuality,
+            ["baked_light_range"] = bakedLightRange,
+            ["baked_shadow_range"] = bakedShadowRange,
         };
 
     private static IReadOnlyDictionary<string, string> MobileTier(string preset) => preset switch
@@ -176,35 +189,40 @@ public static partial class GraphicsPresets
             characterLodBias: "0.5", entityPropLodBias: "0.5", entityPropDistanceScale: "0.5", entityDrawDistanceScale: "0.85",
             clothDistanceScale: "0.25", farRigPoseHz: "8", poseFullRateMetres: "12",
             fxFreezeDistance: "20", decalFadeDistance: "20", animFacialDistance: "4", fxLightLimit: "2",
-            propFarShadingMetres: "20", treeCardFarLevels: "true", bakedLightingQuality: "low"),
+            propFarShadingMetres: "20", treeCardFarLevels: "true", bakedLightingQuality: "low",
+            bakedLightRange: "65.0", bakedShadowRange: "0.0"),
         Low => BuildMobileTier(
             propDrawScale: "0.75", propCullScale: "0.6", propCullMinPixels: "8", meshLodPixels: "3",
             treeLodBias: "0.6", terrainLodBias: "0.75", treeHandoverScale: "0.75",
             characterLodBias: "0.75", entityPropLodBias: "0.75", entityPropDistanceScale: "0.7", entityDrawDistanceScale: "1",
             clothDistanceScale: "0.5", farRigPoseHz: "10", poseFullRateMetres: "18",
             fxFreezeDistance: "30", decalFadeDistance: "32", animFacialDistance: "8", fxLightLimit: "4",
-            propFarShadingMetres: "30", treeCardFarLevels: "true", bakedLightingQuality: "low"),
+            propFarShadingMetres: "30", treeCardFarLevels: "true", bakedLightingQuality: "low",
+            bakedLightRange: "80.0", bakedShadowRange: "25.0"),
         Balanced => BuildMobileTier(
             propDrawScale: "0.9", propCullScale: "0.8", propCullMinPixels: "6", meshLodPixels: "2",
             treeLodBias: "0.75", terrainLodBias: "1", treeHandoverScale: "1",
             characterLodBias: "1", entityPropLodBias: "1", entityPropDistanceScale: "0.9", entityDrawDistanceScale: "1",
             clothDistanceScale: "0.75", farRigPoseHz: "15", poseFullRateMetres: "25",
             fxFreezeDistance: "45", decalFadeDistance: "48", animFacialDistance: "12", fxLightLimit: "8",
-            propFarShadingMetres: "45", treeCardFarLevels: "true", bakedLightingQuality: "medium"),
+            propFarShadingMetres: "45", treeCardFarLevels: "true", bakedLightingQuality: "medium",
+            bakedLightRange: "100.0", bakedShadowRange: "40.0"),
         High => BuildMobileTier(
             propDrawScale: "1", propCullScale: "1", propCullMinPixels: "3", meshLodPixels: "1",
             treeLodBias: "1", terrainLodBias: "1.25", treeHandoverScale: "1.15",
             characterLodBias: "1", entityPropLodBias: "1", entityPropDistanceScale: "1", entityDrawDistanceScale: "1.25",
             clothDistanceScale: "1", farRigPoseHz: "15", poseFullRateMetres: "35",
             fxFreezeDistance: "65", decalFadeDistance: "72", animFacialDistance: "18", fxLightLimit: "16",
-            propFarShadingMetres: "0", treeCardFarLevels: "false", bakedLightingQuality: "high"),
+            propFarShadingMetres: "0", treeCardFarLevels: "false", bakedLightingQuality: "high",
+            bakedLightRange: "130.0", bakedShadowRange: "55.0"),
         Ultra => BuildMobileTier(
             propDrawScale: "1.25", propCullScale: "1.15", propCullMinPixels: "1", meshLodPixels: "0.75",
             treeLodBias: "1.25", terrainLodBias: "1.5", treeHandoverScale: "1.35",
             characterLodBias: "1.25", entityPropLodBias: "1.25", entityPropDistanceScale: "1.25", entityDrawDistanceScale: "1.5",
             clothDistanceScale: "1.5", farRigPoseHz: "0", poseFullRateMetres: "0",
             fxFreezeDistance: "90", decalFadeDistance: "96", animFacialDistance: "24", fxLightLimit: "24",
-            propFarShadingMetres: "0", treeCardFarLevels: "false", bakedLightingQuality: "ultra"),
+            propFarShadingMetres: "0", treeCardFarLevels: "false", bakedLightingQuality: "ultra",
+            bakedLightRange: "160.0", bakedShadowRange: "70.0"),
         _ => throw new ArgumentOutOfRangeException(nameof(preset), preset, null),
     };
 
@@ -301,6 +319,7 @@ public static partial class GraphicsPresets
         "android_particles_vertex_lit",
         "omni_shadow_mode",
         "android_modern_lighting",
+        "baked_gi_dynamic_lights_entities_only",
     };
 
     /// <summary>

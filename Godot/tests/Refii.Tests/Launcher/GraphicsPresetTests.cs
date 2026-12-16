@@ -216,7 +216,7 @@ public sealed class GraphicsPresetTests
             AssertThat(read["render_scaler"]).IsEqual("bilinear");
             AssertThat(read["fsr_quality"]).IsEqual("custom");
             AssertThat(read["sdfgi_enabled"]).IsEqual("false");
-            AssertThat(read["placed_shadow_limit"]).IsEqual("1");
+            AssertThat(read["placed_shadow_limit"]).IsEqual("2");
             AssertThat(read["water_quality"]).IsEqual("balanced");
             AssertThat(read["fur_quality"]).IsEqual("balanced");
             AssertThat(read[Refii.Lighting.Engine_LeanModern.Key]).IsEqual("false");

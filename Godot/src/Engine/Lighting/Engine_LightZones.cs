@@ -452,14 +452,9 @@ public static class Engine_LightZones
         return dynamicEntitiesOnly ? OutdoorDynamicEntitiesOnly : OutdoorOnly;
     }
 
-    /// <summary>Lights its own zone; unzoned lights and interior-level lights light all zones.</summary>
-    private static uint MaskFor(Lit lit)
-    {
-        bool dynamicEntitiesOnly = Engine_LevelStaticLighting.HasActiveVolume &&
-            Engine_LevelLights.DynamicLightsEntitiesOnly &&
-            Engine_LevelLights.IsStationaryHero(lit.Node);
-        return ResolveLightCullMask(lit.IgnoreZoning, lit.Zone, Engine_LightingFrame.CurrentInterior, dynamicEntitiesOnly);
-    }
+    /// <summary>Lights its own zone using full zone masks so coupled dynamic lights cast character shadows onto static ground and walls.</summary>
+    private static uint MaskFor(Lit lit) =>
+        ResolveLightCullMask(lit.IgnoreZoning, lit.Zone, Engine_LightingFrame.CurrentInterior, dynamicEntitiesOnly: false);
 
     /// <summary>Props whose record the walk has joined to an entity take their zone's layers, a slice a frame.</summary>
     private static void ZoneProps()
@@ -535,6 +530,7 @@ public static class Engine_LightZones
             Refii.Level.Engine_StaticHiZCuller.MarkInterior(node, isStrictlyIndoor && (layers & IndoorMask) != 0u);
             float instanceAmbient = isStrictlyIndoor ? Engine_LevelBakedLighting.BuildingInteriorAmbientScale : 1.0f;
             Refii.Core.Engine_InstanceParams.Set(node, Engine_LevelBakedLighting.Param_ambient_scale, instanceAmbient);
+            Refii.Core.Engine_InstanceParams.Set(node, Engine_LevelBakedLighting.Param_surface_indoor, isStrictlyIndoor ? 1.0f : 0.0f);
             if (node is MeshInstance3D meshNode)
             {
                 Refii.Entities.Engine_ShadowProxy.Sync(meshNode);
@@ -552,6 +548,7 @@ public static class Engine_LightZones
                 {
                     splitChild.Layers = childLayers;
                     Refii.Core.Engine_InstanceParams.Set(splitChild, Engine_LevelBakedLighting.Param_ambient_scale, 1.0f);
+                    Refii.Core.Engine_InstanceParams.Set(splitChild, Engine_LevelBakedLighting.Param_surface_indoor, 0.0f);
                 }
             }
         }

@@ -303,6 +303,7 @@ instance uniform vec4 entity_tint = vec4(1.0);
 /// (254.5/255), and a cutout only its own 128.5/255, so a threshold above
 /// FABLE_TWIN_ALPHA_REF_FROM is the twin's. Pinned clear of the unhinted 0..6 and the pins 9..15.
 instance uniform bool entity_no_alpha_depth : instance_index(7) = false;
+instance uniform float fable_surface_indoor : instance_index(8) = 0.0;
 #define FABLE_TWIN_ALPHA_REF_FROM 0.75
 
 #ifndef FABLE_NO_SPEC_PATH
@@ -1107,6 +1108,25 @@ void fragment() {
     }
 #endif
 #endif
+    }
+
+    if (FABLE_UNIFIED > 0.5) {
+        vec3 baked_direct_diff;
+        vec3 baked_direct_spec;
+        vec3 mapped_world_n = normalize((INV_VIEW_MATRIX * vec4(mapped_view, 0.0)).xyz);
+        vec3 view_world = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+#ifdef FABLE_NO_SPEC_PATH
+        vec3 bd_spec_col = vec3(0.0);
+        float bd_spec_pow = 4.0;
+#else
+        vec3 bd_spec_col = FABLE_FOLIAGE ? vec3(0.0) : v_specular;
+        float bd_spec_pow = v_specular_power;
+#endif
+        fable_sample_baked_direct_lights(
+            fable_world, mapped_world_n, view_world,
+            bd_spec_col, bd_spec_pow, combined_ao, fable_surface_indoor,
+            baked_direct_diff, baked_direct_spec);
+        EMISSION += max((alb.rgb * baked_direct_diff) + baked_direct_spec, vec3(0.0));
     }
 
     // THE ENTITY TINT, over everything lit so far and under the fog, where the guest's

@@ -21,6 +21,7 @@
 #include "res://src/Engine/level/environment/dynamic/dynamic_cloud_receiver.gdshaderinc"
 #endif
 #include "res://src/Engine/core/fable_hdr_emissive.gdshaderinc"
+#include "res://src/Engine/material/fable_baked_light_globals.gdshaderinc"
 
 // Compile-time lighting switches (previously split between fable_lighting and fable_lite_switches).
 #if defined(FABLE_LITE) && defined(FABLE_LITE_MEDIUMP)
@@ -896,6 +897,178 @@ vec3 fable_sample_baked_gi_ao(vec3 world_pos, vec3 world_normal, float combined_
 
 vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
 	return fable_sample_baked_gi_ao(world_pos, world_normal, 1.0);
+}
+
+void fable_eval_one_baked_light(
+	int slot,
+	vec3 world_pos,
+	vec3 world_normal,
+	vec3 view_world,
+	vec3 spec_colour,
+	float spec_power,
+	float direct_ao,
+	float spec_ao,
+	float surface_indoor,
+	inout vec3 out_diffuse,
+	inout vec3 out_specular
+) {
+	if (slot < 0 || slot >= 1000) {
+		return;
+	}
+
+	vec4 r1 = texelFetch(fable_baked_light_table, ivec2(slot, 1), 0);
+	if (max(r1.r, max(r1.g, r1.b)) <= 1e-5) {
+		return;
+	}
+
+	vec4 r4 = texelFetch(fable_baked_light_table, ivec2(slot, 4), 0);
+	if ((r4.y > 0.5 && r4.y < 1.5 && surface_indoor > 0.5) ||
+	    (r4.y > 1.5 && surface_indoor < 0.5)) {
+		return;
+	}
+
+	vec4 r0 = texelFetch(fable_baked_light_table, ivec2(slot, 0), 0);
+	vec3 to_light = r0.xyz - world_pos;
+	float dist_sq = dot(to_light, to_light);
+	float stated_range = r1.w;
+	float node_range = max(r0.w, 1e-3);
+	if (stated_range <= 1e-3 || dist_sq >= stated_range * stated_range) {
+		return;
+	}
+
+	float dist = sqrt(max(dist_sq, 1e-8));
+	vec3 L = to_light / dist;
+	float ndotl = clamp(dot(world_normal, L), 0.0, 1.0);
+	if (ndotl <= 1e-5) {
+		return;
+	}
+
+	float cone_atten = 1.0;
+	vec4 r3 = texelFetch(fable_baked_light_table, ivec2(slot, 3), 0);
+	if (r3.w > -1.5) {
+		float cos_a = dot(-L, r3.xyz);
+		cone_atten = clamp((cos_a - r3.w) / max(1.0 - r3.w, 1e-4), 0.0, 1.0);
+		if (cone_atten <= 1e-4) {
+			return;
+		}
+	}
+
+	float u_s = clamp(dist / max(stated_range, 1e-3), 0.0, 1.0);
+	float w_s = 1.0 - (u_s * u_s * u_s * u_s);
+	w_s *= w_s;
+
+	float raw_atten = (w_s * cone_atten) / max(dist, 0.25);
+	float diff_atten;
+	float spec_atten;
+	if (r4.x > 0.0) {
+		float soft_r = r4.x;
+		float soft_d2 = dist_sq + soft_r * soft_r;
+		float inv_soft_d = inversesqrt(soft_d2);
+		float u_n = clamp(dist / node_range, 0.0, 1.0);
+		float w_n = 1.0 - (u_n * u_n * u_n * u_n);
+		w_n *= w_n;
+		float soft_gain = (w_n * 1.35 * cone_atten) * inv_soft_d;
+		if (stated_range < node_range - 1e-3) {
+			soft_gain *= clamp(w_s / max(w_n, 1e-4), 0.0, 1.0);
+		}
+		diff_atten = soft_gain;
+		spec_atten = diff_atten * (dist_sq / max(soft_d2, 1e-4));
+	} else {
+		diff_atten = raw_atten <= 1.0 ? raw_atten : 1.0 + (0.65 * (1.0 - exp(-(raw_atten - 1.0) * 0.65)));
+		spec_atten = raw_atten <= 1.0 ? raw_atten : 1.0 + (4.0 * (1.0 - exp(-(raw_atten - 1.0) * 0.35)));
+	}
+
+	if (diff_atten <= 1e-4) {
+		return;
+	}
+
+	float shadow = 1.0;
+#ifndef FABLE_LITE_NO_STATIC_SHADOW
+	vec4 r2 = texelFetch(fable_baked_light_table, ivec2(slot, 2), 0);
+	if (r2.z > 0.0 && r4.z > 0.001 && (diff_atten * ndotl) > 0.004) {
+		float raw_shadow = fable_sample_static_shadow_tiered(
+			-to_light, dist, diff_atten * ndotl, r2.xyz, r2.w);
+		shadow = mix(1.0, raw_shadow, r4.z);
+		if (shadow <= 1e-4) {
+			return;
+		}
+	}
+#endif
+
+	// Unbounded linear HDR radiance (no [0, 1] clamp, no emission_boost).
+	out_diffuse += ndotl * diff_atten * shadow * r1.rgb * direct_ao;
+
+#ifndef FABLE_NO_SPEC_PATH
+	if (any(greaterThan(spec_colour, vec3(0.0)))) {
+		vec3 R = reflect(-L, world_normal);
+		float cosine = clamp(dot(view_world, R), 0.0, 1.0);
+		if (cosine > 0.0) {
+			float c2 = cosine * cosine;
+			float lobe = abs(spec_power - 4.0) < 1e-3 ? (c2 * c2) : pow(cosine, max(spec_power, 1.0));
+			float gate = clamp(FABLE_SPEC_ANGLE_GATE * ndotl, 0.0, 1.0);
+			float focus = clamp((max(spec_power, 1.0) + 2.0) * 0.065, 1.0, 5.0);
+			float ndotv = clamp(dot(world_normal, view_world), 0.0, 1.0);
+			float omv = 1.0 - ndotv;
+			float omv2 = omv * omv;
+			float fresnel = 1.0 + (omv2 * omv2 * omv);
+			out_specular += lobe * gate * (spec_atten * shadow * spec_ao) * (focus * fresnel) * r1.rgb * spec_colour;
+		}
+	}
+#endif
+}
+
+void fable_sample_baked_direct_lights(
+	vec3 world_pos,
+	vec3 world_normal,
+	vec3 view_world,
+	vec3 spec_colour,
+	float spec_power,
+	float combined_ao,
+	float surface_indoor,
+	out vec3 out_diffuse,
+	out vec3 out_specular
+) {
+	out_diffuse = vec3(0.0);
+	out_specular = vec3(0.0);
+	if (FABLE_UNIFIED <= 0.5) {
+		return;
+	}
+
+	vec4 g0;
+	vec4 g1;
+	bool has_g1;
+	if (!fable_baked_grid_fetch_cell(world_pos, g0, g1, has_g1)) {
+		return;
+	}
+
+	float direct_ao = fable_direct_ao_for_light(combined_ao, false);
+	float spec_ao = fable_specular_ao(combined_ao);
+
+	// Explicitly unrolled channels (DXIL-safe: zero OpVectorExtractDynamic).
+	fable_eval_one_baked_light(int(round(g0.x)) - 1, world_pos, world_normal, view_world, spec_colour, spec_power, direct_ao, spec_ao, surface_indoor, out_diffuse, out_specular);
+	if (g0.y >= 0.5) {
+		fable_eval_one_baked_light(int(round(g0.y)) - 1, world_pos, world_normal, view_world, spec_colour, spec_power, direct_ao, spec_ao, surface_indoor, out_diffuse, out_specular);
+	}
+	if (g0.z >= 0.5) {
+		fable_eval_one_baked_light(int(round(g0.z)) - 1, world_pos, world_normal, view_world, spec_colour, spec_power, direct_ao, spec_ao, surface_indoor, out_diffuse, out_specular);
+	}
+	if (g0.w >= 0.5) {
+		fable_eval_one_baked_light(int(round(g0.w)) - 1, world_pos, world_normal, view_world, spec_colour, spec_power, direct_ao, spec_ao, surface_indoor, out_diffuse, out_specular);
+		if (has_g1) {
+			if (g1.x >= 0.5) {
+				fable_eval_one_baked_light(int(round(g1.x)) - 1, world_pos, world_normal, view_world, spec_colour, spec_power, direct_ao, spec_ao, surface_indoor, out_diffuse, out_specular);
+			}
+			if (g1.y >= 0.5) {
+				fable_eval_one_baked_light(int(round(g1.y)) - 1, world_pos, world_normal, view_world, spec_colour, spec_power, direct_ao, spec_ao, surface_indoor, out_diffuse, out_specular);
+			}
+			if (g1.z >= 0.5) {
+				fable_eval_one_baked_light(int(round(g1.z)) - 1, world_pos, world_normal, view_world, spec_colour, spec_power, direct_ao, spec_ao, surface_indoor, out_diffuse, out_specular);
+			}
+			if (g1.w >= 0.5) {
+				fable_eval_one_baked_light(int(round(g1.w)) - 1, world_pos, world_normal, view_world, spec_colour, spec_power, direct_ao, spec_ao, surface_indoor, out_diffuse, out_specular);
+			}
+		}
+	}
 }
 
 vec2 fable_octahedral_uv(vec3 dir) {

@@ -161,8 +161,10 @@ public static class Engine_LevelBakedLighting
 	private static StringName Param_probe_b => _paramProbeB ??= "probe_b";
 	private static StringName Param_probe_g => _paramProbeG ??= "probe_g";
 	private static StringName Param_probe_r => _paramProbeR ??= "probe_r";
+	private static StringName? _paramSurfaceIndoor;
 	public static StringName Param_ambient_scale => _paramAmbientScale ??= "fable_ambient_scale";
 	public static StringName Param_instance_baked_ao => _paramInstanceBakedAo ??= "instance_baked_ao";
+	public static StringName Param_surface_indoor => _paramSurfaceIndoor ??= "fable_surface_indoor";
 
 	/// <summary>Where a runtime entity last sampled the probe field (region-local Godot axes).</summary>
 	public const string ProbeAtMeta = "probe_at";
@@ -1349,6 +1351,7 @@ public static class Engine_LevelBakedLighting
 		bool isIndoorInstance = (node.Layers & (Engine_LightZones.IndoorMask | Engine_LightZones.IndoorLampHostMask)) != 0u;
 		float instanceAmbient = isIndoorInstance ? BuildingInteriorAmbientScale : 1.0f;
 		Refii.Core.Engine_InstanceParams.Set(node, Param_ambient_scale, instanceAmbient);
+		Refii.Core.Engine_InstanceParams.Set(node, Param_surface_indoor, isIndoorInstance ? 1.0f : 0.0f);
 
 		float instanceAo = node.HasMeta(InstanceBakedAoMetaName) &&
 			node.GetMeta(InstanceBakedAoMetaName) is { VariantType: Variant.Type.Float } storedAo

@@ -286,7 +286,17 @@ void fragment() {
 		}
 		ALBEDO = max(albedo, vec3(0.0));
 		vec3 baked_gi = fable_sample_baked_gi_ao(mapped_world, world_normal, combined_ao);
-		EMISSION = max(albedo * (fable_ambient_occluded(ambient_half, combined_ao, darken) + baked_gi), vec3(0.0));
+		vec3 baked_direct_diff = vec3(0.0);
+		vec3 baked_direct_spec = vec3(0.0);
+		if (fable_unified > 0.5) {
+			vec3 fur_view_w = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+			float fur_indoor = fable_ambient_scale < 0.99 ? 1.0 : 0.0;
+			fable_sample_baked_direct_lights(
+				fable_world, mapped_world, fur_view_w,
+				vec3(fur_spec * 0.25), 12.0, combined_ao, fur_indoor,
+				baked_direct_diff, baked_direct_spec);
+		}
+		EMISSION = max(albedo * (fable_ambient_occluded(ambient_half, combined_ao, darken) + baked_gi + baked_direct_diff) + baked_direct_spec, vec3(0.0));
 
 		vec3 fog_t;
 		vec3 fog_c;

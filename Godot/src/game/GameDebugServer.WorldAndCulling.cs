@@ -1423,9 +1423,25 @@ public partial class GameDebugServer
 					["volumetrics"] = new Dictionary<string, object?>
 					{
 						["activeShafts"] = Refii.Lighting.Engine_LightShadowBudget.ActiveVolumetricShafts,
+						["activeNearShafts"] = Refii.Lighting.Engine_LightShadowBudget.ActiveNearShaftCount,
+						["activeFarShafts"] = Refii.Lighting.Engine_LightShadowBudget.ActiveFarShaftCount,
 						["hiZCulledShafts"] = Refii.Lighting.Engine_LightShadowBudget.HiZCulledVolumetricShafts,
 						["activeMist"] = Refii.Level.Engine_ModernMist.ActiveMistVolumes,
 						["hiZCulledMist"] = Refii.Level.Engine_ModernMist.HiZCulledMistVolumes,
+					},
+					["bakedLighting"] = new Dictionary<string, object?>
+					{
+						["hasActiveVolume"] = Refii.Lighting.Engine_LevelStaticLighting.HasActiveVolume,
+						["hasActiveBakedLights"] = Refii.Lighting.Engine_LevelStaticLighting.HasActiveBakedLights,
+						["activeBakedLights"] = Refii.Lighting.Engine_LightShadowBudget.ActiveBakedLightCount,
+						["shadowSkippedBakedLights"] = Refii.Lighting.Engine_LightShadowBudget.ShadowSkippedBakedLightCount,
+						["coupledDynamicLights"] = Refii.Lighting.Engine_LightShadowBudget.CoupledDynamicLightCount,
+						["lgiBoundsSize"] = Refii.Lighting.Engine_LevelStaticLighting.Current is { } lgiCur
+							? new[] { lgiCur.BoundsSize.X, lgiCur.BoundsSize.Y, lgiCur.BoundsSize.Z }
+							: null,
+						["bakedGridDims"] = Refii.Lighting.Engine_LevelStaticLighting.Current is { } lgiGrid
+							? new[] { lgiGrid.LightGridCellsX, lgiGrid.LightGridCellsY, lgiGrid.LightGridCellsZ }
+							: null,
 					},
 					["waterReflections"] = new Dictionary<string, object?>
 					{

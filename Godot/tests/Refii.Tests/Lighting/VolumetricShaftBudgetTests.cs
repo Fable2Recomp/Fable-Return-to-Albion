@@ -131,4 +131,45 @@ public sealed class VolumetricShaftBudgetTests
 		AssertThat(physicalMask).IsEqual(1u);
 		AssertThat(floatingMask).IsEqual(0u);
 	}
+
+	[TestCase]
+	public void ComputeTierCrossfadeWeights_BlendsSmoothlyAndConservesUnityAcrossBoundary()
+	{
+		Engine_VolumetricLightShafts.ComputeTierCrossfadeWeights(
+			20.0f,
+			Engine_VolumetricLightShafts.DefaultNearVolumetricRange,
+			Engine_VolumetricLightShafts.TierCrossfadeBandMetres,
+			out float wNearClose,
+			out float wFarClose);
+		AssertThat(wNearClose).IsEqual(1.0f);
+		AssertThat(wFarClose).IsEqual(0.0f);
+
+		Engine_VolumetricLightShafts.ComputeTierCrossfadeWeights(
+			40.0f,
+			Engine_VolumetricLightShafts.DefaultNearVolumetricRange,
+			Engine_VolumetricLightShafts.TierCrossfadeBandMetres,
+			out float wNearMid,
+			out float wFarMid);
+		AssertThat(wNearMid).IsEqualApprox(0.5f, 1e-4f);
+		AssertThat(wFarMid).IsEqualApprox(0.5f, 1e-4f);
+		AssertThat(wNearMid + wFarMid).IsEqualApprox(1.0f, 1e-5f);
+
+		Engine_VolumetricLightShafts.ComputeTierCrossfadeWeights(
+			80.0f,
+			Engine_VolumetricLightShafts.DefaultNearVolumetricRange,
+			Engine_VolumetricLightShafts.TierCrossfadeBandMetres,
+			out float wNearFar,
+			out float wFarFar);
+		AssertThat(wNearFar).IsEqual(0.0f);
+		AssertThat(wFarFar).IsEqual(1.0f);
+	}
+
+	[TestCase]
+	public void ParseVolumetricFarShaftLimit_ClampsAndDefaultsCleanly()
+	{
+		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string>())).IsEqual(16);
+		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string> { ["volumetric_far_shaft_limit"] = "-5" })).IsEqual(0);
+		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string> { ["volumetric_far_shaft_limit"] = "32" })).IsEqual(32);
+		AssertThat(Engine_LightShadowBudget.ParseVolumetricFarShaftLimit(new System.Collections.Generic.Dictionary<string, string> { ["volumetric_far_shaft_limit"] = "128" })).IsEqual(48);
+	}
 }

@@ -146,18 +146,22 @@ public static class Engine_BakePackResolver
 				{
 					string raw = Engine_RefiiConfig.String(
 						Engine_RefiiConfig.Read(out _), "baked_lighting_quality", "medium");
-					_bakedLightingQuality = ParseQualityTier(raw);
-				}
-				catch (Exception)
-				{
-					_bakedLightingQuality = BakeQualityTier.Medium;
-				}
+				SetQualityTierClamped(ParseQualityTier(raw));
+				return _bakedLightingQuality!.Value;
 			}
-
-			return _bakedLightingQuality.Value;
+			catch (Exception)
+			{
+				_bakedLightingQuality = BakeQualityTier.Medium;
+			}
 		}
-		set => _bakedLightingQuality = value;
+
+		return _bakedLightingQuality.Value;
 	}
+	set => SetQualityTierClamped(value);
+}
+
+private static void SetQualityTierClamped(BakeQualityTier value) =>
+	_bakedLightingQuality = (BakeQualityTier)Math.Clamp((int)value, (int)BakeQualityTier.Low, (int)BakeQualityTier.Ultra);
 
 	public static void ReloadConfig()
 	{
@@ -172,8 +176,8 @@ public static class Engine_BakePackResolver
 		string text = (raw ?? string.Empty).Trim().Trim('"').ToLowerInvariant();
 		return text switch
 		{
-			"off" or "none" or "false" or "0" => BakeQualityTier.Off,
-			"low" or "ultra_low" => BakeQualityTier.Low,
+			// Baked static lighting is always active in Modern mode; legacy "off" configs clamp to Low.
+			"off" or "none" or "false" or "0" or "low" or "ultra_low" => BakeQualityTier.Low,
 			"high" => BakeQualityTier.High,
 			"ultra" => BakeQualityTier.Ultra,
 			_ => BakeQualityTier.Medium,
@@ -676,7 +680,7 @@ public static class Engine_BakePackResolver
 				FilePath = archivePath,
 				LastWriteUtc = mtime,
 				FileLength = length,
-				Quality = (BakeQualityTier)Math.Clamp(quality, (int)BakeQualityTier.Off, (int)BakeQualityTier.Ultra),
+				Quality = (BakeQualityTier)Math.Clamp(quality, (int)BakeQualityTier.Low, (int)BakeQualityTier.Ultra),
 				Flags = (BakeHeaderFlags)flags,
 				ByHash = byHash,
 			};

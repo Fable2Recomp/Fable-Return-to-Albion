@@ -98,7 +98,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void ConfigRevision24MigratesStalePromotedLosslessCVarsAndPreservesOptOuts()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(36);
+        AssertThat(GraphicsPresets.Revision).IsEqual(37);
 
         (string Key, string LegacyDefault)[] crossPlatformKeys =
         {
@@ -496,7 +496,7 @@ public sealed class LiveUltraLowBugAndHitchTests
         AssertThat(ultraLow["prop_draw_distance_scale"]).IsEqual("0.75");
         AssertThat(ultraLow["terrain_lod_bias"]).IsEqual("0.5");
         AssertThat(ultraLow["tree_lod_bias"]).IsEqual("0.5");
-        AssertThat(ultraLow["placed_light_limit"]).IsEqual("2");
+        AssertThat(ultraLow["placed_light_limit"]).IsEqual("0");
 
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -589,7 +589,7 @@ public sealed class LiveUltraLowBugAndHitchTests
             GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus);
         AssertThat(balanced!["anisotropic_filtering"]).IsEqual("16");
         AssertThat(balanced["debanding"]).IsEqual("true");
-        AssertThat(balanced["placed_light_limit"]).IsEqual("4");
+        AssertThat(balanced["placed_light_limit"]).IsEqual("2");
 
         var rev27Balanced = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
