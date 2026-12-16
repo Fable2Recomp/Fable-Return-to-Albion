@@ -256,25 +256,31 @@ vec3 fable_hdr_color_volume(vec3 col, float headroom, float strength, bool allow
 	float min_c = min(pos.r, min(pos.g, pos.b));
 	float chroma = (peak - min_c) / peak;
 	float lum709 = dot(pos, LUMINANCE_WEIGHTS);
-	float stim = max(lum709, peak * 0.90);
+	float stim = max(lum709, peak * 0.92);
 
 	// Hue-sector weights:
-	// - warm_yo: yellow-orange sunlit diffuse band (plaster, dirt, stone, skin, fur). Keep diffuse
-	//   midtones faithful and open into WCG only for luminous HDR emitters/flames/sunsets.
-	// - cool_bc: blue-cyan band (moonlight, night sky, water, Will magic). Lower stimulus onset
-	//   and stronger Rec.2020 chroma allowance counteract Rec.709's 0.0721 blue luminance weight.
-	float warm_yo = clamp((pos.r - pos.b) / peak, 0.0, 1.0)
-	              * clamp((pos.g - pos.b) / max(pos.r - pos.b, 1e-4), 0.0, 1.0);
-	float cool_bc = clamp((pos.b - max(pos.r, pos.g * 0.85)) / peak, 0.0, 1.0);
+	// - warm_yo: sunlit yellow-orange diffuse band (plaster, dirt, stone, skin, fur) where
+	//   ry_pos = (g - b) / (r - b) is in [0.30..0.52+]. Guarded below stim=0.62 so diffuse daylight
+	//   stays cleanly inside Rec.709 while bright lanterns/sunsets bloom into Display-P3.
+	// - warm_fire: crimson/ember/lantern orange-red (ry_pos < 0.30..0.52).
+	// - cool_bc: blue-cyan band (moonlight, night sky, turquoise water, glass, Will magic).
+	float warm_chroma = clamp((pos.r - pos.b) / peak, 0.0, 1.0);
+	float ry_pos = (pos.g - pos.b) / max(pos.r - pos.b, 1e-4);
+	float yo_t = smoothstep(0.30, 0.52, ry_pos);
+	float warm_yo = warm_chroma * yo_t;
+	float warm_fire = warm_chroma * (1.0 - yo_t);
+	float cool_bc = clamp((pos.b - max(pos.r, pos.g * 0.78)) / peak, 0.0, 1.0);
 
-	float e_lo = mix(0.28, 0.60, warm_yo);
-	float e_hi = mix(1.05, 1.65, warm_yo);
-	e_lo = mix(e_lo, 0.08, cool_bc);
-	e_hi = mix(e_hi, 0.42, cool_bc);
+	float e_lo = mix(0.16, 0.62, warm_yo);
+	float e_hi = mix(0.68, 1.30, warm_yo);
+	e_lo = mix(e_lo, 0.20, warm_fire);
+	e_hi = mix(e_hi, 0.65, warm_fire);
+	e_lo = mix(e_lo, 0.035, cool_bc);
+	e_hi = mix(e_hi, 0.22, cool_bc);
 
 	float energy_w = smoothstep(e_lo, e_hi, stim);
-	float chroma_w = smoothstep(0.18, 0.72, chroma);
-	float max_gain = mix(0.38, 0.20, warm_yo) + (0.48 * cool_bc);
+	float chroma_w = smoothstep(0.16, 0.65, chroma);
+	float max_gain = mix(0.70, 0.30, warm_yo) + (0.22 * warm_fire) + (0.45 * cool_bc);
 	float expand = max_gain * strength * energy_w * chroma_w;
 	if (expand <= 1e-4) {
 		return min(pos, vec3(headroom));

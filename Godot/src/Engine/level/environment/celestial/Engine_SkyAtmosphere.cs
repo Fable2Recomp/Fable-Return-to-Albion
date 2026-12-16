@@ -563,9 +563,9 @@ public static class Engine_SkyAtmosphere
         }
 
         // Fable-faithful stylized fantasy HDR sky: preserve region palette hue while restoring vivid
-        // cerulean daytime blues / rich sunset chroma and scene-referred HDR daytime sky luminance.
+        // cerulean daytime blues / rich sunset chroma, luminous sapphire night sheen, and HDR daytime sky luminance.
         float dayFactor = Math.Clamp((sinElev + 0.06f) / 0.24f, 0f, 1f);
-        float vibrance = 1.0f + (0.55f * dayFactor);
+        float vibrance = 1.22f + (0.33f * dayFactor);
         float lum = (0.2125f * r) + (0.7154f * g) + (0.0721f * b);
         r = MathF.Max(lum + ((r - lum) * vibrance), 0f);
         g = MathF.Max(lum + ((g - lum) * vibrance), 0f);
@@ -573,7 +573,8 @@ public static class Engine_SkyAtmosphere
 
         float sunHigh = Math.Clamp(sinElev / 0.30f, 0f, 1f);
         float sunsetGlow = airMassRed * Math.Clamp((sinElev + 0.08f) / 0.18f, 0f, 1f);
-        float skyRadianceScale = 1.0f + (1.25f * sunHigh) + (0.75f * sunsetGlow);
+        float nightSkyLift = 0.32f * (1.0f - dayFactor);
+        float skyRadianceScale = 1.0f + (1.25f * sunHigh) + (0.75f * sunsetGlow) + nightSkyLift;
         r *= skyRadianceScale;
         g *= skyRadianceScale;
         b *= skyRadianceScale;

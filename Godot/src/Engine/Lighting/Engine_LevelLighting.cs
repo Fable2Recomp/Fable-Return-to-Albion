@@ -274,10 +274,10 @@ public static class Engine_LevelLighting
 	/// Internal moonlight multiplier and energy floor in Modern outdoor scenes so low-energy 2008 themes
 	/// (e.g. Bower Lake at 0.05) yield legible, dreamlike silver-blue moonlight without drowning torches.
 	/// </summary>
-	public const float ModernBaseMoonlightBoost = 2.25f;
+	public const float ModernBaseMoonlightBoost = 2.55f;
 
 	/// <inheritdoc cref="ModernBaseMoonlightBoost"/>
-	public const float ModernMoonlightEnergyFloor = 0.42f;
+	public const float ModernMoonlightEnergyFloor = 0.55f;
 
 	/// <summary>
 	/// Smoothly ramps directional sun energy toward <see cref="ModernBaseDaylightSunBoost"/> when the sun is

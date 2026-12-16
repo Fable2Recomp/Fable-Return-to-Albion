@@ -519,20 +519,25 @@ public static class Engine_PostFxModel
         float minC = MathF.Min(r, MathF.Min(g, b));
         float chroma = (peak - minC) / peak;
         float lum709 = Luminance(r, g, b);
-        float stim = MathF.Max(lum709, peak * 0.90f);
+        float stim = MathF.Max(lum709, peak * 0.92f);
 
-        float warmYo = Math.Clamp((r - b) / peak, 0.0f, 1.0f)
-            * Math.Clamp((g - b) / MathF.Max(r - b, 1e-4f), 0.0f, 1.0f);
-        float coolBc = Math.Clamp((b - MathF.Max(r, g * 0.85f)) / peak, 0.0f, 1.0f);
+        float warmChroma = Math.Clamp((r - b) / peak, 0.0f, 1.0f);
+        float ryPos = (g - b) / MathF.Max(r - b, 1e-4f);
+        float yoT = SmoothStep(0.30f, 0.52f, ryPos);
+        float warmYo = warmChroma * yoT;
+        float warmFire = warmChroma * (1.0f - yoT);
+        float coolBc = Math.Clamp((b - MathF.Max(r, g * 0.78f)) / peak, 0.0f, 1.0f);
 
-        float eLo = 0.28f + ((0.60f - 0.28f) * warmYo);
-        float eHi = 1.05f + ((1.65f - 1.05f) * warmYo);
-        eLo += (0.08f - eLo) * coolBc;
-        eHi += (0.42f - eHi) * coolBc;
+        float eLo = 0.16f + ((0.62f - 0.16f) * warmYo);
+        float eHi = 0.68f + ((1.30f - 0.68f) * warmYo);
+        eLo += (0.20f - eLo) * warmFire;
+        eHi += (0.65f - eHi) * warmFire;
+        eLo += (0.035f - eLo) * coolBc;
+        eHi += (0.22f - eHi) * coolBc;
 
         float energyW = SmoothStep(eLo, eHi, stim);
-        float chromaW = SmoothStep(0.18f, 0.72f, chroma);
-        float maxGain = 0.38f + ((0.20f - 0.38f) * warmYo) + (0.48f * coolBc);
+        float chromaW = SmoothStep(0.16f, 0.65f, chroma);
+        float maxGain = 0.70f + ((0.30f - 0.70f) * warmYo) + (0.22f * warmFire) + (0.45f * coolBc);
         float expand = maxGain * strength * energyW * chromaW;
         if (expand <= 1e-4f)
         {

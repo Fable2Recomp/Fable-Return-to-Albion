@@ -1345,7 +1345,7 @@ void light() {
                 if (fable_glass_quality >= 3) {
                     coat = (0.65 * coat) + (0.55 * fable_glass_ggx_coat(v_glass_normal, VIEW, LIGHT, max(glass_rough * 0.35, 0.025)));
                 }
-                SPECULAR_LIGHT += LIGHT_COLOR * (atten * coat * (0.15 + (0.85 * v_glass_params.y)) * v_glass_params.z * v_glass_params.w * 0.65);
+                SPECULAR_LIGHT += LIGHT_COLOR * (atten * coat * (0.15 + (0.85 * v_glass_params.y)) * v_glass_params.z * v_glass_params.w * 0.95);
             }
 #endif
         }

@@ -1284,11 +1284,17 @@ public class HdrTonemapTests
             new(1.50f, 1.50f, 1.50f), // HDR neutral white
             new(0.70f, 0.60f, 0.32f), // sunlit warm plaster
             new(0.55f, 0.36f, 0.14f), // sunlit dirt path
-            new(2.80f, 1.10f, 0.25f), // blazing flame core
-            new(0.15f, 1.20f, 0.18f), // sunlit emerald canopy
-            new(0.03f, 0.09f, 0.38f), // moonlight blue highlight
-            new(0.03f, 0.09f, 0.48f), // vivid moonlight highlight
-            new(0.20f, 0.65f, 2.20f), // arcane blue spell
+            new(0.65f, 0.45f, 0.18f), // golden dog fur
+            new(0.75f, 0.32f, 0.08f), // warm lantern on stone
+            new(1.25f, 0.58f, 0.16f), // bright lantern wall
+            new(2.20f, 0.72f, 0.06f), // torch flame core
+            new(1.40f, 0.62f, 0.18f), // golden sunset cloud
+            new(0.18f, 0.68f, 0.85f), // turquoise lake water
+            new(0.14f, 0.52f, 0.11f), // emerald sunlit canopy
+            new(0.04f, 0.09f, 0.22f), // moonlit stone / water
+            new(0.08f, 0.20f, 0.55f), // moonlit water glint
+            new(0.15f, 0.55f, 1.90f), // arcane blue Will magic
+            new(0.65f, 0.09f, 0.07f), // crimson banner / poppy
         };
 
         foreach (Vector3 sample in palette)
@@ -1307,49 +1313,64 @@ public class HdrTonemapTests
             AssertThat(MathF.Max(agxOut.X, MathF.Max(agxOut.Y, agxOut.Z))).IsLessEqual(Headroom);
         }
 
-        // Warm diffuse midtones (plaster, dirt) stay strictly non-negative and do not get pushed into orange.
+        // Warm diffuse midtones (plaster, dirt, golden fur) stay strictly non-negative inside Rec.709.
         var plaster = new Vector3(0.70f, 0.60f, 0.32f);
         Vector3 plasterOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
             plaster, Headroom, 1.0f, allowNegativeScRgb: true);
         AssertThat(MathF.Min(plasterOut.X, MathF.Min(plasterOut.Y, plasterOut.Z))).IsGreaterEqual(0.0f);
-        AssertThat(plasterOut.DistanceTo(plaster)).IsLess(0.04f);
+        AssertThat(plasterOut.DistanceTo(plaster)).IsLess(0.05f);
 
         var dirt = new Vector3(0.55f, 0.36f, 0.14f);
         Vector3 dirtOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
             dirt, Headroom, 1.0f, allowNegativeScRgb: true);
         AssertThat(MathF.Min(dirtOut.X, MathF.Min(dirtOut.Y, dirtOut.Z))).IsGreaterEqual(0.0f);
-        AssertThat(dirtOut.DistanceTo(dirt)).IsLess(0.03f);
+        AssertThat(dirtOut.DistanceTo(dirt)).IsLess(0.01f);
 
-        // Luminous flame and moonlight/arcane blues enter valid Rec.2020 negative scRGB cleanly.
-        Vector3 flameOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
-            new Vector3(2.80f, 1.10f, 0.25f), Headroom, 1.0f, allowNegativeScRgb: true);
-        AssertThat(flameOut.Z).IsLess(0.0f);
-        AssertThat(Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(flameOut).Z).IsGreaterEqual(-1e-4f);
+        var fur = new Vector3(0.65f, 0.45f, 0.18f);
+        Vector3 furOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
+            fur, Headroom, 1.0f, allowNegativeScRgb: true);
+        AssertThat(MathF.Min(furOut.X, MathF.Min(furOut.Y, furOut.Z))).IsGreaterEqual(0.0f);
+        AssertThat(furOut.DistanceTo(fur)).IsLess(0.02f);
 
-        var moonSpec = new Vector3(0.03f, 0.09f, 0.48f);
-        Vector3 moonOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
-            moonSpec, Headroom, 1.0f, allowNegativeScRgb: true);
-        AssertThat(moonOut.Z).IsGreater(moonSpec.Z);
-        AssertThat(moonOut.X).IsLess(0.0f);
-        AssertThat(Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(moonOut).X).IsGreaterEqual(-1e-4f);
-
-        Vector3 magicOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
-            new Vector3(0.20f, 0.65f, 2.20f), Headroom, 1.0f, allowNegativeScRgb: true);
-        AssertThat(magicOut.X).IsLess(0.0f);
-        AssertThat(Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(magicOut).X).IsGreaterEqual(-1e-4f);
+        // Luminous warm lanterns/flames/sunsets, turquoise water, emerald canopy, moonlight glints,
+        // crimson banners, and Will magic cross into Display-P3 / Rec.2020 while staying >= 0 in Rec.2020.
+        Vector3[] wideGamutSamples =
+        {
+            new(0.75f, 0.32f, 0.08f), // warm lantern on stone
+            new(1.25f, 0.58f, 0.16f), // bright lantern wall
+            new(2.20f, 0.72f, 0.06f), // torch flame core
+            new(1.40f, 0.62f, 0.18f), // golden sunset cloud
+            new(0.18f, 0.68f, 0.85f), // turquoise lake water
+            new(0.14f, 0.52f, 0.11f), // emerald sunlit canopy
+            new(0.08f, 0.20f, 0.55f), // moonlit water glint
+            new(0.15f, 0.55f, 1.90f), // arcane blue Will magic
+            new(0.65f, 0.09f, 0.07f), // crimson banner / poppy
+        };
+        foreach (Vector3 wg in wideGamutSamples)
+        {
+            Vector3 wOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
+                wg, Headroom, 1.0f, allowNegativeScRgb: true);
+            float min709 = MathF.Min(wOut.X, MathF.Min(wOut.Y, wOut.Z));
+            Vector3 w2020 = Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(wOut);
+            float min2020 = MathF.Min(w2020.X, MathF.Min(w2020.Y, w2020.Z));
+            AssertThat(min709).IsLess(0.0f);
+            AssertThat(min2020).IsGreater(0.0f);
+        }
     }
 
     [TestCase]
     public void TestCelestialSunAndMoonCalibration()
     {
         AssertThat(Refii.Lighting.Engine_LevelLighting.ModernBaseDaylightSunBoost).IsEqualApprox(1.70f, 1e-5f);
+        AssertThat(Refii.Lighting.Engine_LevelLighting.ModernBaseMoonlightBoost).IsEqualApprox(2.55f, 1e-5f);
+        AssertThat(Refii.Lighting.Engine_LevelLighting.ModernMoonlightEnergyFloor).IsEqualApprox(0.55f, 1e-5f);
 
-        // Bower Lake weak authored moonlight (0.05) lifts cleanly to ModernMoonlightEnergyFloor (~0.42).
+        // Bower Lake weak authored moonlight (0.05) lifts cleanly to ModernMoonlightEnergyFloor (0.55).
         float lakeMoon = Refii.Lighting.Engine_LevelLighting.ComputeModernCelestialEnergy(
             0.05f, modernModel: true, hasSky: true, sunElevationY: -0.30f, lightElevationY: 0.40f);
         AssertThat(lakeMoon).IsEqualApprox(Refii.Lighting.Engine_LevelLighting.ModernMoonlightEnergyFloor, 1e-4f);
 
-        // Bowerstone Market moonlight (0.313) scales by ModernBaseMoonlightBoost (2.25x -> ~0.704).
+        // Bowerstone Market moonlight (0.313) scales by ModernBaseMoonlightBoost (2.55x -> ~0.798).
         float marketMoon = Refii.Lighting.Engine_LevelLighting.ComputeModernCelestialEnergy(
             0.313f, modernModel: true, hasSky: true, sunElevationY: -0.30f, lightElevationY: 0.40f);
         AssertThat(marketMoon).IsEqualApprox(
@@ -1376,5 +1397,23 @@ public class HdrTonemapTests
         Color moonOut = Refii.Lighting.Engine_LevelLighting.ResolveModernCelestialColour(
             moonRaw, sunElevationY: -0.30f, lightElevationY: 0.40f, modernModel: true);
         AssertThat(moonOut.B - moonOut.R).IsGreater(moonRaw.B - moonRaw.R);
+
+        // Nocturnal sky sheen lifts blue radiance & sapphire chroma in Modern mode while Classic stays unchanged.
+        var nightTheme = new Refii.Level.SkyTheme { HasRayleigh = true, Rayleigh = 1.0f, HasMie = true, Mie = 0.85f, HasSunIntensity = true, SunIntensity = 1.0f };
+        nightTheme.SkyColour[0] = 0.08f; nightTheme.SkyColour[1] = 0.16f; nightTheme.SkyColour[2] = 0.42f;
+        nightTheme.ComplementaryColour[0] = 0.12f; nightTheme.ComplementaryColour[1] = 0.22f; nightTheme.ComplementaryColour[2] = 0.50f;
+        var nightFrame = new Refii.Level.SkyFrame();
+        Array.Copy(nightTheme.SkyColour, nightFrame.SkyTop, 3);
+        Array.Copy(nightTheme.ComplementaryColour, nightFrame.SkyBottom, 3);
+        nightFrame.SkyParams[0] = 1.0f;
+        nightFrame.SkyParams[2] = 1.0f;
+        nightFrame.SkyParams[3] = 0.85f;
+        nightFrame.SunDirection[1] = -0.35f;
+        Refii.Level.AtmosphereState nightState = Refii.Level.Engine_SkyAtmosphere.Compute(
+            Refii.Level.Engine_SkyAtmosphere.FromFrame(nightFrame, nightTheme));
+        Refii.Level.Engine_SkyAtmosphere.SampleInScatter(nightState, 0.5f, modernSky: false, out float cNr, out _, out float cNb);
+        Refii.Level.Engine_SkyAtmosphere.SampleInScatter(nightState, 0.5f, modernSky: true, out float mNr, out _, out float mNb);
+        AssertThat(mNb).IsGreater(cNb * 1.25f);
+        AssertThat(mNb - mNr).IsGreater(cNb - cNr);
     }
 }

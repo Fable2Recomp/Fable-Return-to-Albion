@@ -1425,9 +1425,9 @@ void fragment() {
 							vec3 refl_chroma = sky_luma > 0.04 ? (sky_refl / sky_luma) : vec3(1.0, 0.88, 0.68);
 							vec3 glint_tint = is_moon
 								? (sky_luma > 0.025
-									? mix(clamp(refl_chroma, vec3(0.55), vec3(1.45)), vec3(0.90, 0.94, 1.0), 0.72)
-									: vec3(0.90, 0.94, 1.0))
-								: mix(clamp(refl_chroma, vec3(0.25), vec3(2.4)), vec3(1.0, 0.92, 0.78), 0.45);
+									? mix(clamp(refl_chroma, vec3(0.35), vec3(1.85)), vec3(0.68, 0.84, 1.08), 0.35)
+									: vec3(0.68, 0.84, 1.08))
+								: mix(clamp(refl_chroma, vec3(0.25), vec3(2.4)), vec3(1.0, 0.90, 0.72), 0.32);
 							float hdr_glint_gain = mix(1.0, hdr_headroom, is_moon ? 0.65 : 0.82);
 							float base_peak = is_moon ? 5.2 : 14.5;
 							pre_horizon_glint_hdr = glint_tint
@@ -1574,12 +1574,12 @@ void light() {
 					vec3 cel_fog_floor = vec3(exp(-dist_view * 0.00065));
 					spec_fog = mix(fog_trans, max(sqrt(max(fog_trans, vec3(0.0))), cel_fog_floor), 0.78 * cel_boost);
 				} else {
-					float f_lamp = 0.12 + (0.88 * pow(1.0 - vdh, 4.0));
+					float f_lamp = 0.16 + (0.84 * pow(1.0 - vdh, 4.0));
 					float a_lamp = clamp((ROUGHNESS * 1.8) + 0.12, 0.14, 0.45);
 					float a2_l = a_lamp * a_lamp;
 					float denom_l = (ndh * ndh * (a2_l - 1.0)) + 1.0;
 					float D_l = a2_l / max(PI * denom_l * denom_l, 1e-5);
-					spec_brdf = ((min(D_s * Vis_s, 18.0) * 0.52) + (D_l * 0.28)) * f_lamp;
+					spec_brdf = ((min(D_s * Vis_s, 36.0) * 0.78) + (D_l * 0.42)) * f_lamp;
 				}
 
 				SPECULAR_LIGHT += radiance * (spec_brdf * ndl_spec * spec_weight) * spec_fog;
