@@ -45,17 +45,18 @@ public sealed class FullShaderSpecialisationTests
     }
 
     [TestCase]
-    public void MatteMaterialStripsSpecularOnlyWhenSurfaceWeatherIsOff()
+    public void MatteAndPbrMaterialsShareSingleStandardArchetypeWhileWeatherStaysSpecialized()
     {
         string[] dry = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(specular: false), surfaceWeather: false, cloudShadows: false);
-        string[] wet = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(specular: false), surfaceWeather: true, cloudShadows: false);
         string[] withSpec = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(specular: true), surfaceWeather: false, cloudShadows: false);
-        string[] pbr = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(pbr: true, orm: true), surfaceWeather: false, cloudShadows: false);
+        string[] pbr = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(pbr: true, orm: true, emission: true, normalMap: true), surfaceWeather: false, cloudShadows: false);
+        string[] wet = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(specular: false), surfaceWeather: true, cloudShadows: false);
 
-        AssertThat(dry.Contains("FABLE_SPEC_NO_SPECULAR")).IsTrue();
-        AssertThat(wet.Contains("FABLE_SPEC_NO_SPECULAR")).IsFalse();
-        AssertThat(withSpec.Contains("FABLE_SPEC_NO_SPECULAR")).IsFalse();
-        AssertThat(pbr.Contains("FABLE_SPEC_NO_SPECULAR")).IsFalse();
+        AssertThat(withSpec).IsEqual(dry);
+        AssertThat(pbr).IsEqual(dry);
+        AssertThat(dry.Contains("FABLE_SPEC_NO_WEATHER")).IsTrue();
+        AssertThat(wet.Contains("FABLE_SPEC_NO_WEATHER")).IsFalse();
+        AssertThat(dry.Contains("FABLE_SPEC_NO_SPECULAR")).IsFalse();
     }
 
     [TestCase]
@@ -98,8 +99,7 @@ public sealed class FullShaderSpecialisationTests
 
         AssertThat(composed.Contains("#define FABLE_SPEC_NO_GLASS\n", StringComparison.Ordinal)).IsTrue();
         AssertThat(composed.Contains("#define FABLE_SPEC_NO_WEATHER\n", StringComparison.Ordinal)).IsTrue();
-        AssertThat(composed.Contains("#define FABLE_SPEC_NO_ENVMAP\n", StringComparison.Ordinal)).IsTrue();
-        AssertThat(composed.Contains("#define FABLE_SPEC_NO_SPECULAR\n", StringComparison.Ordinal)).IsTrue();
+        AssertThat(composed.Contains("#define FABLE_SPEC_NO_CLOUD_SHADOW\n", StringComparison.Ordinal)).IsTrue();
         AssertThat(composed.Contains("#define FABLE_LITE\n", StringComparison.Ordinal)).IsFalse();
         AssertThat(composed.Contains("#define FABLE_SPEC_NO_NORMAL_MAP\n", StringComparison.Ordinal)).IsFalse();
     }

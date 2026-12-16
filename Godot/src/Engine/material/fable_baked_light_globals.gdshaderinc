@@ -7,6 +7,7 @@ global uniform sampler2D fable_baked_light_table : filter_nearest, repeat_disabl
 global uniform vec4 fable_baked_light_grid_min = vec4(0.0);
 global uniform vec4 fable_baked_light_grid_inv = vec4(1.0, 1.0, 1.0, 0.0);
 global uniform vec4 fable_baked_light_grid_dims = vec4(0.0);
+global uniform vec4 fable_static_shadow_atlas_inv_size = vec4(4.0, 4.0, 0.25, 0.0);
 
 bool fable_baked_grid_fetch_cell(
 	vec3 world_pos,

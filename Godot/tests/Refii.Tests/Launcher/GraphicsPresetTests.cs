@@ -337,7 +337,7 @@ public sealed class GraphicsPresetTests
 
         AssertThat(fwdUltraLow["glass_quality"]).IsEqual("low");
         AssertThat(fwdLow["glass_quality"]).IsEqual("balanced");
-        AssertThat(fwdBalanced["glass_quality"]).IsEqual("high");
+        AssertThat(fwdBalanced["glass_quality"]).IsEqual("balanced");
         AssertThat(fwdHigh["glass_quality"]).IsEqual("high");
         AssertThat(fwdUltra["glass_quality"]).IsEqual("ultra");
 

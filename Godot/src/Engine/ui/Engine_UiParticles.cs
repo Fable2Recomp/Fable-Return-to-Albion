@@ -212,6 +212,10 @@ void fragment() {
 		if (_anchors.Count > 0)
 		{
 			FableFx.WarmBank();
+			if (!Engine_AppRoot.IsTestHost && IsInsideTree())
+			{
+				EnsureStage();
+			}
 		}
 
 		string said = $"{Label}:{_anchors.Count}";
@@ -561,6 +565,7 @@ void fragment() {
 		_view = new SubViewport
 		{
 			Name = "GlintView",
+			Size = new Vector2I(2, 2),
 			OwnWorld3D = true,
 			TransparentBg = true,
 			RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,

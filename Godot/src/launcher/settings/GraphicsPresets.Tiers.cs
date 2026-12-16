@@ -103,7 +103,7 @@ public static partial class GraphicsPresets
             bakedLightRange: "150.0", bakedShadowRange: "60.0",
             terrainAoResolution: "4096", staticShadowResolution: "2048",
             fxFreezeDistance: "50", decalFadeDistance: "64", animFacialDistance: "15", fxLightLimit: "16",
-            screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "16",
+            screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "8",
             bakedLightingQuality: "medium"),
         High => BuildForwardTier(
             propDrawScale: "1.35", propCullScale: "1.05", propCullMinPixels: "2", meshLodPixels: "0.65",
@@ -114,7 +114,7 @@ public static partial class GraphicsPresets
             bakedLightRange: "200.0", bakedShadowRange: "80.0",
             terrainAoResolution: "4096", staticShadowResolution: "4096",
             fxFreezeDistance: "90", decalFadeDistance: "100", animFacialDistance: "22", fxLightLimit: "32",
-            screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "16",
+            screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "8",
             bakedLightingQuality: "high"),
         Ultra => BuildForwardTier(
             propDrawScale: "1.65", propCullScale: "1.25", propCullMinPixels: "0", meshLodPixels: "0.4",
@@ -125,7 +125,7 @@ public static partial class GraphicsPresets
             bakedLightRange: "260.0", bakedShadowRange: "110.0",
             terrainAoResolution: "8192", staticShadowResolution: "4096",
             fxFreezeDistance: "140", decalFadeDistance: "150", animFacialDistance: "32", fxLightLimit: "0",
-            screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "16",
+            screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "8",
             bakedLightingQuality: "ultra"),
         _ => throw new ArgumentOutOfRangeException(nameof(preset), preset, null),
     };

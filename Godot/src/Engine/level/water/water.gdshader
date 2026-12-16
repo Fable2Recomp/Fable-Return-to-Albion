@@ -537,14 +537,14 @@ float water_sample_static_shadow_fast(vec3 light_to_world, float d, vec3 atlas_r
 		return 1.0;
 	}
 
-	ivec3 atlas_dims = textureSize(fable_static_shadow_atlas, 0);
-	vec2 atlas_size = vec2(max(atlas_dims.xy, ivec2(4)));
-	int layer_i = clamp(int(round(layer)), 0, max(atlas_dims.z - 1, 0));
+	vec2 atlas_size = max(fable_static_shadow_atlas_inv_size.xy, vec2(4.0));
+	ivec2 atlas_dims_xy = ivec2(atlas_size);
+	int layer_i = clamp(int(floor(layer + 0.5)), 0, int(max(fable_static_shadow_atlas_inv_size.w, 0.0)));
 
 	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
 	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
 	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
-	ivec2 tile_max = min(max(atlas_dims.xy - ivec2(1), ivec2(0)), inner_max);
+	ivec2 tile_max = min(max(atlas_dims_xy - ivec2(1), ivec2(0)), inner_max);
 
 	float bias = max(0.006, d * 0.0022);
 	float tap_softness = max(0.008, d * 0.0022);
@@ -560,14 +560,14 @@ float water_sample_static_shadow(vec3 light_to_world, float d, float atten, vec3
 		return 1.0;
 	}
 
-	ivec3 atlas_dims = textureSize(fable_static_shadow_atlas, 0);
-	vec2 atlas_size = vec2(max(atlas_dims.xy, ivec2(4)));
-	int layer_i = clamp(int(round(layer)), 0, max(atlas_dims.z - 1, 0));
+	vec2 atlas_size = max(fable_static_shadow_atlas_inv_size.xy, vec2(4.0));
+	ivec2 atlas_dims_xy = ivec2(atlas_size);
+	int layer_i = clamp(int(floor(layer + 0.5)), 0, int(max(fable_static_shadow_atlas_inv_size.w, 0.0)));
 
 	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
 	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
 	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
-	ivec2 tile_max = min(max(atlas_dims.xy - ivec2(1), ivec2(0)), inner_max);
+	ivec2 tile_max = min(max(atlas_dims_xy - ivec2(1), ivec2(0)), inner_max);
 
 	float tile_texels = max(atlas_rect.z * atlas_size.x, 16.0);
 	float texel_angle = 3.6 / tile_texels;
@@ -652,22 +652,21 @@ void water_eval_one_baked_light(
 		return;
 	}
 
+	vec4 r0 = texelFetch(fable_baked_light_table, ivec2(slot, 0), 0);
+	float stated_range = r0.w;
+	vec3 to_light = r0.xyz - world_pos;
+	float dist_sq = dot(to_light, to_light);
+	if (stated_range <= 1e-3 || dist_sq >= stated_range * stated_range) {
+		return;
+	}
+
 	vec4 r1 = texelFetch(fable_baked_light_table, ivec2(slot, 1), 0);
 	if (max(r1.r, max(r1.g, r1.b)) <= 1e-5) {
 		return;
 	}
 
-	vec4 r4 = texelFetch(fable_baked_light_table, ivec2(slot, 4), 0);
-	if (r4.y > 1.5) {
-		return;
-	}
-
-	vec4 r0 = texelFetch(fable_baked_light_table, ivec2(slot, 0), 0);
-	vec3 to_light = r0.xyz - world_pos;
-	float dist_sq = dot(to_light, to_light);
-	float stated_range = r1.w;
-	float node_range = max(r0.w, 1e-3);
-	if (stated_range <= 1e-3 || dist_sq >= stated_range * stated_range) {
+	int flags = int(r1.w + 0.5);
+	if ((flags & 3) == 2) {
 		return;
 	}
 
@@ -680,18 +679,25 @@ void water_eval_one_baked_light(
 	}
 
 	float cone_atten = 1.0;
-	vec4 r3 = texelFetch(fable_baked_light_table, ivec2(slot, 3), 0);
-	if (r3.w > -1.5) {
-		float cos_a = dot(-L, r3.xyz);
-		cone_atten = clamp((cos_a - r3.w) / max(1.0 - r3.w, 1e-4), 0.0, 1.0);
-		if (cone_atten <= 1e-4) {
-			return;
+	if ((flags & 4) != 0) {
+		vec4 r3 = texelFetch(fable_baked_light_table, ivec2(slot, 3), 0);
+		if (r3.w > -1.5) {
+			float cos_a = dot(-L, r3.xyz);
+			cone_atten = clamp((cos_a - r3.w) / max(1.0 - r3.w, 1e-4), 0.0, 1.0);
+			if (cone_atten <= 1e-4) {
+				return;
+			}
 		}
 	}
 
 	float u_s = clamp(dist / max(stated_range, 1e-3), 0.0, 1.0);
 	float w_s = 1.0 - (u_s * u_s * u_s * u_s);
 	w_s *= w_s;
+	float node_range = stated_range;
+	if ((flags & 32) != 0) {
+		vec4 r4 = texelFetch(fable_baked_light_table, ivec2(slot, 4), 0);
+		node_range = max(r4.y, 1e-3);
+	}
 	float u_n = clamp(dist / node_range, 0.0, 1.0);
 	float w_n = 1.0 - (u_n * u_n * u_n * u_n);
 	w_n *= w_n;
@@ -704,12 +710,16 @@ void water_eval_one_baked_light(
 	}
 
 	float shadow = 1.0;
-	vec4 r2 = texelFetch(fable_baked_light_table, ivec2(slot, 2), 0);
-	if (r2.z > 0.0 && r4.z > 0.001) {
-		float raw_shadow = water_sample_static_shadow_fast(-to_light, dist, r2.xyz, r2.w);
-		shadow = mix(1.0, raw_shadow, r4.z);
-		if (shadow <= 1e-4) {
-			return;
+	if ((flags & 16) != 0) {
+		vec4 r2 = texelFetch(fable_baked_light_table, ivec2(slot, 2), 0);
+		float layer_f = floor(r2.w + 1e-4);
+		float shadow_fade = clamp((r2.w - layer_f) * (1.0 / 0.995), 0.0, 1.0);
+		if (r2.z > 0.0 && shadow_fade > 0.001) {
+			float raw_shadow = water_sample_static_shadow_fast(-to_light, dist, r2.xyz, layer_f);
+			shadow = mix(1.0, raw_shadow, shadow_fade);
+			if (shadow <= 1e-4) {
+				return;
+			}
 		}
 	}
 
@@ -749,6 +759,11 @@ void water_add_baked_direct_lights(
 	vec3 base_albedo,
 	inout vec3 lit_emissive
 ) {
+	int zone_header = int(fable_baked_light_grid_min.w + 0.5);
+	if (zone_header >= 4 && (zone_header & 1) == 0) {
+		return;
+	}
+
 	vec4 g0;
 	vec4 g1;
 	bool has_g1;

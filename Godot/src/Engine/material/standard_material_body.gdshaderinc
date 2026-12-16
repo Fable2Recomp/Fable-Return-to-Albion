@@ -349,7 +349,7 @@ instance uniform float xr_fade_alpha : instance_index(13) = 1.0;
 varying FABLE_TREE_FADE_QUAL float v_tree_fade;
 #endif
 varying float v_combined_ao;
-#if !defined(FABLE_LITE) || !defined(FABLE_SOLID)
+#if (!defined(FABLE_LITE) || !defined(FABLE_SOLID)) && !(defined(FABLE_SPEC_NOT_GRASS) && defined(FABLE_SPEC_NOT_FOLIAGE))
 varying float v_model_height;
 #endif
 #ifdef FABLE_LITE_VERTEX_FOG
@@ -390,7 +390,7 @@ void vertex() {
         NORMAL = normalize(mix(FABLE_MODEL_NORMAL, bent, w));
     }
 #endif
-#if !defined(FABLE_LITE) || !defined(FABLE_SOLID)
+#if (!defined(FABLE_LITE) || !defined(FABLE_SOLID)) && !(defined(FABLE_SPEC_NOT_GRASS) && defined(FABLE_SPEC_NOT_FOLIAGE))
     v_model_height = FABLE_MODEL_HEIGHT(VERTEX);
 #endif
     float tree_fade = 1.0;
@@ -781,7 +781,7 @@ void fragment() {
     float lite_plant_terr_ao = 1.0;
     float lite_plant_root_ao = 1.0;
 #if (!defined(FABLE_LITE) || (!defined(FABLE_SOLID) && !defined(FABLE_VERTEX_GROUND_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO) && !defined(FABLE_LITE_NO_TERRAIN_GROUND_AO) && !defined(FABLE_LITE_NO_BAKED_AO))) && !defined(FABLE_TRANSLUCENT)
-#ifndef FABLE_TREE_WIND
+#if !defined(FABLE_TREE_WIND) && !(defined(FABLE_SPEC_NOT_GRASS) && defined(FABLE_SPEC_NOT_FOLIAGE))
     if (FABLE_GRASS || FABLE_FOLIAGE) {
         vec2 terr_ao_h = fable_sample_terrain_ao_and_height(fable_world);
         float terr_fade = 1.0 - smoothstep(0.10, 0.75, abs(fable_world.y - terr_ao_h.y));
@@ -1167,49 +1167,51 @@ void fragment() {
 	// `albedo * (direct + bake)`: 1 = bake only, 2 = direct only, 3 = raw albedo,
 	// 4 = the normal-map darken term. Specular still rides modes 1/3/4 — minor.
 #ifdef FABLE_LITE_DEBUG_VIEWS
-	if (fable_light_debug == 1) {
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 2) {
-		EMISSION = vec3(0.0);
-	} else if (fable_light_debug == 3) {
-		EMISSION = alb.rgb;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 4) {
-		EMISSION = darken;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 5) {
-		// WHICH BAKE MODE THIS SURFACE TOOK: red = flat ambient (0), yellow = probe (1),
-		// magenta = mode 2, green = vertex bake (3), blue = texture lightmap (4).
-		float m = lightmap_colour.w;
-		vec3 tag = m > 3.5 ? vec3(0.1, 0.3, 1.0)
-			: m > 2.5 ? vec3(0.1, 1.0, 0.1)
-			: m > 1.5 ? vec3(1.0, 0.1, 1.0)
-			: m > 0.5 ? vec3(1.0, 1.0, 0.1)
-			: vec3(1.0, 0.1, 0.1);
-		EMISSION = tag;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 6 || fable_light_debug == 7) {
-		// 6: the directional SHADOW TERM alone; 7: signed NdotL — light() writes them into
-		// DIFFUSE_LIGHT, and a white albedo with no emission lets them through unscaled.
-		EMISSION = vec3(0.0);
-		ALBEDO = vec3(1.0);
-	} else if (fable_light_debug == 9) {
-		// 9: every light's direct term on a WHITE albedo — the summed light itself, unscaled.
-		EMISSION = vec3(0.0);
-		ALBEDO = vec3(1.0);
-	} else if (fable_light_debug == 10) {
-		// WHICH WAY THE RASTERISER SAYS THIS FACE POINTS: green front, red back. Culling is off, so
-		// a surface wound inside out still draws; the only sign is that its normal is negated above.
-		EMISSION = FRONT_FACING ? vec3(0.1, 1.0, 0.1) : vec3(1.0, 0.1, 0.1);
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 8) {
-		// The VIEW-SPACE NORMAL as colour — the terrain-parity diagnostic.
-		EMISSION = (NORMAL * 0.5) + 0.5;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 11) {
-		// 11: combined ambient occlusion (micro-cavity ORM AO * baked vertex/inter-object AO).
-		EMISSION = vec3(combined_ao);
-		ALBEDO = vec3(0.0);
+	if (fable_light_debug != 0) {
+		if (fable_light_debug == 1) {
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 2) {
+			EMISSION = vec3(0.0);
+		} else if (fable_light_debug == 3) {
+			EMISSION = alb.rgb;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 4) {
+			EMISSION = darken;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 5) {
+			// WHICH BAKE MODE THIS SURFACE TOOK: red = flat ambient (0), yellow = probe (1),
+			// magenta = mode 2, green = vertex bake (3), blue = texture lightmap (4).
+			float m = lightmap_colour.w;
+			vec3 tag = m > 3.5 ? vec3(0.1, 0.3, 1.0)
+				: m > 2.5 ? vec3(0.1, 1.0, 0.1)
+				: m > 1.5 ? vec3(1.0, 0.1, 1.0)
+				: m > 0.5 ? vec3(1.0, 1.0, 0.1)
+				: vec3(1.0, 0.1, 0.1);
+			EMISSION = tag;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 6 || fable_light_debug == 7) {
+			// 6: the directional SHADOW TERM alone; 7: signed NdotL — light() writes them into
+			// DIFFUSE_LIGHT, and a white albedo with no emission lets them through unscaled.
+			EMISSION = vec3(0.0);
+			ALBEDO = vec3(1.0);
+		} else if (fable_light_debug == 9) {
+			// 9: every light's direct term on a WHITE albedo — the summed light itself, unscaled.
+			EMISSION = vec3(0.0);
+			ALBEDO = vec3(1.0);
+		} else if (fable_light_debug == 10) {
+			// WHICH WAY THE RASTERISER SAYS THIS FACE POINTS: green front, red back. Culling is off, so
+			// a surface wound inside out still draws; the only sign is that its normal is negated above.
+			EMISSION = FRONT_FACING ? vec3(0.1, 1.0, 0.1) : vec3(1.0, 0.1, 0.1);
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 8) {
+			// The VIEW-SPACE NORMAL as colour — the terrain-parity diagnostic.
+			EMISSION = (NORMAL * 0.5) + 0.5;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 11) {
+			// 11: combined ambient occlusion (micro-cavity ORM AO * baked vertex/inter-object AO).
+			EMISSION = vec3(combined_ao);
+			ALBEDO = vec3(0.0);
+		}
 	}
 #endif
 #ifdef FABLE_LITE_NM_DIRECT

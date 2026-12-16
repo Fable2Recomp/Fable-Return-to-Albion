@@ -114,7 +114,12 @@ public partial class Engine_LightShadowBudget
 
 		using (Refii.Core.Engine_FramePhases.Measure("budget.rank"))
 		{
-			Engine_LevelLights.SnapshotLights(_lights);
+			int regGen = Engine_LevelLights.LightRegistryGeneration;
+			if (regGen != _lastSnapshotRegistryGen)
+			{
+				_lastSnapshotRegistryGen = regGen;
+				Engine_LevelLights.SnapshotLights(_lights);
+			}
 			if (_lights.Count == 0)
 			{
 				for (int i = 0; i < _count; i++)
@@ -166,23 +171,32 @@ public partial class Engine_LightShadowBudget
 		{
 			return;
 		}
+
 		bool hasMist = (Refii.Level.Engine_ModernMist.Instance?.Drawn ?? 0) > 0;
 		if (!Engine_VolumetricLightShafts.HasActiveMedium && !hasMist)
 		{
-			_cachedShaftValid = false;
-			ActiveVolumetricShafts = 0;
-			ActiveNearShaftCount = 0;
-			ActiveFarShaftCount = 0;
+			ResetVolumetricShaftTelemetry(clearMid: true);
 			Engine_VolumetricLightShafts.HideVolume();
 			return;
 		}
 
-		if (!LightsEnabled || _count == 0)
+		if (!LightsEnabled || (_count == 0 && !hasMist))
 		{
-			_cachedShaftValid = false;
-			ActiveVolumetricShafts = 0;
-			ActiveNearShaftCount = 0;
-			ActiveFarShaftCount = 0;
+			ResetVolumetricShaftTelemetry(clearMid: true);
+			Engine_VolumetricLightShafts.HideVolume();
+			return;
+		}
+
+		float closeRange = Engine_VolumetricLightShafts.ConfiguredCloseRange;
+		float midRange = Engine_VolumetricLightShafts.ConfiguredMidRange;
+		float farRange = Engine_VolumetricLightShafts.ConfiguredFarRange;
+		bool anyRangeEnabled = closeRange > 0.01f || midRange > 0.01f || farRange > 0.01f;
+
+		if (!anyRangeEnabled && !hasMist)
+		{
+			ResetVolumetricShaftTelemetry(clearMid: true);
+			HiZCulledVolumetricShafts = 0;
+			_cachedFullHiZCulledVolumetricShafts = 0;
 			Engine_VolumetricLightShafts.HideVolume();
 			return;
 		}
@@ -200,34 +214,61 @@ public partial class Engine_LightShadowBudget
 			Engine_LightingFrame.ModernModel,
 			Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable3);
 
-		int maxShafts = Engine_VolumetricLightShafts.EffectiveMaxActiveShaftLights(
-			Engine_LevelLighting.SunShadowMap,
-			Engine_VolumetricLightShafts.ConfiguredShaftLimit);
-
-		float fogRangeCap = MaxLightDistance > 0f
-			? MathF.Min(Engine_VolumetricLightShafts.MaxFogRangeMetres, MaxLightDistance)
-			: Engine_VolumetricLightShafts.MaxFogRangeMetres;
-		bool farEnabled = Engine_LevelStaticLighting.HasActiveBakedLights &&
+		int maxCloseShafts = closeRange > 0.01f
+			? Math.Min(
+				Engine_VolumetricLightShafts.EffectiveMaxActiveShaftLights(
+					Engine_LevelLighting.SunShadowMap,
+					Engine_VolumetricLightShafts.ConfiguredShaftLimit),
+				Engine_VolumetricLightShafts.MaxCloseLights)
+			: 0;
+		int maxMidShafts = midRange > (closeRange > 0.01f ? closeRange + 0.01f : 0.01f)
+			? Engine_VolumetricLightShafts.MaxMidLights
+			: 0;
+		bool farTierEnabled = Engine_LevelStaticLighting.HasActiveBakedLights &&
 			VolumetricFarShaftLimit > 0 &&
 			!Refii.Core.Engine_Platform.IsMobileRenderer &&
-			Engine_LevelStaticLighting.Current is not null;
-		if (maxShafts <= 0 && !farEnabled)
+			Engine_LevelStaticLighting.Current is not null &&
+			farRange > MathF.Max(midRange, closeRange) + 0.01f;
+		int maxFarShafts = farTierEnabled
+			? Math.Min(VolumetricFarShaftLimit, Engine_VolumetricLightShafts.MaxFarLights)
+			: 0;
+
+		if ((maxCloseShafts <= 0 && maxMidShafts <= 0 && maxFarShafts <= 0) || !Engine_VolumetricLightShafts.HasActiveMedium || !LightsEnabled || _count == 0)
 		{
-			_cachedShaftValid = false;
-			ActiveVolumetricShafts = 0;
-			ActiveNearShaftCount = 0;
-			ActiveFarShaftCount = 0;
-			HiZCulledVolumetricShafts = 0;
-			Engine_VolumetricLightShafts.HideVolume();
+			ResetVolumetricShaftTelemetry(clearMid: true);
+			Engine_VolumetricLightShafts.HideNearVolume();
+			Engine_VolumetricLightShafts.HideMidVolume();
+			if (hasMist)
+			{
+				int onlyMistCount = Refii.Level.Engine_ModernMist.Instance?.SnapshotVolumes(_mistInputs) ?? 0;
+				if (onlyMistCount > 0)
+				{
+					Engine_VolumetricLightShafts.UpdateFar(
+						MathF.Max(farRange, Engine_VolumetricLightShafts.DefaultMidRangeMetres),
+						ReadOnlySpan<Engine_VolumetricLightShafts.FarVolumetricLightGpu>.Empty,
+						_mistInputs.AsSpan(0, onlyMistCount),
+						midLightCount: 0);
+				}
+				else
+				{
+					Engine_VolumetricLightShafts.HideFarVolume();
+				}
+			}
+			else
+			{
+				Engine_VolumetricLightShafts.HideFarVolume();
+			}
 			return;
 		}
 
-		float nearRange = farEnabled
-			? MathF.Min(Engine_VolumetricLightShafts.DefaultNearVolumetricRange, fogRangeCap)
-			: fogRangeCap;
-		float farRange = farEnabled
-			? MathF.Min(MaxBakedLightDistance, Engine_VolumetricLightShafts.MaxFarVolumetricRangeMetres)
-			: 0.0f;
+		bool ultraMidHalfRes = maxMidShafts > 0 &&
+			!Refii.Core.Engine_Platform.IsMobileRenderer;
+
+		float maxReachedRange = farTierEnabled
+			? farRange
+			: (maxMidShafts > 0 ? midRange : closeRange);
+		float effectiveMidMax = MathF.Max(midRange, Engine_VolumetricLightShafts.DefaultCloseRangeMetres);
+		float effectiveFarMax = MathF.Max(maxReachedRange, effectiveMidMax);
 
 		int metaGen = Engine_LevelLights.LightMetaGeneration;
 		int zoneGen = Engine_LightZones.Generation;
@@ -243,23 +284,32 @@ public partial class Engine_LightShadowBudget
 
 		if (reuseRanking &&
 			_cachedShaftValid &&
-			_cachedShaftMax == maxShafts &&
+			_cachedShaftMax == maxCloseShafts &&
 			_cachedShaftFixtureCount == _count &&
 			_cachedShaftMetaGen == metaGen &&
 			_cachedShaftZoneGen == zoneGen &&
 			_shaftMediumGen == mediumGen &&
 			_shaftAtlasGen == atlasGen &&
 			_cachedShaftInterior == interior &&
-			_cachedShaftHeroZone == heroZone)
+			_cachedShaftHeroZone == heroZone &&
+			_cachedUltraMidHalfRes == ultraMidHalfRes &&
+			MathF.Abs(_cachedCloseRange - closeRange) <= 0.01f &&
+			MathF.Abs(_cachedMidRange - midRange) <= 0.01f &&
+			MathF.Abs(_cachedFarRange - farRange) <= 0.01f)
 		{
-			mistCount = Refii.Level.Engine_ModernMist.Instance?.SnapshotVolumes(_mistInputs) ?? 0;
-			capsuleCount = Refii.Game.GameEntities.SnapshotVolumetricCasters(
-				eye, Engine_VolumetricLightShafts.MaxFogRangeMetres, _capsuleInputs);
-			capsuleSpan = _capsuleInputs.AsSpan(0, capsuleCount);
+			mistCount = hasMist ? (Refii.Level.Engine_ModernMist.Instance?.SnapshotVolumes(_mistInputs) ?? 0) : 0;
+			if (_cachedShaftCount > 0)
+			{
+				capsuleCount = Refii.Game.GameEntities.SnapshotVolumetricCasters(
+					eye, MathF.Max(closeRange + 8.0f, 16.0f), _capsuleInputs);
+				capsuleSpan = _capsuleInputs.AsSpan(0, capsuleCount);
+			}
 
 			int fastOut = 0;
-			int fastHiZCulled = 0;
+			int fastMidOut = 0;
+			int fastFarOut = 0;
 			bool cacheStale = false;
+
 			for (int s = 0; s < _cachedShaftCount && fastOut < _shaftInputs.Length; s++)
 			{
 				int fi = _cachedShaftFixtures[s];
@@ -270,39 +320,20 @@ public partial class Engine_LightShadowBudget
 				}
 
 				ref Fixture f = ref _fixtures[fi];
-				if (!GodotObject.IsInstanceValid(f.Node) || !f.InTree || !f.GuestActive ||
-					f.UnscaledBaseEnergy <= 0.0001f || f.VolumetricFogScale <= 0.0f ||
-					Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(f.Node.GetInstanceId()))
+				if (!IsVolumetricFixtureEligible(in f))
 				{
 					cacheStale = true;
 					break;
 				}
 
-				Refii.Core.Engine_VisibilityOracle.VisibilityTier volTier = f.VolumetricSlot >= 0
-					? Refii.Core.Engine_VisibilityOracle.Query(f.VolumetricSlot)
-					: (f.VisibilitySlot >= 0
-						? Refii.Core.Engine_VisibilityOracle.Query(f.VisibilitySlot)
-						: Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear);
-				if (volTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
-				{
-					f.VolumetricOccludedTime += delta;
-				}
-				else
-				{
-					f.VolumetricOccludedTime = 0.0f;
-				}
+				Refii.Core.Engine_VisibilityOracle.VisibilityTier volTier = QueryVolumetricTier(in f);
+				bool blocked = volTier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+					or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+				float dist = DistanceToNearestEye(eye, secondEye, hasSecond, f.At);
+				Engine_VolumetricLightShafts.ComputeThreeTierWeights(
+					dist, f.Range, closeRange, midRange, farRange, out float closeW, out _, out _);
 
-				bool hizOccluded = volTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded &&
-					f.VolumetricOccludedTime >= VolumetricOcclusionGraceSeconds;
-				if (hizOccluded)
-				{
-					fastHiZCulled++;
-				}
-
-				bool blocked = hizOccluded ||
-					volTier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled
-						or Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar;
-				float targetNearFade = (f.ShaftActive && !blocked) ? 1.0f : 0.0f;
+				float targetNearFade = (f.ShaftActive && !blocked && closeW > 0.001f) ? 1.0f : 0.0f;
 				f.NearShaftFade = Mathf.MoveToward(
 					f.NearShaftFade,
 					targetNearFade,
@@ -313,20 +344,8 @@ public partial class Engine_LightShadowBudget
 					continue;
 				}
 
-				float dist = eye.DistanceTo(f.At);
-				if (hasSecond)
-				{
-					dist = MathF.Min(dist, secondEye.DistanceTo(f.At));
-				}
-				float maxDist = nearRange + f.Range;
-				float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
-				if (farEnabled)
-				{
-					Engine_VolumetricLightShafts.ComputeTierCrossfadeWeights(
-						dist, nearRange, Engine_VolumetricLightShafts.TierCrossfadeBandMetres, out distFade, out _);
-				}
-				float liveEnergy = ResolveShaftLiveEnergy(in f, distFade, volNorm) * f.NearShaftFade;
-				if (liveEnergy <= 0.0001f)
+				float liveEnergy = ResolveShaftLiveEnergy(in f, closeW, volNorm) * f.NearShaftFade;
+				if ((liveEnergy * f.VolumetricFogScale) <= 0.001f)
 				{
 					continue;
 				}
@@ -358,8 +377,70 @@ public partial class Engine_LightShadowBudget
 					HasPrecomputedMask: true);
 			}
 
-			int fastFarOut = 0;
-			if (!cacheStale && farEnabled)
+			if (!cacheStale && maxMidShafts > 0)
+			{
+				for (int s = 0; s < _cachedMidShaftCount && fastMidOut < _midShaftInputs.Length; s++)
+				{
+					int fi = _cachedMidShaftFixtures[s];
+					if ((uint)fi >= (uint)_count)
+					{
+						cacheStale = true;
+						break;
+					}
+
+					ref Fixture f = ref _fixtures[fi];
+					if (!IsVolumetricFixtureEligible(in f))
+					{
+						cacheStale = true;
+						break;
+					}
+
+					Refii.Core.Engine_VisibilityOracle.VisibilityTier volTier = QueryVolumetricTier(in f);
+					bool blocked = volTier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+						or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+					float dist = DistanceToNearestEye(eye, secondEye, hasSecond, f.At);
+					Engine_VolumetricLightShafts.ComputeThreeTierWeights(
+						dist, f.Range, closeRange, midRange, farRange, out _, out float midW, out _);
+
+					float targetMidFade = (f.MidShaftActive && !blocked && midW > 0.001f) ? 1.0f : 0.0f;
+					f.MidShaftFade = Mathf.MoveToward(
+						f.MidShaftFade,
+						targetMidFade,
+						targetMidFade > f.MidShaftFade ? fadeInStep : fadeOutStep);
+					if (f.MidShaftFade <= 0.001f)
+					{
+						f.MidShaftActive = false;
+						continue;
+					}
+
+					float midEnergy = ResolveShaftLiveEnergy(in f, midW, volNorm) * f.MidShaftFade;
+					if ((midEnergy * f.VolumetricFogScale) <= 1e-4f)
+					{
+						continue;
+					}
+
+					Engine_LightTable.TryGetLightShaftData(f.Node, f.Range, out float statedRange, out Vector4 atlasRect);
+					bool indoorFromOutside = !interior && !viewerIndoors && f.IndoorBit;
+					if (indoorFromOutside && atlasRect.Z <= 0.0f)
+					{
+						continue;
+					}
+
+					_midShaftInputs[fastMidOut++] = new Engine_VolumetricLightShafts.FarVolumetricLightGpu(
+						Position: f.At,
+						NodeRange: f.Range,
+						LinearColor: f.LinearColor,
+						Energy: midEnergy,
+						FogEnergyScale: f.VolumetricFogScale,
+						StatedRange: statedRange,
+						AtlasRect: atlasRect,
+						SpotDir: f.SpotDir,
+						SpotCosHalfAngle: f.SpotCosHalfAngle,
+						RaySteps: 0);
+				}
+			}
+
+			if (!cacheStale && farTierEnabled)
 			{
 				for (int s = 0; s < _cachedFarShaftCount && fastFarOut < _farShaftInputs.Length; s++)
 				{
@@ -371,24 +452,20 @@ public partial class Engine_LightShadowBudget
 					}
 
 					ref Fixture f = ref _fixtures[fi];
-					if (!GodotObject.IsInstanceValid(f.Node) || !f.InTree || !f.GuestActive ||
-						f.UnscaledBaseEnergy <= 0.0001f || f.VolumetricFogScale <= 0.0f ||
-						Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(f.Node.GetInstanceId()))
+					if (!IsVolumetricFixtureEligible(in f))
 					{
 						cacheStale = true;
 						break;
 					}
 
-					float dist = eye.DistanceTo(f.At);
-					if (hasSecond)
-					{
-						dist = MathF.Min(dist, secondEye.DistanceTo(f.At));
-					}
+					Refii.Core.Engine_VisibilityOracle.VisibilityTier volTier = QueryVolumetricTier(in f);
+					bool blocked = volTier is Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded
+						or Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled;
+					float dist = DistanceToNearestEye(eye, secondEye, hasSecond, f.At);
+					Engine_VolumetricLightShafts.ComputeThreeTierWeights(
+						dist, f.Range, closeRange, midRange, farRange, out _, out _, out float farW);
 
-					Engine_VolumetricLightShafts.ComputeTierCrossfadeWeights(
-						dist, nearRange, Engine_VolumetricLightShafts.TierCrossfadeBandMetres, out _, out float farW);
-					float farFade = Mathf.Clamp((farRange + f.Range - dist) / 12.0f, 0.0f, 1.0f);
-					float targetFarFade = (f.FarShaftActive && farW > 0.001f && farFade > 0.001f) ? 1.0f : 0.0f;
+					float targetFarFade = (f.FarShaftActive && !blocked && farW > 0.001f) ? 1.0f : 0.0f;
 					f.FarShaftFade = Mathf.MoveToward(
 						f.FarShaftFade,
 						targetFarFade,
@@ -399,9 +476,8 @@ public partial class Engine_LightShadowBudget
 						continue;
 					}
 
-					float flicker = Engine_LightFlicker.GetFlickerFactor(f.Node);
-					float farEnergy = f.UnscaledBaseEnergy * flicker * farW * farFade * volNorm * f.FarShaftFade;
-					if (farEnergy <= 1e-4f)
+					float farEnergy = ResolveShaftLiveEnergy(in f, farW, volNorm) * f.FarShaftFade;
+					if ((farEnergy * f.VolumetricFogScale) <= 1e-4f)
 					{
 						continue;
 					}
@@ -421,38 +497,29 @@ public partial class Engine_LightShadowBudget
 						StatedRange: statedRange,
 						AtlasRect: atlasRect,
 						SpotDir: f.SpotDir,
-						SpotCosHalfAngle: f.SpotCosHalfAngle);
+						SpotCosHalfAngle: f.SpotCosHalfAngle,
+						RaySteps: 0);
 				}
 			}
 
 			if (!cacheStale)
 			{
 				ActiveNearShaftCount = fastOut;
+				ActiveMidShaftCount = fastMidOut;
 				ActiveFarShaftCount = fastFarOut;
-				ActiveVolumetricShafts = fastOut + fastFarOut;
-				HiZCulledVolumetricShafts = fastHiZCulled;
+				ActiveVolumetricShafts = fastOut + fastMidOut + fastFarOut;
+				HiZCulledVolumetricShafts = _cachedFullHiZCulledVolumetricShafts;
 
-				if (fastOut > 0)
-				{
-					Engine_VolumetricLightShafts.Update(
-						eye,
-						_shaftInputs.AsSpan(0, fastOut),
-						_mistInputs.AsSpan(0, mistCount),
-						capsuleSpan);
-				}
-				else
-				{
-					Engine_VolumetricLightShafts.HideNearVolume();
-				}
-
-				if (fastFarOut > 0)
-				{
-					Engine_VolumetricLightShafts.UpdateFar(farRange, _farShaftInputs.AsSpan(0, fastFarOut));
-				}
-				else
-				{
-					Engine_VolumetricLightShafts.HideFarVolume();
-				}
+				PublishThreeTierSnapshots(
+					eye,
+					ultraMidHalfRes,
+					effectiveMidMax,
+					effectiveFarMax,
+					fastOut,
+					fastMidOut,
+					fastFarOut,
+					mistCount,
+					capsuleSpan);
 				return;
 			}
 		}
@@ -463,6 +530,7 @@ public partial class Engine_LightShadowBudget
 		}
 
 		int candidateCount = 0;
+		int midCandidateCount = 0;
 		int farCandidateCount = 0;
 		int hiZCulled = 0;
 		StaticLightingContainer? activeBaked = Engine_LevelStaticLighting.Current;
@@ -470,36 +538,23 @@ public partial class Engine_LightShadowBudget
 		{
 			ref Fixture f = ref _fixtures[i];
 			bool wasShaftActive = f.ShaftActive;
+			bool wasMidShaftActive = f.MidShaftActive;
 			bool wasFarShaftActive = f.FarShaftActive;
 			f.ShaftActive = false;
+			f.MidShaftActive = false;
 			f.FarShaftActive = false;
+			f.VolumetricOccludedTime = 0.0f;
 
-			if (!f.InTree || !f.GuestActive || f.UnscaledBaseEnergy <= 0.0001f || f.VolumetricFogScale <= 0.0f ||
-				Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(f.Node.GetInstanceId()))
+			if (!IsVolumetricFixtureEligible(in f))
 			{
 				f.NearShaftFade = 0.0f;
+				f.MidShaftFade = 0.0f;
 				f.FarShaftFade = 0.0f;
-				f.VolumetricOccludedTime = 0.0f;
 				continue;
 			}
 
-			Refii.Core.Engine_VisibilityOracle.VisibilityTier volTier = f.VolumetricSlot >= 0
-				? Refii.Core.Engine_VisibilityOracle.Query(f.VolumetricSlot)
-				: (f.VisibilitySlot >= 0
-					? Refii.Core.Engine_VisibilityOracle.Query(f.VisibilitySlot)
-					: Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+			Refii.Core.Engine_VisibilityOracle.VisibilityTier volTier = QueryVolumetricTier(in f);
 			if (volTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded)
-			{
-				f.VolumetricOccludedTime += delta;
-			}
-			else
-			{
-				f.VolumetricOccludedTime = 0.0f;
-			}
-
-			bool hizOccluded = volTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded &&
-				f.VolumetricOccludedTime >= VolumetricOcclusionGraceSeconds;
-			if (hizOccluded)
 			{
 				hiZCulled++;
 				continue;
@@ -524,60 +579,59 @@ public partial class Engine_LightShadowBudget
 			float dist = useSecondEye ? dist1 : dist0;
 			Vector3 scoreEye = useSecondEye ? secondEye : eye;
 
-			float maxDist = nearRange + f.Range;
-			bool eligibleNear = maxShafts > 0 && dist <= maxDist && volTier != Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleFar;
-			if (eligibleNear)
-			{
-				float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
-				if (farEnabled)
-				{
-					Engine_VolumetricLightShafts.ComputeTierCrossfadeWeights(
-						dist, nearRange, Engine_VolumetricLightShafts.TierCrossfadeBandMetres, out distFade, out _);
-				}
+			Engine_VolumetricLightShafts.ComputeThreeTierWeights(
+				dist, f.Range, closeRange, midRange, farRange, out float closeW, out float midW, out float farW);
 
-				if (distFade > 0.001f)
+			if (maxCloseShafts > 0 && closeW > 0.001f)
+			{
+				float score = Engine_VolumetricLightShafts.ScoreCandidateLight(
+					scoreEye,
+					f.At,
+					f.Range,
+					f.LinearColor,
+					f.UnscaledBaseEnergy * closeW,
+					f.VolumetricFogScale,
+					wasShaftActive);
+				if (score > 0.0f && candidateCount < _shaftCandidates.Length)
 				{
-					float score = Engine_VolumetricLightShafts.ScoreCandidateLight(
+					_shaftCandidates[candidateCount++] = new Candidate { Fixture = i, Key = -score };
+				}
+			}
+
+			if (maxMidShafts > 0 && midW > 0.001f)
+			{
+				float midScore = Engine_VolumetricLightShafts.ScoreCandidateLight(
+					scoreEye,
+					f.At,
+					f.Range,
+					f.LinearColor,
+					f.UnscaledBaseEnergy * midW,
+					f.VolumetricFogScale,
+					wasMidShaftActive);
+				if (midScore > 0.0f && midCandidateCount < _midShaftCandidates.Length)
+				{
+					_midShaftCandidates[midCandidateCount++] = new Candidate { Fixture = i, Key = -midScore };
+				}
+			}
+
+			if (maxFarShafts > 0 && farW > 0.001f && f.BakedSlot >= 0 && f.LightKey != 0UL)
+			{
+				bool openAir = activeBaked is null ||
+					!activeBaked.TryGetVolumetricMeta(f.LightKey, out BakedLightVolumetricMeta meta) ||
+					meta.OpenAirFraction >= Engine_VolumetricLightShafts.MinOpenAirFraction;
+				if (openAir && Engine_LightTable.TryGetAtlasRect(f.Node, out Vector4 farAtlas) && farAtlas.Z > 0.0f)
+				{
+					float farScore = Engine_VolumetricLightShafts.ScoreCandidateLight(
 						scoreEye,
 						f.At,
 						f.Range,
 						f.LinearColor,
-						f.UnscaledBaseEnergy * distFade,
+						f.UnscaledBaseEnergy * farW,
 						f.VolumetricFogScale,
-						wasShaftActive);
-					if (score > 0.0f && candidateCount < _shaftCandidates.Length)
+						wasFarShaftActive);
+					if (farScore > 0.0f && farCandidateCount < _farShaftCandidates.Length)
 					{
-						_shaftCandidates[candidateCount++] = new Candidate { Fixture = i, Key = -score };
-					}
-				}
-			}
-
-			if (farEnabled && f.BakedSlot >= 0 && f.LightKey != 0UL &&
-				dist > nearRange - Engine_VolumetricLightShafts.TierCrossfadeBandMetres &&
-				dist <= farRange + f.Range)
-			{
-				Engine_VolumetricLightShafts.ComputeTierCrossfadeWeights(
-					dist, nearRange, Engine_VolumetricLightShafts.TierCrossfadeBandMetres, out _, out float farW);
-				if (farW > 0.001f)
-				{
-					bool openAir = activeBaked is null ||
-						!activeBaked.TryGetVolumetricMeta(f.LightKey, out BakedLightVolumetricMeta meta) ||
-						meta.OpenAirFraction >= Engine_VolumetricLightShafts.MinOpenAirFraction;
-					if (openAir && Engine_LightTable.TryGetAtlasRect(f.Node, out Vector4 farAtlas) && farAtlas.Z > 0.0f)
-					{
-						float farFade = Mathf.Clamp((farRange + f.Range - dist) / 12.0f, 0.0f, 1.0f);
-						float farScore = Engine_VolumetricLightShafts.ScoreCandidateLight(
-							scoreEye,
-							f.At,
-							f.Range,
-							f.LinearColor,
-							f.UnscaledBaseEnergy * farW * farFade,
-							f.VolumetricFogScale,
-							wasActive: wasFarShaftActive);
-						if (farScore > 0.0f && farCandidateCount < _farShaftCandidates.Length)
-						{
-							_farShaftCandidates[farCandidateCount++] = new Candidate { Fixture = i, Key = -farScore };
-						}
+						_farShaftCandidates[farCandidateCount++] = new Candidate { Fixture = i, Key = -farScore };
 					}
 				}
 			}
@@ -585,23 +639,26 @@ public partial class Engine_LightShadowBudget
 
 		_shaftMediumGen = mediumGen;
 		_shaftAtlasGen = atlasGen;
-		_cachedShaftMax = maxShafts;
+		_cachedShaftMax = maxCloseShafts;
 		_cachedShaftFixtureCount = _count;
 		_cachedShaftMetaGen = metaGen;
 		_cachedShaftZoneGen = zoneGen;
 		_cachedShaftInterior = interior;
 		_cachedShaftHeroZone = heroZone;
+		_cachedCloseRange = closeRange;
+		_cachedMidRange = midRange;
+		_cachedFarRange = farRange;
+		_cachedUltraMidHalfRes = ultraMidHalfRes;
 
 		int selectedFarCount = 0;
-		if (farCandidateCount > 0 && farEnabled)
+		if (farCandidateCount > 0 && maxFarShafts > 0)
 		{
 			if (farCandidateCount > 1)
 			{
 				Array.Sort(_farShaftCandidates, 0, farCandidateCount, CandidateOrder.Instance);
 			}
 
-			int maxFar = Math.Min(VolumetricFarShaftLimit, Engine_VolumetricLightShafts.MaxFarLights);
-			for (int c = 0; c < farCandidateCount && selectedFarCount < maxFar; c++)
+			for (int c = 0; c < farCandidateCount && selectedFarCount < maxFarShafts; c++)
 			{
 				int fi = _farShaftCandidates[c].Fixture;
 				_fixtures[fi].FarShaftActive = true;
@@ -609,15 +666,31 @@ public partial class Engine_LightShadowBudget
 			}
 		}
 
+		int selectedMidCount = 0;
+		if (midCandidateCount > 0 && maxMidShafts > 0)
+		{
+			if (midCandidateCount > 1)
+			{
+				Array.Sort(_midShaftCandidates, 0, midCandidateCount, CandidateOrder.Instance);
+			}
+
+			for (int c = 0; c < midCandidateCount && selectedMidCount < maxMidShafts; c++)
+			{
+				int fi = _midShaftCandidates[c].Fixture;
+				_fixtures[fi].MidShaftActive = true;
+				selectedMidCount++;
+			}
+		}
+
 		int selectedNearCount = 0;
-		if (candidateCount > 0 && maxShafts > 0)
+		if (candidateCount > 0 && maxCloseShafts > 0)
 		{
 			if (candidateCount > 1)
 			{
 				Array.Sort(_shaftCandidates, 0, candidateCount, CandidateOrder.Instance);
 			}
 
-			for (int c = 0; c < candidateCount && selectedNearCount < maxShafts; c++)
+			for (int c = 0; c < candidateCount && selectedNearCount < maxCloseShafts; c++)
 			{
 				int fi = _shaftCandidates[c].Fixture;
 				_fixtures[fi].ShaftActive = true;
@@ -625,17 +698,21 @@ public partial class Engine_LightShadowBudget
 			}
 		}
 
-		mistCount = Refii.Level.Engine_ModernMist.Instance?.SnapshotVolumes(_mistInputs) ?? 0;
-		capsuleCount = Refii.Game.GameEntities.SnapshotVolumetricCasters(
-			eye, Engine_VolumetricLightShafts.MaxFogRangeMetres, _capsuleInputs);
-		capsuleSpan = _capsuleInputs.AsSpan(0, capsuleCount);
+		mistCount = hasMist ? (Refii.Level.Engine_ModernMist.Instance?.SnapshotVolumes(_mistInputs) ?? 0) : 0;
+		if (selectedNearCount > 0 || _cachedShaftCount > 0)
+		{
+			capsuleCount = Refii.Game.GameEntities.SnapshotVolumetricCasters(
+				eye, MathF.Max(closeRange + 8.0f, 16.0f), _capsuleInputs);
+			capsuleSpan = _capsuleInputs.AsSpan(0, capsuleCount);
+		}
 
 		int outCount = 0;
 		int cachedOut = 0;
+		int midOut = 0;
+		int cachedMidOut = 0;
 		int farOut = 0;
 		int cachedFarOut = 0;
 
-		// Emit active + smoothly fading-out fixtures for both near and far volumetric passes.
 		for (int i = 0; i < _count; i++)
 		{
 			ref Fixture f = ref _fixtures[i];
@@ -650,35 +727,31 @@ public partial class Engine_LightShadowBudget
 				targetNear,
 				targetNear > f.NearShaftFade ? fadeInStep : fadeOutStep);
 
+			float targetMid = f.MidShaftActive ? 1.0f : 0.0f;
+			f.MidShaftFade = Mathf.MoveToward(
+				f.MidShaftFade,
+				targetMid,
+				targetMid > f.MidShaftFade ? fadeInStep : fadeOutStep);
+
 			float targetFar = f.FarShaftActive ? 1.0f : 0.0f;
 			f.FarShaftFade = Mathf.MoveToward(
 				f.FarShaftFade,
 				targetFar,
 				targetFar > f.FarShaftFade ? fadeInStep : fadeOutStep);
 
-			if (f.NearShaftFade <= 0.001f && f.FarShaftFade <= 0.001f)
+			if (f.NearShaftFade <= 0.001f && f.MidShaftFade <= 0.001f && f.FarShaftFade <= 0.001f)
 			{
 				continue;
 			}
 
-			float dist = eye.DistanceTo(f.At);
-			if (hasSecond)
-			{
-				dist = MathF.Min(dist, secondEye.DistanceTo(f.At));
-			}
+			float dist = DistanceToNearestEye(eye, secondEye, hasSecond, f.At);
+			Engine_VolumetricLightShafts.ComputeThreeTierWeights(
+				dist, f.Range, closeRange, midRange, farRange, out float closeW, out float midW, out float farW);
 
-			if (f.NearShaftFade > 0.001f && outCount < _shaftInputs.Length)
+			if (f.NearShaftFade > 0.001f && closeW > 0.001f && outCount < _shaftInputs.Length)
 			{
-				float maxDist = nearRange + f.Range;
-				float distFade = Mathf.Clamp((maxDist - dist) / 8.0f, 0.0f, 1.0f);
-				if (farEnabled)
-				{
-					Engine_VolumetricLightShafts.ComputeTierCrossfadeWeights(
-						dist, nearRange, Engine_VolumetricLightShafts.TierCrossfadeBandMetres, out distFade, out _);
-				}
-
-				float liveEnergy = ResolveShaftLiveEnergy(in f, distFade, volNorm) * f.NearShaftFade;
-				if (liveEnergy > 0.0001f)
+				float liveEnergy = ResolveShaftLiveEnergy(in f, closeW, volNorm) * f.NearShaftFade;
+				if ((liveEnergy * f.VolumetricFogScale) > 0.001f)
 				{
 					Engine_LightTable.TryGetLightShaftData(f.Node, f.Range, out float statedRange, out Vector4 atlasRect);
 					bool indoorFromOutside = !interior && !viewerIndoors && f.IndoorBit;
@@ -710,14 +783,38 @@ public partial class Engine_LightShadowBudget
 				}
 			}
 
-			if (farEnabled && f.FarShaftFade > 0.001f && farOut < _farShaftInputs.Length)
+			if (f.MidShaftFade > 0.001f && midW > 0.001f && midOut < _midShaftInputs.Length)
 			{
-				Engine_VolumetricLightShafts.ComputeTierCrossfadeWeights(
-					dist, nearRange, Engine_VolumetricLightShafts.TierCrossfadeBandMetres, out _, out float farW);
-				float farFade = Mathf.Clamp((farRange + f.Range - dist) / 12.0f, 0.0f, 1.0f);
-				float flicker = Engine_LightFlicker.GetFlickerFactor(f.Node);
-				float farEnergy = f.UnscaledBaseEnergy * flicker * farW * farFade * volNorm * f.FarShaftFade;
-				if (farEnergy > 1e-4f &&
+				float midEnergy = ResolveShaftLiveEnergy(in f, midW, volNorm) * f.MidShaftFade;
+				if ((midEnergy * f.VolumetricFogScale) > 1e-4f)
+				{
+					Engine_LightTable.TryGetLightShaftData(f.Node, f.Range, out float statedRange, out Vector4 atlasRect);
+					bool indoorFromOutside = !interior && !viewerIndoors && f.IndoorBit;
+					if (!indoorFromOutside || atlasRect.Z > 0.0f)
+					{
+						if (cachedMidOut < _cachedMidShaftFixtures.Length)
+						{
+							_cachedMidShaftFixtures[cachedMidOut++] = i;
+						}
+						_midShaftInputs[midOut++] = new Engine_VolumetricLightShafts.FarVolumetricLightGpu(
+							Position: f.At,
+							NodeRange: f.Range,
+							LinearColor: f.LinearColor,
+							Energy: midEnergy,
+							FogEnergyScale: f.VolumetricFogScale,
+							StatedRange: statedRange,
+							AtlasRect: atlasRect,
+							SpotDir: f.SpotDir,
+							SpotCosHalfAngle: f.SpotCosHalfAngle,
+							RaySteps: 0);
+					}
+				}
+			}
+
+			if (farTierEnabled && f.FarShaftFade > 0.001f && farW > 0.001f && farOut < _farShaftInputs.Length)
+			{
+				float farEnergy = ResolveShaftLiveEnergy(in f, farW, volNorm) * f.FarShaftFade;
+				if ((farEnergy * f.VolumetricFogScale) > 1e-4f &&
 					Engine_LightTable.TryGetAtlasRect(f.Node, out Vector4 atlasRect) &&
 					atlasRect.Z > 0.0f)
 				{
@@ -735,39 +832,149 @@ public partial class Engine_LightShadowBudget
 						StatedRange: statedRange,
 						AtlasRect: atlasRect,
 						SpotDir: f.SpotDir,
-						SpotCosHalfAngle: f.SpotCosHalfAngle);
+						SpotCosHalfAngle: f.SpotCosHalfAngle,
+						RaySteps: 0);
 				}
 			}
 		}
 
 		_cachedShaftCount = cachedOut;
+		_cachedMidShaftCount = cachedMidOut;
 		_cachedFarShaftCount = cachedFarOut;
+		_cachedFullHiZCulledVolumetricShafts = hiZCulled;
 		_cachedShaftValid = true;
 		ActiveNearShaftCount = outCount;
+		ActiveMidShaftCount = midOut;
 		ActiveFarShaftCount = farOut;
-		ActiveVolumetricShafts = outCount + farOut;
+		ActiveVolumetricShafts = outCount + midOut + farOut;
 		HiZCulledVolumetricShafts = hiZCulled;
 
-		if (farOut > 0)
-		{
-			Engine_VolumetricLightShafts.UpdateFar(farRange, _farShaftInputs.AsSpan(0, farOut));
-		}
-		else
-		{
-			Engine_VolumetricLightShafts.HideFarVolume();
-		}
+		PublishThreeTierSnapshots(
+			eye,
+			ultraMidHalfRes,
+			effectiveMidMax,
+			effectiveFarMax,
+			outCount,
+			midOut,
+			farOut,
+			mistCount,
+			capsuleSpan);
+	}
 
-		if (outCount > 0)
+	private static void ResetVolumetricShaftTelemetry(bool clearMid)
+	{
+		_cachedShaftValid = false;
+		ActiveVolumetricShafts = 0;
+		ActiveNearShaftCount = 0;
+		if (clearMid)
+		{
+			ActiveMidShaftCount = 0;
+		}
+		ActiveFarShaftCount = 0;
+	}
+
+	private static bool IsVolumetricFixtureEligible(in Fixture f) =>
+		GodotObject.IsInstanceValid(f.Node) &&
+		f.InTree &&
+		f.GuestActive &&
+		f.UnscaledBaseEnergy > 0.0001f &&
+		f.VolumetricFogScale > 0.0f &&
+		!Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(f.Node.GetInstanceId());
+
+	private static Refii.Core.Engine_VisibilityOracle.VisibilityTier QueryVolumetricTier(in Fixture f) =>
+		f.VolumetricSlot >= 0
+			? Refii.Core.Engine_VisibilityOracle.Query(f.VolumetricSlot)
+			: (f.VisibilitySlot >= 0
+				? Refii.Core.Engine_VisibilityOracle.Query(f.VisibilitySlot)
+				: Refii.Core.Engine_VisibilityOracle.VisibilityTier.VisibleNear);
+
+	private static float DistanceToNearestEye(Vector3 eye, Vector3 secondEye, bool hasSecond, Vector3 pos)
+	{
+		float d = eye.DistanceTo(pos);
+		return hasSecond ? MathF.Min(d, secondEye.DistanceTo(pos)) : d;
+	}
+
+	private static void PublishThreeTierSnapshots(
+		Vector3 eye,
+		bool ultraMidHalfRes,
+		float effectiveMidMax,
+		float effectiveFarMax,
+		int nearOut,
+		int midOut,
+		int farOut,
+		int mistCount,
+		ReadOnlySpan<Engine_VolumetricLightShafts.VolumetricCapsule> capsuleSpan)
+	{
+		ReadOnlySpan<Engine_VolumetricLightShafts.MistVolumeSnapshot> mistSpan = mistCount > 0
+			? _mistInputs.AsSpan(0, mistCount)
+			: ReadOnlySpan<Engine_VolumetricLightShafts.MistVolumeSnapshot>.Empty;
+
+		if (nearOut > 0)
 		{
 			Engine_VolumetricLightShafts.Update(
 				eye,
-				_shaftInputs.AsSpan(0, outCount),
-				_mistInputs.AsSpan(0, mistCount),
+				_shaftInputs.AsSpan(0, nearOut),
+				ReadOnlySpan<Engine_VolumetricLightShafts.MistVolumeSnapshot>.Empty,
 				capsuleSpan);
 		}
 		else
 		{
 			Engine_VolumetricLightShafts.HideNearVolume();
+		}
+
+		if (ultraMidHalfRes)
+		{
+			if (midOut > 0)
+			{
+				Engine_VolumetricLightShafts.UpdateMid(effectiveMidMax, _midShaftInputs.AsSpan(0, midOut));
+			}
+			else
+			{
+				Engine_VolumetricLightShafts.HideMidVolume();
+			}
+
+			if (farOut > 0 || mistCount > 0)
+			{
+				Engine_VolumetricLightShafts.UpdateFar(
+					effectiveFarMax,
+					_farShaftInputs.AsSpan(0, farOut),
+					mistSpan,
+					midLightCount: 0);
+			}
+			else
+			{
+				Engine_VolumetricLightShafts.HideFarVolume();
+			}
+			return;
+		}
+
+		Engine_VolumetricLightShafts.HideMidVolume();
+		int totalCombined = 0;
+		int copiedMid = Math.Min(midOut, _combinedFarShaftInputs.Length);
+		if (copiedMid > 0)
+		{
+			_midShaftInputs.AsSpan(0, copiedMid).CopyTo(_combinedFarShaftInputs);
+			totalCombined += copiedMid;
+		}
+
+		int copiedFar = Math.Min(farOut, _combinedFarShaftInputs.Length - totalCombined);
+		if (copiedFar > 0)
+		{
+			_farShaftInputs.AsSpan(0, copiedFar).CopyTo(_combinedFarShaftInputs.AsSpan(totalCombined));
+			totalCombined += copiedFar;
+		}
+
+		if (totalCombined > 0 || mistCount > 0)
+		{
+			Engine_VolumetricLightShafts.UpdateFar(
+				effectiveFarMax,
+				_combinedFarShaftInputs.AsSpan(0, totalCombined),
+				mistSpan,
+				midLightCount: copiedMid);
+		}
+		else
+		{
+			Engine_VolumetricLightShafts.HideFarVolume();
 		}
 	}
 

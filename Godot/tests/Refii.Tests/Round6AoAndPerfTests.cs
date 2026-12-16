@@ -141,7 +141,7 @@ public sealed class Round6AoAndPerfTests
     [TestCase]
     public void DesktopPresets_Rev38_KeepPlacedShadowLimitsAndScaleUpVisualWinsMonotonically()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(38);
+        AssertThat(GraphicsPresets.Revision).IsEqual(40);
 
         var low = GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.DesktopForwardPlus)!;
         var balanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
@@ -156,11 +156,11 @@ public sealed class Round6AoAndPerfTests
 
         // Zero/near-zero cost visual wins on Balanced with High/Ultra >= Balanced.
         AssertThat(low["ssao_quality"]).IsEqual("low");
-        AssertThat(balanced["ssao_quality"]).IsEqual("high");
+        AssertThat(balanced["ssao_quality"]).IsEqual("balanced");
         AssertThat(high["ssao_quality"]).IsEqual("high");
         AssertThat(ultra["ssao_quality"]).IsEqual("ultra");
 
-        AssertThat(balanced["glass_quality"]).IsEqual("high");
+        AssertThat(balanced["glass_quality"]).IsEqual("balanced");
         AssertThat(high["glass_quality"]).IsEqual("high");
         AssertThat(ultra["glass_quality"]).IsEqual("ultra");
 
@@ -174,9 +174,9 @@ public sealed class Round6AoAndPerfTests
         AssertThat(int.Parse(high["sun_shadow_distance"])).IsEqual(200);
         AssertThat(int.Parse(ultra["sun_shadow_distance"])).IsEqual(280);
 
-        AssertThat(int.Parse(low["volumetric_far_shaft_limit"])).IsEqual(0);
-        AssertThat(int.Parse(balanced["volumetric_far_shaft_limit"])).IsEqual(24);
-        AssertThat(int.Parse(high["volumetric_far_shaft_limit"])).IsEqual(40);
+        AssertThat(int.Parse(low["volumetric_far_shaft_limit"])).IsEqual(48);
+        AssertThat(int.Parse(balanced["volumetric_far_shaft_limit"])).IsEqual(48);
+        AssertThat(int.Parse(high["volumetric_far_shaft_limit"])).IsEqual(48);
         AssertThat(int.Parse(ultra["volumetric_far_shaft_limit"])).IsEqual(64);
     }
 

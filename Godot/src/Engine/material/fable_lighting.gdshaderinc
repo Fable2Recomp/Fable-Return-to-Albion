@@ -879,19 +879,13 @@ vec3 fable_sample_baked_gi_ao(vec3 world_pos, vec3 world_normal, float combined_
 		return vec3(0.0);
 	}
 
-	uint brick_idx = uint(round(ind.r * 255.0))
-		+ (uint(round(ind.g * 255.0)) << 8u)
-		+ (uint(round(ind.b * 255.0)) << 16u);
-	int pool_side = max(int(round(fable_baked_gi_grid.w)), 1);
-	int bx = int(brick_idx % uint(pool_side));
-	uint rem = brick_idx / uint(pool_side);
-	int by = int(rem % uint(pool_side));
-	int bz = int(rem / uint(pool_side));
-
-	vec3 pool_size = max(vec3(textureSize(fable_baked_gi_indoor, 0)), vec3(4.0));
+	vec3 brick_coord = floor(ind.rgb * 255.0 + 0.5);
+	float inv_pool_size = (fable_baked_gi_bounds_inv.w > 0.0 && fable_baked_gi_bounds_inv.w < 0.5)
+		? fable_baked_gi_bounds_inv.w
+		: (1.0 / max(float(textureSize(fable_baked_gi_indoor, 0).x), 4.0));
 	vec3 local_frac = fract(cell_f);
-	vec3 brick_texel = (vec3(float(bx), float(by), float(bz)) * 4.0) + vec3(0.5) + (local_frac * 3.0);
-	vec3 pool_uv = brick_texel / pool_size;
+	vec3 brick_texel = (brick_coord * 4.0) + vec3(0.5) + (local_frac * 3.0);
+	vec3 pool_uv = brick_texel * inv_pool_size;
 
 	// Uniform-gated reads skip night emission during midday and sky fill indoors across the whole wavefront.
 	vec3 indoor = fable_baked_gi_weights.x > 0.005
@@ -971,14 +965,14 @@ float fable_sample_static_shadow_fast(vec3 light_to_world, float d, vec3 atlas_r
 		return 1.0;
 	}
 
-	ivec3 atlas_dims = textureSize(fable_static_shadow_atlas, 0);
-	vec2 atlas_size = vec2(max(atlas_dims.xy, ivec2(4)));
-	int layer_i = clamp(int(round(layer)), 0, max(atlas_dims.z - 1, 0));
+	vec2 atlas_size = max(fable_static_shadow_atlas_inv_size.xy, vec2(4.0));
+	ivec2 atlas_dims_xy = ivec2(atlas_size);
+	int layer_i = clamp(int(floor(layer + 0.5)), 0, int(max(fable_static_shadow_atlas_inv_size.w, 0.0)));
 
 	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
 	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
 	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
-	ivec2 tile_max = min(max(atlas_dims.xy - ivec2(1), ivec2(0)), inner_max);
+	ivec2 tile_max = min(max(atlas_dims_xy - ivec2(1), ivec2(0)), inner_max);
 
 	float bias = max(0.006, d * 0.0022);
 	float tap_softness = max(0.008, d * 0.0022);
@@ -994,15 +988,15 @@ float fable_sample_static_shadow_tiered(vec3 light_to_world, float d, float atte
 		return 1.0;
 	}
 
-	ivec3 atlas_dims = textureSize(fable_static_shadow_atlas, 0);
-	vec2 atlas_size = vec2(max(atlas_dims.xy, ivec2(4)));
-	int layer_i = clamp(int(round(layer)), 0, max(atlas_dims.z - 1, 0));
+	vec2 atlas_size = max(fable_static_shadow_atlas_inv_size.xy, vec2(4.0));
+	ivec2 atlas_dims_xy = ivec2(atlas_size);
+	int layer_i = clamp(int(floor(layer + 0.5)), 0, int(max(fable_static_shadow_atlas_inv_size.w, 0.0)));
 
 	// Exact integer bounds including the 1-texel octahedral wrapped gutter owned by this light tile.
 	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
 	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
 	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
-	ivec2 tile_max = min(max(atlas_dims.xy - ivec2(1), ivec2(0)), inner_max);
+	ivec2 tile_max = min(max(atlas_dims_xy - ivec2(1), ivec2(0)), inner_max);
 
 	float tile_texels = max(atlas_rect.z * atlas_size.x, 16.0);
 	float texel_angle = 3.6 / tile_texels;
@@ -1077,23 +1071,23 @@ void fable_eval_one_baked_light(
 		return;
 	}
 
+	vec4 r0 = texelFetch(fable_baked_light_table, ivec2(slot, 0), 0);
+	float stated_range = r0.w;
+	vec3 to_light = r0.xyz - world_pos;
+	float dist_sq = dot(to_light, to_light);
+	if (stated_range <= 1e-3 || dist_sq >= stated_range * stated_range) {
+		return;
+	}
+
 	vec4 r1 = texelFetch(fable_baked_light_table, ivec2(slot, 1), 0);
 	if (max(r1.r, max(r1.g, r1.b)) <= 1e-5) {
 		return;
 	}
 
-	vec4 r4 = texelFetch(fable_baked_light_table, ivec2(slot, 4), 0);
-	if ((r4.y > 0.5 && r4.y < 1.5 && surface_indoor > 0.5) ||
-	    (r4.y > 1.5 && surface_indoor < 0.5)) {
-		return;
-	}
-
-	vec4 r0 = texelFetch(fable_baked_light_table, ivec2(slot, 0), 0);
-	vec3 to_light = r0.xyz - world_pos;
-	float dist_sq = dot(to_light, to_light);
-	float stated_range = r1.w;
-	float node_range = max(r0.w, 1e-3);
-	if (stated_range <= 1e-3 || dist_sq >= stated_range * stated_range) {
+	int flags = int(r1.w + 0.5);
+	int zone_id = flags & 3;
+	if ((zone_id == 1 && surface_indoor > 0.5) ||
+	    (zone_id == 2 && surface_indoor < 0.5)) {
 		return;
 	}
 
@@ -1105,12 +1099,14 @@ void fable_eval_one_baked_light(
 	}
 
 	float cone_atten = 1.0;
-	vec4 r3 = texelFetch(fable_baked_light_table, ivec2(slot, 3), 0);
-	if (r3.w > -1.5) {
-		float cos_a = dot(-L, r3.xyz);
-		cone_atten = clamp((cos_a - r3.w) / max(1.0 - r3.w, 1e-4), 0.0, 1.0);
-		if (cone_atten <= 1e-4) {
-			return;
+	if ((flags & 4) != 0) {
+		vec4 r3 = texelFetch(fable_baked_light_table, ivec2(slot, 3), 0);
+		if (r3.w > -1.5) {
+			float cos_a = dot(-L, r3.xyz);
+			cone_atten = clamp((cos_a - r3.w) / max(1.0 - r3.w, 1e-4), 0.0, 1.0);
+			if (cone_atten <= 1e-4) {
+				return;
+			}
 		}
 	}
 
@@ -1121,8 +1117,10 @@ void fable_eval_one_baked_light(
 	float raw_atten = (w_s * cone_atten) / max(dist, 0.25);
 	float diff_atten;
 	float spec_atten;
-	if (r4.x > 0.0) {
-		float soft_r = r4.x;
+	if ((flags & 8) != 0) {
+		vec4 r4 = texelFetch(fable_baked_light_table, ivec2(slot, 4), 0);
+		float soft_r = max(r4.x, 1e-4);
+		float node_range = max(r4.y, 1e-3);
 		float soft_d2 = dist_sq + soft_r * soft_r;
 		float inv_soft_d = inversesqrt(soft_d2);
 		float u_n = clamp(dist / node_range, 0.0, 1.0);
@@ -1145,13 +1143,17 @@ void fable_eval_one_baked_light(
 
 	float shadow = 1.0;
 #ifndef FABLE_LITE_NO_STATIC_SHADOW
-	vec4 r2 = texelFetch(fable_baked_light_table, ivec2(slot, 2), 0);
-	if (r2.z > 0.0 && r4.z > 0.001 && (diff_atten * ndotl) > 0.004) {
-		float raw_shadow = fable_sample_static_shadow_fast(
-			-to_light, dist, r2.xyz, r2.w);
-		shadow = mix(1.0, raw_shadow, r4.z);
-		if (shadow <= 1e-4) {
-			return;
+	if ((flags & 16) != 0 && (diff_atten * ndotl) > 0.004) {
+		vec4 r2 = texelFetch(fable_baked_light_table, ivec2(slot, 2), 0);
+		float layer_f = floor(r2.w + 1e-4);
+		float shadow_fade = clamp((r2.w - layer_f) * (1.0 / 0.995), 0.0, 1.0);
+		if (r2.z > 0.0 && shadow_fade > 0.001) {
+			float raw_shadow = fable_sample_static_shadow_fast(
+				-to_light, dist, r2.xyz, layer_f);
+			shadow = mix(1.0, raw_shadow, shadow_fade);
+			if (shadow <= 1e-4) {
+				return;
+			}
 		}
 	}
 #endif
@@ -1191,8 +1193,18 @@ void fable_sample_baked_direct_lights(
 ) {
 	out_diffuse = vec3(0.0);
 	out_specular = vec3(0.0);
-	if (FABLE_UNIFIED <= 0.5) {
+	if (FABLE_UNIFIED <= 0.5 || fable_baked_light_grid_dims.w <= 0.5) {
 		return;
+	}
+
+	int zone_header = int(fable_baked_light_grid_min.w + 0.5);
+	if (zone_header >= 4) {
+		bool zone_on = (surface_indoor < 0.5)
+			? ((zone_header & 1) != 0)
+			: ((zone_header & 2) != 0);
+		if (!zone_on) {
+			return;
+		}
 	}
 
 	vec4 g0;

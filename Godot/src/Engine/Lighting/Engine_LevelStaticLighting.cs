@@ -208,8 +208,10 @@ public static class Engine_LevelStaticLighting
 	private static ImageTexture3D? _fallback3dRgba8;
 	private static ImageTexture3D? _fallback3dRgbe;
 	private static ImageTexture3D? _fallback3dRgba16f;
+	private static Vector4 _boundLightGridMin;
 	private static Vector4 _boundLightGridDims;
 	private static bool _lightGridActive;
+	private static int _boundLightGridZoneMask = 3;
 
 	private static StaticLightingContainer? _current;
 
@@ -2091,7 +2093,8 @@ public static class Engine_LevelStaticLighting
 	private static void BindContainerOnMainThread(StaticLightingContainer container)
 	{
 		EnsureFallback3dTextures();
-		container.RuntimeIndirectionTex = CreateTexture3D(container.CellsX, container.CellsY, container.CellsZ, Image.Format.Rgba8, container.IndirectionRgba8);
+		byte[] packedIndirection = PackIndirectionBrickCoords(container.IndirectionRgba8, container.PoolSideBricks);
+		container.RuntimeIndirectionTex = CreateTexture3D(container.CellsX, container.CellsY, container.CellsZ, Image.Format.Rgba8, packedIndirection);
 
 		int poolVoxelsEdge = container.PoolSideBricks * BrickDim;
 		int totalPoolVoxels = poolVoxelsEdge * poolVoxelsEdge * poolVoxelsEdge;
@@ -2145,8 +2148,10 @@ public static class Engine_LevelStaticLighting
 		RenderingServer.GlobalShaderParameterSet(ParamDir, container.RuntimeDirTex);
 		RenderingServer.GlobalShaderParameterSet(ParamLightGrid0, container.RuntimeLightGrid0Tex!);
 		RenderingServer.GlobalShaderParameterSet(ParamLightGrid1, container.RuntimeLightGrid1Tex!);
-		RenderingServer.GlobalShaderParameterSet(ParamLightGridMin, new Vector4(
-			container.LightGridMin.X, container.LightGridMin.Y, container.LightGridMin.Z, 0.0f));
+		_boundLightGridMin = new Vector4(
+			container.LightGridMin.X, container.LightGridMin.Y, container.LightGridMin.Z, 7.0f);
+		_boundLightGridZoneMask = 3;
+		RenderingServer.GlobalShaderParameterSet(ParamLightGridMin, _boundLightGridMin);
 		RenderingServer.GlobalShaderParameterSet(ParamLightGridInv, new Vector4(
 			1.0f / MathF.Max(container.LightGridSize.X, 1e-4f),
 			1.0f / MathF.Max(container.LightGridSize.Y, 1e-4f),
@@ -2161,11 +2166,12 @@ public static class Engine_LevelStaticLighting
 		_lightGridActive = hasLightGrid;
 		RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, lightGridDims);
 		RenderingServer.GlobalShaderParameterSet(ParamBoundsMin, new Vector4(container.BoundsMin.X, container.BoundsMin.Y, container.BoundsMin.Z, BrickDim));
+		float invPoolVoxelsEdge = 1.0f / MathF.Max(poolVoxelsEdge, 4);
 		RenderingServer.GlobalShaderParameterSet(ParamBoundsInv, new Vector4(
 			1.0f / MathF.Max(container.BoundsSize.X, 1e-4f),
 			1.0f / MathF.Max(container.BoundsSize.Y, 1e-4f),
 			1.0f / MathF.Max(container.BoundsSize.Z, 1e-4f),
-			1.0f));
+			invPoolVoxelsEdge));
 		RenderingServer.GlobalShaderParameterSet(ParamGrid, new Vector4(
 			container.CellsX, container.CellsY, container.CellsZ, container.PoolSideBricks));
 		Vector4 initialWeights = new(1.0f, 1.0f, container.HasSky ? 1.0f : 0.0f, 1.0f);
@@ -2188,6 +2194,43 @@ public static class Engine_LevelStaticLighting
 		byte[] dst = new byte[totalVoxels * 4];
 		CopyBricksToPool(srcBytes, dst, brickCount, poolSide);
 		return dst;
+	}
+
+	/// <summary>
+	/// Pre-unpacks linear brick indices stored in <c>IndirectionRgba8</c> into explicit
+	/// 3D brick grid coordinates <c>(bx, by, bz, alpha)</c> so <c>fable_sample_baked_gi_ao</c>
+	/// avoids per-pixel 32-bit uint div/mod operations on the GPU.
+	/// </summary>
+	public static byte[] PackIndirectionBrickCoords(ReadOnlySpan<byte> linearIndirection, int poolSideBricks)
+	{
+		byte[] packed = new byte[linearIndirection.Length];
+		if (poolSideBricks <= 0 || linearIndirection.Length < 4)
+		{
+			linearIndirection.CopyTo(packed);
+			return packed;
+		}
+		uint side = (uint)poolSideBricks;
+		int len = linearIndirection.Length & ~3;
+		for (int i = 0; i < len; i += 4)
+		{
+			byte a = linearIndirection[i + 3];
+			if (a == 0)
+			{
+				continue;
+			}
+			uint brickIdx = (uint)linearIndirection[i]
+				| ((uint)linearIndirection[i + 1] << 8)
+				| ((uint)linearIndirection[i + 2] << 16);
+			uint bx = brickIdx % side;
+			uint rem = brickIdx / side;
+			uint by = rem % side;
+			uint bz = rem / side;
+			packed[i] = (byte)Math.Min(bx, 255u);
+			packed[i + 1] = (byte)Math.Min(by, 255u);
+			packed[i + 2] = (byte)Math.Min(bz, 255u);
+			packed[i + 3] = a;
+		}
+		return packed;
 	}
 
 	private static void CopyBricksToPool(ReadOnlySpan<byte> src, byte[] dst, int brickCount, int poolSide)
@@ -2296,24 +2339,55 @@ public static class Engine_LevelStaticLighting
 	/// Publishes whether the baked spatial light grid has any live non-zero slots so shaders
 	/// early-out uniformly in <c>fable_baked_grid_fetch_cell</c> when <c>active == false</c>.
 	/// </summary>
-	public static void SetBakedLightGridActive(bool active)
+	public static void SetBakedLightGridActive(bool active, int activeZoneMask = 3)
 	{
-		if (Refii.Core.Engine_AppRoot.IsTestHost || _boundLightGridDims.W <= 0.5f || _lightGridActive == active)
+		if (Refii.Core.Engine_AppRoot.IsTestHost || _boundLightGridDims.W <= 0.5f)
+		{
+			return;
+		}
+
+		int clampedMask = activeZoneMask & 3;
+		bool activeChanged = _lightGridActive != active;
+		bool zoneChanged = _boundLightGridZoneMask != clampedMask;
+		if (!activeChanged && !zoneChanged)
 		{
 			return;
 		}
 
 		_lightGridActive = active;
-		Vector4 published = active
+		_boundLightGridZoneMask = clampedMask;
+		Vector4 publishedDims = active
 			? _boundLightGridDims
 			: new Vector4(_boundLightGridDims.X, _boundLightGridDims.Y, _boundLightGridDims.Z, 0.0f);
+		Vector4 publishedMin = new(
+			_boundLightGridMin.X,
+			_boundLightGridMin.Y,
+			_boundLightGridMin.Z,
+			4.0f + clampedMask);
 		if (OS.GetThreadCallerId() == OS.GetMainThreadId())
 		{
-			RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, published);
+			if (activeChanged)
+			{
+				RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, publishedDims);
+			}
+			if (zoneChanged)
+			{
+				RenderingServer.GlobalShaderParameterSet(ParamLightGridMin, publishedMin);
+			}
 		}
 		else
 		{
-			Callable.From(() => RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, published)).CallDeferred();
+			Callable.From(() =>
+			{
+				if (activeChanged)
+				{
+					RenderingServer.GlobalShaderParameterSet(ParamLightGridDims, publishedDims);
+				}
+				if (zoneChanged)
+				{
+					RenderingServer.GlobalShaderParameterSet(ParamLightGridMin, publishedMin);
+				}
+			}).CallDeferred();
 		}
 	}
 
@@ -2321,8 +2395,10 @@ public static class Engine_LevelStaticLighting
 	{
 		EnsureFallback3dTextures();
 		Engine_BakedLightTable.EnsureFallbackBound();
+		_boundLightGridMin = Vector4.Zero;
 		_boundLightGridDims = Vector4.Zero;
 		_lightGridActive = false;
+		_boundLightGridZoneMask = 3;
 		RenderingServer.GlobalShaderParameterSet(ParamIndirection, _fallback3dRgba8!);
 		RenderingServer.GlobalShaderParameterSet(ParamIndoor, _fallback3dRgbe!);
 		RenderingServer.GlobalShaderParameterSet(ParamNight, _fallback3dRgbe!);

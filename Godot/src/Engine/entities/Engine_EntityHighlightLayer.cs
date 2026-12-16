@@ -222,9 +222,9 @@ public partial class Engine_EntityHighlightLayer : Node
     public void SetEnabled(bool on)
     {
         _enabled = on;
-        if (_viewport is not null)
+        if (_viewport is not null && !on)
         {
-            _viewport.RenderTargetUpdateMode = on ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+            _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
         }
 
         if (_second is not null && GodotObject.IsInstanceValid(_second))

@@ -349,6 +349,7 @@ public static partial class Engine_LevelLights
 					if (!GodotObject.IsInstanceValid(node))
 					{
 						FxRegistry.RemoveAt(i);
+						LightRegistryGeneration++;
 						continue;
 					}
 
@@ -357,6 +358,7 @@ public static partial class Engine_LevelLights
 						if (!node.IsInsideTree())
 						{
 							FxRegistry.RemoveAt(i);
+							LightRegistryGeneration++;
 							continue;
 						}
 

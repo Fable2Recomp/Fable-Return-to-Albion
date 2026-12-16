@@ -23,6 +23,28 @@ namespace Refii.Lighting;
 /// </summary>
 public static partial class Engine_LevelLights
 {
+	private static StringName? _stationaryHeroSn;
+	private static StringName? _unscaledBaseEnergySn;
+	private static StringName? _baseEnergySn;
+	private static StringName? _rawIntensitySn;
+	private static StringName? _rawRangeSn;
+	private static StringName? _floatingAmbientSn;
+	private static StringName? _surfaceSoftCoreSn;
+	private static StringName? _volumetricSoftCoreSn;
+	private static StringName? _runtimeActiveSn;
+	private static StringName? _initialActiveSn;
+
+	private static StringName CachedSn(string key, ref StringName? cache) =>
+		cache ??= new StringName(key);
+
+	private static bool HasMetaCached(GodotObject node, string key, ref StringName? cache) =>
+		node.HasMeta(CachedSn(key, ref cache));
+
+	private static Variant GetMetaCached(GodotObject node, string key, ref StringName? cache) =>
+		node.GetMeta(CachedSn(key, ref cache));
+
+	private static void SetMetaCached(GodotObject node, string key, ref StringName? cache, Variant value) =>
+		node.SetMeta(CachedSn(key, ref cache), value);
 
 	/// <summary>
 	/// FNV-1 of "GraphicAppearanceLightComponent" — the property an entity states to carry a light.
@@ -243,7 +265,8 @@ public static partial class Engine_LevelLights
 	/// <summary>Returns whether <paramref name="node"/> is marked as a <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
 	/// <summary>Returns whether <paramref name="node"/> is marked as a <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
 	public static bool IsStationaryHero(Light3D node) =>
-		node.HasMeta(StationaryHeroMeta) && node.GetMeta(StationaryHeroMeta).AsBool();
+		HasMetaCached(node, StationaryHeroMeta, ref _stationaryHeroSn) &&
+		GetMetaCached(node, StationaryHeroMeta, ref _stationaryHeroSn).AsBool();
 
 	/// <summary>Metadata key holding the unscaled Modern base energy for volumetric light shafts.</summary>
 	public const string UnscaledBaseEnergyMeta = "unscaled_base_energy";
@@ -251,13 +274,13 @@ public static partial class Engine_LevelLights
 	/// <summary>Reads the unscaled (<c>1.0x</c>) Modern base energy of <paramref name="node"/> for volumetric light shafts.</summary>
 	public static float ReadUnscaledBaseEnergy(Light3D node)
 	{
-		if (node.HasMeta(UnscaledBaseEnergyMeta))
+		if (HasMetaCached(node, UnscaledBaseEnergyMeta, ref _unscaledBaseEnergySn))
 		{
-			return (float)node.GetMeta(UnscaledBaseEnergyMeta).AsDouble();
+			return (float)GetMetaCached(node, UnscaledBaseEnergyMeta, ref _unscaledBaseEnergySn).AsDouble();
 		}
 
-		float baseEnergy = node.HasMeta(BaseEnergyMeta)
-			? (float)node.GetMeta(BaseEnergyMeta).AsDouble()
+		float baseEnergy = HasMetaCached(node, BaseEnergyMeta, ref _baseEnergySn)
+			? (float)GetMetaCached(node, BaseEnergyMeta, ref _baseEnergySn).AsDouble()
 			: node.LightEnergy;
 		float scale = ComputeBakedGiDynamicEnergyScale(IsStationaryHero(node), Engine_LevelStaticLighting.HasActiveVolume);
 		return scale > 1e-4f ? baseEnergy / scale : baseEnergy;
@@ -433,6 +456,9 @@ public static partial class Engine_LevelLights
 		"placed_shadow_range",
 		"baked_light_range",
 		"baked_shadow_range",
+		"volumetric_close_range",
+		"volumetric_mid_range",
+		"volumetric_far_range",
 		"volumetric_shaft_limit",
 		"volumetric_far_shaft_limit",
 		"volumetric_fog_quality",
@@ -538,11 +564,11 @@ public static partial class Engine_LevelLights
 		out float baseEnergy,
 		out float authoredRange)
 	{
-		float rawIntensity = node.HasMeta(RawIntensityMeta)
-			? (float)node.GetMeta(RawIntensityMeta).AsDouble()
+		float rawIntensity = HasMetaCached(node, RawIntensityMeta, ref _rawIntensitySn)
+			? (float)GetMetaCached(node, RawIntensityMeta, ref _rawIntensitySn).AsDouble()
 			: DefaultIntensity;
-		float rawRange = node.HasMeta(RawRangeMeta)
-			? (float)node.GetMeta(RawRangeMeta).AsDouble()
+		float rawRange = HasMetaCached(node, RawRangeMeta, ref _rawRangeSn)
+			? (float)GetMetaCached(node, RawRangeMeta, ref _rawRangeSn).AsDouble()
 			: 8.0f;
 		ComputeEffectiveLightValues(
 			rawIntensity,
@@ -592,6 +618,7 @@ public static partial class Engine_LevelLights
 				if (!GodotObject.IsInstanceValid(FxRegistry[i]))
 				{
 					FxRegistry.RemoveAt(i);
+					LightRegistryGeneration++;
 					continue;
 				}
 
@@ -894,6 +921,7 @@ public static partial class Engine_LevelLights
 		{
 			FxRegistry.Clear();
 			_fxLightCacheFrame = ulong.MaxValue;
+			LightRegistryGeneration++;
 		}
 	}
 
@@ -974,13 +1002,18 @@ public static partial class Engine_LevelLights
 	}
 
 	public static bool IsFloatingAmbient(Light3D node) =>
-		node.HasMeta(FloatingAmbientMeta) && node.GetMeta(FloatingAmbientMeta).AsBool();
+		HasMetaCached(node, FloatingAmbientMeta, ref _floatingAmbientSn) &&
+		GetMetaCached(node, FloatingAmbientMeta, ref _floatingAmbientSn).AsBool();
 
 	public static float SurfaceSoftCoreOf(Light3D node) =>
-		node.HasMeta(SurfaceSoftCoreMeta) ? (float)node.GetMeta(SurfaceSoftCoreMeta).AsDouble() : 0.0f;
+		HasMetaCached(node, SurfaceSoftCoreMeta, ref _surfaceSoftCoreSn)
+			? (float)GetMetaCached(node, SurfaceSoftCoreMeta, ref _surfaceSoftCoreSn).AsDouble()
+			: 0.0f;
 
 	public static float VolumetricSoftCoreOf(Light3D node) =>
-		node.HasMeta(VolumetricSoftCoreMeta) ? (float)node.GetMeta(VolumetricSoftCoreMeta).AsDouble() : 0.0f;
+		HasMetaCached(node, VolumetricSoftCoreMeta, ref _volumetricSoftCoreSn)
+			? (float)GetMetaCached(node, VolumetricSoftCoreMeta, ref _volumetricSoftCoreSn).AsDouble()
+			: 0.0f;
 
 	/// <summary>`building_interior_light_scale`: multiplier on placed light intensity inside town buildings in outdoor levels; 1.0 default.</summary>
 	public static float BuildingInteriorLightScale
@@ -1250,8 +1283,8 @@ public static partial class Engine_LevelLights
 	internal static void RegisterRuntimeLightForTest(
 		uint recordHash, Light3D node, bool initialActive, uint[]? clusterMembers = null)
 	{
-		node.SetMeta(RuntimeActiveMeta, initialActive);
-		node.SetMeta(InitialActiveMeta, initialActive);
+		SetMetaCached(node, RuntimeActiveMeta, ref _runtimeActiveSn, initialActive);
+		SetMetaCached(node, InitialActiveMeta, ref _initialActiveSn, initialActive);
 		if (clusterMembers is { Length: > 1 })
 		{
 			var state = new ClusterActiveState();
@@ -1304,6 +1337,12 @@ public static partial class Engine_LevelLights
 		}
 		list.Add(target);
 	}
+
+	/// <summary>
+	/// Bumped only when the set of registered placed lights changes structurally (spawned, removed,
+	/// or cleared), separating structural fixture rebuilds from in-place energy/radius updates.
+	/// </summary>
+	public static int LightRegistryGeneration { get; private set; }
 
 	/// <summary>
 	/// Bumped whenever a placed light's stated values change in place — its base energy, its

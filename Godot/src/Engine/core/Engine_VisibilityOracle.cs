@@ -27,19 +27,37 @@ public static partial class Engine_VisibilityOracle
     public const int AuditBitWordCount = MaxAuditSlots / 32; // 32 uints = 128 bytes
     public const int SleepAfterFrames = 5;
 
-    public const float RapidTurnDegrees = 12.0f;
+    public const float RapidTurnSnapDegrees = 35.0f;
+
+    public const float RapidTurnDegrees = RapidTurnSnapDegrees;
+
+    public const float RapidTurnAngularDegPerSec = 720.0f;
 
     public const float TeleportMetres = 3.0f;
 
     public const int RapidTurnBypassFrames = 3;
 
-    public const float SwingPreWakeDegPerSec = 220.0f;
+    public const float SwingPreWakeDegPerSec = 420.0f;
 
-    public const float SwingPreWakeLagDegrees = 10.0f;
+    public const float SwingPreWakeLagDegrees = 18.0f;
 
     public const float SwingPreWakeLagMetres = 1.25f;
 
-    public const float ExtremeLagTurnDegrees = 28.0f;
+    public const float ExtremeLagTurnDegrees = 40.0f;
+
+    /// <summary>
+    /// Returns true only for true camera snaps/teleports or extreme spin rates so normal
+    /// running and smooth turning at 25–45 FPS never continuously disarm GPU Hi-Z sleeping. Pure.
+    /// </summary>
+    public static bool ShouldTriggerRapidTurnBypass(
+        float distSq,
+        float turnDeg,
+        float angularSpeedDegPerSec,
+        float readbackLagDeg) =>
+        distSq > TeleportMetres * TeleportMetres ||
+        turnDeg > RapidTurnSnapDegrees ||
+        angularSpeedDegPerSec >= RapidTurnAngularDegPerSec ||
+        readbackLagDeg >= ExtremeLagTurnDegrees;
 
     public const float SwingLargeRadiusMetres = 3.0f;
 
@@ -514,9 +532,10 @@ public static partial class Engine_VisibilityOracle
                 ? Mathf.Lerp(view.LinearSpeedMetresPerSec, instLin, 0.55f)
                 : view.LinearSpeedMetresPerSec * 0.70f;
 
-            bool extremeLagTurn = view.HasReadbackPose &&
-                Mathf.RadToDeg(forward.AngleTo(view.LastReadbackForward)) >= ExtremeLagTurnDegrees;
-            if (distSq > TeleportMetres * TeleportMetres || turnDeg > RapidTurnDegrees || extremeLagTurn)
+            float readbackLagDeg = view.HasReadbackPose
+                ? Mathf.RadToDeg(forward.AngleTo(view.LastReadbackForward))
+                : 0.0f;
+            if (ShouldTriggerRapidTurnBypass(distSq, turnDeg, view.AngularSpeedDegPerSec, readbackLagDeg))
             {
                 _hiZBypassFrames = RapidTurnBypassFrames;
             }
@@ -687,9 +706,10 @@ public static partial class Engine_VisibilityOracle
                 ? Mathf.Lerp(view.LinearSpeedMetresPerSec, instLin, 0.55f)
                 : view.LinearSpeedMetresPerSec * 0.70f;
 
-            bool extremeLagTurn = view.HasReadbackPose &&
-                Mathf.RadToDeg(normFwd.AngleTo(view.LastReadbackForward)) >= ExtremeLagTurnDegrees;
-            if (distSq > TeleportMetres * TeleportMetres || turnDeg > RapidTurnDegrees || extremeLagTurn)
+            float readbackLagDeg = view.HasReadbackPose
+                ? Mathf.RadToDeg(normFwd.AngleTo(view.LastReadbackForward))
+                : 0.0f;
+            if (ShouldTriggerRapidTurnBypass(distSq, turnDeg, view.AngularSpeedDegPerSec, readbackLagDeg))
             {
                 _hiZBypassFrames = RapidTurnBypassFrames;
             }

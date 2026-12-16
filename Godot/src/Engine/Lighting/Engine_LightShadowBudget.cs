@@ -253,8 +253,10 @@ public partial class Engine_LightShadowBudget : Node
 		public float SoftCoreRadius;
 		public float ZoneMaskFloat;
 		public float LastLightOracleFar;
+		public bool MidShaftActive;
 		public bool FarShaftActive;
 		public float NearShaftFade;
+		public float MidShaftFade;
 		public float FarShaftFade;
 		public float VolumetricOccludedTime;
 
@@ -283,6 +285,7 @@ public partial class Engine_LightShadowBudget : Node
 	public static int ShadowSkippedBakedLightCount { get; private set; }
 	public static int CoupledDynamicLightCount { get; private set; }
 	public static int ActiveNearShaftCount { get; private set; }
+	public static int ActiveMidShaftCount { get; private set; }
 	public static int ActiveFarShaftCount { get; private set; }
 
 	private struct Candidate
@@ -312,12 +315,20 @@ public partial class Engine_LightShadowBudget : Node
 
 	private static readonly Candidate[] _shaftCandidates = new Candidate[256];
 
+	private static readonly Candidate[] _midShaftCandidates = new Candidate[256];
+
 	private static readonly Candidate[] _farShaftCandidates = new Candidate[256];
 
 	private static readonly Engine_VolumetricLightShafts.ShaftLightInput[] _shaftInputs =
 		new Engine_VolumetricLightShafts.ShaftLightInput[Engine_VolumetricLightShafts.MaxShaftLights];
 
+	private static readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _midShaftInputs =
+		new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxMidLights];
+
 	private static readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _farShaftInputs =
+		new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxFarLights];
+
+	private static readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _combinedFarShaftInputs =
 		new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxFarLights];
 
 	private static readonly Engine_VolumetricLightShafts.MistVolumeSnapshot[] _mistInputs =
@@ -325,6 +336,9 @@ public partial class Engine_LightShadowBudget : Node
 
 	private static readonly Engine_VolumetricLightShafts.VolumetricCapsule[] _capsuleInputs =
 		new Engine_VolumetricLightShafts.VolumetricCapsule[Engine_VolumetricLightShafts.MaxCapsules];
+
+	private static int _registryGeneration = -1;
+	private static int _lastSnapshotRegistryGen = -1;
 
 	private static int _metaGeneration = -1;
 
@@ -338,13 +352,27 @@ public partial class Engine_LightShadowBudget : Node
 
 	private static int _cachedShaftCount;
 
+	private static readonly int[] _cachedMidShaftFixtures = new int[Engine_VolumetricLightShafts.MaxMidLights];
+
+	private static int _cachedMidShaftCount;
+
 	private static readonly int[] _cachedFarShaftFixtures = new int[Engine_VolumetricLightShafts.MaxFarLights];
 
 	private static int _cachedFarShaftCount;
 
+	private static int _cachedFullHiZCulledVolumetricShafts;
+
 	private static bool _cachedShaftValid;
 
 	private static int _cachedShaftMax = -1;
+
+	private static float _cachedCloseRange = -1.0f;
+
+	private static float _cachedMidRange = -1.0f;
+
+	private static float _cachedFarRange = -1.0f;
+
+	private static bool _cachedUltraMidHalfRes;
 
 	private static int _cachedShaftFixtureCount = -1;
 
@@ -385,8 +413,6 @@ public partial class Engine_LightShadowBudget : Node
 
 	private static ulong _passFrame = ulong.MaxValue;
 
-	// Strings, not StringNames: a StringName is a native object, and this type's initializer runs
-	// in the test host (ReloadConfig). The metas are read only when the fixture set is rebuilt.
 	private const string AuthoredShadowName = Engine_LevelLights.AuthoredShadowMeta;
 
 	private const string BaseEnergyName = Engine_LevelLights.BaseEnergyMeta;
@@ -394,6 +420,31 @@ public partial class Engine_LightShadowBudget : Node
 	private const string VolumetricFogScaleName = Engine_LevelLights.VolumetricFogScaleMeta;
 
 	private const string RuntimeActiveName = Engine_LevelLights.RuntimeActiveMeta;
+
+	private static StringName? _authoredShadowSn;
+	private static StringName? _baseEnergySn;
+	private static StringName? _volumetricFogScaleSn;
+	private static StringName? _runtimeActiveSn;
+
+	private static bool HasMetaCached(Node node, string name, ref StringName? cache)
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return node.HasMeta(name);
+		}
+		cache ??= new StringName(name);
+		return node.HasMeta(cache);
+	}
+
+	private static Variant GetMetaCached(Node node, string name, ref StringName? cache)
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return node.GetMeta(name);
+		}
+		cache ??= new StringName(name);
+		return node.GetMeta(cache);
+	}
 
 	/// <summary>Current smooth visibility fade factor in [0, 1] for <paramref name="light"/>.</summary>
 	public static float VisibilityFactorOf(Light3D light)
@@ -426,8 +477,8 @@ public partial class Engine_LightShadowBudget : Node
 	}
 
 	private static float ReadBaseEnergy(Light3D light) =>
-		light.HasMeta(BaseEnergyName)
-			? (float)light.GetMeta(BaseEnergyName).AsDouble()
+		HasMetaCached(light, BaseEnergyName, ref _baseEnergySn)
+			? (float)GetMetaCached(light, BaseEnergyName, ref _baseEnergySn).AsDouble()
 			: light.LightEnergy;
 
 	public override void _Ready() => ProcessPriority = 550;
@@ -498,13 +549,17 @@ public partial class Engine_LightShadowBudget : Node
 	}
 
 	/// <summary>
-	/// Computes tight volumetric shaft Hi-Z probe half-extents and surface near-guard for a volumetric
-	/// light fixture under <see cref="Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Volumetric"/>. Pure.
+	/// Computes the Hi-Z bounding-box probe half-extent and near-camera bypass guard for a
+	/// volumetric light shaft source under <see cref="Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Volumetric"/>.
+	/// Intentionally inflated relative to surface point probes with a generous near guard so
+	/// scattering spheres cannot flicker when walking past doorframes, pillars, or corners. Pure.
 	/// </summary>
 	public static (float ProbeHalfExtent, float NearGuardMetres) ComputeVolumetricHiZProbe(float range)
 	{
-		float probeHalf = Math.Clamp(MathF.Max(0.5f, range) * 0.45f, 1.0f, 4.0f);
-		return (probeHalf, 1.0f);
+		float safeRange = MathF.Max(1.0f, range);
+		float probeHalf = Math.Clamp(safeRange * 0.70f, 2.0f, 7.0f);
+		float nearGuard = Math.Clamp(safeRange * 0.40f, 2.5f, 6.0f);
+		return (probeHalf, nearGuard);
 	}
 
 	/// <summary>Returns true when a fixture's light core probe is confirmed behind solid walls by the Hi-Z oracle.</summary>

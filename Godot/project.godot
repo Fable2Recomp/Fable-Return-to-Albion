@@ -371,6 +371,10 @@ fable_static_shadow_atlas={
 "type": "sampler2DArray",
 "value": ""
 }
+fable_static_shadow_atlas_inv_size={
+"type": "vec4",
+"value": Vector4(4, 4, 0.25, 0)
+}
 xr_ps_constants={
 "type": "sampler2D",
 "value": ""

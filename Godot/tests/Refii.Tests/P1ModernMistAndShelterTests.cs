@@ -65,9 +65,10 @@ public sealed class P1ModernMistAndShelterTests
         AssertThat(Engine_LevelLighting.ResolveVolumetricFogEnabled(unified: false, volBaseDensity: 0.2f, hasMistVolumes: true)).IsFalse();
         AssertThat(Engine_LevelLighting.ResolveVolumetricFogEnabled(unified: false, volBaseDensity: 0f, hasMistVolumes: false)).IsFalse();
 
-        // Modern (unified) enables when dense atmosphere OR active mist volumes exist across all branches.
-        AssertThat(Engine_LevelLighting.ResolveVolumetricFogEnabled(unified: true, volBaseDensity: 0.05f, hasMistVolumes: false)).IsTrue();
-        AssertThat(Engine_LevelLighting.ResolveVolumetricFogEnabled(unified: true, volBaseDensity: 0f, hasMistVolumes: true)).IsTrue();
+        // Modern (unified) replaces Godot's built-in froxel VolumetricFog with analytical
+        // fable_atmosphere + custom Engine_VolumetricLightShafts, so ResolveVolumetricFogEnabled stays false.
+        AssertThat(Engine_LevelLighting.ResolveVolumetricFogEnabled(unified: true, volBaseDensity: 0.05f, hasMistVolumes: false)).IsFalse();
+        AssertThat(Engine_LevelLighting.ResolveVolumetricFogEnabled(unified: true, volBaseDensity: 0f, hasMistVolumes: true)).IsFalse();
         AssertThat(Engine_LevelLighting.ResolveVolumetricFogEnabled(unified: true, volBaseDensity: 0f, hasMistVolumes: false)).IsFalse();
     }
 

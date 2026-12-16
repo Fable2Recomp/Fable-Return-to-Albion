@@ -30,7 +30,7 @@ public partial class Engine_ModernMist : Node3D
     private sealed class DrawnMist
     {
         public required FogVolume Node;
-        public required ShaderMaterial Material;
+        public ShaderMaterial? Material;
         public bool Applied;
         public bool Visible;
         public Vector3 Size;
@@ -260,25 +260,20 @@ public partial class Engine_ModernMist : Node3D
             _appliedStrengthVersion = _strengthVersion;
 
             int count = System.Math.Min(_levelVolumes.Count, MaxVolumes);
-            if (count > 0)
-            {
-                _shader ??= GD.Load<Shader>(ShaderPath);
-            }
             float strength = _groundMistStrength;
             for (int i = 0; i < count; i++)
             {
                 if (i >= _drawn.Count)
                 {
-                    var material = new ShaderMaterial { Shader = _shader };
                     var node = new FogVolume
                     {
                         Name = $"LiveMist{i}",
                         Shape = RenderingServer.FogVolumeShape.Box,
-                        Material = material,
                         TopLevel = true,
+                        Visible = false,
                     };
                     AddChild(node);
-                    _drawn.Add(new DrawnMist { Node = node, Material = material });
+                    _drawn.Add(new DrawnMist { Node = node, Material = null });
                 }
                 Place(_drawn[i], _levelVolumes[i], strength);
             }
@@ -356,13 +351,6 @@ public partial class Engine_ModernMist : Node3D
             {
                 d.NoisePhase = Engine_PhaseIntegrator.AdvanceLinear(d.NoisePhase, d.Motion.Z, dt);
             }
-
-            float phaseF = (float)d.NoisePhase;
-            if (float.IsNaN(d.PublishedNoisePhase) || phaseF != d.PublishedNoisePhase)
-            {
-                d.PublishedNoisePhase = phaseF;
-                d.Material.SetShaderParameter(NoisePhaseName, phaseF);
-            }
         }
 
         ActiveMistVolumes = activeMist;
@@ -377,14 +365,13 @@ public partial class Engine_ModernMist : Node3D
         var max = new Vector3(-v.Min.X, top, v.Max.Y);
         Vector3 size = (max - min).Abs();
         bool shown = size.X > 0.01f && size.Y > 0.01f && size.Z > 0.01f && v.Density > 0f;
-        if (!entry.Applied || entry.Visible != shown)
+        // Keep FogVolume nodes hidden because Modern ground mist is rendered by our custom
+        // Engine_VolumetricLightShafts compute pipeline instead of Godot's built-in froxels.
+        if (entry.Node.Visible)
         {
-            if (!Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(entry.Node.GetInstanceId()))
-            {
-                entry.Node.Visible = shown;
-            }
-            entry.Visible = shown;
+            entry.Node.Visible = false;
         }
+        entry.Visible = shown;
         if (!shown)
         {
             if (entry.VisibilitySlot >= 0)
@@ -431,31 +418,11 @@ public partial class Engine_ModernMist : Node3D
         float extinction = v.Density * Mathf.Max(factor, 0f);
         var motion = new Vector3(v.TilingX, v.TilingY, v.Speed);
 
-        if (!entry.Applied || entry.Albedo != albedo)
-        {
-            entry.Material.SetShaderParameter(AlbedoName, albedo);
-            entry.Albedo = albedo;
-        }
-        if (!entry.Applied || Mathf.Abs(entry.Extinction - extinction) > 1e-5f)
-        {
-            entry.Material.SetShaderParameter(ExtinctionName, extinction);
-            entry.Extinction = extinction;
-        }
-        if (!entry.Applied || entry.Remap != v.Remap352)
-        {
-            entry.Material.SetShaderParameter(RemapName, v.Remap352);
-            entry.Remap = v.Remap352;
-        }
-        if (!entry.Applied || entry.Motion != motion)
-        {
-            entry.Material.SetShaderParameter(MotionName, motion);
-            entry.Motion = motion;
-        }
-        if (!entry.Applied || entry.Flatten != v.NoiseOffset)
-        {
-            entry.Material.SetShaderParameter(FlattenName, v.NoiseOffset);
-            entry.Flatten = v.NoiseOffset;
-        }
+        entry.Albedo = albedo;
+        entry.Extinction = extinction;
+        entry.Remap = v.Remap352;
+        entry.Motion = motion;
+        entry.Flatten = v.NoiseOffset;
         entry.Applied = true;
     }
 }

@@ -121,13 +121,9 @@ public static class Engine_ShaderSpecialisation
             return false;
         }
 
-        // Desktop Forward+ compiles lite debug views from launch so toggling `lighting_debug_view` is instant (0 ms hitch).
-        // Full mode compiles them out by default for lower register pressure and injects them on demand via EnableDebugViews().
-        if (!Engine_ShaderVariant.Lite)
-        {
-            return ConfiguredDebugView() != 0;
-        }
-
+        // Desktop Forward+ (both Full and Lite) compiles debug views from launch behind an `if (fable_light_debug != 0)`
+        // uniform branch so toggling `lighting_debug_view` in the Dev Menu is instant (0 ms hitch, 0 free_rid errors).
+        // Mobile/Android compiles them out at launch for register pressure and injects them on demand.
         if (!Refii.Core.Engine_Platform.IsMobileRenderer)
         {
             return true;
@@ -271,38 +267,61 @@ public static class Engine_ShaderSpecialisation
         Refii.Lighting.Engine_LightingFrame.ModernModel && !Engine_ClassicMaterial.Active;
 
     /// <summary>
-    /// Computes the lossless compile-time define set for a Full surface shader pass based on its
-    /// static material facts and dynamic sky/weather flags. Pure.
+    /// Computes the lossless compile-time define set for a Desktop Full surface shader pass,
+    /// collapsing per-material flag permutations into 5 structural archetypes (Grass, Foliage/Tree,
+    /// Glass, Standard NormalMap, Standard NoNormal) driven by runtime uniforms so Dev Menu toggles
+    /// and combat spawns never trigger mid-game D3D12 PSO stalls while letting matte props strip
+    /// tangent/binormal and <c>NORMAL_MAP</c> overhead. Pure.
     /// </summary>
     public static string[] FullDefines(FullMaterialFacts facts, bool surfaceWeather, bool cloudShadows, bool modernOnly = false)
     {
-        var defines = new List<string>(18);
+        var defines = new List<string>(11);
         if (modernOnly)
         {
             defines.Add("FABLE_MODERN_DIRECT");
             defines.Add("FABLE_SPEC_NO_PRT");
         }
-        if (!facts.Glass) defines.Add("FABLE_SPEC_NO_GLASS");
         if (!surfaceWeather) defines.Add("FABLE_SPEC_NO_WEATHER");
         if (!cloudShadows) defines.Add("FABLE_SPEC_NO_CLOUD_SHADOW");
-        if (!facts.Envmap) defines.Add("FABLE_SPEC_NO_ENVMAP");
-        if (!facts.Specular && !facts.Pbr && !facts.Orm && !surfaceWeather)
+
+        if (facts.Grass)
         {
-            defines.Add("FABLE_SPEC_NO_SPECULAR");
+            defines.Add("FABLE_SPEC_GRASS");
+            defines.Add("FABLE_SPEC_NO_GLASS");
+            defines.Add("FABLE_SPEC_NO_ENVMAP");
+            defines.Add("FABLE_SPEC_NO_FOLIAGE_NORMALS");
+        }
+        else if (facts.Foliage || facts.Tree)
+        {
+            defines.Add("FABLE_SPEC_FOLIAGE");
+            defines.Add("FABLE_SPEC_NOT_GRASS");
+            defines.Add("FABLE_SPEC_NO_GRASS_BEND");
+            defines.Add("FABLE_SPEC_NO_GLASS");
+            if (facts.Tree)
+            {
+                defines.Add("FABLE_SPEC_TREE_NO_TRANSFER");
+            }
+        }
+        else if (facts.Glass)
+        {
+            defines.Add("FABLE_SPEC_NOT_FOLIAGE");
+            defines.Add("FABLE_SPEC_NOT_GRASS");
+            defines.Add("FABLE_SPEC_NO_GRASS_BEND");
+            defines.Add("FABLE_SPEC_NO_FOLIAGE_NORMALS");
+        }
+        else
+        {
+            defines.Add("FABLE_SPEC_NOT_FOLIAGE");
+            defines.Add("FABLE_SPEC_NOT_GRASS");
+            defines.Add("FABLE_SPEC_NO_GRASS_BEND");
+            defines.Add("FABLE_SPEC_NO_FOLIAGE_NORMALS");
+            defines.Add("FABLE_SPEC_NO_GLASS");
+            if (!facts.NormalMap)
+            {
+                defines.Add("FABLE_SPEC_NO_NORMAL_MAP");
+            }
         }
 
-        defines.AddRange(FoldDefines(
-            facts.Pbr,
-            facts.Orm,
-            facts.Emission,
-            facts.Premultiplied,
-            facts.NormalMap,
-            facts.GrassBend));
-        defines.AddRange(VegetationDefines(
-            facts.Foliage,
-            facts.Grass,
-            facts.FoliageNormals,
-            facts.Tree));
         return defines.ToArray();
     }
 
@@ -742,16 +761,22 @@ public static class Engine_ShaderSpecialisation
 
     /// <summary>
     /// Applies the compiled <see cref="DebugViewsDefine"/> state for <paramref name="mode"/>:
-    /// reversible on Desktop Full builds so exiting debug view restores zero-overhead shaders, while
-    /// enabling on demand for Lite/Mobile builds.
+    /// Desktop Forward+ compiles debug views in from launch behind a scalar uniform branch for instant
+    /// zero-rebuild switching, while Mobile/Compatibility enables them on demand without tearing down
+    /// live shaders on exit.
     /// </summary>
     public static void ApplyDebugViewMode(int mode)
     {
-        if (!Engine_ShaderVariant.Lite)
+        if (!Refii.Core.Engine_Platform.IsMobileRenderer)
         {
-            SetDebugViews(mode != 0);
+            if (mode != 0 && !_debugViews)
+            {
+                SetDebugViews(true);
+            }
+            return;
         }
-        else if (mode != 0)
+
+        if (mode != 0)
         {
             SetDebugViews(true);
         }

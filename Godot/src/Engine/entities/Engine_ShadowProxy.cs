@@ -48,7 +48,8 @@ public static class Engine_ShadowProxy
 	/// </remarks>
 	public static bool Enabled
 	{
-		get => _enabled ?? Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f;
+		get => _enabled ?? (Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f ||
+			Refii.Lighting.Engine_LightShadowBudget.MaxDynamicEntityShadowLights > 0);
 		set => _enabled = value;
 	}
 

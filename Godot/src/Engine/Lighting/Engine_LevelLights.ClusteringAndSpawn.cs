@@ -972,6 +972,7 @@ public static partial class Engine_LevelLights
 			{
 				FxRegistry.Add(node);
 				_fxLightCacheFrame = ulong.MaxValue;
+				LightRegistryGeneration++;
 			}
 
 			spawned++;

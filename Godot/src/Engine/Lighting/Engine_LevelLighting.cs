@@ -1128,48 +1128,54 @@ public static class Engine_LevelLighting
 		}
 
 		bool hasMistVolumes = unified && Refii.Level.Engine_ModernMist.HasActiveVolumes;
+		// Replace Godot's built-in 3D froxel VolumetricFog in Modern Forward+:
+		// `fable_atmosphere.gdshaderinc` computes exact 32-bit float analytical distance fog (0..2000m),
+		// and `Engine_VolumetricLightShafts` raymarches local light shafts and ground mist volumes at half-res.
 		bool fogEnabled = ResolveVolumetricFogEnabled(unified, volBaseDensity, hasMistVolumes);
+		if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
+
+		// Compute ambient + sun mist illumination tint for custom mist raymarching.
+		float ambR = frame.AmbientColour[0] * frame.AmbientEnergy;
+		float ambG = frame.AmbientColour[1] * frame.AmbientEnergy;
+		float ambB = frame.AmbientColour[2] * frame.AmbientEnergy;
+		float sunFloor = activeVolumetric ? MathF.Max(volEmissionEnergy * 0.35f, 0.25f) : 0.25f;
+		var mistAmbient = new Vector3(
+			MathF.Max(ambR * 0.45f + volLinearTint.R * sunFloor, 0.12f),
+			MathF.Max(ambG * 0.45f + volLinearTint.G * sunFloor, 0.12f),
+			MathF.Max(ambB * 0.45f + volLinearTint.B * sunFloor, 0.12f));
+		Engine_VolumetricLightShafts.SetMistAmbientColor(mistAmbient);
+
 		if (volBaseDensity > 1e-5f)
 		{
 			float fogStart = Refii.Level.Engine_SkyEnvironment.LastAtmosphereState is { HasFog: true } fs
 				? MathF.Max(fs.ScatteringMisc[0], 0.0f)
 				: 0.0f;
-			float startAtten = 1.0f / (1.0f + fogStart * 0.045f);
-			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
-			if (environment.VolumetricFogDensity != volBaseDensity) environment.VolumetricFogDensity = volBaseDensity;
-			if (environment.VolumetricFogAlbedo != volAlbedo) environment.VolumetricFogAlbedo = volAlbedo;
-			if (environment.VolumetricFogEmission != volEmission) environment.VolumetricFogEmission = volEmission;
-			float emissionEnergy = interior ? volEmissionEnergy : (volEmissionEnergy * startAtten * 0.45f);
-			if (environment.VolumetricFogEmissionEnergy != emissionEnergy) environment.VolumetricFogEmissionEnergy = emissionEnergy;
-			ConfigureFogMedium(environment, interior);
 			Engine_VolumetricLightShafts.SetMedium(MathF.Max(volBaseDensity, 0.0022f), volLinearTint, 0.65f, fogStart);
 		}
 		else if (activeVolumetric)
 		{
-			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
-			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
-			if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
-			ConfigureFogMedium(environment, interior);
 			Engine_VolumetricLightShafts.SetMedium(0.0022f, Colors.White, 0.65f, 0.0f);
 		}
 		else
 		{
-			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
-			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
-			if (hasMistVolumes)
-			{
-				if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
-				ConfigureFogMedium(environment, interior);
-			}
 			Engine_VolumetricLightShafts.SetMedium(0.0f, Colors.Black, 0.65f);
 		}
 
+		if (!fogEnabled)
+		{
+			volBaseDensity = 0.0f;
+		}
 		LastVolumetricFogEnd.Set(FableVolumetricFogEndName, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
 		Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
 	}
 
-	internal static bool ResolveVolumetricFogEnabled(bool unified, float volBaseDensity, bool hasMistVolumes) =>
-		unified && (volBaseDensity > 1e-5f || hasMistVolumes);
+	internal static bool ResolveVolumetricFogEnabled(bool unified, float volBaseDensity, bool hasMistVolumes)
+	{
+		_ = unified;
+		_ = volBaseDensity;
+		_ = hasMistVolumes;
+		return false;
+	}
 
 	public const float VolumetricFogEndMetres = 128.0f;
 

@@ -248,24 +248,36 @@ public sealed class VolumetricShaftBudgetTests
 		var ultraSuw = Engine_PostFxEffect.ResolveShaftQuality(suw, "ultra");
 		var ultraUhd = Engine_PostFxEffect.ResolveShaftQuality(uhd, "ultra");
 
-		AssertThat(low.ShaftDiv).IsEqual(4);
+		AssertThat(low.ShaftDiv).IsEqual(1);
+		AssertThat(low.MidDiv).IsEqual(2);
+		AssertThat(low.UseHalfResMid).IsTrue();
 		AssertThat(low.NearRaySteps).IsEqual(8);
+		AssertThat(low.MidRaySteps).IsEqual(6);
 		AssertThat(low.FarRaySteps).IsEqual(4);
 
-		AssertThat(balFhd.ShaftDiv).IsEqual(2);
-		AssertThat(balUhd.ShaftDiv).IsEqual(3);
-		AssertThat(balFhd.NearRaySteps).IsEqual(12);
-		AssertThat(balFhd.FarRaySteps).IsEqual(6);
+		AssertThat(balFhd.ShaftDiv).IsEqual(1);
+		AssertThat(balUhd.ShaftDiv).IsEqual(1);
+		AssertThat(balFhd.MidDiv).IsEqual(2);
+		AssertThat(balFhd.UseHalfResMid).IsTrue();
+		AssertThat(balFhd.NearRaySteps).IsEqual(10);
+		AssertThat(balFhd.MidRaySteps).IsEqual(6);
+		AssertThat(balFhd.FarRaySteps).IsEqual(4);
 
-		AssertThat(highSuw.ShaftDiv).IsEqual(2);
-		AssertThat(highSuw.NearRaySteps).IsEqual(16);
-		AssertThat(highSuw.FarRaySteps).IsEqual(8);
+		AssertThat(highSuw.ShaftDiv).IsEqual(1);
+		AssertThat(highSuw.MidDiv).IsEqual(2);
+		AssertThat(highSuw.UseHalfResMid).IsTrue();
+		AssertThat(highSuw.NearRaySteps).IsEqual(12);
+		AssertThat(highSuw.MidRaySteps).IsEqual(8);
+		AssertThat(highSuw.FarRaySteps).IsEqual(4);
 
 		AssertThat(ultraSuw.ShaftDiv).IsEqual(1);
 		AssertThat(ultraUhd.ShaftDiv).IsEqual(1);
-		AssertThat(qhd.X * qhd.Y).IsGreater(0);
+		AssertThat(ultraSuw.MidDiv).IsEqual(2);
+		AssertThat(ultraSuw.UseHalfResMid).IsTrue();
 		AssertThat(Engine_PostFxEffect.ResolveShaftQuality(qhd, "ultra").ShaftDiv).IsEqual(1);
 		AssertThat(ultraSuw.NearRaySteps).IsEqual(16);
+		AssertThat(ultraSuw.MidRaySteps).IsEqual(10);
+		AssertThat(ultraSuw.FarRaySteps).IsEqual(6);
 		AssertThat(ultraSuw.ShadowSoftness).IsLess(low.ShadowSoftness);
 	}
 }

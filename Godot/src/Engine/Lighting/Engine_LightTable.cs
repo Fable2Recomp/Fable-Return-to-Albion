@@ -27,6 +27,8 @@ public static class Engine_LightTable
 
 	public const string ShadowAtlasGlobalName = "fable_static_shadow_atlas";
 
+	public const string ShadowAtlasInvSizeGlobalName = "fable_static_shadow_atlas_inv_size";
+
 	/// <summary>Texels. Bounded by the half-precision slot channel: 2 × (Capacity + SlotBase) ≤ 2048.</summary>
 	public const int Capacity = 1000;
 

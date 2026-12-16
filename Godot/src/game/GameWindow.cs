@@ -387,8 +387,60 @@ public partial class GameWindow : Node
 		}
 	}
 
+	/// <summary>Diff mask between two applied viewport/shadow/HDR snapshots. Pure.</summary>
+	public readonly record struct ViewportQualityChangeMask(
+		bool SunShadowAtlasChanged,
+		bool SunShadowFilterChanged,
+		bool AnisotropicChanged,
+		bool DebandingChanged,
+		bool FsrSharpnessChanged,
+		bool HdrChanged,
+		bool VsyncChanged);
+
+	/// <summary>Snapshot of viewport/shadow/HDR settings last pushed to Godot's RenderingServer/DisplayServer.</summary>
+	public readonly record struct AppliedViewportState(
+		int SunShadowMap,
+		int SunShadowFilter,
+		int Anisotropic,
+		bool Debanding,
+		float FsrSharpness,
+		bool Hdr,
+		float HdrReferenceNits,
+		float HdrPeakNits,
+		DisplayServer.VSyncMode VsyncMode);
+
+	/// <summary>Computes which RenderingServer/DisplayServer state actually changed since <paramref name="previous"/>. Pure.</summary>
+	public static ViewportQualityChangeMask ComputeViewportChangeMask(
+		in AppliedViewportState? previous,
+		in AppliedViewportState next)
+	{
+		if (previous is not { } prev)
+		{
+			return new ViewportQualityChangeMask(
+				SunShadowAtlasChanged: true,
+				SunShadowFilterChanged: true,
+				AnisotropicChanged: true,
+				DebandingChanged: true,
+				FsrSharpnessChanged: true,
+				HdrChanged: true,
+				VsyncChanged: true);
+		}
+
+		return new ViewportQualityChangeMask(
+			SunShadowAtlasChanged: prev.SunShadowMap != next.SunShadowMap,
+			SunShadowFilterChanged: prev.SunShadowFilter != next.SunShadowFilter,
+			AnisotropicChanged: prev.Anisotropic != next.Anisotropic,
+			DebandingChanged: prev.Debanding != next.Debanding,
+			FsrSharpnessChanged: System.MathF.Abs(prev.FsrSharpness - next.FsrSharpness) > 1e-4f,
+			HdrChanged: prev.Hdr != next.Hdr ||
+				System.MathF.Abs(prev.HdrReferenceNits - next.HdrReferenceNits) > 0.5f ||
+				System.MathF.Abs(prev.HdrPeakNits - next.HdrPeakNits) > 0.5f,
+			VsyncChanged: prev.VsyncMode != next.VsyncMode);
+	}
+
 	private Window? _hdrWindow;
 	private Window.OutputMaxLinearValueChangedEventHandler? _hdrChangedHandler;
+	private AppliedViewportState? _appliedViewportState;
 
 	/// <summary>
 	/// `hdr_output`: requests HDR on the main window, and keeps the post-FX ceiling on the
@@ -398,26 +450,33 @@ public partial class GameWindow : Node
 	private void ApplyHdr(Window root, GameWindowSettings settings)
 	{
 		const int Main = (int)DisplayServer.MainWindowId;
-		Refii.Lighting.Engine_PostFxParams.OutputHeadroom = 1.0f;
-		if (_hdrWindow is not null && IsInstanceValid(_hdrWindow) && _hdrChangedHandler is not null)
-		{
-			_hdrWindow.OutputMaxLinearValueChanged -= _hdrChangedHandler;
-		}
-		_hdrWindow = null;
-		_hdrChangedHandler = null;
-
 		if (!settings.Hdr)
 		{
-			if (DisplayServer.HasFeature(DisplayServer.Feature.HdrOutput))
+			Refii.Lighting.Engine_PostFxParams.OutputHeadroom = 1.0f;
+			if (_hdrWindow is not null && IsInstanceValid(_hdrWindow) && _hdrChangedHandler is not null)
+			{
+				_hdrWindow.OutputMaxLinearValueChanged -= _hdrChangedHandler;
+			}
+			_hdrWindow = null;
+			_hdrChangedHandler = null;
+			if (DisplayServer.HasFeature(DisplayServer.Feature.HdrOutput) && root.HdrOutputRequested)
 			{
 				root.HdrOutputRequested = false;
 			}
 			Refii.Lighting.Engine_PostFxParams.EmissionBoost = 1.0f;
+			try
+			{
+				RenderingServer.GlobalShaderParameterSet("fable_emission_boost", 1.0f);
+			}
+			catch
+			{
+			}
 			return;
 		}
 
 		if (!DisplayServer.HasFeature(DisplayServer.Feature.HdrOutput))
 		{
+			Refii.Lighting.Engine_PostFxParams.OutputHeadroom = 1.0f;
 			GD.Print("[game] hdr: this display server has no HDR output; drawing SDR");
 			return;
 		}
@@ -432,7 +491,14 @@ public partial class GameWindow : Node
 			DisplayServer.WindowSetHdrOutputMaxLuminance(settings.HdrPeakNits, Main);
 		}
 
-		root.HdrOutputRequested = true;
+		if (!root.HdrOutputRequested)
+		{
+			root.HdrOutputRequested = true;
+		}
+		if (_hdrWindow is not null && IsInstanceValid(_hdrWindow) && _hdrChangedHandler is not null)
+		{
+			_hdrWindow.OutputMaxLinearValueChanged -= _hdrChangedHandler;
+		}
 		_hdrWindow = root;
 		_hdrChangedHandler = _ => FollowHeadroom(root, settings);
 		root.OutputMaxLinearValueChanged += _hdrChangedHandler;
@@ -947,13 +1013,41 @@ public partial class GameWindow : Node
 		int sunShadowMap = settings.SunShadowMap > 0
 			? settings.SunShadowMap
 			: GameWindowSettings.ResolveDefaultSunShadowMap(Engine_Platform.IsMobileRenderer);
-		RenderingServer.DirectionalShadowAtlasSetSize(sunShadowMap, true);
-		RenderingServer.DirectionalSoftShadowFilterSetQuality((RenderingServer.ShadowQuality)settings.SunShadowFilter);
-		Refii.Lighting.Engine_LevelLighting.SunShadowMap = sunShadowMap;
-		Refii.Lighting.Engine_LevelLighting.ReloadConfig();
-		if (root.FindChild(Refii.Lighting.Engine_LevelLighting.SunNodeName, true, false) is DirectionalLight3D activeSun)
+		bool isD3d12 = RenderingServer.GetCurrentRenderingDriverName()
+			.Contains("d3d12", System.StringComparison.OrdinalIgnoreCase);
+		DisplayServer.VSyncMode wantedVsync = ResolveVsyncMode(settings, isD3d12);
+		var nextState = new AppliedViewportState(
+			SunShadowMap: sunShadowMap,
+			SunShadowFilter: settings.SunShadowFilter,
+			Anisotropic: settings.Anisotropic,
+			Debanding: settings.Debanding,
+			FsrSharpness: settings.FsrSharpness,
+			Hdr: settings.Hdr,
+			HdrReferenceNits: settings.HdrReferenceNits,
+			HdrPeakNits: settings.HdrPeakNits,
+			VsyncMode: wantedVsync);
+		ViewportQualityChangeMask changes = ComputeViewportChangeMask(_appliedViewportState, in nextState);
+
+		if (changes.SunShadowAtlasChanged)
 		{
-			activeSun.ShadowBias = Refii.Lighting.Engine_LevelLighting.SunBiasFor(sunShadowMap);
+			RenderingServer.DirectionalShadowAtlasSetSize(sunShadowMap, true);
+		}
+		if (changes.SunShadowFilterChanged)
+		{
+			RenderingServer.DirectionalSoftShadowFilterSetQuality((RenderingServer.ShadowQuality)settings.SunShadowFilter);
+		}
+		if (changes.SunShadowAtlasChanged || changes.SunShadowFilterChanged)
+		{
+			Refii.Lighting.Engine_LevelLighting.SunShadowMap = sunShadowMap;
+			Refii.Lighting.Engine_LevelLighting.ReloadConfig();
+			if (root.FindChild(Refii.Lighting.Engine_LevelLighting.SunNodeName, true, false) is DirectionalLight3D activeSun)
+			{
+				float targetBias = Refii.Lighting.Engine_LevelLighting.SunBiasFor(sunShadowMap);
+				if (System.MathF.Abs(activeSun.ShadowBias - targetBias) > 1e-6f)
+				{
+					activeSun.ShadowBias = targetBias;
+				}
+			}
 		}
 		int positionalAtlasSize = GameWindowSettings.ResolvePositionalShadowAtlasSize(
 			settings.PlacedLightShadows, Refii.Lighting.Engine_LightShadowBudget.Budget);
@@ -984,18 +1078,34 @@ public partial class GameWindow : Node
 		ApplyRoot3DQuality(view, settings, physicalSize, activeWorld, canvasLayout, stretch);
 		_appliedActiveWorld = activeWorld;
 
-		view.FsrSharpness = settings.FsrSharpness;
-		view.AnisotropicFilteringLevel = settings.Anisotropic switch
+		if (changes.FsrSharpnessChanged || System.MathF.Abs(view.FsrSharpness - settings.FsrSharpness) > 1e-4f)
 		{
-			>= 16 => Viewport.AnisotropicFiltering.Anisotropy16X,
-			>= 8 => Viewport.AnisotropicFiltering.Anisotropy8X,
-			>= 4 => Viewport.AnisotropicFiltering.Anisotropy4X,
-			>= 2 => Viewport.AnisotropicFiltering.Anisotropy2X,
-			_ => Viewport.AnisotropicFiltering.Disabled,
-		};
-		view.UseDebanding = settings.Debanding;
+			view.FsrSharpness = settings.FsrSharpness;
+		}
+		if (changes.AnisotropicChanged)
+		{
+			Viewport.AnisotropicFiltering aniso = settings.Anisotropic switch
+			{
+				>= 16 => Viewport.AnisotropicFiltering.Anisotropy16X,
+				>= 8 => Viewport.AnisotropicFiltering.Anisotropy8X,
+				>= 4 => Viewport.AnisotropicFiltering.Anisotropy4X,
+				>= 2 => Viewport.AnisotropicFiltering.Anisotropy2X,
+				_ => Viewport.AnisotropicFiltering.Disabled,
+			};
+			if (view.AnisotropicFilteringLevel != aniso)
+			{
+				view.AnisotropicFilteringLevel = aniso;
+			}
+		}
+		if (changes.DebandingChanged && view.UseDebanding != settings.Debanding)
+		{
+			view.UseDebanding = settings.Debanding;
+		}
 
-		ApplyHdr(root, settings);
+		if (changes.HdrChanged)
+		{
+			ApplyHdr(root, settings);
+		}
 
 		bool wantHdr2D = GameWindowSettings.ResolveEffectiveHdr2D(
 			settings.Hdr2D, settings.Hdr, root.GetOutputMaxLinearValue());
@@ -1014,18 +1124,19 @@ public partial class GameWindow : Node
 		}
 		else
 		{
-			bool isD3d12 = RenderingServer.GetCurrentRenderingDriverName()
-				.Contains("d3d12", System.StringComparison.OrdinalIgnoreCase);
-			DisplayServer.VSyncMode wanted = ResolveVsyncMode(settings, isD3d12);
-			DisplayServer.WindowSetVsyncMode(wanted, (int)DisplayServer.MainWindowId);
+			if (changes.VsyncChanged)
+			{
+				DisplayServer.WindowSetVsyncMode(wantedVsync, (int)DisplayServer.MainWindowId);
+			}
 
-			if (scheduleMailboxSettle && !isD3d12 && wanted == DisplayServer.VSyncMode.Mailbox)
+			if (scheduleMailboxSettle && !isD3d12 && wantedVsync == DisplayServer.VSyncMode.Mailbox && changes.VsyncChanged)
 			{
 				_triedAdaptive = false;
 				GetTree().CreateTimer(1.0).Timeout += SettleVsync;
 			}
 		}
 
+		_appliedViewportState = nextState;
 		UpdateEffectiveMaxFps();
 	}
 
@@ -1083,16 +1194,40 @@ public partial class GameWindow : Node
 
 		scaling3D = GameCanvasResolution.WorldScale(scaling3D, canvasStretch, canvasLayout);
 
-		// Set Scaling3DMode BEFORE Scaling3DScale so Godot's viewport buffer sizing configures
-		// both mode and scale in deterministic order.
-		view.Msaa3D = msaaMode;
-		view.Scaling3DMode = scalingMode;
-		view.Scaling3DScale = scaling3D;
-		view.MeshLodThreshold = lodThreshold;
-		view.ScreenSpaceAA = ssaaMode;
-		view.UseTaa = useTaa;
-		view.TextureMipmapBias = GameWindowSettings.ResolveTextureMipmapBias(
+		// Guard every Viewport quality setter against its live value so toggling unrelated settings
+		// (like hdr_output) never invalidates Godot's Forward+ pipeline specializations unnecessarily.
+		// Set Scaling3DMode BEFORE Scaling3DScale when either changes.
+		if (view.Msaa3D != msaaMode)
+		{
+			view.Msaa3D = msaaMode;
+		}
+		bool scalingModeChanged = view.Scaling3DMode != scalingMode;
+		if (scalingModeChanged)
+		{
+			view.Scaling3DMode = scalingMode;
+		}
+		if (scalingModeChanged || System.MathF.Abs(view.Scaling3DScale - scaling3D) > 1e-4f)
+		{
+			view.Scaling3DScale = scaling3D;
+		}
+		if (System.MathF.Abs(view.MeshLodThreshold - lodThreshold) > 1e-4f)
+		{
+			view.MeshLodThreshold = lodThreshold;
+		}
+		if (view.ScreenSpaceAA != ssaaMode)
+		{
+			view.ScreenSpaceAA = ssaaMode;
+		}
+		if (view.UseTaa != useTaa)
+		{
+			view.UseTaa = useTaa;
+		}
+		float targetMipBias = GameWindowSettings.ResolveTextureMipmapBias(
 			settings.MipmapBias, scaling3D, scalingMode, useTaa);
+		if (System.MathF.Abs(view.TextureMipmapBias - targetMipBias) > 1e-4f)
+		{
+			view.TextureMipmapBias = targetMipBias;
+		}
 		if (actualWindowSize.X > 0 && actualWindowSize.Y > 0)
 		{
 			Refii.Textures.Engine_TexSemantic.UpdateUiMaxEdgeForResolution(actualWindowSize.X, actualWindowSize.Y);

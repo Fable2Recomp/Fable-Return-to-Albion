@@ -1079,6 +1079,9 @@ public static partial class Engine_LevelShadowMaps
 
 		Texture2DArray fallback = EnsureFallbackAtlasTextureArray();
 		RenderingServer.GlobalShaderParameterSet(Engine_LightTable.ShadowAtlasGlobalName, fallback);
+		RenderingServer.GlobalShaderParameterSet(
+			Engine_LightTable.ShadowAtlasInvSizeGlobalName,
+			new Vector4(4.0f, 4.0f, 0.25f, 0.0f));
 	}
 
 	/// <summary>
@@ -1214,6 +1217,9 @@ public static partial class Engine_LevelShadowMaps
 			Texture2DArray fallback = EnsureFallbackAtlasTextureArray();
 			RenderingServer.GlobalShaderParameterSet(
 				Engine_LightTable.ShadowAtlasGlobalName, fallback);
+			RenderingServer.GlobalShaderParameterSet(
+				Engine_LightTable.ShadowAtlasInvSizeGlobalName,
+				new Vector4(4.0f, 4.0f, 0.25f, 0.0f));
 			ReleasePreviousBoundAtlas(null, fallback.GetRid(), 4);
 			return;
 		}
@@ -1238,8 +1244,13 @@ public static partial class Engine_LevelShadowMaps
 		if (err == Error.Ok)
 		{
 			container.RuntimeTextureArray = textureArray;
+			int atlasSize = Math.Max(1, container.AtlasSize);
+			int maxSlice = Math.Max(preparedSlices.Length - 1, 0);
 			RenderingServer.GlobalShaderParameterSet(Engine_LightTable.ShadowAtlasGlobalName, textureArray);
-			ReleasePreviousBoundAtlas(textureArray, textureArray.GetRid(), Math.Max(1, container.AtlasSize));
+			RenderingServer.GlobalShaderParameterSet(
+				Engine_LightTable.ShadowAtlasInvSizeGlobalName,
+				new Vector4(atlasSize, atlasSize, 1.0f / atlasSize, maxSlice));
+			ReleasePreviousBoundAtlas(textureArray, textureArray.GetRid(), atlasSize);
 		}
 		else
 		{

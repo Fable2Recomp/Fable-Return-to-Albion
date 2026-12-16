@@ -158,8 +158,21 @@ public static class Engine_BakedLightTable
 		float safeRange = MathF.Max(nodeRange, 0.0f);
 		float safeStated = statedRange > 0.0f ? statedRange : safeRange;
 		float safeShadowFade = Math.Clamp(shadowFade, 0.0f, 1.0f);
-		float atlasScaleOrNeg = (atlasRect.Z > 0.0f && safeShadowFade > 0.001f) ? atlasRect.Z : -1.0f;
+		float safeSoftCore = MathF.Max(softCoreRadius, 0.0f);
+		bool hasShadow = atlasRect.Z > 0.0f && safeShadowFade > 0.001f;
+		float atlasScaleOrNeg = hasShadow ? atlasRect.Z : -1.0f;
 		float spotCosOrNeg2 = isSpot ? spotCosLimit : -2.0f;
+		float activeStated = (clampedEnergy > 1e-5f && safeStated > 1e-3f) ? safeStated : 0.0f;
+		int zoneInt = Math.Clamp((int)MathF.Round(zoneMaskFloat), 0, 3);
+		bool hasDiffRange = MathF.Abs(safeStated - safeRange) > 1e-3f;
+		float packedFlags = zoneInt
+			| (isSpot ? 4 : 0)
+			| (safeSoftCore > 0.0f ? 8 : 0)
+			| (hasShadow ? 16 : 0)
+			| (hasDiffRange ? 32 : 0);
+		float packedLayerFade = hasShadow
+			? (MathF.Floor(MathF.Max(atlasRect.W, 0.0f)) + (safeShadowFade * 0.995f))
+			: atlasRect.W;
 
 		int s0 = (0 * Capacity + slot) * 4;
 		int s1 = (1 * Capacity + slot) * 4;
@@ -168,11 +181,11 @@ public static class Engine_BakedLightTable
 		int s4 = (4 * Capacity + slot) * 4;
 
 		bool changed = false;
-		changed |= WriteVec4(data, s0, worldPosition.X, worldPosition.Y, worldPosition.Z, safeRange);
-		changed |= WriteVec4(data, s1, r, g, b, safeStated);
-		changed |= WriteVec4(data, s2, atlasRect.X, atlasRect.Y, atlasScaleOrNeg, atlasRect.W);
+		changed |= WriteVec4(data, s0, worldPosition.X, worldPosition.Y, worldPosition.Z, activeStated);
+		changed |= WriteVec4(data, s1, r, g, b, packedFlags);
+		changed |= WriteVec4(data, s2, atlasRect.X, atlasRect.Y, atlasScaleOrNeg, packedLayerFade);
 		changed |= WriteVec4(data, s3, spotForward.X, spotForward.Y, spotForward.Z, spotCosOrNeg2);
-		changed |= WriteVec4(data, s4, MathF.Max(softCoreRadius, 0.0f), zoneMaskFloat, safeShadowFade, 0.0f);
+		changed |= WriteVec4(data, s4, safeSoftCore, safeRange, zoneMaskFloat, safeShadowFade);
 		return changed;
 	}
 
@@ -184,12 +197,15 @@ public static class Engine_BakedLightTable
 			return false;
 		}
 
+		int s0 = (0 * Capacity + slot) * 4;
 		int s1 = (1 * Capacity + slot) * 4;
-		if (data[s1] == 0.0f && data[s1 + 1] == 0.0f && data[s1 + 2] == 0.0f)
+		if (data[s0 + 3] == 0.0f &&
+			data[s1] == 0.0f && data[s1 + 1] == 0.0f && data[s1 + 2] == 0.0f && data[s1 + 3] == 0.0f)
 		{
 			return false;
 		}
 
+		data[s0 + 3] = 0.0f;
 		data[s1] = 0.0f;
 		data[s1 + 1] = 0.0f;
 		data[s1 + 2] = 0.0f;

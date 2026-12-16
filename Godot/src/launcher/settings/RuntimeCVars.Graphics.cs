@@ -430,19 +430,31 @@ public static partial class RuntimeCVarsGodot
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("volumetric_fog_quality", LightingCategory, RuntimeCVarType.String, "balanced",
-            "Volumetric fog froxel grid and near light-shaft resolution/crispness: Low (1/4x, 8 steps), "
-            + "Balanced (1/2x, 12 steps), High (1/2x crisp, 16 steps), Ultra (native 1:1, 16 steps).",
+            "Volumetric light-shaft raymarch step & temporal quality (Close 1:1, Mid 1/2x, Far 1/4x on all presets): "
+            + "Low (8/6/4 steps), Balanced (10/6/4 steps), High (12/8/4 steps), Ultra (16/10/6 steps).",
             "low|Low,balanced|Balanced,high|High,ultra|Ultra",
             Capabilities: SettingCapabilities.ForwardPlus),
 
-        new("volumetric_shaft_limit", LightingCategory, RuntimeCVarType.Int, "4",
-            "Maximum active near volumetric light shafts ray-marched per frame on Forward+ (0 to 16).",
-            "0|Off (0),2|2,4|4 (Balanced),6|6 (High),8|8 (Ultra),12|12,16|16",
+        new("volumetric_close_range", LightingCategory, RuntimeCVarType.Double, "0",
+            "Distance in metres from the eye for Tier-1 full-resolution Close volumetric light shafts with dynamic character capsule shadows (0 disables Tier-1 Close).",
             Capabilities: SettingCapabilities.ForwardPlus),
 
-        new("volumetric_far_shaft_limit", LightingCategory, RuntimeCVarType.Int, "24",
-            "Maximum distant quarter-resolution static baked light shafts active simultaneously on Forward+ (0 to 64).",
-            "0|Off (0),8|8,16|16,24|24 (Balanced),32|32,40|40 (High),48|48,64|64 (Ultra)",
+        new("volumetric_mid_range", LightingCategory, RuntimeCVarType.Double, "20",
+            "Distance in metres from the eye for Tier-2 half-resolution Mid volumetric light shafts (0 to 120 m).",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_far_range", LightingCategory, RuntimeCVarType.Double, "40",
+            "Distance in metres from the eye for Tier-3 Far quarter-resolution static volumetric light shafts (0 to 200 m).",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_shaft_limit", LightingCategory, RuntimeCVarType.Int, "16",
+            "Safety ceiling on simultaneous Tier-1 Close volumetric light shafts ray-marched per frame on Forward+ (0 to 16).",
+            "0|Off (0),4|4,8|8,12|12,16|16 (Default)",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_far_shaft_limit", LightingCategory, RuntimeCVarType.Int, "48",
+            "Safety ceiling on simultaneous Mid+Far volumetric light shafts on Forward+ (0 to 64).",
+            "0|Off (0),12|12,24|24,32|32,48|48 (Default),64|64 (Ultra)",
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("baked_light_weight", LightingCategory, RuntimeCVarType.Double, "0.45",

@@ -15,9 +15,10 @@ public partial class Engine_LightShadowBudget
 	/// </summary>
 	private static void SyncFixtures()
 	{
+		int registryGeneration = Engine_LevelLights.LightRegistryGeneration;
 		int metaGeneration = Engine_LevelLights.LightMetaGeneration;
 		int zoneGeneration = Engine_LightZones.Generation;
-		bool rebuild = _count != _lights.Count || _metaGeneration != metaGeneration || _zoneGeneration != zoneGeneration;
+		bool rebuild = _count != _lights.Count || _registryGeneration != registryGeneration || _zoneGeneration != zoneGeneration;
 		if (!rebuild)
 		{
 			for (int i = 0; i < _count; i++)
@@ -32,6 +33,7 @@ public partial class Engine_LightShadowBudget
 
 		if (rebuild)
 		{
+			_registryGeneration = registryGeneration;
 			_metaGeneration = metaGeneration;
 			_zoneGeneration = zoneGeneration;
 
@@ -66,8 +68,10 @@ public partial class Engine_LightShadowBudget
 					fixture.BakedVisible = was[slot].BakedVisible;
 					fixture.EyeDist = was[slot].EyeDist;
 					fixture.LastLightOracleFar = was[slot].LastLightOracleFar;
+					fixture.MidShaftActive = was[slot].MidShaftActive;
 					fixture.FarShaftActive = was[slot].FarShaftActive;
 					fixture.NearShaftFade = was[slot].NearShaftFade;
+					fixture.MidShaftFade = was[slot].MidShaftFade;
 					fixture.FarShaftFade = was[slot].FarShaftFade;
 					fixture.VolumetricOccludedTime = was[slot].VolumetricOccludedTime;
 					was[slot].VisibilitySlot = -1;
@@ -81,8 +85,10 @@ public partial class Engine_LightShadowBudget
 					: float.MaxValue;
 				fixture.BaseEnergy = ReadBaseEnergy(light);
 				fixture.UnscaledBaseEnergy = Engine_LevelLights.ReadUnscaledBaseEnergy(light);
-				fixture.Authored = light.HasMeta(AuthoredShadowName) && light.GetMeta(AuthoredShadowName).AsBool();
-				fixture.GuestActive = !light.HasMeta(RuntimeActiveName) || light.GetMeta(RuntimeActiveName).AsBool();
+				fixture.Authored = HasMetaCached(light, AuthoredShadowName, ref _authoredShadowSn) &&
+					GetMetaCached(light, AuthoredShadowName, ref _authoredShadowSn).AsBool();
+				fixture.GuestActive = !HasMetaCached(light, RuntimeActiveName, ref _runtimeActiveSn) ||
+					GetMetaCached(light, RuntimeActiveName, ref _runtimeActiveSn).AsBool();
 				fixture.RuntimeActive = !Engine_LevelLights.IsHiddenByBakedGi(light) && fixture.GuestActive;
 				fixture.Zone = Engine_LightZones.ZoneOf(light);
 				fixture.IndoorBit = Engine_LightZones.IsIndoorLight(light);
@@ -90,8 +96,8 @@ public partial class Engine_LightShadowBudget
 				fixture.ShadowMask = light.ShadowCasterMask;
 				Color lin = Engine_LightColour.Linear(light);
 				fixture.LinearColor = new Vector3(lin.R, lin.G, lin.B);
-				fixture.VolumetricFogScale = light.HasMeta(VolumetricFogScaleName)
-					? (float)light.GetMeta(VolumetricFogScaleName).AsDouble()
+				fixture.VolumetricFogScale = HasMetaCached(light, VolumetricFogScaleName, ref _volumetricFogScaleSn)
+					? (float)GetMetaCached(light, VolumetricFogScaleName, ref _volumetricFogScaleSn).AsDouble()
 					: Engine_LevelLights.DefaultVolumetricFogScale;
 				fixture.FloatingAmbient = Engine_LevelLights.IsFloatingAmbient(light);
 				fixture.VolumetricSoftCore = Engine_LevelLights.VolumetricSoftCoreOf(light);
@@ -140,6 +146,31 @@ public partial class Engine_LightShadowBudget
 				_index[_fixtures[i].Node] = i;
 			}
 		}
+		else if (_metaGeneration != metaGeneration)
+		{
+			// In-place update when only LightMetaGeneration bumped (flicker / energy / toggle):
+			// avoids rebuilding _fixtures[] and rehashing _index every flicker frame.
+			_metaGeneration = metaGeneration;
+			for (int i = 0; i < _count; i++)
+			{
+				ref Fixture fixture = ref _fixtures[i];
+				Light3D light = fixture.Node;
+				fixture.Range = RangeOf(light);
+				fixture.FadeEnd = light.DistanceFadeEnabled
+					? light.DistanceFadeBegin + light.DistanceFadeLength
+					: float.MaxValue;
+				fixture.BaseEnergy = ReadBaseEnergy(light);
+				fixture.UnscaledBaseEnergy = Engine_LevelLights.ReadUnscaledBaseEnergy(light);
+				fixture.GuestActive = !HasMetaCached(light, RuntimeActiveName, ref _runtimeActiveSn) ||
+					GetMetaCached(light, RuntimeActiveName, ref _runtimeActiveSn).AsBool();
+				fixture.RuntimeActive = !Engine_LevelLights.IsHiddenByBakedGi(light) && fixture.GuestActive;
+				Color lin = Engine_LightColour.Linear(light);
+				fixture.LinearColor = new Vector3(lin.R, lin.G, lin.B);
+				fixture.VolumetricFogScale = HasMetaCached(light, VolumetricFogScaleName, ref _volumetricFogScaleSn)
+					? (float)GetMetaCached(light, VolumetricFogScaleName, ref _volumetricFogScaleSn).AsDouble()
+					: Engine_LevelLights.DefaultVolumetricFogScale;
+			}
+		}
 
 		StaticLightingContainer? activeBaked = Engine_LevelStaticLighting.Current;
 		int mappedCount = Engine_BakedLightTable.MappedSlotCount;
@@ -165,12 +196,17 @@ public partial class Engine_LightShadowBudget
 			{
 				Vector3 pos = f.Node.GlobalPosition;
 				bool wantVol = f.VolumetricFogScale > 0.0f && f.UnscaledBaseEnergy > 0.0001f;
+				float configuredVolMax = MathF.Max(
+					Engine_VolumetricLightShafts.MaxFogRangeMetres,
+					MathF.Max(
+						Engine_VolumetricLightShafts.ConfiguredMidRange,
+						Engine_VolumetricLightShafts.ConfiguredFarRange));
 				float fogCap = MaxLightDistance > 0f
-					? MathF.Min(Engine_VolumetricLightShafts.MaxFogRangeMetres, MaxLightDistance)
-					: Engine_VolumetricLightShafts.MaxFogRangeMetres;
+					? MathF.Min(configuredVolMax, MathF.Max(MaxLightDistance, Engine_VolumetricLightShafts.ConfiguredMidRange))
+					: configuredVolMax;
 				if (Engine_LevelStaticLighting.HasActiveBakedLights && VolumetricFarShaftLimit > 0 && !Refii.Core.Engine_Platform.IsMobileRenderer)
 				{
-					fogCap = MathF.Max(fogCap, MathF.Min(MaxBakedLightDistance, Engine_VolumetricLightShafts.MaxFarVolumetricRangeMetres));
+					fogCap = MathF.Max(fogCap, MathF.Min(MaxBakedLightDistance, configuredVolMax));
 				}
 				float volFar = fogCap + f.Range;
 				float lightFar = activeLightFarCap + f.Range;
@@ -1062,6 +1098,8 @@ public partial class Engine_LightShadowBudget
 	private static void StepCoupledFadesAndSyncTable(float delta)
 	{
 		int activeBaked = 0;
+		bool outdoorActive = false;
+		bool indoorActive = false;
 		int shadowSkipped = 0;
 		int coupledDynamic = 0;
 
@@ -1128,6 +1166,9 @@ public partial class Engine_LightShadowBudget
 				if (step.BakedEnergy > 1e-5f)
 				{
 					activeBaked++;
+					int zoneInt = Math.Clamp((int)MathF.Round(f.ZoneMaskFloat), 0, 3);
+					if (zoneInt != 2) outdoorActive = true;
+					if (zoneInt != 1) indoorActive = true;
 					if (step.BakedAtlasScale <= 0.0f)
 					{
 						shadowSkipped++;
@@ -1159,7 +1200,8 @@ public partial class Engine_LightShadowBudget
 		ShadowSkippedBakedLightCount = shadowSkipped;
 		CoupledDynamicLightCount = coupledDynamic;
 		Engine_BakedLightTable.FlushIfDirty();
-		Engine_LevelStaticLighting.SetBakedLightGridActive(activeBaked > 0);
+		int activeZoneMask = (outdoorActive ? 1 : 0) | (indoorActive ? 2 : 0);
+		Engine_LevelStaticLighting.SetBakedLightGridActive(activeBaked > 0, activeZoneMask);
 	}
 
 	/// <summary>
