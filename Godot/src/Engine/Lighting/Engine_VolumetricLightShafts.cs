@@ -472,12 +472,14 @@ public static class Engine_VolumetricLightShafts
 
 	private static bool _midActive;
 	private static int _midLightCount;
+	private static int _midCapsuleCount;
 	private static float _midMaxRange = DefaultMidRangeMetres;
 	private static Vector3 _midScattering;
 	private static float _midExtinction;
 	private static float _midAnisotropy = 0.65f;
 	private static float _midFogStart;
-	private static readonly FarVolumetricLightGpu[] SnapshotMidLights = new FarVolumetricLightGpu[MaxMidLights];
+	private static readonly ShaftLightInput[] SnapshotMidLights = new ShaftLightInput[MaxMidLights];
+	private static readonly VolumetricCapsule[] SnapshotMidCapsules = new VolumetricCapsule[MaxCapsules];
 
 	private static bool _farActive;
 	private static int _farLightCount;
@@ -811,6 +813,7 @@ public static class Engine_VolumetricLightShafts
 		{
 			_midActive = false;
 			_midLightCount = 0;
+			_midCapsuleCount = 0;
 		}
 	}
 
@@ -826,10 +829,11 @@ public static class Engine_VolumetricLightShafts
 		}
 	}
 
-	/// <summary>Publishes the optional Half-Res Tier-2 Mid volumetric lights (used on Ultra).</summary>
+	/// <summary>Publishes the Half-Res Tier-2 Mid volumetric lights together with dynamic character capsules.</summary>
 	public static void UpdateMid(
 		float midMaxRange,
-		ReadOnlySpan<FarVolumetricLightGpu> midLights)
+		ReadOnlySpan<ShaftLightInput> midLights,
+		ReadOnlySpan<VolumetricCapsule> capsules = default)
 	{
 		lock (SyncRoot)
 		{
@@ -838,12 +842,19 @@ public static class Engine_VolumetricLightShafts
 			{
 				_midActive = false;
 				_midLightCount = 0;
+				_midCapsuleCount = 0;
 				return;
 			}
 
 			int count = Math.Min(midLights.Length, MaxMidLights);
 			midLights.Slice(0, count).CopyTo(SnapshotMidLights);
+			int cCount = Math.Min(capsules.Length, MaxCapsules);
+			if (cCount > 0)
+			{
+				capsules.Slice(0, cCount).CopyTo(SnapshotMidCapsules);
+			}
 			_midLightCount = count;
+			_midCapsuleCount = cCount;
 			_midMaxRange = MathF.Max(midMaxRange, DefaultCloseRangeMetres);
 			_midScattering = _mediumScattering;
 			_midExtinction = _mediumExtinction;
@@ -855,8 +866,10 @@ public static class Engine_VolumetricLightShafts
 
 	/// <summary>Copies the active Half-Res Tier-2 Mid volumetric snapshot onto the render thread.</summary>
 	public static bool TrySnapshotMid(
-		Span<FarVolumetricLightGpu> lightsDst,
+		Span<ShaftLightInput> lightsDst,
 		out int lightCount,
+		Span<VolumetricCapsule> capsulesDst,
+		out int capsuleCount,
 		out float midMaxRange,
 		out Vector3 mediumScattering,
 		out float mediumExtinction,
@@ -864,6 +877,7 @@ public static class Engine_VolumetricLightShafts
 		out float fogStart)
 	{
 		lightCount = 0;
+		capsuleCount = 0;
 		midMaxRange = DefaultMidRangeMetres;
 		mediumScattering = Vector3.Zero;
 		mediumExtinction = 0.0f;
@@ -884,6 +898,11 @@ public static class Engine_VolumetricLightShafts
 
 			lightCount = Math.Min(_midLightCount, lightsDst.Length);
 			SnapshotMidLights.AsSpan(0, lightCount).CopyTo(lightsDst);
+			capsuleCount = Math.Min(_midCapsuleCount, capsulesDst.Length);
+			if (capsuleCount > 0)
+			{
+				SnapshotMidCapsules.AsSpan(0, capsuleCount).CopyTo(capsulesDst);
+			}
 			midMaxRange = _midMaxRange;
 			mediumScattering = _midScattering;
 			mediumExtinction = _midExtinction;

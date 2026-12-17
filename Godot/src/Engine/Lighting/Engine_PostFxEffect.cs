@@ -80,7 +80,7 @@ public partial class Engine_PostFxEffect : CompositorEffect
 
     public const int FarBufferBytes = FarBufferFloats * sizeof(float);
 
-    public const int MidBufferVec4s = 10 + (Engine_VolumetricLightShafts.MaxMidLights * 4);
+    public const int MidBufferVec4s = ShaftBufferVec4s;
 
     public const int MidBufferFloats = MidBufferVec4s * 4;
 
@@ -461,8 +461,11 @@ public partial class Engine_PostFxEffect : CompositorEffect
     private readonly Engine_VolumetricLightShafts.ShaftLightInput[] _shaftLightScratch =
         new Engine_VolumetricLightShafts.ShaftLightInput[Engine_VolumetricLightShafts.MaxShaftLights];
 
-    private readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _midLightScratch =
-        new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxMidLights];
+    private readonly Engine_VolumetricLightShafts.ShaftLightInput[] _midLightScratch =
+        new Engine_VolumetricLightShafts.ShaftLightInput[Engine_VolumetricLightShafts.MaxMidLights];
+
+    private readonly Engine_VolumetricLightShafts.VolumetricCapsule[] _midCapsuleScratch =
+        new Engine_VolumetricLightShafts.VolumetricCapsule[Engine_VolumetricLightShafts.MaxCapsules];
 
     private readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _farLightScratch =
         new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxFarLights];

@@ -431,6 +431,7 @@ public partial class Engine_PostFxEffect
             }
 
             int midLightCount = 0;
+            int midCapsuleCount = 0;
             Rid midShadowAtlas = default;
             float midPx = 0f;
             float midPy = 0f;
@@ -444,6 +445,7 @@ public partial class Engine_PostFxEffect
                     projection,
                     in invProjection,
                     out midLightCount,
+                    out midCapsuleCount,
                     out midShadowAtlas,
                     out midPx,
                     out midPy,
@@ -573,6 +575,7 @@ public partial class Engine_PostFxEffect
                         size,
                         camOrigin,
                         midLightCount,
+                        midCapsuleCount,
                         midShadowAtlas,
                         midPx,
                         midPy,
@@ -929,21 +932,79 @@ public partial class Engine_PostFxEffect
         float invAtlasSize = 1.0f / Math.Max(atlasRes, 1);
 
         float[] s = _shaftScratch;
+        int activeBytes = WriteShaftBuffer(
+            s,
+            camOrigin,
+            forward,
+            right,
+            up,
+            px,
+            py,
+            fogStart,
+            medExtinction,
+            medScattering,
+            medAnisotropy,
+            _prevShaftCamOrigin,
+            _shaftHistoryValid,
+            _prevShaftForward,
+            _prevShaftPx,
+            _prevShaftRight,
+            _prevShaftPy,
+            _prevShaftUp,
+            invAtlasSize,
+            in inverse,
+            _shaftLightScratch.AsSpan(0, lightCount),
+            _shaftMistScratch.AsSpan(0, mistCount),
+            _shaftCapsuleScratch.AsSpan(0, capsuleCount),
+            ShaftBufferBytes);
+
+        System.Buffer.BlockCopy(s, 0, _shaftBytes, 0, activeBytes);
+        EndBatch();
+        rd.BufferUpdate(_shaftBuffer, 0, (uint)activeBytes, _shaftBytes.AsSpan(0, activeBytes));
+        return true;
+    }
+
+    private static int WriteShaftBuffer(
+        float[] s,
+        Vector3 camOrigin,
+        Vector3 forward,
+        Vector3 right,
+        Vector3 up,
+        float px,
+        float py,
+        float fogStart,
+        float medExtinction,
+        Vector3 medScattering,
+        float medAnisotropy,
+        Vector3 prevCamOrigin,
+        bool historyValid,
+        Vector3 prevForward,
+        float prevPx,
+        Vector3 prevRight,
+        float prevPy,
+        Vector3 prevUp,
+        float invAtlasSize,
+        in Projection inverse,
+        ReadOnlySpan<Engine_VolumetricLightShafts.ShaftLightInput> lights,
+        ReadOnlySpan<Engine_VolumetricLightShafts.MistVolumeSnapshot> mists,
+        ReadOnlySpan<Engine_VolumetricLightShafts.VolumetricCapsule> capsules,
+        int maxBufferBytes)
+    {
         Set(s, 0, camOrigin.X, camOrigin.Y, camOrigin.Z, fogStart);
         Set(s, 1, forward.X, forward.Y, forward.Z, px);
         Set(s, 2, right.X, right.Y, right.Z, py);
         Set(s, 3, up.X, up.Y, up.Z, medExtinction);
         Set(s, 4, medScattering.X, medScattering.Y, medScattering.Z, medAnisotropy);
-        Set(s, 5, _prevShaftCamOrigin.X, _prevShaftCamOrigin.Y, _prevShaftCamOrigin.Z, _shaftHistoryValid ? 1.0f : 0.0f);
-        Set(s, 6, _prevShaftForward.X, _prevShaftForward.Y, _prevShaftForward.Z, _prevShaftPx);
-        Set(s, 7, _prevShaftRight.X, _prevShaftRight.Y, _prevShaftRight.Z, _prevShaftPy);
-        Set(s, 8, _prevShaftUp.X, _prevShaftUp.Y, _prevShaftUp.Z, invAtlasSize);
+        Set(s, 5, prevCamOrigin.X, prevCamOrigin.Y, prevCamOrigin.Z, historyValid ? 1.0f : 0.0f);
+        Set(s, 6, prevForward.X, prevForward.Y, prevForward.Z, prevPx);
+        Set(s, 7, prevRight.X, prevRight.Y, prevRight.Z, prevPy);
+        Set(s, 8, prevUp.X, prevUp.Y, prevUp.Z, invAtlasSize);
         Set(s, 9, inverse.Z.Z, inverse.W.Z, inverse.Z.W, inverse.W.W);
 
         const int baseLights = 10;
-        for (int i = 0; i < lightCount; i++)
+        for (int i = 0; i < lights.Length; i++)
         {
-            ref readonly Engine_VolumetricLightShafts.ShaftLightInput l = ref _shaftLightScratch[i];
+            ref readonly Engine_VolumetricLightShafts.ShaftLightInput l = ref lights[i];
             float fluxScale = l.Energy * l.FogEnergyScale;
             float nodeRange = MathF.Max(l.NodeRange, 0.01f);
             float statedRange = MathF.Max(l.StatedRange, 0.01f);
@@ -965,9 +1026,9 @@ public partial class Engine_PostFxEffect
         }
 
         const int baseMists = 330;
-        for (int m = 0; m < mistCount; m++)
+        for (int m = 0; m < mists.Length; m++)
         {
-            ref readonly Engine_VolumetricLightShafts.MistVolumeSnapshot mv = ref _shaftMistScratch[m];
+            ref readonly Engine_VolumetricLightShafts.MistVolumeSnapshot mv = ref mists[m];
             int slot = baseMists + (m * 4);
             Set(s, slot + 0, mv.Min.X, mv.Min.Y, mv.Min.Z, mv.Extinction);
             Set(s, slot + 1, mv.Max.X, mv.Max.Y, mv.Max.Z, mv.Flatten);
@@ -980,22 +1041,18 @@ public partial class Engine_PostFxEffect
         }
 
         const int baseCapsules = 394;
-        for (int c = 0; c < capsuleCount; c++)
+        for (int c = 0; c < capsules.Length; c++)
         {
-            ref readonly Engine_VolumetricLightShafts.VolumetricCapsule cap = ref _shaftCapsuleScratch[c];
+            ref readonly Engine_VolumetricLightShafts.VolumetricCapsule cap = ref capsules[c];
             int slot = baseCapsules + (c * 2);
             Set(s, slot + 0, cap.SegA.X, cap.SegA.Y, cap.SegA.Z, cap.Radius);
             Set(s, slot + 1, cap.SegB.X, cap.SegB.Y, cap.SegB.Z, cap.Feather);
         }
 
-        int activeVec4s = capsuleCount > 0
-            ? baseCapsules + (capsuleCount * 2)
-            : (mistCount > 0 ? baseMists + (mistCount * 4) : baseLights + (lightCount * 5));
-        int activeBytes = Math.Clamp(activeVec4s * 16, 160, ShaftBufferBytes);
-        System.Buffer.BlockCopy(s, 0, _shaftBytes, 0, activeBytes);
-        EndBatch();
-        rd.BufferUpdate(_shaftBuffer, 0, (uint)activeBytes, _shaftBytes.AsSpan(0, activeBytes));
-        return true;
+        int activeVec4s = capsules.Length > 0
+            ? baseCapsules + (capsules.Length * 2)
+            : (mists.Length > 0 ? baseMists + (mists.Length * 4) : baseLights + (lights.Length * 5));
+        return Math.Clamp(activeVec4s * 16, 160, maxBufferBytes);
     }
 
     private int DispatchVolumetricShaftsPass(
@@ -1076,6 +1133,7 @@ public partial class Engine_PostFxEffect
         Projection projection,
         in Projection inverse,
         out int midLightCount,
+        out int midCapsuleCount,
         out Rid shadowAtlas,
         out float px,
         out float py,
@@ -1084,6 +1142,7 @@ public partial class Engine_PostFxEffect
         out Vector3 up)
     {
         midLightCount = 0;
+        midCapsuleCount = 0;
         shadowAtlas = default;
         px = 0f;
         py = 0f;
@@ -1100,10 +1159,12 @@ public partial class Engine_PostFxEffect
         _midShaftFrame = frame;
         if (!_shaftQuality.UseHalfResMid ||
             Engine_PostFxParams.VolumetricShaftScale <= 1e-4f ||
-            !_volFarPipeline.IsValid || !_volUpsamplePipeline.IsValid ||
+            !_volShaftsPipeline.IsValid || !_volUpsamplePipeline.IsValid ||
             !Engine_VolumetricLightShafts.TrySnapshotMid(
                 _midLightScratch,
                 out midLightCount,
+                _midCapsuleScratch,
+                out midCapsuleCount,
                 out float midMaxRange,
                 out Vector3 medScattering,
                 out float medExtinction,
@@ -1137,37 +1198,32 @@ public partial class Engine_PostFxEffect
         float invAtlasSize = 1.0f / Math.Max(atlasRes, 1);
 
         float[] s = _midScratch;
-        Set(s, 0, camOrigin.X, camOrigin.Y, camOrigin.Z, fogStart);
-        Set(s, 1, forward.X, forward.Y, forward.Z, px);
-        Set(s, 2, right.X, right.Y, right.Z, py);
-        Set(s, 3, up.X, up.Y, up.Z, medExtinction);
-        Set(s, 4, medScattering.X, medScattering.Y, medScattering.Z, medAnisotropy);
-        Set(s, 5, _prevMidCamOrigin.X, _prevMidCamOrigin.Y, _prevMidCamOrigin.Z, _midShaftHistoryValid ? 1.0f : 0.0f);
-        Set(s, 6, _prevMidForward.X, _prevMidForward.Y, _prevMidForward.Z, _prevMidPx);
-        Set(s, 7, _prevMidRight.X, _prevMidRight.Y, _prevMidRight.Z, _prevMidPy);
-        Set(s, 8, _prevMidUp.X, _prevMidUp.Y, _prevMidUp.Z, invAtlasSize);
-        Set(s, 9, inverse.Z.Z, inverse.W.Z, inverse.Z.W, inverse.W.W);
+        int activeBytes = WriteShaftBuffer(
+            s,
+            camOrigin,
+            forward,
+            right,
+            up,
+            px,
+            py,
+            fogStart,
+            medExtinction,
+            medScattering,
+            medAnisotropy,
+            _prevMidCamOrigin,
+            _midShaftHistoryValid,
+            _prevMidForward,
+            _prevMidPx,
+            _prevMidRight,
+            _prevMidPy,
+            _prevMidUp,
+            invAtlasSize,
+            in inverse,
+            _midLightScratch.AsSpan(0, midLightCount),
+            ReadOnlySpan<Engine_VolumetricLightShafts.MistVolumeSnapshot>.Empty,
+            _midCapsuleScratch.AsSpan(0, midCapsuleCount),
+            MidBufferBytes);
 
-        const int baseLights = 10;
-        for (int i = 0; i < midLightCount; i++)
-        {
-            ref readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu l = ref _midLightScratch[i];
-            float fluxScale = l.Energy * l.FogEnergyScale;
-            float nodeRange = MathF.Max(l.NodeRange, 0.01f);
-            float statedRange = MathF.Max(l.StatedRange, 0.01f);
-            float invStatedR2 = 1.0f / (statedRange * statedRange);
-            int slot = baseLights + (i * 4);
-            Set(s, slot + 0, l.Position.X, l.Position.Y, l.Position.Z, nodeRange);
-            Set(s, slot + 1,
-                l.LinearColor.X * fluxScale,
-                l.LinearColor.Y * fluxScale,
-                l.LinearColor.Z * fluxScale,
-                l.SpotCosHalfAngle);
-            Set(s, slot + 2, l.AtlasRect.X, l.AtlasRect.Y, l.AtlasRect.Z, l.AtlasRect.W);
-            Set(s, slot + 3, l.SpotDir.X, l.SpotDir.Y, l.SpotDir.Z, invStatedR2);
-        }
-
-        int activeBytes = Math.Clamp((baseLights + (midLightCount * 4)) * 16, 160, MidBufferBytes);
         System.Buffer.BlockCopy(s, 0, _midBytes, 0, activeBytes);
         EndBatch();
         rd.BufferUpdate(_midBuffer, 0, (uint)activeBytes, _midBytes.AsSpan(0, activeBytes));
@@ -1179,6 +1235,7 @@ public partial class Engine_PostFxEffect
         Vector2I size,
         Vector3 camOrigin,
         int midLightCount,
+        int midCapsuleCount,
         Rid shadowAtlas,
         float px,
         float py,
@@ -1192,14 +1249,10 @@ public partial class Engine_PostFxEffect
         int prevIdx = 1 - currIdx;
         _midShaftPingPong ^= 1;
 
-        Rid hizTex = Engine_HiZPyramidEffect.GetLatestPyramidRdRid(View);
-        bool hizValid = hizTex.IsValid && rd.TextureIsValid(hizTex);
-        Rid hizBind = hizValid ? hizTex : depth;
-
         KeyedSet midSet = _volMidSets[currIdx];
-        if (!midSet.Matches(rd, depth, shadowAtlas, hizBind, _mistNoiseTex))
+        if (!midSet.Matches(rd, depth, shadowAtlas, _mistNoiseTex))
         {
-            midSet.Replace(rd, depth, shadowAtlas, hizBind, _mistNoiseTex, _volFarShader, new[]
+            midSet.Replace(rd, depth, shadowAtlas, _mistNoiseTex, _volShaftsShader, new[]
             {
                 Sampler(_nearestSampler, depth, 0),
                 Sampler(_nearestSampler, shadowAtlas, 1),
@@ -1208,33 +1261,33 @@ public partial class Engine_PostFxEffect
                 Image(_midShaftHalf[currIdx], 4),
                 Image(_midShaftDepthHalf[currIdx], 5),
                 Buffer(_midBuffer, 6),
-                Sampler(_nearestSampler, hizBind, 7),
-                Sampler(_linearRepeatSampler, _mistNoiseTex, 8),
+                Sampler(_linearRepeatSampler, _mistNoiseTex, 7),
             });
         }
 
-        Span<byte> pushMid = _pushFarShafts;
+        Vector3 mistAmbient = Engine_VolumetricLightShafts.MistAmbientColor;
+        Span<byte> pushMid = _pushShafts;
         BitConverter.TryWriteBytes(pushMid.Slice(0, 4), _midSize.X);
         BitConverter.TryWriteBytes(pushMid.Slice(4, 4), _midSize.Y);
         BitConverter.TryWriteBytes(pushMid.Slice(8, 4), size.X);
         BitConverter.TryWriteBytes(pushMid.Slice(12, 4), size.Y);
         BitConverter.TryWriteBytes(pushMid.Slice(16, 4), midLightCount);
-        BitConverter.TryWriteBytes(pushMid.Slice(20, 4), (int)(_frameIndex & 0x7FFFFFFF));
-        BitConverter.TryWriteBytes(pushMid.Slice(24, 4), Engine_PostFxParams.VolumetricShaftScale);
-        BitConverter.TryWriteBytes(pushMid.Slice(28, 4), _midMaxRangeCached);
-        BitConverter.TryWriteBytes(pushMid.Slice(32, 4), _shaftQuality.MidRaySteps);
-        BitConverter.TryWriteBytes(pushMid.Slice(36, 4), hizValid ? 1.0f : 0.0f);
-        BitConverter.TryWriteBytes(pushMid.Slice(40, 4), midLightCount);
-        BitConverter.TryWriteBytes(pushMid.Slice(44, 4), _shaftQuality.MidRaySteps);
-        BitConverter.TryWriteBytes(pushMid.Slice(48, 4), 0);
-        BitConverter.TryWriteBytes(pushMid.Slice(52, 4), 0.0f);
-        BitConverter.TryWriteBytes(pushMid.Slice(56, 4), 0.0f);
-        BitConverter.TryWriteBytes(pushMid.Slice(60, 4), 0.0f);
+        BitConverter.TryWriteBytes(pushMid.Slice(20, 4), 0);
+        BitConverter.TryWriteBytes(pushMid.Slice(24, 4), midCapsuleCount);
+        BitConverter.TryWriteBytes(pushMid.Slice(28, 4), (int)(_frameIndex & 0x7FFFFFFF));
+        BitConverter.TryWriteBytes(pushMid.Slice(32, 4), Engine_PostFxParams.VolumetricShaftScale);
+        BitConverter.TryWriteBytes(pushMid.Slice(36, 4), _shaftQuality.MidRaySteps);
+        BitConverter.TryWriteBytes(pushMid.Slice(40, 4), _shaftQuality.StaticTemporalAlpha);
+        BitConverter.TryWriteBytes(pushMid.Slice(44, 4), _shaftQuality.DynamicTemporalAlpha);
+        BitConverter.TryWriteBytes(pushMid.Slice(48, 4), _shaftQuality.ShadowSoftness);
+        BitConverter.TryWriteBytes(pushMid.Slice(52, 4), mistAmbient.X);
+        BitConverter.TryWriteBytes(pushMid.Slice(56, 4), mistAmbient.Y);
+        BitConverter.TryWriteBytes(pushMid.Slice(60, 4), mistAmbient.Z);
 
         Dispatch(
-            _volFarPipeline,
+            _volShaftsPipeline,
             midSet.Set,
-            _pushFarShafts,
+            _pushShafts,
             (_midSize.X + 7) / 8,
             (_midSize.Y + 7) / 8);
 

@@ -584,7 +584,8 @@ void fragment() {
 			_forceGlintRender = true;
 		}
 
-		bool warming = _warmFrames > 0;
+		bool fullRes = ShouldUseFullResolutionGlint(Label, _hasLogoEffect);
+		bool warming = _warmFrames > 0 || fullRes;
 		bool freshRender = _forceGlintRender || warming || _quad is null || !_quad.Visible;
 		_forceGlintRender = false;
 		bool renderNow = ShouldRenderGlintFrame(
@@ -592,6 +593,14 @@ void fragment() {
 		if (renderNow && _warmFrames > 0)
 		{
 			--_warmFrames;
+		}
+
+		// Frame BEFORE stepping particles so GlintView size, camera FOV, and stage transform
+		// are valid when emitters spawn their first particles.
+		bool hasActiveFx = _alive.Count > 0 || _bursts.Count > 0;
+		if (hasActiveFx)
+		{
+			Frame(front + Clearance, renderNow, fullRes);
 		}
 
 		int aliveParticles = 0;
@@ -618,11 +627,7 @@ void fragment() {
 			}
 		}
 
-		if (aliveParticles > 0)
-		{
-			Frame(front + Clearance, renderNow);
-		}
-		else if (_view is not null)
+		if (aliveParticles <= 0 && !fullRes && _view is not null)
 		{
 			if (_quad is not null && _quad.Visible)
 			{
@@ -740,7 +745,7 @@ void fragment() {
 		ResolveGlintViewportSize(windowPixels, fullResolution: false);
 
 	/// <summary>Covers the visible canvas at canvas depth <paramref name="z"/> and renders the stage when <paramref name="renderNow"/> is true.</summary>
-	private void Frame(float z, bool renderNow)
+	private void Frame(float z, bool renderNow, bool fullRes)
 	{
 		if (_view is null || _camera is null || _quad is null || GetParent() is not Node3D parent || GetViewport() is not { } viewport)
 		{
@@ -768,7 +773,6 @@ void fragment() {
 			return;
 		}
 
-		bool fullRes = ShouldUseFullResolutionGlint(Label, _hasLogoEffect);
 		Vector2I pixels = ResolveGlintViewportSize((Vector2I)viewport.GetVisibleRect().Size, fullRes);
 		if (pixels.X > 0 && pixels.Y > 0 && _view.Size != pixels)
 		{
@@ -776,7 +780,11 @@ void fragment() {
 			_warmFrames = System.Math.Max(_warmFrames, 3);
 		}
 
-		_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+		SubViewport.UpdateMode wantMode = fullRes ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Once;
+		if (!fullRes || _view.RenderTargetUpdateMode != wantMode)
+		{
+			_view.RenderTargetUpdateMode = wantMode;
+		}
 		++RenderGeneration;
 	}
 

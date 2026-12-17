@@ -47,9 +47,9 @@ public partial class Engine_PostFxEffect
                 CloseRaySteps: 8,
                 MidRaySteps: 6,
                 FarRaySteps: 4,
-                StaticTemporalAlpha: 0.85f,
-                DynamicTemporalAlpha: 0.65f,
-                ShadowSoftness: 0.022f,
+                StaticTemporalAlpha: 0.82f,
+                DynamicTemporalAlpha: 0.62f,
+                ShadowSoftness: 0.018f,
                 UseHalfResMid: true),
             "high" => new VolumetricShaftQuality(
                 CloseDiv: 2,
@@ -57,8 +57,8 @@ public partial class Engine_PostFxEffect
                 CloseRaySteps: 14,
                 MidRaySteps: 8,
                 FarRaySteps: 4,
-                StaticTemporalAlpha: 0.78f,
-                DynamicTemporalAlpha: 0.58f,
+                StaticTemporalAlpha: 0.76f,
+                DynamicTemporalAlpha: 0.56f,
                 ShadowSoftness: 0.012f,
                 UseHalfResMid: true),
             "ultra" => new VolumetricShaftQuality(
@@ -77,9 +77,9 @@ public partial class Engine_PostFxEffect
                 CloseRaySteps: 10,
                 MidRaySteps: 6,
                 FarRaySteps: 4,
-                StaticTemporalAlpha: 0.80f,
+                StaticTemporalAlpha: 0.78f,
                 DynamicTemporalAlpha: 0.60f,
-                ShadowSoftness: 0.018f,
+                ShadowSoftness: 0.016f,
                 UseHalfResMid: true),
         };
     }

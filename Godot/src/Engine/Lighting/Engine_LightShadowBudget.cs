@@ -329,8 +329,8 @@ public partial class Engine_LightShadowBudget : Node
 	private static readonly Engine_VolumetricLightShafts.ShaftLightInput[] _shaftInputs =
 		new Engine_VolumetricLightShafts.ShaftLightInput[Engine_VolumetricLightShafts.MaxShaftLights];
 
-	private static readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _midShaftInputs =
-		new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxMidLights];
+	private static readonly Engine_VolumetricLightShafts.ShaftLightInput[] _midShaftInputs =
+		new Engine_VolumetricLightShafts.ShaftLightInput[Engine_VolumetricLightShafts.MaxMidLights];
 
 	private static readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _farShaftInputs =
 		new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxFarLights];

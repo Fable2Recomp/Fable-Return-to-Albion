@@ -146,12 +146,12 @@ float sample_static_shadow_far(vec3 light_to_world, float d, vec4 atlas_rect, fl
 		return 1.0;
 	}
 
-	float d_receiver = d - max(0.05, d * 0.025);
+	float d_receiver = d - max(0.03, d * 0.015);
 	vec2 tile_uv = octahedral_uv(light_to_world);
 	float border = 1.5 * inv_atlas_size;
 	vec2 uv = atlas_rect.xy + clamp(tile_uv * atlas_rect.z, vec2(border), vec2(max(atlas_rect.z - border, border)));
 	float d0 = textureLod(shadow_atlas_tex, vec3(uv, atlas_rect.w), 0.0).r;
-	float transition = max(0.10, d * 0.03);
+	float transition = max(0.04, d * 0.018);
 	return smoothstep(d_receiver - transition, d_receiver, d0);
 }
 
@@ -453,10 +453,10 @@ void main() {
 					vec3 box_min = result * 0.25;
 					vec3 box_max = result * 2.5 + vec3(0.03);
 					history = clamp(history, box_min, box_max);
-					result = mix(result, history, 0.88);
+					result = mix(result, history, 0.80);
 					if (tile_mist_mask != 0u) {
 						float hist_trans = clamp(prev_sample.a, clamp(result_trans * 0.5, 0.0, 1.0), min(result_trans * 1.5 + 0.05, 1.0));
-						result_trans = mix(result_trans, hist_trans, 0.88);
+						result_trans = mix(result_trans, hist_trans, 0.80);
 					}
 				}
 			}
