@@ -3762,6 +3762,19 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>Updates the HUD view once per process frame.</summary>
     public void StepNow(double delta)
     {
+        ulong frameIndex = Engine.GetProcessFrames();
+        if (frameIndex == _lastSteppedFrame)
+        {
+            return;
+        }
+        _lastSteppedFrame = frameIndex;
+
+        StepNowBody(delta);
+        _glints?.StepNow(delta, ignoreParentViewportMode: !Suppressed && IsVisibleInTree());
+    }
+
+    private void StepNowBody(double delta)
+    {
         // Player one's view is the one the debug channel reads.
         if (Seat != Engine_UiSeats.Seat.PlayerTwo)
         {
@@ -3771,13 +3784,6 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         {
             CurrentTwo = this;
         }
-
-        ulong frameIndex = Engine.GetProcessFrames();
-        if (frameIndex == _lastSteppedFrame)
-        {
-            return;
-        }
-        _lastSteppedFrame = frameIndex;
 
         int aspectGeneration = Engine_UiAspectLock.Generation;
         ulong statedVersion = Values.EffectiveStatedVersion;
@@ -3860,7 +3866,18 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         ulong readGeneration = Values.EffectiveReadGeneration;
-        ulong liveFeedDigest = ComputeLiveFeedDigest();
+        ulong feedGen = LiveFeedGeneration;
+        ulong liveFeedDigest;
+        if (CanReuseLiveFeedDigest(_refreshed, feedGen, _cachedLiveFeedGeneration))
+        {
+            liveFeedDigest = _cachedLiveFeedDigest;
+        }
+        else
+        {
+            liveFeedDigest = ComputeLiveFeedDigest();
+            _cachedLiveFeedDigest = liveFeedDigest;
+            _cachedLiveFeedGeneration = feedGen;
+        }
         bool splitStateChanged = Seat != Engine_UiSeats.Seat.Whole &&
             (Suppressed != _placedSuppressed || ExpressionPlayers != _placedExpression);
         if (ShouldSkipHudWalk(
@@ -4541,6 +4558,20 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         !layoutChanged &&
         !splitStateChanged &&
         !hasModPieces;
+
+    /// <summary>
+    /// Host-supplied monotonic generation bumped whenever any live HUD feed array (<c>LiveSlides</c>,
+    /// <c>ElementActive</c>, <c>LiveTextures</c>, <c>LiveTexts</c>, <c>LiveTransform</c>, etc.)
+    /// changes. When non-zero and unchanged, <see cref="StepNow"/> reuses the cached digest in O(1).
+    /// </summary>
+    public ulong LiveFeedGeneration { get; set; }
+
+    private ulong _cachedLiveFeedGeneration = ulong.MaxValue;
+    private ulong _cachedLiveFeedDigest;
+
+    /// <summary>True when a prior walk succeeded and the caller's live-feed generation matches. Pure.</summary>
+    public static bool CanReuseLiveFeedDigest(bool refreshed, ulong liveFeedGeneration, ulong cachedGeneration) =>
+        refreshed && liveFeedGeneration != 0ul && liveFeedGeneration == cachedGeneration;
 
     private ulong ComputeLiveFeedDigest()
     {

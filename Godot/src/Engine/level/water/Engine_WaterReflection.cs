@@ -44,6 +44,7 @@ public sealed partial class Engine_WaterReflection : Node
         public Vector3 RenderedSun;
         public float RenderedFov = -1f;
         public int RenderedFrame = int.MinValue;
+        public double RenderedWallSec = double.NegativeInfinity;
         public int UnseenFrames;
     }
 
@@ -1383,6 +1384,7 @@ public sealed partial class Engine_WaterReflection : Node
         chosen.RenderedSun = currentSun;
         chosen.RenderedFov = fov;
         chosen.RenderedFrame = _frame;
+        chosen.RenderedWallSec = Time.GetTicksUsec() * 1e-6;
     }
 
     private static bool Seen(MeshInstance3D surface, in Aabb bounds, Plane[] frustum, Vector3 eye, float maxReach) =>
@@ -1411,7 +1413,20 @@ public sealed partial class Engine_WaterReflection : Node
         int framesSince = hasRendered ? (_frame - mirror.RenderedFrame) : int.MaxValue;
         bool activeOnReaders = body.IsClassicOrGuest || (view == 0 ? body.MirrorActiveOnReaders : hasRendered);
         bool staleInputs = !hasRendered || IsMirrorStaleInputs(mirror.RenderedEye, eye, mirror.RenderedFov, fov, mirror.RenderedSun, currentSun);
-        bool immediate = hasRendered && Engine_WaterQuality.NeedsImmediateMirrorRefresh(mirror.RenderedEye, eye, mirror.RenderedFov, fov);
+        WaterQualityTier quality = Engine_WaterMaterial.CurrentQuality;
+        bool modernThrottled = !body.IsClassicOrGuest && quality <= WaterQualityTier.Balanced;
+        bool immediate = hasRendered && (body.IsClassicOrGuest
+            ? Engine_WaterQuality.NeedsImmediateMirrorRefresh(mirror.RenderedEye, eye, mirror.RenderedFov, fov)
+            : Engine_WaterQuality.ShouldAllowImmediateMirrorRefresh(quality, mirror.RenderedEye, eye, mirror.RenderedFov, fov));
+        if (modernThrottled && hasRendered && !immediate)
+        {
+            double nowSec = Time.GetTicksUsec() * 1e-6;
+            if ((nowSec - mirror.RenderedWallSec) < Engine_WaterQuality.MirrorMinIntervalSeconds(quality))
+            {
+                ++Held;
+                return false;
+            }
+        }
         bool render = Engine_WaterQuality.ShouldRenderMirrorFrame(
             framesSince,
             cadence,

@@ -271,7 +271,7 @@ public partial class Engine_PropStreamer : Node3D
     private static int _cullMinPixelsGen = -1;
     private static float _cullMinPixels = 4f;
 
-    private static float ReadCullMinPixels()
+    public static float ReadCullMinPixels()
     {
         int gen = Refii.Core.Engine_Switches.Generation;
         if (_cullMinPixelsGen == gen)

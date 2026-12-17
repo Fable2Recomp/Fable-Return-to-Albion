@@ -176,25 +176,30 @@ public sealed class Round8VolumetricAndPerfTests
 		var tree = matte with { Foliage = true, FoliageNormals = true, Tree = true };
 		var grass = matte with { Foliage = true, Grass = true, GrassBend = true };
 
-		// Diverse standard material properties collapse cleanly to 2 Standard archetypes (NoNormal vs NormalMap).
+		// Standard materials split cleanly into 4 structural archetypes (NormalMap vs NoNormal x Specular vs Matte).
 		var matteWithSpec = matte with { Specular = true, Envmap = true, Emission = true, Orm = true };
-		string[] stdNoNormA = Engine_ShaderSpecialisation.FullDefines(matte, false, false, true);
-		string[] stdNoNormB = Engine_ShaderSpecialisation.FullDefines(matteWithSpec, false, false, true);
-		string[] stdNorm = Engine_ShaderSpecialisation.FullDefines(ornatePbr, false, false, true);
-		AssertThat(stdNoNormA).IsEqual(stdNoNormB);
-		AssertThat(stdNoNormA.Contains("FABLE_SPEC_NO_NORMAL_MAP")).IsTrue();
-		AssertThat(stdNorm.Contains("FABLE_SPEC_NO_NORMAL_MAP")).IsFalse();
+		string[] stdNoNormMatte = Engine_ShaderSpecialisation.FullDefines(matte, false, false, true);
+		string[] stdNoNormSpec = Engine_ShaderSpecialisation.FullDefines(matteWithSpec, false, false, true);
+		string[] stdNormSpec = Engine_ShaderSpecialisation.FullDefines(ornatePbr, false, false, true);
+		string[] stdNormMatte = Engine_ShaderSpecialisation.FullDefines(matte with { NormalMap = true }, false, false, true);
+		AssertThat(stdNoNormMatte.Contains("FABLE_SPEC_NO_NORMAL_MAP")).IsTrue();
+		AssertThat(stdNoNormMatte.Contains("FABLE_SPEC_NO_SPECULAR")).IsTrue();
+		AssertThat(stdNoNormSpec.Contains("FABLE_SPEC_NO_NORMAL_MAP")).IsTrue();
+		AssertThat(stdNoNormSpec.Contains("FABLE_SPEC_NO_SPECULAR")).IsFalse();
+		AssertThat(stdNormSpec.Contains("FABLE_SPEC_NO_NORMAL_MAP")).IsFalse();
 
-		// Exactly 5 structural archetypes exist across surface materials.
+		// Exactly 7 structural archetypes exist across surface materials.
 		var distinctArchetypes = new HashSet<string>
 		{
-			string.Join(',', stdNoNormA),
-			string.Join(',', stdNorm),
+			string.Join(',', stdNoNormMatte),
+			string.Join(',', stdNoNormSpec),
+			string.Join(',', stdNormMatte),
+			string.Join(',', stdNormSpec),
 			string.Join(',', Engine_ShaderSpecialisation.FullDefines(glass, false, false, true)),
 			string.Join(',', Engine_ShaderSpecialisation.FullDefines(tree, false, false, true)),
 			string.Join(',', Engine_ShaderSpecialisation.FullDefines(grass, false, false, true)),
 		};
-		AssertThat(distinctArchetypes.Count).IsEqual(5);
+		AssertThat(distinctArchetypes.Count).IsEqual(7);
 
 		// Every Desktop Full warmup shader entry resolves to a real on-disk .gdshader file.
 		IReadOnlyList<string> entries = Engine_ShaderWarmup.BuildDesktopFullVariantEntries(

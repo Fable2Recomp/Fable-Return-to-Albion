@@ -268,14 +268,15 @@ public static class Engine_ShaderSpecialisation
 
     /// <summary>
     /// Computes the lossless compile-time define set for a Desktop Full surface shader pass,
-    /// collapsing per-material flag permutations into 5 structural archetypes (Grass, Foliage/Tree,
-    /// Glass, Standard NormalMap, Standard NoNormal) driven by runtime uniforms so Dev Menu toggles
-    /// and combat spawns never trigger mid-game D3D12 PSO stalls while letting matte props strip
-    /// tangent/binormal and <c>NORMAL_MAP</c> overhead. Pure.
+    /// collapsing per-material flag permutations into 7 structural archetypes (Grass, Foliage/Tree,
+    /// Glass, Standard NormalMap Specular, Standard NormalMap Matte, Standard NoNormal Specular,
+    /// Standard NoNormal Matte) driven by runtime uniforms so Dev Menu toggles and combat spawns
+    /// never trigger mid-game D3D12 PSO stalls while letting matte props strip specular/ORM/envmap
+    /// and tangent/binormal overhead. Pure.
     /// </summary>
     public static string[] FullDefines(FullMaterialFacts facts, bool surfaceWeather, bool cloudShadows, bool modernOnly = false)
     {
-        var defines = new List<string>(11);
+        var defines = new List<string>(14);
         if (modernOnly)
         {
             defines.Add("FABLE_MODERN_DIRECT");
@@ -319,6 +320,13 @@ public static class Engine_ShaderSpecialisation
             if (!facts.NormalMap)
             {
                 defines.Add("FABLE_SPEC_NO_NORMAL_MAP");
+            }
+            bool matte = !facts.Specular && !facts.Envmap && !facts.Pbr && !facts.Orm;
+            if (matte)
+            {
+                defines.Add("FABLE_SPEC_NO_SPECULAR");
+                defines.Add("FABLE_SPEC_NO_ENVMAP");
+                defines.Add("FABLE_SPEC_NO_ORM");
             }
         }
 

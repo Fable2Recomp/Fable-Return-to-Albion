@@ -1026,10 +1026,11 @@ public partial class GameEntities : Node3D
             if (Refii.Entities.Engine_StaticWorldRegistry.ShouldDeferDynamicCreation(entity.RecordHash, isPrincipal))
             {
                 RetireStaticOwnedDuplicateNode(rec);
-                if (!isPrincipal && rec.DirtyMask == HostBridge.AppearanceDirtyMask.None &&
+                if (!isPrincipal &&
                     rec.Node is null && rec.Animator is null && rec.Disarticulated is null &&
                     rec.PendingCrumble is null && rec.Corpse is null)
                 {
+                    rec.DirtyMask = HostBridge.AppearanceDirtyMask.None;
                     rec.DeferredStaticHiddenGen = staticHiddenGen;
                 }
                 ++_prologueSkipped;
@@ -1220,7 +1221,12 @@ public partial class GameEntities : Node3D
                 }
                 else
                 {
-                    rec.SetFlag(EntityStateFlags.NothingToDraw, !hasCompositeParts && !hasMultiParts);
+                    bool nothingToDraw = !hasCompositeParts && !hasMultiParts;
+                    rec.SetFlag(EntityStateFlags.NothingToDraw, nothingToDraw);
+                    if (nothingToDraw)
+                    {
+                        rec.DirtyMask = HostBridge.AppearanceDirtyMask.None;
+                    }
                     prologueTicks += SectionClock() - prologueFrom;
                     continue;
                 }
@@ -1685,6 +1691,15 @@ public partial class GameEntities : Node3D
                 node, entity.Highlighted, entity.HighlightColour, entity.Highlight, entity.Address);
 
             DueLap(DueLook);
+
+            if (rec.DirtyMask != HostBridge.AppearanceDirtyMask.None &&
+                rec.Skeleton is null &&
+                rec.Composite is null &&
+                rec.MultiMesh is null &&
+                !rec.HasFlag(EntityStateFlags.AwaitingComposite))
+            {
+                rec.DirtyMask = HostBridge.AppearanceDirtyMask.None;
+            }
 
             prologueTicks += SectionClock() - prologueFrom;
 

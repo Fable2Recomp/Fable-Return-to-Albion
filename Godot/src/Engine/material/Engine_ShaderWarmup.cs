@@ -653,21 +653,24 @@ public partial class Engine_ShaderWarmup : Node
 
 		static Engine_ShaderSpecialisation.FullMaterialFacts Facts(
 			bool normalMap = true,
+			bool specular = true,
 			bool glass = false,
 			bool foliage = false,
 			bool grass = false,
 			bool tree = false) =>
 			new(
 				Pbr: false, Orm: false, Emission: false, Premultiplied: false,
-				NormalMap: normalMap, GrassBend: grass, Specular: true,
+				NormalMap: normalMap, GrassBend: grass, Specular: specular,
 				Envmap: glass, Glass: glass, Foliage: foliage, Grass: grass,
 				FoliageNormals: foliage, Tree: tree);
 
 		static string FormatEntry(string path, string[] defs) =>
 			defs.Length == 0 ? path : $"{path}|{string.Join(',', defs)}";
 
-		string[] standardDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: true), surfaceWeather, cloudShadows, modernOnly);
-		string[] standardNoNormalDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: false), surfaceWeather, cloudShadows, modernOnly);
+		string[] standardDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: true, specular: true), surfaceWeather, cloudShadows, modernOnly);
+		string[] standardMatteDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: true, specular: false), surfaceWeather, cloudShadows, modernOnly);
+		string[] standardNoNormalDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: false, specular: true), surfaceWeather, cloudShadows, modernOnly);
+		string[] standardNoNormalMatteDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: false, specular: false), surfaceWeather, cloudShadows, modernOnly);
 		string[] foliageDefs = Engine_ShaderSpecialisation.FullDefines(Facts(foliage: true, tree: true), surfaceWeather, cloudShadows, modernOnly);
 		string[] grassDefs = Engine_ShaderSpecialisation.FullDefines(Facts(foliage: true, grass: true), surfaceWeather, cloudShadows, modernOnly);
 		string[] glassDefs = Engine_ShaderSpecialisation.FullDefines(Facts(glass: true), surfaceWeather, cloudShadows, modernOnly);
@@ -675,12 +678,16 @@ public partial class Engine_ShaderWarmup : Node
 		return new[]
 		{
 			FormatEntry(StdPath, standardDefs),
+			FormatEntry(StdPath, standardMatteDefs),
 			FormatEntry(StdPath, standardNoNormalDefs),
+			FormatEntry(StdPath, standardNoNormalMatteDefs),
 			FormatEntry(StdPath, foliageDefs),
 			FormatEntry(StdPath, grassDefs),
 			FormatEntry(StdPath, glassDefs),
 			FormatEntry(StdCulledPath, standardDefs),
+			FormatEntry(StdCulledPath, standardMatteDefs),
 			FormatEntry(StdCulledPath, standardNoNormalDefs),
+			FormatEntry(StdCulledPath, standardNoNormalMatteDefs),
 			FormatEntry(CutoutCulledPath, standardDefs),
 			FormatEntry(CutoutCulledPath, foliageDefs),
 			FormatEntry(TranslucentPath, glassDefs),

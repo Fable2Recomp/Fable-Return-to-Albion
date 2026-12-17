@@ -34,7 +34,7 @@ public static partial class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 40;
+    public const int Revision = 41;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;

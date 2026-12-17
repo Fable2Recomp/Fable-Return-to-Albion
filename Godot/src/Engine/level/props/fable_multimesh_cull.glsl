@@ -35,7 +35,7 @@ layout(set = 0, binding = 3) uniform sampler2D u_hiz_pyramid;
 layout(std140, set = 0, binding = 4) uniform CullParams {
 	mat4 view_proj;
 	vec4 frustum_planes[6];    // xyz = outward normal, w = d (dot(n, p) - d > r => outside)
-	vec4 cam_pos;              // xyz = View 0 camera world pos, w = unused
+	vec4 cam_pos;              // xyz = View 0 camera world pos, w = min projected diameter px (<= 0 disables)
 	vec4 hiz_info;             // x = mip0 width, y = mip0 height, z = max_mip, w = use_hiz (> 0.5)
 	uvec4 counts;              // x = active_view_count (1 or 2), y/z/w = reserved
 	vec4 frustum_planes_v1[6]; // View 1 outward frustum planes (when counts.x > 1u)
@@ -176,6 +176,16 @@ void main() {
 
 	if (!v0_ok && !v1_ok) {
 		return;
+	}
+
+	if (params.counts.x == 1u && params.cam_pos.w > 0.0) {
+		vec4 clip_c = params.view_proj * vec4(center, 1.0);
+		if (clip_c.w > max(radius * 2.0, 1.0)) {
+			float proj_px = (radius * abs(params.view_proj[1][1]) / clip_c.w) * 1080.0;
+			if (proj_px < params.cam_pos.w) {
+				return;
+			}
+		}
 	}
 
 	if (params.hiz_info.w > 0.5 && !test_hiz_visible(center, radius)) {

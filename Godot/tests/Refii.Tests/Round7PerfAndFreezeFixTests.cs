@@ -188,7 +188,7 @@ public sealed class Round7PerfAndFreezeFixTests
     [TestCase]
     public void GraphicsPresets_Rev39_RestoresBalancedPerformanceDialsCleanly()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(40);
+        AssertThat(GraphicsPresets.Revision).IsEqual(41);
 
         IReadOnlyDictionary<string, string> balanced =
             GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
@@ -206,7 +206,7 @@ public sealed class Round7PerfAndFreezeFixTests
             surfaceWeather: false,
             cloudShadows: false,
             modernOnly: true);
-        AssertThat(entries.Count).IsEqual(13);
+        AssertThat(entries.Count).IsEqual(17);
 
         bool hasStd = false;
         bool hasCutout = false;

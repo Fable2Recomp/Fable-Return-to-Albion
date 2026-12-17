@@ -4185,6 +4185,15 @@ public partial class GameUi : Node, IGameTitleUi
 
 	/// <summary>The HUD values' registry generation the textures last took (`@Gui.Image` among them).</summary>
 	private ulong _hudRegistryTexturesGeneration = ulong.MaxValue;
+	private ulong _hudLiveTextsStandGen = ulong.MaxValue;
+	private int _hudLiveTextsWheelGen = -1;
+	private int _hudLiveTextsOverrideGen = -1;
+	private ulong _hudLastFeedStandGen = ulong.MaxValue;
+	private int _hudLastFeedResolveRev = -1;
+	private ulong _hudLastFeedTexGen = ulong.MaxValue;
+	private int _hudLastFeedOverrideGen = -1;
+	private ulong _hudLastFeedRegTexGen = ulong.MaxValue;
+	private int _hudLastFeedWheelGen = -1;
 
 	private int _hudStatedFolded = -1;
 
@@ -4573,9 +4582,12 @@ public partial class GameUi : Node, IGameTitleUi
 		// is marking the HUD stale every frame. Averaged over the cadence, so the line is one
 		// number a second rather than noise.
 		bool hudValid = _hud is not null && GodotObject.IsInstanceValid(_hud);
-		bool needHudFeed = guestFrame || cadence || Fable2Input.QuickWheelHeld ||
+		bool needHudFeed = guestFrame || Fable2Input.QuickWheelHeld ||
 			Fable2Input.SpellsMenuHeld ||
-			_hudOverrideGeneration != Engine_UiHudOverrides.Generation || (hudValid && _hud!.ElementActive is null);
+			_hudOverrideGeneration != Engine_UiHudOverrides.Generation ||
+			(hudValid && _hud!.ElementActive is null) ||
+			_worldIcons.HasDeferredBuild ||
+			(_worldIconsTwo?.HasDeferredBuild ?? false);
 		long began = System.Diagnostics.Stopwatch.GetTimestamp();
 		if (needHudFeed && _hudScreen is { Nodes.Length: > 0 } doc)
 		{
@@ -4654,7 +4666,7 @@ public partial class GameUi : Node, IGameTitleUi
 				_hud.StatedOpacity = statedOpacity;
 
 				// THE ART: the textures told to the HUD's elements, under a mod's icon overrides.
-				if (cadence || _hud.LiveTextures is null || _hudTexturesGeneration != _hudStand.Generation ||
+				if (_hud.LiveTextures is null || _hudTexturesGeneration != _hudStand.Generation ||
 					_hudOverrideGeneration != Engine_UiHudOverrides.Generation ||
 					_hudRegistryTexturesGeneration != _hud.Values.RegistryGeneration || ModWheelIconsStale ||
 					_wheelItemsTexturesGeneration != _wheelItems.Generation)
@@ -4674,7 +4686,17 @@ public partial class GameUi : Node, IGameTitleUi
 
 				// AND THE ELEMENT TEXT, with the expression wheel's titles as its SetItem states them
 				// (Engine_UiWheelItems), under the mods' wheel entries.
-				_hud.LiveTexts = ModWheelTexts(doc, _wheelItems.Texts(doc.Document, _hudStand.Texts));
+				if (_hud.LiveTexts is null ||
+					_hudLiveTextsStandGen != _hudStand.Generation ||
+					_hudLiveTextsWheelGen != _wheelItems.Generation ||
+					_hudLiveTextsOverrideGen != Engine_UiHudOverrides.Generation ||
+					Refii.Mods.ModWheel.Open)
+				{
+					_hudLiveTextsStandGen = _hudStand.Generation;
+					_hudLiveTextsWheelGen = _wheelItems.Generation;
+					_hudLiveTextsOverrideGen = Engine_UiHudOverrides.Generation;
+					_hud.LiveTexts = ModWheelTexts(doc, _wheelItems.Texts(doc.Document, _hudStand.Texts));
+				}
 
 				bool[] shown = Buffer(ref _hudShown, count);
 				for (int i = 0; i < count; ++i)
@@ -4685,6 +4707,28 @@ public partial class GameUi : Node, IGameTitleUi
 				}
 
 				_hud.ElementActive = shown;
+
+				bool feedMutated = _hud.LiveFeedGeneration == 0ul ||
+					_hudLastFeedStandGen != _hudStand.Generation ||
+					_hudLastFeedResolveRev != _hudResolve.SlideRevision ||
+					_hudLastFeedTexGen != _hudTexturesGeneration ||
+					_hudLastFeedOverrideGen != _hudOverrideGeneration ||
+					_hudLastFeedRegTexGen != _hudRegistryTexturesGeneration ||
+					_hudLastFeedWheelGen != _wheelItems.Generation ||
+					_hudHold is { OwnerCount: > 0 } ||
+					Refii.Mods.ModWheel.Open ||
+					_hudStand.SwitchedOn.Length > 0;
+				if (feedMutated)
+				{
+					_hudLastFeedStandGen = _hudStand.Generation;
+					_hudLastFeedResolveRev = _hudResolve.SlideRevision;
+					_hudLastFeedTexGen = _hudTexturesGeneration;
+					_hudLastFeedOverrideGen = _hudOverrideGeneration;
+					_hudLastFeedRegTexGen = _hudRegistryTexturesGeneration;
+					_hudLastFeedWheelGen = _wheelItems.Generation;
+					ulong nextFeed = unchecked(_hud.LiveFeedGeneration + 1ul);
+					_hud.LiveFeedGeneration = nextFeed == 0ul ? 1ul : nextFeed;
+				}
 				DrivePlayerTwoExperience();
 				DrivePlayerTwoHud();
 				ShareHudFeed();
@@ -8015,6 +8059,7 @@ public partial class GameUi : Node, IGameTitleUi
 			{
 				if (guestFrame)
 				{
+					TracePresentations();
 					Engine_UiSlideStatements.Take();
 					_books.Drive(_drawn, IsRevealed);
 				}

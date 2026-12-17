@@ -473,8 +473,10 @@ void main() {
 			col = vec3(l) + s * (c - vec3(l));
 			col = fable_soft_ceiling(gain * brightness * col, headroom);
 		}
-		vec3 bloom = clamp(texture(bloom_tex, uv).rgb * params.composite.x, 0.0, headroom);
-		col = col + bloom * max(headroom - col, 0.0) / headroom;
+		if (params.composite.x > 1e-5) {
+			vec3 bloom = clamp(texture(bloom_tex, uv).rgb * params.composite.x, 0.0, headroom);
+			col = col + bloom * max(headroom - col, 0.0) / headroom;
+		}
 	} else {
 		col = clamp(c * applied, 0.0, headroom);
 	}

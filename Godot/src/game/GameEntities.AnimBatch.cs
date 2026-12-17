@@ -1031,9 +1031,10 @@ public partial class GameEntities
                 continue;
             }
 
+            double? sharedHeroDelay = rec.Address == _principals.Hero ? GameWorld.CameraDelayUsec : null;
             Transform3D advanced = cutsceneActive
                 ? body.AdvanceTickLocked(drawTick)
-                : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec, drawTick);
+                : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec, drawTick, sharedHeroDelay);
             if (InViewForRepose(rec, toWorld))
             {
                 advanced = Refii.Entities.Engine_EntityAppearance.Scaled(advanced, rec.LastLook);
@@ -1073,12 +1074,13 @@ public partial class GameEntities
         }
 
         bool cutsceneActive = Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame);
+        double? sharedHeroDelay = rec.Address == _principals.Hero ? GameWorld.CameraDelayUsec : null;
         if (_walkTornThisFrame && !body.Empty)
         {
             Transform3D carried = cutsceneActive
                 ? body.AdvanceTickLocked(Refii.Entities.Engine_DrawnFrame.DrawTick)
                 : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
-                    Refii.Entities.Engine_DrawnFrame.DrawTick);
+                    Refii.Entities.Engine_DrawnFrame.DrawTick, sharedHeroDelay);
             if (body.Settled)
             {
                 DynamicEntityRecord.RemoveMover(_movers, rec);
@@ -1111,10 +1113,16 @@ public partial class GameEntities
             DynamicEntityRecord.HotAdd(_movers, rec, ref rec.MoverIndex);
             Refii.Entities.Engine_DrawnFrame.NoteRestated();
         }
+        else if (!body.Settled)
+        {
+            // Explicitly observe unchanged positions while an active mover slows down so
+            // Engine_ArrivalFit collapses at StillUsec (125 ms) instead of AutoStillUsec (210 ms).
+            body.Observe(tick, stated);
+        }
 
         Transform3D drawn = cutsceneActive
             ? body.AdvanceTickLocked(Refii.Entities.Engine_DrawnFrame.DrawTick)
-            : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+            : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec, double.NaN, sharedHeroDelay);
         if (body.Settled)
         {
             DynamicEntityRecord.RemoveMover(_movers, rec);

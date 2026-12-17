@@ -1352,7 +1352,48 @@ public static partial class Engine_LevelLights
 	/// </summary>
 	public static int LightMetaGeneration { get; private set; }
 
-	public static void BumpLightMetaGeneration() => LightMetaGeneration++;
+	private static readonly object DirtyMetaGate = new();
+	private static readonly HashSet<Light3D> DirtyMetaLights = new();
+
+	public static void BumpLightMetaGeneration()
+	{
+		LightMetaGeneration++;
+		lock (DirtyMetaGate)
+		{
+			DirtyMetaLights.Clear();
+		}
+	}
+
+	/// <summary>Records a single light whose stated metadata changed so consumers refresh only that light instead of scanning the entire level.</summary>
+	public static void MarkLightMetaDirty(Light3D node)
+	{
+		if (node is null)
+		{
+			return;
+		}
+		lock (DirtyMetaGate)
+		{
+			DirtyMetaLights.Add(node);
+		}
+	}
+
+	/// <summary>Drains individually dirtied lights into <paramref name="destination"/>.</summary>
+	public static void DrainDirtyLightMeta(List<Light3D> destination)
+	{
+		destination.Clear();
+		lock (DirtyMetaGate)
+		{
+			if (DirtyMetaLights.Count == 0)
+			{
+				return;
+			}
+			foreach (Light3D node in DirtyMetaLights)
+			{
+				destination.Add(node);
+			}
+			DirtyMetaLights.Clear();
+		}
+	}
 
 	/// <summary>
 	/// Static architecture and rigid props (outdoor Layer 1 + indoor Layer 14), excluding lamp-host

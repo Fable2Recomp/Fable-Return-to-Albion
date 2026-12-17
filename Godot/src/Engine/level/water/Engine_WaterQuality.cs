@@ -459,6 +459,25 @@ public static class Engine_WaterQuality
         lastEye.Basis.Column1.Dot(currentEye.Basis.Column1) < ImmediateMirrorTurnCosine ||
         (lastFov > 0f && MathF.Abs(lastFov - currentFov) > ImmediateMirrorFovDegrees);
 
+    /// <summary>Minimum wall-clock interval between planar mirror re-renders for <paramref name="tier"/> (30 Hz cap on <= Balanced). Pure.</summary>
+    public static double MirrorMinIntervalSeconds(WaterQualityTier tier) =>
+        tier <= WaterQualityTier.Balanced ? (1.0 / 30.0) : 0.0;
+
+    /// <summary>
+    /// On High/Ultra, honors immediate camera-pan refreshes. On <= Balanced, breaks cadence only
+    /// on genuine camera cuts/teleports so normal walking stays throttled. Pure.
+    /// </summary>
+    public static bool ShouldAllowImmediateMirrorRefresh(
+        WaterQualityTier tier,
+        in Transform3D lastEye,
+        in Transform3D currentEye,
+        float lastFov,
+        float currentFov) =>
+        tier > WaterQualityTier.Balanced
+            ? NeedsImmediateMirrorRefresh(lastEye, currentEye, lastFov, currentFov)
+            : lastEye.Origin.DistanceSquaredTo(currentEye.Origin) > 16f ||
+              (lastFov > 0f && MathF.Abs(lastFov - currentFov) > 10f);
+
     /// <summary>
     /// Decides whether a planar mirror rig should render this frame: wakes immediately on first
     /// view or reader deactivation, breaks cadence during fast camera pans/orbits, and holds when steady.

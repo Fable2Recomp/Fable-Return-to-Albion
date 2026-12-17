@@ -210,8 +210,15 @@ public sealed partial class Engine_TickTimeline
 		_newestRotation = rot;
 	}
 
+	/// <summary>Current self-adapted draw delay from <see cref="Engine_ArrivalFit"/> in microseconds, or null when settled.</summary>
+	public double? CurrentDelayUsec => _arrivals?.CurrentDelayUsec;
+
 	/// <summary>Advances the drawn transform to this frame using pause-frozen wall time.</summary>
-	public Transform3D Advance(ulong nowUsec, double drawTick = double.NaN)
+	public Transform3D Advance(ulong nowUsec, double drawTick = double.NaN) =>
+		Advance(nowUsec, drawTick, sharedDelayUsec: null);
+
+	/// <summary>Advances the drawn transform using an optional shared <see cref="Engine_ArrivalFit"/> delay override.</summary>
+	public Transform3D Advance(ulong nowUsec, double drawTick, double? sharedDelayUsec)
 	{
 		_ = drawTick;
 		if (!_started)
@@ -235,7 +242,7 @@ public sealed partial class Engine_TickTimeline
 			return DrawnTransform;
 		}
 
-		_arrivals.Advance(clockUsec, out _position, out _rotation, out _drawnScalar);
+		_arrivals.Advance(clockUsec, out _position, out _rotation, out _drawnScalar, sharedDelayUsec);
 		if (_arrivals.Resting)
 		{
 			_position = Newest.Origin;

@@ -658,7 +658,7 @@ void fragment() {
     if (!FABLE_FOLIAGE_NORMALS) {
         side = fable_normal_side_precomputed(NORMAL, geom_cross, VIEW);
         NORMAL *= side;
-#if !defined(FABLE_SPEC_NO_NORMAL_MAP) && !defined(FABLE_LITE_NM_DERIV)
+#if (!defined(FABLE_SPEC_NO_NORMAL_MAP) || (!defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT) && !defined(FABLE_SPEC_NO_WEATHER))) && !defined(FABLE_LITE_NM_DERIV)
         BINORMAL *= side;
 #endif
     }
@@ -672,7 +672,7 @@ void fragment() {
         mapped_view = normalize(NORMAL + ((TANGENT + BINORMAL) * 1e-4));
 #else
         nm = textureGrad(normal_tex, uv, base_uv_dx, base_uv_dy).rgb;
-#ifndef FABLE_LITE_NM_DIRECT
+#if defined(FABLE_LITE) && !defined(FABLE_LITE_NM_DIRECT)
         NORMAL_MAP = nm;
 #endif
         vec2 nxy = (nm.xy * 2.0) - 1.0;
@@ -712,7 +712,7 @@ void fragment() {
     FABLE_LITE_MP vec3 spec_colour = vec3(0.0);
     float spec_power = spec_power_min;
 
-#ifdef FABLE_NO_SPEC_PATH
+#if defined(FABLE_NO_SPEC_PATH) || defined(FABLE_SPEC_NO_SPECULAR)
     ROUGHNESS = 1.0;
     SPECULAR = 0.0;
 #else
@@ -829,7 +829,7 @@ void fragment() {
         v_specular_power = mix(v_specular_power, mix(70.0, 350.0, weather_weights.z), weather_wet);
         v_specular *= 1.0 - weather_weights.y;
         vec2 ripple = surface_ripple(fable_world) * weather_weights.z;
-#if !defined(FABLE_LITE_NM_DIRECT)
+#if defined(FABLE_LITE) && !defined(FABLE_LITE_NM_DIRECT)
         NORMAL_MAP = mix(nm, vec3(0.5 + ripple.x, 0.5 + ripple.y, 1.0),
             max(weather_weights.z, weather_weights.y * 0.8));
 #elif defined(FABLE_LITE_NM_DERIV)
@@ -1110,7 +1110,7 @@ void fragment() {
 #endif
     }
 
-    if (FABLE_UNIFIED > 0.5) {
+    if (FABLE_UNIFIED > 0.5 && fable_baked_light_grid_dims.w > 0.5) {
         vec3 baked_direct_diff;
         vec3 baked_direct_spec;
         vec3 mapped_world_n = normalize((INV_VIEW_MATRIX * vec4(mapped_view, 0.0)).xyz);
@@ -1214,7 +1214,7 @@ void fragment() {
 		}
 	}
 #endif
-#ifdef FABLE_LITE_NM_DIRECT
+#if defined(FABLE_LITE_NM_DIRECT) || !defined(FABLE_LITE)
     NORMAL = mapped_view;
 #endif
 #ifdef FABLE_LITE_AMBIENT_FOLD

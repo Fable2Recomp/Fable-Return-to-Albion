@@ -279,11 +279,12 @@ public sealed class ShaderSpecialisationTests
 
         AssertThat(flatBuilds).IsEqual(6);
 
-        // The full shaders keep all of it: parallax, the weather ripple, the normal map itself.
-        foreach (string full in new[] { Engine_ShaderFamily.StandardPath, Engine_ShaderVariant.TerrainFullPath })
-        {
-            AssertThat(TangentFrame.Matches(Active(File(full), full)).Select(m => m.Value).Distinct().Count()).IsEqual(3);
-        }
+        // Desktop Full standard writes NORMAL = mapped_view directly (TANGENT + BINORMAL without redundant NORMAL_MAP);
+        // full terrain keeps all three (TANGENT, BINORMAL, NORMAL_MAP).
+        AssertThat(TangentFrame.Matches(Active(File(Engine_ShaderFamily.StandardPath), Engine_ShaderFamily.StandardPath))
+            .Select(m => m.Value).Distinct().Count()).IsEqual(2);
+        AssertThat(TangentFrame.Matches(Active(File(Engine_ShaderVariant.TerrainFullPath), Engine_ShaderVariant.TerrainFullPath))
+            .Select(m => m.Value).Distinct().Count()).IsEqual(3);
     }
 
     /// <summary>The unified findLSB splat loop has one layer fetch per fragment iteration.</summary>

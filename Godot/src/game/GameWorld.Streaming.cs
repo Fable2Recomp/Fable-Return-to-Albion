@@ -13,6 +13,9 @@ public partial class GameWorld
 	private bool _hasStatedGuestCamera;
 	private ulong _mouseLookSampleGuestFrame = ulong.MaxValue;
 
+	/// <summary>Follow camera's current arrival-fit delay in microseconds so hero movement stays phase-locked to the camera.</summary>
+	public static double? CameraDelayUsec { get; private set; }
+
 	private void world_processBody(double delta)
 	{
 		if (HostBridge.TryGetAbiVersion() is null)
@@ -124,6 +127,7 @@ public partial class GameWorld
 
 			_lineDrawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
 				Refii.Entities.Engine_DrawnFrame.DrawTick);
+			CameraDelayUsec = _cameraLine.CurrentDelayUsec;
 			Transform3D drawnMid = DrawMouseLook(_lineDrawn);
 			ApplyCameraToGodot(drawnMid, _cameraLine.DrawnScalar);
 			SampleCameraTrace(drawnMid.Origin, CameraCarried, Refii.Core.Engine_TickClock.GuestGameTick);
@@ -173,6 +177,7 @@ public partial class GameWorld
 			if (!_cameraLine.Empty)
 			{
 				_lineDrawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+				CameraDelayUsec = _cameraLine.CurrentDelayUsec;
 				Transform3D drawnTorn = DrawMouseLook(_lineDrawn);
 				ApplyCameraToGodot(drawnTorn, _cameraLine.DrawnScalar);
 				SampleCameraTrace(drawnTorn.Origin, CameraCarried, cameraTick);
@@ -276,6 +281,7 @@ public partial class GameWorld
 		if ((!stepComplete || !cameraPushed) && !snap && !_cameraLine.Empty)
 		{
 			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+			CameraDelayUsec = _cameraLine.CurrentDelayUsec;
 			drawnFov = _cameraLine.DrawnScalar;
 			++CarriedCameras;
 			how = CameraCarried;
@@ -302,6 +308,7 @@ public partial class GameWorld
 			_cameraLine.Observe(cameraTick, stated, fov);
 			RecordObservedCameraPush(drawnManager!);
 			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+			CameraDelayUsec = _cameraLine.CurrentDelayUsec;
 			drawnFov = _cameraLine.DrawnScalar;
 			++BlendedCameras;
 			how = CameraObserved;

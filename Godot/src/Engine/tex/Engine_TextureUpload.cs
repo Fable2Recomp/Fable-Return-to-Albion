@@ -407,6 +407,10 @@ public static class Engine_TextureUpload
     private static long _renderAckEpoch;
     private static bool _barrierPending;
 
+    /// <summary>True when a render-thread barrier completed with newer queued uploads and must re-arm via main-thread deferred dispatch. Pure.</summary>
+    public static bool ShouldDeferBarrierRearmToMainThread(ulong retireSubmitEpoch, ulong completedEpoch) =>
+        retireSubmitEpoch > completedEpoch;
+
     private static ulong AdvanceRenderBarrierLocked()
     {
         ulong epoch = ++_retireSubmitEpoch;
@@ -421,10 +425,33 @@ public static class Engine_TextureUpload
         return epoch;
     }
 
+    private static void RearmRenderBarrierFromMainThread()
+    {
+        ulong nextEpoch = 0;
+        lock (RetiredTransientImagesLock)
+        {
+            if (_barrierPending)
+            {
+                return;
+            }
+
+            long ack = System.Threading.Interlocked.Read(ref _renderAckEpoch);
+            if ((long)_retireSubmitEpoch > ack)
+            {
+                _barrierPending = true;
+                nextEpoch = _retireSubmitEpoch;
+            }
+        }
+
+        if (nextEpoch != 0)
+        {
+            RenderingServer.CallOnRenderThread(Callable.From(() => CompleteRenderBarrier(nextEpoch)));
+        }
+    }
+
     private static void CompleteRenderBarrier(ulong completedEpoch)
     {
-        bool rearm = false;
-        ulong nextEpoch = 0;
+        bool rearm;
         lock (RetiredTransientImagesLock)
         {
             long cur = System.Threading.Interlocked.Read(ref _renderAckEpoch);
@@ -433,20 +460,16 @@ public static class Engine_TextureUpload
                 System.Threading.Interlocked.Exchange(ref _renderAckEpoch, (long)completedEpoch);
             }
 
-            if (_retireSubmitEpoch > completedEpoch)
-            {
-                nextEpoch = _retireSubmitEpoch;
-                rearm = true;
-            }
-            else
-            {
-                _barrierPending = false;
-            }
+            // Never call CallOnRenderThread directly from the render thread: RenderingServerWrapMT
+            // executes same-thread calls synchronously without queueing behind pending CommandQueueMT
+            // main-thread uploads. Bounce the re-arm onto the main thread instead.
+            rearm = ShouldDeferBarrierRearmToMainThread(_retireSubmitEpoch, completedEpoch);
+            _barrierPending = false;
         }
 
         if (rearm)
         {
-            RenderingServer.CallOnRenderThread(Callable.From(() => CompleteRenderBarrier(nextEpoch)));
+            Callable.From(RearmRenderBarrierFromMainThread).CallDeferred();
         }
     }
 
@@ -604,7 +627,11 @@ public static class Engine_TextureUpload
         if (reused is not null && GodotObject.IsInstanceValid(reused))
         {
             reused.SetData(width, height, useMipmaps, format, data);
-            return reused;
+            if (IsValidUploadImage(reused))
+            {
+                return reused;
+            }
+            reused.Dispose();
         }
 
         return Image.CreateFromData(width, height, useMipmaps, format, data);

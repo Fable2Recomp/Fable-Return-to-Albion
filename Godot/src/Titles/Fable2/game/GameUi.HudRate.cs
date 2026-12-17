@@ -156,7 +156,9 @@ public partial class GameUi
             ((_slowTimeDial?.VisualGeneration ?? 0ul) * 8209ul) +
             ((_slowTimeDialTwo is { Visible: true } ? _slowTimeDialTwo.VisualGeneration : 0ul) * 16411ul) +
             ((_hud?.VisualGeneration ?? 0ul) * 32771ul) +
-            ((_hudTwo is { Visible: true } ? _hudTwo.VisualGeneration : 0ul) * 65537ul));
+            ((_hudTwo is { Visible: true } ? _hudTwo.VisualGeneration : 0ul) * 65537ul) +
+            ((_hud?.GlintDriver?.RenderGeneration ?? 0ul) * 131071ul) +
+            ((_hudTwo is { Visible: true } ? _hudTwo.GlintDriver?.RenderGeneration ?? 0ul : 0ul) * 262147ul));
         Camera3D? twoCam = Refii.Core.Engine_Views.Split
             ? Refii.Core.Engine_Views.SecondViewport?.GetCamera3D()
             : null;

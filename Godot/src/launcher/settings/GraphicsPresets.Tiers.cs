@@ -103,7 +103,7 @@ public static partial class GraphicsPresets
             bakedLightRange: "150.0", bakedShadowRange: "60.0",
             terrainAoResolution: "4096", staticShadowResolution: "2048",
             fxFreezeDistance: "50", decalFadeDistance: "64", animFacialDistance: "15", fxLightLimit: "16",
-            screenSpaceAo: "true", propFarShadingMetres: "0", anisotropicFiltering: "8",
+            screenSpaceAo: "false", propFarShadingMetres: "0", anisotropicFiltering: "8",
             bakedLightingQuality: "medium"),
         High => BuildForwardTier(
             propDrawScale: "1.35", propCullScale: "1.05", propCullMinPixels: "2", meshLodPixels: "0.65",

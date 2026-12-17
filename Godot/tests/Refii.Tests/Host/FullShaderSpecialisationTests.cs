@@ -45,18 +45,20 @@ public sealed class FullShaderSpecialisationTests
     }
 
     [TestCase]
-    public void MatteAndPbrMaterialsShareSingleStandardArchetypeWhileWeatherStaysSpecialized()
+    public void MatteAndPbrMaterialsSplitCleanlyIntoSpecularAndMatteArchetypesWhileWeatherStaysSpecialized()
     {
-        string[] dry = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(specular: false), surfaceWeather: false, cloudShadows: false);
+        string[] dryMatte = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(specular: false), surfaceWeather: false, cloudShadows: false);
         string[] withSpec = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(specular: true), surfaceWeather: false, cloudShadows: false);
         string[] pbr = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(pbr: true, orm: true, emission: true, normalMap: true), surfaceWeather: false, cloudShadows: false);
         string[] wet = Engine_ShaderSpecialisation.FullDefines(BaseOpaque(specular: false), surfaceWeather: true, cloudShadows: false);
 
-        AssertThat(withSpec).IsEqual(dry);
-        AssertThat(pbr).IsEqual(dry);
-        AssertThat(dry.Contains("FABLE_SPEC_NO_WEATHER")).IsTrue();
+        AssertThat(withSpec).IsEqual(pbr);
+        AssertThat(dryMatte.Contains("FABLE_SPEC_NO_WEATHER")).IsTrue();
         AssertThat(wet.Contains("FABLE_SPEC_NO_WEATHER")).IsFalse();
-        AssertThat(dry.Contains("FABLE_SPEC_NO_SPECULAR")).IsFalse();
+        AssertThat(dryMatte.Contains("FABLE_SPEC_NO_SPECULAR")).IsTrue();
+        AssertThat(dryMatte.Contains("FABLE_SPEC_NO_ENVMAP")).IsTrue();
+        AssertThat(dryMatte.Contains("FABLE_SPEC_NO_ORM")).IsTrue();
+        AssertThat(withSpec.Contains("FABLE_SPEC_NO_SPECULAR")).IsFalse();
     }
 
     [TestCase]

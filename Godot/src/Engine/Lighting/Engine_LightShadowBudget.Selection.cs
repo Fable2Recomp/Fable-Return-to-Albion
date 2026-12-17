@@ -6,6 +6,26 @@ namespace Refii.Lighting;
 
 public partial class Engine_LightShadowBudget
 {
+	private static readonly List<Light3D> _dirtyMetaLightsScratch = new();
+
+	private static void RefreshFixtureMeta(ref Fixture fixture)
+	{
+		Light3D light = fixture.Node;
+		fixture.Range = RangeOf(light);
+		fixture.FadeEnd = light.DistanceFadeEnabled
+			? light.DistanceFadeBegin + light.DistanceFadeLength
+			: float.MaxValue;
+		fixture.BaseEnergy = ReadBaseEnergy(light);
+		fixture.UnscaledBaseEnergy = Engine_LevelLights.ReadUnscaledBaseEnergy(light);
+		fixture.GuestActive = !HasMetaCached(light, RuntimeActiveName, ref _runtimeActiveSn) ||
+			GetMetaCached(light, RuntimeActiveName, ref _runtimeActiveSn).AsBool();
+		fixture.RuntimeActive = !Engine_LevelLights.IsHiddenByBakedGi(light) && fixture.GuestActive;
+		Color lin = Engine_LightColour.Linear(light);
+		fixture.LinearColor = new Vector3(lin.R, lin.G, lin.B);
+		fixture.VolumetricFogScale = HasMetaCached(light, VolumetricFogScaleName, ref _volumetricFogScaleSn)
+			? (float)GetMetaCached(light, VolumetricFogScaleName, ref _volumetricFogScaleSn).AsDouble()
+			: Engine_LevelLights.DefaultVolumetricFogScale;
+	}
 
 	/// <summary>
 	/// Brings <see cref="_fixtures"/> up to the registry: rebuilt when the set, a stated light
@@ -36,6 +56,7 @@ public partial class Engine_LightShadowBudget
 			_registryGeneration = registryGeneration;
 			_metaGeneration = metaGeneration;
 			_zoneGeneration = zoneGeneration;
+			Engine_LevelLights.DrainDirtyLightMeta(_dirtyMetaLightsScratch);
 
 			// Built beside the old array, which the carry-over reads: a light streamed in lands
 			// at the front of the snapshot and shifts every slot, so building in place would
@@ -156,27 +177,24 @@ public partial class Engine_LightShadowBudget
 		}
 		else if (_metaGeneration != metaGeneration)
 		{
-			// In-place update when only LightMetaGeneration bumped (flicker / energy / toggle):
-			// avoids rebuilding _fixtures[] and rehashing _index every flicker frame.
+			// In-place update when only LightMetaGeneration bumped (bulk range / baked GI toggle):
+			// avoids rebuilding _fixtures[] and rehashing _index.
 			_metaGeneration = metaGeneration;
+			Engine_LevelLights.DrainDirtyLightMeta(_dirtyMetaLightsScratch);
 			for (int i = 0; i < _count; i++)
 			{
-				ref Fixture fixture = ref _fixtures[i];
-				Light3D light = fixture.Node;
-				fixture.Range = RangeOf(light);
-				fixture.FadeEnd = light.DistanceFadeEnabled
-					? light.DistanceFadeBegin + light.DistanceFadeLength
-					: float.MaxValue;
-				fixture.BaseEnergy = ReadBaseEnergy(light);
-				fixture.UnscaledBaseEnergy = Engine_LevelLights.ReadUnscaledBaseEnergy(light);
-				fixture.GuestActive = !HasMetaCached(light, RuntimeActiveName, ref _runtimeActiveSn) ||
-					GetMetaCached(light, RuntimeActiveName, ref _runtimeActiveSn).AsBool();
-				fixture.RuntimeActive = !Engine_LevelLights.IsHiddenByBakedGi(light) && fixture.GuestActive;
-				Color lin = Engine_LightColour.Linear(light);
-				fixture.LinearColor = new Vector3(lin.R, lin.G, lin.B);
-				fixture.VolumetricFogScale = HasMetaCached(light, VolumetricFogScaleName, ref _volumetricFogScaleSn)
-					? (float)GetMetaCached(light, VolumetricFogScaleName, ref _volumetricFogScaleSn).AsDouble()
-					: Engine_LevelLights.DefaultVolumetricFogScale;
+				RefreshFixtureMeta(ref _fixtures[i]);
+			}
+		}
+		else
+		{
+			Engine_LevelLights.DrainDirtyLightMeta(_dirtyMetaLightsScratch);
+			for (int i = 0; i < _dirtyMetaLightsScratch.Count; i++)
+			{
+				if (_index.TryGetValue(_dirtyMetaLightsScratch[i], out int idx) && idx < _count)
+				{
+					RefreshFixtureMeta(ref _fixtures[idx]);
+				}
 			}
 		}
 

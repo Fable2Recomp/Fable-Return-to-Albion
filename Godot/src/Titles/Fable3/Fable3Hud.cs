@@ -256,11 +256,11 @@ public partial class Fable3Hud : Fable3Canvas
 			Fable3ScreenFrames.Gate(document);
 			if (document.View is { } view)
 			{
-				visualGen = unchecked((visualGen * 31ul) + view.VisualGeneration + (view.Visible ? 1ul : 0ul));
+				visualGen = unchecked((visualGen * 31ul) + view.VisualGeneration + (view.GlintDriver?.RenderGeneration ?? 0ul) + (view.Visible ? 1ul : 0ul));
 			}
 			if (document.ViewTwo is { } viewTwo)
 			{
-				visualGen = unchecked((visualGen * 131ul) + viewTwo.VisualGeneration + (viewTwo.Visible ? 1ul : 0ul));
+				visualGen = unchecked((visualGen * 131ul) + viewTwo.VisualGeneration + (viewTwo.GlintDriver?.RenderGeneration ?? 0ul) + (viewTwo.Visible ? 1ul : 0ul));
 			}
 		}
 

@@ -13,7 +13,7 @@ public static partial class Engine_LevelLights
 	/// <summary>Puts every placed fixture at its authored reach times <see cref="RangeScale"/>.</summary>
 	public static void ApplyRangeScale()
 	{
-		LightMetaGeneration++;
+		BumpLightMetaGeneration();
 		lock (FxRegistry)
 		{
 			foreach (Light3D node in FxRegistry)
@@ -142,7 +142,7 @@ public static partial class Engine_LevelLights
 		node.SetMeta(UnscaledBaseEnergyMeta, unscaledBaseEnergy);
 		node.SetMeta(BaseEnergyMeta, baseEnergy);
 		node.SetMeta(AuthoredRangeMeta, authoredRange);
-		LightMetaGeneration++;
+		MarkLightMetaDirty(node);
 
 		float fade = Engine_LightShadowBudget.VisibilityFactorOf(node);
 		node.LightEnergy = baseEnergy * fade;
@@ -620,7 +620,10 @@ public static partial class Engine_LevelLights
 		}
 		if (metaChanged)
 		{
-			BumpLightMetaGeneration();
+			for (int i = 0; i < targets.Count; i++)
+			{
+				MarkLightMetaDirty(targets[i].Node);
+			}
 		}
 		return anyApplied;
 	}

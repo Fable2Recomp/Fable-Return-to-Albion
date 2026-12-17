@@ -767,7 +767,7 @@ public static class Engine_GpuIndirectFoliage
         _paramsFloats[at++] = camEye.X;
         _paramsFloats[at++] = camEye.Y;
         _paramsFloats[at++] = camEye.Z;
-        _paramsFloats[at++] = 0f;
+        _paramsFloats[at++] = Engine_PropStreamer.ReadCullMinPixels();
 
         _paramsFloats[at++] = hizSize.X;
         _paramsFloats[at++] = hizSize.Y;
