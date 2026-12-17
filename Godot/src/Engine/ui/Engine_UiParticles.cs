@@ -151,6 +151,42 @@ void fragment() {
 	private Camera3D? _camera;
 	private MeshInstance3D? _quad;
 	private float _idle;
+	private float _glintRenderAccum;
+	private bool _forceGlintRender = true;
+
+	/// <summary>Target update cadence (30 Hz) for steady looping UI glints.</summary>
+	public const float SteadyGlintIntervalSeconds = 1f / 30f;
+
+	/// <summary>
+	/// Decides whether the glint SubViewport should step and render this frame (every frame while
+	/// one-shot bursts or newly spawned glints are active, otherwise 30 Hz). Pure.
+	/// </summary>
+	public static bool ShouldRenderGlintFrame(
+		bool hasBursts,
+		bool freshSpawnOrBurst,
+		float delta,
+		ref float renderAccum,
+		out float stepDelta)
+	{
+		float dt = System.MathF.Max(delta, 0f);
+		if (hasBursts || freshSpawnOrBurst)
+		{
+			stepDelta = renderAccum + dt;
+			renderAccum = 0f;
+			return true;
+		}
+
+		renderAccum += dt;
+		if (renderAccum < SteadyGlintIntervalSeconds)
+		{
+			stepDelta = 0f;
+			return false;
+		}
+
+		stepDelta = renderAccum;
+		renderAccum = 0f;
+		return true;
+	}
 
 	/// <summary>How many glint elements the tracked trees hold.</summary>
 	public int Tracked => _anchors.Count;
@@ -294,6 +330,7 @@ void fragment() {
 		Place(fx, canvas.Origin);
 		fx.SizeScale = scale;
 		_bursts.Add(new OneShot { Fx = fx, CanvasZ = canvas.Origin.Z });
+		_forceGlintRender = true;
 		if (_said.Add("burst:" + effect))
 		{
 			GD.Print($"[ui-glints] {Label}: one-shot '{effect}' at {at} scale {scale:0.###}");
@@ -338,8 +375,26 @@ void fragment() {
 		return null;
 	}
 
+	/// <summary>
+	/// Returns true when a child particle stage (<c>GlintView</c>) should step and schedule
+	/// SubViewport renders against its hosting ancestor viewport. Pure.
+	/// </summary>
+	public static bool ShouldRenderGlintIntoParentViewport(bool visibleInTree, bool parentViewportDisabled) =>
+		visibleInTree && !parentViewportDisabled;
+
 	public override void _Process(double delta)
 	{
+		bool parentDisabled = GetViewport() is SubViewport parentSub &&
+			parentSub.RenderTargetUpdateMode == SubViewport.UpdateMode.Disabled;
+		if (!ShouldRenderGlintIntoParentViewport(IsVisibleInTree(), parentDisabled))
+		{
+			if (_view is not null && _view.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+			{
+				_view.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+			}
+			return;
+		}
+
 		if (_waiting.Count == 0 && _alive.Count == 0 && _bursts.Count == 0 &&
 			GetParent() is Node3D parent3d && !parent3d.Visible)
 		{
@@ -398,6 +453,7 @@ void fragment() {
 					EnsureStage();
 					live = new Live { Fx = Make(anchor.Effect, "Glint" + anchor.Key.Replace('#', '_')) };
 					_alive[anchor.Key] = live;
+					_forceGlintRender = true;
 					if (_said.Add("glint:" + anchor.Effect))
 					{
 						GD.Print($"[ui-glints] {Label}: '{anchor.Effect}' up on element #{anchor.Ordinal} " +
@@ -485,23 +541,38 @@ void fragment() {
 		}
 
 		_idle = 0f;
-		FableFx.LapAt = System.Diagnostics.Stopwatch.GetTimestamp();
-		int aliveParticles = 0;
-		foreach (Live live in _alive.Values)
-		{
-			live.Fx.Step(delta, _camera);
-			aliveParticles += live.Fx.DebugAlive;
-		}
+		bool freshRender = _forceGlintRender || _quad is null || !_quad.Visible;
+		_forceGlintRender = false;
+		bool renderNow = ShouldRenderGlintFrame(
+			_bursts.Count > 0, freshRender, delta, ref _glintRenderAccum, out float stepDt);
 
-		foreach (OneShot burst in _bursts)
+		int aliveParticles = 0;
+		if (renderNow)
 		{
-			burst.Fx.Step(delta, _camera);
-			aliveParticles += burst.Fx.DebugAlive;
+			FableFx.LapAt = System.Diagnostics.Stopwatch.GetTimestamp();
+			foreach (Live live in _alive.Values)
+			{
+				live.Fx.Step(stepDt, _camera);
+				aliveParticles += live.Fx.DebugAlive;
+			}
+
+			foreach (OneShot burst in _bursts)
+			{
+				burst.Fx.Step(stepDt, _camera);
+				aliveParticles += burst.Fx.DebugAlive;
+			}
+		}
+		else
+		{
+			foreach (Live live in _alive.Values)
+			{
+				aliveParticles += live.Fx.DebugAlive;
+			}
 		}
 
 		if (aliveParticles > 0)
 		{
-			Frame(front + Clearance);
+			Frame(front + Clearance, renderNow);
 		}
 		else if (_view is not null)
 		{
@@ -603,12 +674,12 @@ void fragment() {
 		AddChild(_quad);
 	}
 
-	/// <summary>Resolves the half-resolution off-screen viewport dimensions for UI glint particles.</summary>
+	/// <summary>Resolves the quarter-resolution off-screen viewport dimensions for soft additive UI glint particles.</summary>
 	public static Vector2I ResolveGlintViewportSize(Vector2I windowPixels) =>
-		new(System.Math.Max(2, windowPixels.X / 2), System.Math.Max(2, windowPixels.Y / 2));
+		new(System.Math.Max(2, windowPixels.X / 4), System.Math.Max(2, windowPixels.Y / 4));
 
-	/// <summary>Covers the visible canvas at canvas depth <paramref name="z"/> and renders the stage.</summary>
-	private void Frame(float z)
+	/// <summary>Covers the visible canvas at canvas depth <paramref name="z"/> and renders the stage when <paramref name="renderNow"/> is true.</summary>
+	private void Frame(float z, bool renderNow)
 	{
 		if (_view is null || _camera is null || _quad is null || GetParent() is not Node3D parent || GetViewport() is not { } viewport)
 		{
@@ -626,6 +697,11 @@ void fragment() {
 		_quad.Visible = true;
 		_camera.Fov = Engine_UiParticleRule.FieldOfViewDegrees(height);
 
+		if (!renderNow)
+		{
+			return;
+		}
+
 		Vector2I pixels = ResolveGlintViewportSize((Vector2I)viewport.GetVisibleRect().Size);
 		if (pixels.X > 0 && pixels.Y > 0 && _view.Size != pixels)
 		{
@@ -637,6 +713,8 @@ void fragment() {
 
 	private void Idle(float delta)
 	{
+		_glintRenderAccum = 0f;
+		_forceGlintRender = true;
 		if (_view is null)
 		{
 			return;

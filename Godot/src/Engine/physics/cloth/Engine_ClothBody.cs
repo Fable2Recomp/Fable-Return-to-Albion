@@ -579,16 +579,73 @@ public partial class Engine_ClothBody : MeshInstance3D
         return list.ToArray();
     }
 
+    private static int _liveBodyCount;
+
+    /// <summary>True when one or more live <see cref="Engine_ClothBody"/> instances exist in the scene tree.</summary>
+    public static bool HasActiveBodies => System.Threading.Volatile.Read(ref _liveBodyCount) > 0;
+
+    internal static Action<bool>? ActiveBodiesChanged;
+
+    private static void PublishActiveBodiesLocked(int count)
+    {
+        bool wasActive = System.Threading.Volatile.Read(ref _liveBodyCount) > 0;
+        System.Threading.Volatile.Write(ref _liveBodyCount, count);
+        bool nowActive = count > 0;
+        if (wasActive != nowActive)
+        {
+            ActiveBodiesChanged?.Invoke(nowActive);
+        }
+    }
+
     public override void _Ready()
     {
-        // Run after GameEntities (500) so character transforms/bones are posed this frame.
+        // Ticked sequentially by Engine_ClothTickNode at ProcessPriority = 530 (after GameEntities).
         ProcessPriority = 530;
         lock (Registry)
         {
             Registry.Add(new WeakReference<Engine_ClothBody>(this));
+            PublishActiveBodiesLocked(Registry.Count);
         }
 
-        SetProcess(true);
+        SetProcess(false);
+    }
+
+    private static readonly List<Engine_ClothBody> _tickScratch = new();
+
+    /// <summary>Ticks all live, in-tree cloth bodies from a single manager node (collapsing N native _Process calls to 1).</summary>
+    public static void TickAll(double delta)
+    {
+        using var _framePhase = Refii.Core.Engine_FramePhases.Measure("cloth_tick");
+        _tickScratch.Clear();
+        lock (Registry)
+        {
+            bool removed = false;
+            for (int i = Registry.Count - 1; i >= 0; i--)
+            {
+                if (!Registry[i].TryGetTarget(out Engine_ClothBody? body) || !GodotObject.IsInstanceValid(body))
+                {
+                    Registry.RemoveAt(i);
+                    removed = true;
+                    continue;
+                }
+
+                if (body.IsInsideTree())
+                {
+                    _tickScratch.Add(body);
+                }
+            }
+            if (removed)
+            {
+                PublishActiveBodiesLocked(Registry.Count);
+            }
+        }
+
+        for (int i = 0; i < _tickScratch.Count; i++)
+        {
+            _tickScratch[i].Tick(delta);
+        }
+
+        _tickScratch.Clear();
     }
 
     /// <summary>
@@ -661,6 +718,7 @@ public partial class Engine_ClothBody : MeshInstance3D
         lock (Registry)
         {
             Registry.RemoveAll(r => !r.TryGetTarget(out Engine_ClothBody? b) || ReferenceEquals(b, this));
+            PublishActiveBodiesLocked(Registry.Count);
         }
     }
 
@@ -685,7 +743,9 @@ public partial class Engine_ClothBody : MeshInstance3D
     public static bool ShouldRemainVisible(bool parentVisibleInTree, bool frozenHidden) =>
         !frozenHidden && parentVisibleInTree;
 
-    public override void _Process(double delta)
+    public override void _Process(double delta) => Tick(delta);
+
+    internal void Tick(double delta)
     {
         long mainFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 
@@ -1747,6 +1807,10 @@ public static class Engine_ClothLand
 
     private static void Land()
     {
+        if (!Engine_ClothBody.HasActiveBodies)
+        {
+            return;
+        }
         using (Refii.Core.Engine_FramePhases.Measure(Phase))
         {
             Engine_ClothBody.LandAll();

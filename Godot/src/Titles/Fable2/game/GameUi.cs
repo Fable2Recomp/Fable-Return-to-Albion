@@ -6978,13 +6978,16 @@ public partial class GameUi : Node, IGameTitleUi
 				_menuPillarbox.UpdateBars(menuPillarboxActive, GetViewport().GetVisibleRect().Size);
 			}
 
-			if (_hud is not null && GodotObject.IsInstanceValid(_hud))
+			if (HostBridge.IsInGame)
 			{
-				_hud.StepNow(delta);
-			}
-			if (Engine_Views.Split && _hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
-			{
-				_hudTwo.StepNow(delta);
+				if (_hud is not null && GodotObject.IsInstanceValid(_hud))
+				{
+					_hud.StepNow(delta);
+				}
+				if (Engine_Views.Split && _hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+				{
+					_hudTwo.StepNow(delta);
+				}
 			}
 			DriveHudRate();
 
@@ -6992,6 +6995,17 @@ public partial class GameUi : Node, IGameTitleUi
 			Engine_UiPointer.HandLeftoversToPad();
 		}
 	}
+
+	/// <summary>Authoritative UI lifecycle boundary separating Front-End from In-Game drives.</summary>
+	public enum UiLifecyclePhase
+	{
+		FrontEnd,
+		InGame,
+	}
+
+	/// <summary>Classifies the UI lifecycle phase cleanly from guest session state. Pure.</summary>
+	public static UiLifecyclePhase ResolveUiLifecyclePhase(bool inGame, bool frontEndUp) =>
+		inGame && !frontEndUp ? UiLifecyclePhase.InGame : UiLifecyclePhase.FrontEnd;
 
 	/// <summary>
 	/// True only while a full-screen menu/book or front-end screen is actually showing and not covered
@@ -7592,6 +7606,8 @@ public partial class GameUi : Node, IGameTitleUi
 		// so it was reached 30 minutes into a session, in the middle of building the gift list.
 		if (inGame && !_sawInGame)
 		{
+			Fable2Input.FrontEndSwallowsBack = false;
+			Fable2Input.FrontEndDrive = default;
 			EnsureRebuiltHud();
 			WarmTextBanks();
 		}
@@ -7698,7 +7714,7 @@ public partial class GameUi : Node, IGameTitleUi
 
 
 		// The front-end list rides out with its book's left half — the template's wide layout.
-		if (_menuView is not null && GodotObject.IsInstanceValid(_menuView))
+		if (!inGame && _menuView is not null && GodotObject.IsInstanceValid(_menuView))
 		{
 			float wantMenuX = _menuView.Anchor.X - Engine_UiTemplates.WideListShift(1010);
 			if (!Mathf.IsEqualApprox(_menuView.Position.X, wantMenuX))
@@ -7709,12 +7725,15 @@ public partial class GameUi : Node, IGameTitleUi
 
 		// The anchors resolve against the WINDOW, and it can change under us at any time.
 		Vector2 windowSize = GetViewport().GetVisibleRect().Size;
-		if (_hud is not null && GodotObject.IsInstanceValid(_hud))
+		if (inGame)
 		{
-			_hud.Window = windowSize;
-		}
+			if (_hud is not null && GodotObject.IsInstanceValid(_hud))
+			{
+				_hud.Window = windowSize;
+			}
 
-		SeatPlayerUi(windowSize);
+			SeatPlayerUi(windowSize);
+		}
 
 		// The toast works in display pixels; the mount maps them onto the canvas — see
 		// BuildAchievementToast for why the two stay in different units.
@@ -7742,7 +7761,10 @@ public partial class GameUi : Node, IGameTitleUi
 			}
 		}
 
-		ApplyHudWidgets(windowSize);
+		if (inGame)
+		{
+			ApplyHudWidgets(windowSize);
+		}
 
 		DriveUiCamera();
 		// THE UI CUT, DRAINED FIRST. The `GUI.*` calls the game VM made since the last frame are
@@ -7765,7 +7787,10 @@ public partial class GameUi : Node, IGameTitleUi
 		// to happen every frame, in this order. A predicate published before the tick would
 		// answer with last frame's fill percent.
 		_widgets.Tick(delta);
-		StepMiniGameTally();
+		if (inGame)
+		{
+			StepMiniGameTally();
+		}
 		foreach (string sound in _widgets.TakeSounds())
 		{
 			_screens.PlaySound(sound);
@@ -7826,156 +7851,177 @@ public partial class GameUi : Node, IGameTitleUi
 					$"{pending} pending, {dropped} dropped — applied {_menuModel.Applied}");
 			}
 		}
-		if (guestFrame)
+		if (guestFrame && inGame)
 		{
 			TellExitRefused();
 		}
 		_boxes.Tick(delta);
 
-		// THE HUD'S TOPBOX AND TIMING METER, stated by name for the slide fold above: the
-		// guest publishes their strings and meters into registries the host reads, and only
-		// their visibility has to be re-derived here.
-		if (_hud is not null && GodotObject.IsInstanceValid(_hud))
+		if (inGame)
 		{
+			// THE HUD'S TOPBOX AND TIMING METER, stated by name for the slide fold above: the
+			// guest publishes their strings and meters into registries the host reads, and only
+			// their visibility has to be re-derived here.
+			if (_hud is not null && GodotObject.IsInstanceValid(_hud))
+			{
+				if (guestFrame)
+				{
+					string? hostNotice = _boxes.FrontOf(RefiiNoticeBoxes);
+					int noticePlayer = Engine_UiNotices.Current?.Player ?? 0;
+
+					// A notice addressed to one player stands over a guest box that asks nothing (a job's
+					// instructions, an objective) for its few seconds; the guest's box is back when it has gone.
+					Fable2Bridge.TopBoxFront topFront = Engine_UiHudTopBox.Front;
+					if (Engine_HudLayout.NoticeOverBox(hostNotice is not null, noticePlayer, topFront.ShowA, topFront.ShowY))
+					{
+						topFront = topFront with { Present = false };
+					}
+
+					Engine_UiHudTopBox.Publish(
+						topFront, GameInput.AHeld, GameInput.YHeld, _hud.Values,
+						_presentation?.Strings, hostNotice);
+
+					// Whose the box is on a split screen: the window's (drawn once, where the shared screen
+					// has it), or the one player a Refii notice is addressed to (drawn in that half only).
+					int noticeSeat = Engine_HudLayout.NoticeSeat(
+						topFront.Present, hostNotice is not null, noticePlayer);
+					_hud.NoticeSeat = noticeSeat;
+					if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+					{
+						_hudTwo.NoticeSeat = noticeSeat;
+					}
+					Engine_UiHudTargetedQuery.Refresh(_hud.Values);
+					DriveJoinerOpinion(_hud.Values, delta);
+
+					_cachedWheelPlayer = ExpressionWheelOwner();
+					uint worker = HostBridge.Stated(HostBridge.StatedValue.JobWorker);
+					_cachedJobSeat = Engine_HudLayout.JobSeat(
+						worker >= 2u ? (int)worker - 1 : 0,
+						CoopSession.PeerStanding && !CoopSession.LocalCoop,
+						CoopSession.IsClient);
+				}
+
+				ulong meterGen = HostBridge.ExpressionMeterGeneration;
+				bool meterGenChanged = meterGen != _cachedExpressionMeterGen;
+				if (guestFrame || meterGenChanged)
+				{
+					_cachedExpressionMeter = HostBridge.GetExpressionMeter();
+					_cachedExpressionMeterGen = meterGen;
+				}
+
+				// Host-clock extrapolation: re-run Publish between guest steps whenever an active
+				// timing-meter pip is moving, or when a newly drained @Hud.ExpressionMeter statement arrived.
+				if (guestFrame || meterGenChanged || (_cachedExpressionMeter.Up && _cachedExpressionMeter.PipRunning))
+				{
+					HostBridge.ExpressionMeter meter = _cachedExpressionMeter;
+					bool network = CoopSession.PeerStanding && !CoopSession.LocalCoop;
+					bool mine = !network || meter.Mode == 3 || (CoopSession.IsClient ? meter.ArmedB : meter.ArmedA);
+					int ownPip = network && meter.Mode != 3 ? (CoopSession.IsClient ? 2 : 1) : 0;
+					Engine_UiHudExpressionMeter.Publish(meter, _hud, mine, ownPip);
+
+					int jobSeat = _cachedJobSeat;
+					_hud.JobPlayer = jobSeat;
+					if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+					{
+						_hudTwo.JobPlayer = jobSeat;
+					}
+
+					int armed = (meter.ArmedA ? 1 : 0) | (meter.ArmedB ? 2 : 0);
+					_hud.ExpressionPlayers = armed != 0 ? armed : jobSeat == 2 ? 2 : 1;
+					_hud.WheelPlayer = _cachedWheelPlayer;
+					if (Engine_Views.Split && _hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+					{
+						_hudTwo.WheelPlayer = _hud.WheelPlayer;
+						_hudTwo.ExpressionPlayers = _hud.ExpressionPlayers;
+						Engine_UiHudExpressionMeter.Publish(meter, _hudTwo, mine);
+					}
+				}
+			}
+
+			_surfaces.Message.StatedDisplayBox = _boxes.GuestMessageBox;
+			Fable2Input.DisplayMessageBoxUp = _boxes.GuestMessageBox != 0u;
+			if (_fade is not null)
+			{
+				_fade.UnderUi = Engine_UiScreenFade.StandsUnderUi(_boxes.GuestMessageBox != 0u, Engine_UiDisplayBoxes.Open.Count != 0);
+			}
+
+			// Change-keyed, so it is one line per box rather than one per frame — and it is the only
+			// place the owned box state is visible at all.
+			if (_boxes.Generation != _boxesReported)
+			{
+				_boxesReported = _boxes.Generation;
+				GD.Print($"[ui-cut] boxes: {_boxes.Describe()}");
+			}
+
 			if (guestFrame)
 			{
-				string? hostNotice = _boxes.FrontOf(RefiiNoticeBoxes);
-				int noticePlayer = Engine_UiNotices.Current?.Player ?? 0;
-
-				// A notice addressed to one player stands over a guest box that asks nothing (a job's
-				// instructions, an objective) for its few seconds; the guest's box is back when it has gone.
-				Fable2Bridge.TopBoxFront topFront = Engine_UiHudTopBox.Front;
-				if (Engine_HudLayout.NoticeOverBox(hostNotice is not null, noticePlayer, topFront.ShowA, topFront.ShowY))
-				{
-					topFront = topFront with { Present = false };
-				}
-
-				Engine_UiHudTopBox.Publish(
-					topFront, GameInput.AHeld, GameInput.YHeld, _hud.Values,
-					_presentation?.Strings, hostNotice);
-
-				// Whose the box is on a split screen: the window's (drawn once, where the shared screen
-				// has it), or the one player a Refii notice is addressed to (drawn in that half only).
-				int noticeSeat = Engine_HudLayout.NoticeSeat(
-					topFront.Present, hostNotice is not null, noticePlayer);
-				_hud.NoticeSeat = noticeSeat;
-				if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
-				{
-					_hudTwo.NoticeSeat = noticeSeat;
-				}
-				Engine_UiHudTargetedQuery.Refresh(_hud.Values);
-				DriveJoinerOpinion(_hud.Values, delta);
-
-				_cachedWheelPlayer = ExpressionWheelOwner();
-				uint worker = HostBridge.Stated(HostBridge.StatedValue.JobWorker);
-				_cachedJobSeat = Engine_HudLayout.JobSeat(
-					worker >= 2u ? (int)worker - 1 : 0,
-					CoopSession.PeerStanding && !CoopSession.LocalCoop,
-					CoopSession.IsClient);
+				ReportCamera();
+				TracePresentations();
 			}
-
-			ulong meterGen = HostBridge.ExpressionMeterGeneration;
-			bool meterGenChanged = meterGen != _cachedExpressionMeterGen;
-			if (guestFrame || meterGenChanged)
+			using (Refii.Core.Engine_FramePhases.Measure("ui.worldicons"))
 			{
-				_cachedExpressionMeter = HostBridge.GetExpressionMeter();
-				_cachedExpressionMeterGen = meterGen;
+				DriveWorldIcons(guestFrame, delta);
 			}
-
-			// Host-clock extrapolation: re-run Publish between guest steps whenever an active
-			// timing-meter pip is moving, or when a newly drained @Hud.ExpressionMeter statement arrived.
-			if (guestFrame || meterGenChanged || (_cachedExpressionMeter.Up && _cachedExpressionMeter.PipRunning))
+			DriveCoopHeroChannel(delta);
+			if (!GameWorld.CoverHeld)
 			{
-				HostBridge.ExpressionMeter meter = _cachedExpressionMeter;
-				bool network = CoopSession.PeerStanding && !CoopSession.LocalCoop;
-				bool mine = !network || meter.Mode == 3 || (CoopSession.IsClient ? meter.ArmedB : meter.ArmedA);
-				int ownPip = network && meter.Mode != 3 ? (CoopSession.IsClient ? 2 : 1) : 0;
-				Engine_UiHudExpressionMeter.Publish(meter, _hud, mine, ownPip);
-
-				int jobSeat = _cachedJobSeat;
-				_hud.JobPlayer = jobSeat;
-				if (_hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
+				DriveCoopNotices(delta);
+			}
+			DriveCoopConsent(delta);
+			DriveCoopEstate(delta);
+			DriveCoopWeather(delta);
+			if (!GameWorld.CoverHeld)
+			{
+				using (Refii.Core.Engine_FramePhases.Measure("ui.proptips"))
 				{
-					_hudTwo.JobPlayer = jobSeat;
-				}
-
-				int armed = (meter.ArmedA ? 1 : 0) | (meter.ArmedB ? 2 : 0);
-				_hud.ExpressionPlayers = armed != 0 ? armed : jobSeat == 2 ? 2 : 1;
-				_hud.WheelPlayer = _cachedWheelPlayer;
-				if (Engine_Views.Split && _hudTwo is not null && GodotObject.IsInstanceValid(_hudTwo))
-				{
-					_hudTwo.WheelPlayer = _hud.WheelPlayer;
-					_hudTwo.ExpressionPlayers = _hud.ExpressionPlayers;
-					Engine_UiHudExpressionMeter.Publish(meter, _hudTwo, mine);
+					DrivePropertyTips(delta);
 				}
 			}
-		}
-
-		_surfaces.Message.StatedDisplayBox = _boxes.GuestMessageBox;
-		Fable2Input.DisplayMessageBoxUp = _boxes.GuestMessageBox != 0u;
-		if (_fade is not null)
-		{
-			_fade.UnderUi = Engine_UiScreenFade.StandsUnderUi(_boxes.GuestMessageBox != 0u, Engine_UiDisplayBoxes.Open.Count != 0);
-		}
-
-		// Change-keyed, so it is one line per box rather than one per frame — and it is the only
-		// place the owned box state is visible at all.
-		if (_boxes.Generation != _boxesReported)
-		{
-			_boxesReported = _boxes.Generation;
-			GD.Print($"[ui-cut] boxes: {_boxes.Describe()}");
-		}
-
-		if (guestFrame)
-		{
-			ReportCamera();
-			TracePresentations();
-		}
-		using (Refii.Core.Engine_FramePhases.Measure("ui.worldicons"))
-		{
-			DriveWorldIcons(guestFrame, delta);
-		}
-		DriveCoopHeroChannel(delta);
-		if (!GameWorld.CoverHeld)
-		{
-			DriveCoopNotices(delta);
-		}
-		DriveCoopConsent(delta);
-		DriveCoopEstate(delta);
-		DriveCoopWeather(delta);
-		if (!GameWorld.CoverHeld)
-		{
-			using (Refii.Core.Engine_FramePhases.Measure("ui.proptips"))
+			// What the guest told its presentations since the last frame, before any book stands.
+			using (Refii.Core.Engine_FramePhases.Measure("ui.books"))
 			{
-				DrivePropertyTips(delta);
+				if (guestFrame)
+				{
+					Engine_UiSlideStatements.Take();
+				}
+				if (guestFrame) DriveOwnedScreenProvider();
+				DriveCoopHeroX();
+				if (guestFrame) _books.Drive(_drawn, IsRevealed);
 			}
-		}
-		// What the guest told its presentations since the last frame, before any book stands.
-		using (Refii.Core.Engine_FramePhases.Measure("ui.books"))
-		{
 			if (guestFrame)
 			{
-				Engine_UiSlideStatements.Take();
+				using (Refii.Core.Engine_FramePhases.Measure("ui.spells"))
+				{
+					_spells.Follow(IsRevealed);
+				}
 			}
-			if (guestFrame) DriveOwnedScreenProvider();
-			DriveCoopHeroX();
-			if (guestFrame) _books.Drive(_drawn, IsRevealed);
-		}
-		if (guestFrame)
-		{
-			using (Refii.Core.Engine_FramePhases.Measure("ui.spells"))
-			{
-				_spells.Follow(IsRevealed);
-			}
-		}
-		Fable2Input.SpellsMenuPlayer = _spells.WheelPlayer;
-		if (guestFrame || _previewObject is not null) DrivePreviewObject();
-		DriveCoopScreen(delta);
-		if (guestFrame) DriveCoopFigures();
+			Fable2Input.SpellsMenuPlayer = _spells.WheelPlayer;
+			if (guestFrame || _previewObject is not null) DrivePreviewObject();
+			DriveCoopScreen(delta);
+			if (guestFrame) DriveCoopFigures();
 
-		if (guestFrame) ScanWhenSettled();
-		DriveFrontEndPrebuild();
-		DriveTitle(delta);
+			if (guestFrame) ScanWhenSettled();
+		}
+		else
+		{
+			_surfaces.Message.StatedDisplayBox = _boxes.GuestMessageBox;
+			Fable2Input.DisplayMessageBoxUp = _boxes.GuestMessageBox != 0u;
+			if (_fade is not null)
+			{
+				_fade.UnderUi = Engine_UiScreenFade.StandsUnderUi(_boxes.GuestMessageBox != 0u, Engine_UiDisplayBoxes.Open.Count != 0);
+			}
+
+			using (Refii.Core.Engine_FramePhases.Measure("ui.books"))
+			{
+				if (guestFrame)
+				{
+					Engine_UiSlideStatements.Take();
+					_books.Drive(_drawn, IsRevealed);
+				}
+			}
+			DriveFrontEndPrebuild();
+			DriveTitle(delta);
+		}
 
 		// THE SHARED MODAL FLAG BELONGS TO WHICHEVER SURFACE STANDS A VIEW THIS FRAME — false
 		// here, re-set by the active one before this frame's value is ever read (GameInput
@@ -8000,32 +8046,80 @@ public partial class GameUi : Node, IGameTitleUi
 			DriveAchievements();
 		}
 
-		// The frame's one pause-state read (HostBridge caches it per frame), so the surfaces,
-		// the screen list and the pause list describe the same screen.
-		_modal = HostBridge.GetPauseState();
-		Engine_UiModel.PauseState? modal = _modal;
-
-		// A NEW SCREEN OPENS ON ITS FIRST PAGE, on the frame the guest states it — not on the
-		// presentation sample a second later, which left a quick tab change on the old page and
-		// swallowed the first turn as "held".
-		uint statedScreen = modal?.ScreenId ?? uint.MaxValue;
-		if (statedScreen != _pageScreen)
+		if (inGame)
 		{
-			_pageScreen = statedScreen;
-			Fable2PageProviders.BookPage = 0;
-			_screenPageHeld = 0;
+			// The frame's one pause-state read (HostBridge caches it per frame), so the surfaces,
+			// the screen list and the pause list describe the same screen.
+			_modal = HostBridge.GetPauseState();
+			Engine_UiModel.PauseState? modal = _modal;
+
+			// A NEW SCREEN OPENS ON ITS FIRST PAGE, on the frame the guest states it — not on the
+			// presentation sample a second later, which left a quick tab change on the old page and
+			// swallowed the first turn as "held".
+			uint statedScreen = modal?.ScreenId ?? uint.MaxValue;
+			if (statedScreen != _pageScreen)
+			{
+				_pageScreen = statedScreen;
+				Fable2PageProviders.BookPage = 0;
+				_screenPageHeld = 0;
+			}
+
+			// A SCREEN LIST LEAVES WITH ITS SCREEN, on the frame the guest states another one. Its
+			// own drive is what hides it, and that drive does not run once the pause list (or any
+			// earlier drive) takes the frame — so after B the item rows stood over the pause
+			// backdrop until the pause book's next sample.
+			if (_screenMenuView is { Visible: true } && GodotObject.IsInstanceValid(_screenMenuView) &&
+				statedScreen != _screenMenuScreen)
+			{
+				_screenMenuView.Visible = false;
+			}
+			if (_surfaces.Drive(IsRevealed ? _presentation : null, modal, SurfaceInput(delta)))
+			{
+				return;
+			}
+
+			if (DriveHostModMenu(delta))
+			{
+				return;
+			}
+
+			// A DISPLAY BOX DRAWN AS A SCREEN — the quest card (5). It is never the current screen,
+			// so the revealed-screen path below never reaches it; it answers its own template's
+			// vocabulary, and the modal mask holds the pad while it is up.
+			if (IsRevealed && Engine_UiSource.Current.DisplayBoxScreen() is var boxScreen &&
+				boxScreen != uint.MaxValue && Engine_UiScreenActions.OwnsRevealedInput(boxScreen))
+			{
+				Fable2Input.ModalBoxOwnsInput = true;
+				Engine_UiScreenActions.RunRevealed(
+					boxScreen, Fable2Input.MenuAcceptPressed, Fable2Input.MenuBackPressed);
+				return;
+			}
+
+			// A HOST SCREEN takes the frame whole over whichever list opened it — the achievements
+			// screen, a mod's screen (Engine_UiHostScreen, `Screen:open:<id>`). Before the lists, so
+			// its B closes the screen rather than collapsing a fold behind it.
+			if (DriveModScreen() || DriveHostScreen(delta))
+			{
+				return;
+			}
+
+			// THE PAUSE MENU, before the front-end gate below — in game there is no front-end menu
+			// at all, so the gate would starve it of input the way it starved the load fan once.
+			if (DrivePauseMenu(delta))
+			{
+				return;
+			}
+
+			// THE IN-GAME LISTS — abilities, items, weapons, clothing, logbook, options, crime,
+			// shop, world map, gift, selection, decoration. After the pause ROOT because they are
+			// what the root opens INTO: the root is screen 0 and every one of these is not, so at
+			// most one of the two ever stands.
+			DriveScreenMenu(delta, modal);
+			return;
 		}
 
-		// A SCREEN LIST LEAVES WITH ITS SCREEN, on the frame the guest states another one. Its
-		// own drive is what hides it, and that drive does not run once the pause list (or any
-		// earlier drive) takes the frame — so after B the item rows stood over the pause
-		// backdrop until the pause book's next sample.
-		if (_screenMenuView is { Visible: true } && GodotObject.IsInstanceValid(_screenMenuView) &&
-			statedScreen != _screenMenuScreen)
-		{
-			_screenMenuView.Visible = false;
-		}
-		if (_surfaces.Drive(IsRevealed ? _presentation : null, modal, SurfaceInput(delta)))
+		_modal = null;
+		if (_surfaces.Drive(IsRevealed ? _presentation : null, null, SurfaceInput(delta)))
 		{
 			return;
 		}
@@ -8037,38 +8131,10 @@ public partial class GameUi : Node, IGameTitleUi
 			return;
 		}
 
-		// A DISPLAY BOX DRAWN AS A SCREEN — the quest card (5). It is never the current screen,
-		// so the revealed-screen path below never reaches it; it answers its own template's
-		// vocabulary, and the modal mask holds the pad while it is up.
-		if (IsRevealed && Engine_UiSource.Current.DisplayBoxScreen() is var boxScreen &&
-			boxScreen != uint.MaxValue && Engine_UiScreenActions.OwnsRevealedInput(boxScreen))
-		{
-			Fable2Input.ModalBoxOwnsInput = true;
-			Engine_UiScreenActions.RunRevealed(
-				boxScreen, Fable2Input.MenuAcceptPressed, Fable2Input.MenuBackPressed);
-			return;
-		}
-
 		// A HOST SCREEN takes the frame whole over whichever list opened it — the achievements
 		// screen, a mod's screen (Engine_UiHostScreen, `Screen:open:<id>`). Before the lists, so
 		// its B closes the screen rather than collapsing a fold behind it.
 		if (DriveModScreen() || DriveHostScreen(delta))
-		{
-			return;
-		}
-
-		// THE PAUSE MENU, before the front-end gate below — in game there is no front-end menu
-		// at all, so the gate would starve it of input the way it starved the load fan once.
-		if (DrivePauseMenu(delta))
-		{
-			return;
-		}
-
-		// THE IN-GAME LISTS — abilities, items, weapons, clothing, logbook, options, crime,
-		// shop, world map, gift, selection, decoration. After the pause ROOT because they are
-		// what the root opens INTO: the root is screen 0 and every one of these is not, so at
-		// most one of the two ever stands.
-		if (DriveScreenMenu(delta, modal))
 		{
 			return;
 		}

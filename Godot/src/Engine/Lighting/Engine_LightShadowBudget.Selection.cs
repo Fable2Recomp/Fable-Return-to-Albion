@@ -52,7 +52,7 @@ public partial class Engine_LightShadowBudget
 			for (int i = 0; i < _lights.Count; i++)
 			{
 				Light3D light = _lights[i];
-				var fixture = new Fixture { Node = light, VisibilitySlot = -1, VolumetricSlot = -1, BakedSlot = -1 };
+				var fixture = new Fixture { Node = light, VisibilitySlot = -1, VolumetricSlot = -1, BakedSlot = -1, TableSlot = -1 };
 				if (_index.TryGetValue(light, out int slot) && slot < _count && ReferenceEquals(was[slot].Node, light))
 				{
 					fixture.LightSeen0 = was[slot].LightSeen0;
@@ -62,12 +62,19 @@ public partial class Engine_LightShadowBudget
 					fixture.ShaftActive = was[slot].ShaftActive;
 					fixture.VisibilitySlot = was[slot].VisibilitySlot;
 					fixture.VolumetricSlot = was[slot].VolumetricSlot;
+					fixture.TableSlot = was[slot].TableSlot;
 					fixture.DynamicProgress = was[slot].DynamicProgress;
 					fixture.DynamicShare = was[slot].DynamicShare;
 					fixture.DynamicTarget = was[slot].DynamicTarget;
 					fixture.BakedVisible = was[slot].BakedVisible;
 					fixture.EyeDist = was[slot].EyeDist;
 					fixture.LastLightOracleFar = was[slot].LastLightOracleFar;
+					fixture.LastBakedEnergy = was[slot].LastBakedEnergy;
+					fixture.LastBakedShadowFade = was[slot].LastBakedShadowFade;
+					fixture.LastAtlasRect = was[slot].LastAtlasRect;
+					fixture.LastStatedRange = was[slot].LastStatedRange;
+					fixture.LastGodotEnergy = was[slot].LastGodotEnergy;
+					fixture.LastGodotShadowOpacity = was[slot].LastGodotShadowOpacity;
 					fixture.MidShaftActive = was[slot].MidShaftActive;
 					fixture.FarShaftActive = was[slot].FarShaftActive;
 					fixture.NearShaftFade = was[slot].NearShaftFade;
@@ -104,6 +111,7 @@ public partial class Engine_LightShadowBudget
 				fixture.SoftCoreRadius = Engine_LevelLights.SurfaceSoftCoreOf(light);
 				fixture.LightKey = Engine_LightTable.GetKey(light);
 				fixture.BakedSlot = Engine_BakedLightTable.TryGetSlot(fixture.LightKey, out int bakedSlot) ? bakedSlot : -1;
+				fixture.TableSlot = Engine_LightTable.SlotOf(light);
 				fixture.ZoneMaskFloat = (fixture.IndoorBit && !fixture.OutdoorBit)
 					? 2.0f
 					: ((fixture.OutdoorBit && !fixture.IndoorBit) ? 1.0f : 0.0f);
@@ -189,6 +197,10 @@ public partial class Engine_LightShadowBudget
 			{
 				f.LightKey = Engine_LightTable.GetKey(f.Node);
 				f.BakedSlot = Engine_BakedLightTable.TryGetSlot(f.LightKey, out int bs) ? bs : -1;
+				if (f.TableSlot < 0)
+				{
+					f.TableSlot = Engine_LightTable.SlotOf(f.Node);
+				}
 			}
 			bool wasInTree = f.InTree;
 			f.InTree = f.Node.IsInsideTree();
@@ -1095,6 +1107,24 @@ public partial class Engine_LightShadowBudget
 		}
 	}
 
+	/// <summary>
+	/// Returns true when a coupled fixture is dark, culled, and completely settled so per-frame fade sync
+	/// can skip native interop and light-table locks cleanly. Pure.
+	/// </summary>
+	public static bool ShouldFastSkipSettledFixture(
+		bool bakedVisible,
+		float dynamicTarget,
+		float dynamicProgress,
+		bool shown,
+		bool casting,
+		float lastBakedEnergy) =>
+		!bakedVisible &&
+		dynamicTarget <= 0.5f &&
+		dynamicProgress <= 0.0f &&
+		!shown &&
+		!casting &&
+		lastBakedEnergy <= 0.0f;
+
 	private static void StepCoupledFadesAndSyncTable(float delta)
 	{
 		int activeBaked = 0;
@@ -1106,6 +1136,12 @@ public partial class Engine_LightShadowBudget
 		for (int i = 0; i < _count; i++)
 		{
 			ref Fixture f = ref _fixtures[i];
+			if (ShouldFastSkipSettledFixture(
+				    f.BakedVisible, f.DynamicTarget, f.DynamicProgress, f.Shown, f.Casting, f.LastBakedEnergy))
+			{
+				continue;
+			}
+
 			if (!GodotObject.IsInstanceValid(f.Node))
 			{
 				continue;
@@ -1113,8 +1149,18 @@ public partial class Engine_LightShadowBudget
 
 			bool isBaked = f.BakedSlot >= 0;
 			float flicker = Engine_LightFlicker.GetFlickerFactor(f.Node);
-			Engine_LightTable.TryGetAtlasRect(f.Node, out Vector4 atlasRect);
-			float statedRange = isBaked ? Engine_LightTable.StatedRangeOf(f.Node, f.Range) : f.Range;
+			if (f.TableSlot < 0)
+			{
+				f.TableSlot = Engine_LightTable.SlotOf(f.Node);
+			}
+
+			Vector4 atlasRect;
+			float statedRange;
+			if (!Engine_LightTable.TryGetSlotData(f.TableSlot, f.Node, f.Range, out statedRange, out atlasRect))
+			{
+				statedRange = f.Range;
+				atlasRect = Vector4.Zero;
+			}
 
 			CoupledLightStepResult step = EvaluateCoupledBudgetStep(
 				f.DynamicProgress,
@@ -1133,27 +1179,43 @@ public partial class Engine_LightShadowBudget
 
 			f.DynamicProgress = step.NextDynamicProgress;
 			f.DynamicShare = step.NextDynamicShare;
-			if (f.Node.Visible != step.GodotVisible)
+			if (f.Shown != step.GodotVisible)
 			{
-				f.Node.Visible = step.GodotVisible;
+				if (f.Node.Visible != step.GodotVisible)
+				{
+					f.Node.Visible = step.GodotVisible;
+				}
 				f.Shown = step.GodotVisible;
+				if (!step.GodotVisible)
+				{
+					f.LastGodotEnergy = -1f;
+				}
 			}
 
-			if (step.GodotVisible && MathF.Abs(f.Node.LightEnergy - step.GodotEnergy) > 1e-4f)
+			if (step.GodotVisible && MathF.Abs(f.LastGodotEnergy - step.GodotEnergy) > 1e-4f)
 			{
 				f.Node.LightEnergy = step.GodotEnergy;
+				f.LastGodotEnergy = step.GodotEnergy;
 			}
 
 			bool allowShadows = step.GodotShadowEnabled && Refii.Models.Engine_ShaderSpecialisation.ShadowCast("a placed light");
-			if (f.Node.ShadowEnabled != allowShadows)
+			if (f.Casting != allowShadows)
 			{
-				f.Node.ShadowEnabled = allowShadows;
+				if (f.Node.ShadowEnabled != allowShadows)
+				{
+					f.Node.ShadowEnabled = allowShadows;
+				}
 				f.Casting = allowShadows;
+				if (!allowShadows)
+				{
+					f.LastGodotShadowOpacity = -1f;
+				}
 			}
 
-			if (allowShadows && MathF.Abs(f.Node.ShadowOpacity - step.GodotShadowOpacity) > 1e-4f)
+			if (allowShadows && MathF.Abs(f.LastGodotShadowOpacity - step.GodotShadowOpacity) > 1e-4f)
 			{
 				f.Node.ShadowOpacity = step.GodotShadowOpacity;
+				f.LastGodotShadowOpacity = step.GodotShadowOpacity;
 			}
 
 			if (step.GodotVisible && step.GodotShadowEnabled)
@@ -1174,23 +1236,35 @@ public partial class Engine_LightShadowBudget
 						shadowSkipped++;
 					}
 
-					Engine_BakedLightTable.UpdateSlot(
-						f.BakedSlot,
-						f.At,
-						f.Range,
-						f.LinearColor,
-						step.BakedEnergy,
-						statedRange,
-						atlasRect,
-						!f.Omni,
-						f.SpotDir,
-						f.SpotCosHalfAngle,
-						f.SoftCoreRadius,
-						f.ZoneMaskFloat,
-						step.BakedShadowFade);
+					if (MathF.Abs(f.LastBakedEnergy - step.BakedEnergy) > 1e-5f ||
+					    MathF.Abs(f.LastBakedShadowFade - step.BakedShadowFade) > 1e-4f ||
+					    MathF.Abs(f.LastStatedRange - statedRange) > 1e-3f ||
+					    f.LastAtlasRect != atlasRect)
+					{
+						f.LastBakedEnergy = step.BakedEnergy;
+						f.LastBakedShadowFade = step.BakedShadowFade;
+						f.LastStatedRange = statedRange;
+						f.LastAtlasRect = atlasRect;
+						Engine_BakedLightTable.UpdateSlot(
+							f.BakedSlot,
+							f.At,
+							f.Range,
+							f.LinearColor,
+							step.BakedEnergy,
+							statedRange,
+							atlasRect,
+							!f.Omni,
+							f.SpotDir,
+							f.SpotCosHalfAngle,
+							f.SoftCoreRadius,
+							f.ZoneMaskFloat,
+							step.BakedShadowFade);
+					}
 				}
-				else
+				else if (f.LastBakedEnergy > 0.0f)
 				{
+					f.LastBakedEnergy = 0.0f;
+					f.LastBakedShadowFade = 0.0f;
 					Engine_BakedLightTable.ZeroSlot(f.BakedSlot);
 				}
 			}

@@ -2385,14 +2385,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // being able to see whether the panel was fitted, to what, or at what depth — the piece
         // ids and the bounds are the two things that decide it, and neither was observable.
         // Printed only when the answer changes, so it costs nothing once it settles.
-        string report = queryBounds is { } r
-            ? $"{_queryPieces} piece(s), rect {r.Position.X:0}, {r.Position.Y:0} {r.Size.X:0}x{r.Size.Y:0} " +
-              $"at z {queryBehind:0.0} | {string.Join("  ", _queryParts)}"
-            : $"{_queryPieces} piece(s), NO BOUNDS — every mesh was rejected as a container or none was drawn";
-        if (_queryPieces != 0 && report != _queryReport)
+        if (_queryPieces != 0)
         {
-            _queryReport = report;
-            GD.Print($"[hud-targeted] {report}");
+            string report = queryBounds is { } r
+                ? $"{_queryPieces} piece(s), rect {r.Position.X:0}, {r.Position.Y:0} {r.Size.X:0}x{r.Size.Y:0} " +
+                  $"at z {queryBehind:0.0} | {string.Join("  ", _queryParts)}"
+                : $"{_queryPieces} piece(s), NO BOUNDS — every mesh was rejected as a container or none was drawn";
+            if (report != _queryReport)
+            {
+                _queryReport = report;
+                GD.Print($"[hud-targeted] {report}");
+            }
         }
 
         foreach ((string key, Engine_UiRoundedPanel panel) in _panels)
@@ -3906,7 +3909,6 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             Seat != _placedSeat ||
             frame != _placedFrame ||
             aspectGeneration != _placedAspectGeneration ||
-            Values.Seeking ||
             statedVersion != _placedStatedVersion ||
             Suppressed != _placedSuppressed ||
             ExpressionPlayers != _placedExpression ||

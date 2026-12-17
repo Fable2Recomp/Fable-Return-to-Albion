@@ -247,8 +247,7 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		_shown = string.Empty;
 	}
 
-	private Vector2I _lastViewportSize;
-	private int _warmFrames;
+	private readonly Engine_UiViewportController _viewportController = new();
 	private readonly System.Text.StringBuilder _signatureBuf = new(256);
 	private readonly System.Text.StringBuilder _namesBuf = new(128);
 	private readonly System.Text.StringBuilder _marksBuf = new(128);
@@ -282,12 +281,12 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 			_view.Visible = open;
 			if (open)
 			{
-				_warmFrames = 2;
+				_viewportController.ResetWarmFrames(2);
 				viewportDirty = true;
 			}
-			else if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+			else
 			{
-				CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+				_viewportController.Apply(CanvasViewport, UiViewportDemand.Concealed);
 			}
 			_shown = string.Empty;
 			QueueRedraw();
@@ -483,25 +482,10 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 			viewportDirty = true;
 		}
 
-		Vector2I vpSize = CanvasViewport.Size;
-		if (vpSize != _lastViewportSize)
-		{
-			_lastViewportSize = vpSize;
-			_warmFrames = 2;
-		}
-
-		if (viewportDirty || _warmFrames > 0)
-		{
-			if (_warmFrames > 0)
-			{
-				--_warmFrames;
-			}
-			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
-		}
-		else if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
-		{
-			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
-		}
+		_viewportController.Apply(
+			CanvasViewport,
+			open ? UiViewportDemand.DirtyTracked : UiViewportDemand.Concealed,
+			extraDirty: viewportDirty);
 
 		if (rebuilt)
 		{

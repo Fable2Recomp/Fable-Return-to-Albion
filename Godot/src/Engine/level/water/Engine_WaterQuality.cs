@@ -509,8 +509,8 @@ public static class Engine_WaterQuality
     /// <summary>Returns the planar mirror budget for <paramref name="tier"/>.</summary>
     public static WaterMirrorSpec MirrorFor(WaterQualityTier tier) => tier switch
     {
-        WaterQualityTier.Low => new(false, 256, 4, 50f, 4f),
-        WaterQualityTier.Balanced => new(true, 272, 4, 140f, 6f),
+        WaterQualityTier.Low => new(false, 256, 4, 50f, 10f),
+        WaterQualityTier.Balanced => new(true, 272, 4, 90f, 10f),
         WaterQualityTier.High => new(true, 352, 2, 1200f, 3.5f),
         WaterQualityTier.Ultra => new(true, 576, 1, float.PositiveInfinity, 2f),
         _ => new(true, 272, 2, 800f, 4f),

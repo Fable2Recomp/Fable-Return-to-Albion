@@ -605,6 +605,7 @@ public static partial class Engine_LevelLights
 
 		RefreshAllLightScales();
 		Refii.Models.Engine_ShaderSpecialisation.SettingsChanged();
+		Engine_ScreenSpaceAoEffect.SyncEnabledState(Engine_LevelLighting.ShouldRunCustomScreenSpaceAo());
 	}
 
 	/// <summary>Copies the live placed lights into <paramref name="into"/>, pruning dead ones.</summary>

@@ -181,6 +181,39 @@ public static class Engine_LightTable
 		}
 	}
 
+	/// <summary>Returns the cached table slot index for <paramref name="light"/>, or -1 if unregistered.</summary>
+	public static int SlotOf(Light3D light)
+	{
+		if (light is null)
+		{
+			return -1;
+		}
+
+		int slot = (int)MathF.Round(light.LightSpecular - SlotBase);
+		lock (Gate)
+		{
+			return slot >= 0 && slot < Capacity && ReferenceEquals(Slots[slot], light) ? slot : -1;
+		}
+	}
+
+	/// <summary>Reads stated range and static shadow atlas rect by cached <paramref name="slot"/> in a single lock.</summary>
+	public static bool TryGetSlotData(int slot, Light3D light, float nodeRange, out float statedRange, out Vector4 atlasRect)
+	{
+		lock (Gate)
+		{
+			if (slot >= 0 && slot < Capacity && ReferenceEquals(Slots[slot], light))
+			{
+				statedRange = Stated[slot] > 0f ? Stated[slot] : nodeRange;
+				atlasRect = !Refii.Models.Engine_ClassicMaterial.Active ? AtlasRects[slot] : Vector4.Zero;
+				return true;
+			}
+		}
+
+		statedRange = nodeRange;
+		atlasRect = Vector4.Zero;
+		return false;
+	}
+
 	/// <summary>The radius the shader ramps over for <paramref name="light"/>: stated, else the node's.</summary>
 	public static float StatedRangeOf(Light3D light, float nodeRange)
 	{

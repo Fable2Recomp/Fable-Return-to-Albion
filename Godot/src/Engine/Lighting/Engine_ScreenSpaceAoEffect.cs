@@ -185,10 +185,56 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		RenderingServer.GlobalShaderParameterSet(GlobalValidName, 0.0f);
 	}
 
+	/// <summary>Live <see cref="Engine_ScreenSpaceAoEffect"/> instances tracked for instant <c>Enabled</c> gating.</summary>
+	private static readonly System.Collections.Generic.List<WeakReference<Engine_ScreenSpaceAoEffect>> LiveInstances = new();
+	private static readonly object LiveInstancesGate = new();
+
+	/// <summary>
+	/// Synchronizes <see cref="CompositorEffect.Enabled"/> across all live screen-space AO effects so disabling
+	/// <c>screen_space_ao</c> or setting AO strength to 0 skips Godot's PreOpaque depth resolve completely.
+	/// </summary>
+	public static void SyncEnabledState(bool enabled)
+	{
+		if (Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		if (!Engine_ServerSyncs.OnMainThread)
+		{
+			Callable.From(() => SyncEnabledState(enabled)).CallDeferred();
+			return;
+		}
+
+		lock (LiveInstancesGate)
+		{
+			for (int i = LiveInstances.Count - 1; i >= 0; i--)
+			{
+				if (!LiveInstances[i].TryGetTarget(out Engine_ScreenSpaceAoEffect? effect) ||
+				    !GodotObject.IsInstanceValid(effect) ||
+				    effect._released)
+				{
+					LiveInstances.RemoveAt(i);
+					continue;
+				}
+
+				if (effect.Enabled != enabled)
+				{
+					effect.Enabled = enabled;
+				}
+			}
+		}
+	}
+
 	public Engine_ScreenSpaceAoEffect()
 	{
 		EffectCallbackType = EffectCallbackTypeEnum.PreOpaque;
 		AccessResolvedDepth = true;
+		Enabled = Engine_LevelLighting.ShouldRunCustomScreenSpaceAo();
+		lock (LiveInstancesGate)
+		{
+			LiveInstances.Add(new WeakReference<Engine_ScreenSpaceAoEffect>(this));
+		}
 		RegisterGlobals();
 		RenderingServer.CallOnRenderThread(Callable.From(Initialise));
 	}
@@ -607,6 +653,16 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 
 		_released = true;
 		_publishedValid = false;
+		lock (LiveInstancesGate)
+		{
+			for (int i = LiveInstances.Count - 1; i >= 0; i--)
+			{
+				if (!LiveInstances[i].TryGetTarget(out Engine_ScreenSpaceAoEffect? target) || ReferenceEquals(target, this))
+				{
+					LiveInstances.RemoveAt(i);
+				}
+			}
+		}
 
 		// Only the pass holding the global gives it up (see _publishers): player one's split view,
 		// freed when local co-op ends, is not what the window draws through after it.

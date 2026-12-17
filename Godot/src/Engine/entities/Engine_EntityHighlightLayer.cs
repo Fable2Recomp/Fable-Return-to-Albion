@@ -522,7 +522,7 @@ public partial class Engine_EntityHighlightLayer : Node
 
             bool dirty = _warmFrames > 0 ||
                 targetsChanged ||
-                hasSkinnedTarget ||
+                (hasSkinnedTarget && Refii.Core.Engine_GuestFrame.Changed) ||
                 currentSize != _lastRenderedSize ||
                 !_lastRenderedTransform.IsEqualApprox(main.GlobalTransform) ||
                 System.MathF.Abs(_lastRenderedFov - main.Fov) > 1e-4f;

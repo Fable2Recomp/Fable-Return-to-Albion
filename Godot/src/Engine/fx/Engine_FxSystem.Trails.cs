@@ -2103,6 +2103,7 @@ public sealed partial class Engine_FxSystem
     {
         ReleaseAllParticles();
         _instances.Clear();
+        _pendingMissGen.Clear();
         ResolvedCount = 0;
         _previousGlobal = null;
         _detachedParticles = false;

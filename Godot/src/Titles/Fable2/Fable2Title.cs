@@ -118,12 +118,24 @@ public sealed class Fable2Title : Engine_TitleGame
 		HostUiSource.Install();
 		Godot.GD.Print("[game] the UI reads the live guest now (Engine_UiSource -> HostUiSource)");
 
-		session.AddChild(new GameDecorate { Name = "DecorateMode" });
-		session.AddChild(new GameCharacterMorphs { Name = "CharacterMorphs" });
-		session.AddChild(new GameMorphMirror { Name = "MorphMirrorInteraction" });
+		var decorate = new GameDecorate { Name = "DecorateMode" };
+		var morphs = new GameCharacterMorphs { Name = "CharacterMorphs" };
+		var mirror = new GameMorphMirror { Name = "MorphMirrorInteraction" };
 		// Its dialog holds the host's guest where the host asks (the Android host's own thread).
-		session.AddChild(new GameGoldenCock { Name = "GoldenCockInteraction", HoldGuest = holdGuest });
-		session.AddChild(new GameGoldenCockCollision { Name = "GoldenCockCollision" });
+		var goldenCock = new GameGoldenCock { Name = "GoldenCockInteraction", HoldGuest = holdGuest };
+		var goldenCockCollision = new GameGoldenCockCollision { Name = "GoldenCockCollision" };
+
+		session.AddChild(decorate);
+		session.AddChild(morphs);
+		session.AddChild(mirror);
+		session.AddChild(goldenCock);
+		session.AddChild(goldenCockCollision);
+
+		Refii.Core.Engine_SessionLifecycle.Register(decorate, Refii.Core.SessionNodeScope.InGameOnly, decorate.OnLeaveGame);
+		Refii.Core.Engine_SessionLifecycle.Register(morphs, Refii.Core.SessionNodeScope.InGameOnly);
+		Refii.Core.Engine_SessionLifecycle.Register(mirror, Refii.Core.SessionNodeScope.InGameOnly, mirror.OnLeaveGame);
+		Refii.Core.Engine_SessionLifecycle.Register(goldenCock, Refii.Core.SessionNodeScope.InGameOnly, goldenCock.OnLeaveGame);
+		Refii.Core.Engine_SessionLifecycle.Register(goldenCockCollision, Refii.Core.SessionNodeScope.InGameOnly, goldenCockCollision.OnLeaveGame);
 
 		// The pub games watch the guest's published table state; they are not launched from here.
 		_pubGames = new GamePubGames { Name = "GamePubGames" };

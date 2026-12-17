@@ -673,6 +673,12 @@ public partial class GameEntities : Node3D
 
                         rec.LastDeltaChanged = isNew || d.Kind == (byte)HostBridge.EntityDeltaKind.Spawn || d.ChangeMask != 0;
                         rec.LastDeltaSeq = _deltaWalkSeq;
+                        if (rec.LastDeltaChanged)
+                        {
+                            rec.DeferredStaticHiddenGen = -1;
+                            rec.EmptyAnimLeafStreak = 0;
+                            rec.DormantAnimPollCountdown = 0;
+                        }
                         break;
                 }
             }
@@ -714,6 +720,9 @@ public partial class GameEntities : Node3D
                 {
                     rec.DirtyMask |= mask;
                     rec.SetFlag(EntityStateFlags.NothingToDraw, false);
+                    rec.DeferredStaticHiddenGen = -1;
+                    rec.EmptyAnimLeafStreak = 0;
+                    rec.DormantAnimPollCountdown = 0;
                     if (rec.Animator is not null)
                     {
                         rec.Animator.InvalidateMorph();
@@ -961,12 +970,34 @@ public partial class GameEntities : Node3D
         float shadowBleedRadiusGlobal = Refii.Core.Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(
             reachScaleGlobal, sunFarDepthGlobal);
         bool placedShadowsEnabledGlobal = Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled;
+        int staticHiddenGen = Refii.Entities.Engine_StaticWorldRegistry.HiddenGeneration;
         BeginRowTiming();
         Refii.Core.Engine_FramePhases.Lap("ent.setup", ref setupFrom);
         foreach (DynamicEntityRecord rec in _entities.Values)
         {
             CloseRow();
             bool rowChangedThisWalk = rec.LastDeltaSeq == _deltaWalkSeq && rec.LastDeltaChanged;
+            bool recIsPrincipal = rec.Address == heroAddress || rec.Address == playerTwo || IsPrincipal(rec.Address);
+            if (ShouldFastSkipSettledNodelessRecord(
+                    rowChangedThisWalk,
+                    rec.DirtyMask,
+                    recIsPrincipal,
+                    hasNode: rec.Node is not null,
+                    hasAnimator: rec.Animator is not null,
+                    hasDisarticulated: rec.Disarticulated is not null,
+                    hasPendingCrumble: rec.PendingCrumble is not null,
+                    hasCorpse: rec.Corpse is not null,
+                    rec.DeferredStaticHiddenGen,
+                    staticHiddenGen,
+                    nothingToDraw: rec.HasFlag(EntityStateFlags.NothingToDraw),
+                    rec.ModelHash,
+                    dueForNothingToDrawReconcile: rec.ModelHash == 0u && Due(rec.Address, ReconcileTicks * 8),
+                    titleRestatesEntities: restated))
+            {
+                ++_prologueSkipped;
+                continue;
+            }
+
             HostBridge.GuestEntity rawEntity = rec.ToGuestEntity(changedOverride: rowChangedThisWalk);
             HostBridge.GuestEntity entity = restated ? title.Appearance(rawEntity) : rawEntity;
 
@@ -991,14 +1022,21 @@ public partial class GameEntities : Node3D
             // Host-ownership contract: static `.save` records mounted in Engine_StaticWorldRegistry
             // stay host-owned until C++ emits StaticWorldEventKind.EntityBecameDynamic. Pre-arm
             // snapshots drained during LoadHold must never build duplicate dynamic nodes or hide static props.
-            bool isPrincipal = entity.Address == heroAddress || entity.Address == playerTwo || IsPrincipal(entity.Address);
+            bool isPrincipal = recIsPrincipal;
             if (Refii.Entities.Engine_StaticWorldRegistry.ShouldDeferDynamicCreation(entity.RecordHash, isPrincipal))
             {
                 RetireStaticOwnedDuplicateNode(rec);
+                if (!isPrincipal && rec.DirtyMask == HostBridge.AppearanceDirtyMask.None &&
+                    rec.Node is null && rec.Animator is null && rec.Disarticulated is null &&
+                    rec.PendingCrumble is null && rec.Corpse is null)
+                {
+                    rec.DeferredStaticHiddenGen = staticHiddenGen;
+                }
                 ++_prologueSkipped;
                 skipTicks += SectionClock() - prologueFrom;
                 continue;
             }
+            rec.DeferredStaticHiddenGen = -1;
 
             if (IsZeroDrawDistanceHidden(isPrincipal, rec.HasFlag(EntityStateFlags.HasDrawRange), rec.DrawDistance))
             {
@@ -2927,6 +2965,50 @@ public partial class GameEntities : Node3D
     /// address. Every entity still reconciles once a period, but not all on the SAME walk, so the
     /// part reads, relights and full passes are spread across the period.
     /// </summary>
+    /// <summary>
+    /// Fast-path gate skipping unchanged, nodeless, non-principal <c>StaticDeferred</c> or
+    /// <c>NothingToDraw</c> entity records before marshaling <see cref="HostBridge.GuestEntity"/>
+    /// or opening per-row timing scopes. Pure.
+    /// </summary>
+    public static bool ShouldFastSkipSettledNodelessRecord(
+        bool rowChangedThisWalk,
+        HostBridge.AppearanceDirtyMask dirtyMask,
+        bool isPrincipal,
+        bool hasNode,
+        bool hasAnimator,
+        bool hasDisarticulated,
+        bool hasPendingCrumble,
+        bool hasCorpse,
+        int deferredStaticHiddenGen,
+        int currentStaticHiddenGen,
+        bool nothingToDraw,
+        uint modelHash,
+        bool dueForNothingToDrawReconcile,
+        bool titleRestatesEntities)
+    {
+        if (rowChangedThisWalk ||
+            dirtyMask != HostBridge.AppearanceDirtyMask.None ||
+            isPrincipal ||
+            hasNode ||
+            hasAnimator ||
+            hasDisarticulated ||
+            hasPendingCrumble ||
+            hasCorpse)
+        {
+            return false;
+        }
+
+        if (currentStaticHiddenGen >= 0 && deferredStaticHiddenGen == currentStaticHiddenGen)
+        {
+            return true;
+        }
+
+        return nothingToDraw &&
+               modelHash == 0u &&
+               !dueForNothingToDrawReconcile &&
+               !titleRestatesEntities;
+    }
+
     private bool Due(uint address, int period) =>
         (_watched.Count != 0 && _watched.Contains(address)) ||
         (uint)(_ticks + (int)((address * 2654435761u) >> 20)) % (uint)period == 0u;

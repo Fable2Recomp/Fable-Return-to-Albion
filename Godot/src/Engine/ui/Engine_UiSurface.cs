@@ -68,7 +68,7 @@ public abstract class Engine_UiSurface<TView>
 	/// <summary>True while the view is on screen, which is not the same as owning the
 	/// presentation. Mask and input routing gate on this, so an undrawn box still answers to
 	/// the guest's own input.</summary>
-	public bool Standing => View is { Visible: true };
+	public bool Standing => View is { } view && GodotObject.IsInstanceValid(view) && view.Visible;
 
 	/// <summary>Above every mirrored slab (they stack 1000 apart).</summary>
 	public const float ModalDepth = 9000f;
@@ -465,6 +465,16 @@ public sealed class Engine_UiSurfaceSet
 			|| ReceiveItems.Drive(host, pause, input)
 			|| MenuBox.Drive(host, pause, input);
 	}
+
+	/// <summary>True when any owned or display-only surface is currently visible on screen.</summary>
+	public bool AnyUp =>
+		Query.Standing ||
+		Message.Standing ||
+		Numeric.Standing ||
+		ReceiveItems.Standing ||
+		MenuBox.Standing ||
+		Intermission.Standing ||
+		DisplayBox.Standing;
 
 	/// <summary>
 	/// True when a live presentation is one this set stands in for, so the follower does not

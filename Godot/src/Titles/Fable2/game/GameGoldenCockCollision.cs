@@ -69,6 +69,13 @@ public partial class GameGoldenCockCollision : CharacterBody3D
         _current = this;
     }
 
+    internal void OnLeaveGame()
+    {
+        _observed = null;
+        _safe = null;
+        _consumed = false;
+    }
+
     public static void ObserveHero(HostBridge.GuestEntity entity, uint frame)
     {
         if (_current is { } controller) controller._observed = (entity, frame);

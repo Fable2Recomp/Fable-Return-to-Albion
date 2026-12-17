@@ -508,6 +508,20 @@ public sealed class Engine_UiBookSet
 	private readonly System.Collections.Generic.Dictionary<uint, Engine_UiOwnedBook> _books =
 		new();
 
+	/// <summary>True when any owned book is currently valid and visible. Zero-alloc.</summary>
+	public bool HasAnyVisibleBook()
+	{
+		foreach (Engine_UiOwnedBook book in _books.Values)
+		{
+			if (GodotObject.IsInstanceValid(book) && book.Visible)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	/// <summary>
 	/// True when any visible owned book is a full-screen menu/book (carrying a backdrop, wide
 	/// layout rules, or the title screen) rather than a floating in-world overlay/card. Zero-alloc.

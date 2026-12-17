@@ -14,7 +14,7 @@ uniform bool has_normal_map_b = false;
 uniform float normal_map_blend = 0.0;
 
 #ifndef FABLE_WATER_LOW
-uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 #endif
 
@@ -1364,13 +1364,15 @@ void fragment() {
 
 			// Perspective SSR with front-to-back surface crossing, 4-step binary refinement,
 			// and 3D world-Y waterline validation so underwater mud/limbs never reflect as dark islands.
-			// On Balanced, smoothly gate SSR off as planar coverage approaches 1.0 so edge fallback never snaps.
+			// On Balanced, skip SSR completely once planar reflection coverage reaches >= 0.70 (where
+			// `ssr_blend_gate` already attenuates SSR to near zero).
 			float planar_cov = planar_reflection ? smoothstep(0.15, 0.85, reproj_valid) : 0.0;
 			float ssr_planar_dist = water_quality_tier >= 3 ? 52.0 : (water_quality_tier == 2 ? 36.0 : 0.0);
 			float ssr_open_dist = water_quality_tier >= 2 ? 150.0 : 110.0;
 			float ssr_max_dist = mix(ssr_open_dist, ssr_planar_dist, planar_cov);
 			float ssr_hit_weight = 0.0;
-			if (water_quality_tier >= 1 && F > 0.038 && dist < ssr_max_dist) {
+			bool balanced_ssr_skip = (water_quality_tier == 1 && planar_cov >= 0.70);
+			if (water_quality_tier >= 1 && !balanced_ssr_skip && F > 0.038 && dist < ssr_max_dist) {
 				vec3 ro = VERTEX;
 				vec3 rd = normalize((VIEW_MATRIX * vec4(R_world, 0.0)).xyz);
 				float forward_gate = smoothstep(0.12, -0.15, rd.z);
@@ -1471,7 +1473,7 @@ void fragment() {
 							* smoothstep(ssr_max_dist, ssr_max_dist * 0.62, dist) * ssr_blend_gate;
 						if (hit_weight > 0.004) {
 							ssr_hit_weight = hit_weight;
-							vec3 ssr_col = max(textureLod(screen_tex, hit_uv, roughness * 2.0).rgb, vec3(0.0));
+							vec3 ssr_col = max(textureLod(screen_tex, hit_uv, 0.0).rgb, vec3(0.0));
 							refl_col = mix(refl_col, ssr_col, hit_weight);
 						}
 					}

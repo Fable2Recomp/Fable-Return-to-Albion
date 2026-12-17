@@ -844,6 +844,10 @@ public sealed class Engine_HudValues
 
             if (phase == pulse.Stated)
             {
+                if ((now - pulse.StatedUsec) * 1e-6f >= 0.5f)
+                {
+                    pulse.Rate = 0f;
+                }
                 continue;
             }
 

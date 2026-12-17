@@ -240,12 +240,34 @@ public sealed partial class Engine_FxSystem
 
     public static long BatchMaterialHits;
 
+    private static long _textureReadyGeneration;
+
+    /// <summary>
+    /// Monotonic generation bumped whenever an async FX texture finishes loading, prefetch offers a
+    /// decoded image, or a prior frame's 1 ms build budget defers an upload to the next frame.
+    /// Hosted on <see cref="Engine_FxSystem"/> so headless tests can query it without initializing Godot types.
+    /// </summary>
+    public static long TextureReadyGeneration => System.Threading.Volatile.Read(ref _textureReadyGeneration);
+
+    /// <summary>Bumps <see cref="TextureReadyGeneration"/> so cached pending-async misses retry.</summary>
+    public static void NotifyTextureReady() => System.Threading.Interlocked.Increment(ref _textureReadyGeneration);
+
+    /// <summary>Returns true while a cached async material miss belongs to the current texture-ready generation. Pure.</summary>
+    public static bool IsPendingAsyncMissCached(long failedGen, long currentGen) => failedGen == currentGen;
+
     /// <summary>The material for a batch and pass, looked up once: the name is built from the
     /// key ("texture|pass[|sat][|softN]", "|disp", "|addlayer[|sat][|softN]") and a hit is kept;
-    /// a miss is asked again, since a material can arrive later.</summary>
+    /// misses caused by in-flight async texture loads stay cached until <see cref="TextureReadyGeneration"/> advances.</summary>
     private VisualBatchMaterial? BatchMaterial(Func<string, VisualBatchMaterial?> lookup, DrawKey key, string pass)
     {
         if (_materials.TryGetValue((key, pass), out VisualBatchMaterial? hit)) return hit;
+        long texGen = TextureReadyGeneration;
+        if (_pendingMissGen.TryGetValue((key, pass), out long failedGen) &&
+            IsPendingAsyncMissCached(failedGen, texGen))
+        {
+            return null;
+        }
+
         string suffix = (key.Sat ? "|sat" : string.Empty) + (key.Soft > 0f ? "|soft" + key.Soft.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : string.Empty);
         string name = pass == "disp" ? key.Texture + "|disp" : key.Texture + "|" + pass + suffix;
         VisualBatchMaterial? found = lookup(name);
@@ -259,15 +281,18 @@ public sealed partial class Engine_FxSystem
                 MissedNames.Add(name);
             }
 
+            _pendingMissGen[(key, pass)] = texGen;
             return null;
         }
 
+        _pendingMissGen.Remove((key, pass));
         ++BatchMaterialHits;
         _materials[(key, pass)] = found;
         return found;
     }
 
     private readonly Dictionary<(DrawKey Key, string Pass), VisualBatchMaterial> _materials = new();
+    private readonly Dictionary<(DrawKey Key, string Pass), long> _pendingMissGen = new();
 
     private void BeginSurfaces(ArrayMesh mesh)
     {

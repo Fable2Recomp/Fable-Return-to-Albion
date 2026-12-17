@@ -65,11 +65,17 @@ public partial class FableFx : Node3D
 	private const double GameplayBuildBudgetMs = 1.0;
 	private static long _frameBuildTicks;
 	private static int _frameBuildCount;
+	private static bool _buildBudgetExhausted;
 
 	internal static void BeginBuildBudgetFrame()
 	{
 		_frameBuildTicks = 0L;
 		_frameBuildCount = 0;
+		if (_buildBudgetExhausted)
+		{
+			_buildBudgetExhausted = false;
+			Engine_FxSystem.NotifyTextureReady();
+		}
 	}
 
 	private static bool CanStartBuildThisFrame()
@@ -80,7 +86,13 @@ public partial class FableFx : Node3D
 		}
 
 		double spentMs = _frameBuildTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-		return spentMs < GameplayBuildBudgetMs;
+		if (spentMs < GameplayBuildBudgetMs)
+		{
+			return true;
+		}
+
+		_buildBudgetExhausted = true;
+		return false;
 	}
 
 	internal static void WarmShaders()
@@ -2669,6 +2681,7 @@ public partial class FableFx : Node3D
 					finally
 					{
 						PendingAsyncTextures.TryRemove(name, out _);
+						Engine_FxSystem.NotifyTextureReady();
 					}
 				});
 			}
@@ -2827,6 +2840,7 @@ public partial class FableFx : Node3D
 					{
 						++decoded;
 						bytesHeld += image.GetDataSize();
+						Engine_FxSystem.NotifyTextureReady();
 					}
 				}
 				catch (Exception e)

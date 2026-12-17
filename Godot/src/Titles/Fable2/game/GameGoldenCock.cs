@@ -170,6 +170,8 @@ public partial class GameGoldenCock : Node
         _dialog!.ShowTransitionFailure(message);
     }
 
+    internal void OnLeaveGame() => Close();
+
     private void Close()
     {
         _dialog?.Dismiss();

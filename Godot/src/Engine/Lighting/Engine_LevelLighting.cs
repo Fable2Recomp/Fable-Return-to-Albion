@@ -904,6 +904,8 @@ public static class Engine_LevelLighting
 		// On Forward+, Engine_ScreenSpaceAoEffect runs unified dual-scale GTAO in PreOpaque and folds
 		// directly into combined_ao (covering custom light(), EMISSION, depth_prepass_alpha cutouts,
 		// and Debug View 11). Disable Godot's opaque-only Environment SSAO so GPU work is never duplicated.
+		bool shouldRunCustomSsao = ShouldRunCustomScreenSpaceAo();
+		Engine_ScreenSpaceAoEffect.SyncEnabledState(shouldRunCustomSsao);
 		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			Engine_ScreenSpaceAoEffect.RegisterGlobals();

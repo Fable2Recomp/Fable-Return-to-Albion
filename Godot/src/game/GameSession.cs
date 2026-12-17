@@ -197,6 +197,7 @@ public partial class GameSession : Node
 		// These must run every frame unconditionally in all configurations so guest liveness caching,
 		// entity bone rigging, animation playheads, and UI carousels operate properly.
 		AddChild(new Refii.Core.Engine_FrameStartNode { Name = "FrameStart" });
+		AddChild(new Refii.Core.Engine_ClothTickNode { Name = "ClothTick" });
 		AddChild(new Refii.Core.Engine_FrameEndNode { Name = "FrameEnd" });
 
 		// The hang watchdog's feed, before anything slow: the bridge's own thread writes a
@@ -391,11 +392,14 @@ public partial class GameSession : Node
 			ControllerStateSink = AsyncGuestThread ? PublishController : null,
 		};
 		AddChild(_input);
-		AddChild(new GamePhotoMode
+		var photoMode = new GamePhotoMode
 		{
 			Name = "PhotoMode",
 			HoldGuest = AsyncGuestThread ? held => Paused = held : null,
-		});
+		};
+		AddChild(photoMode);
+		Refii.Core.Engine_SessionLifecycle.Register(
+			photoMode, Refii.Core.SessionNodeScope.InGameOnly, photoMode.Close);
 
 		// Only after a successful boot: a failed init leaves the title's UI on its authored
 		// stand-in.
@@ -835,6 +839,8 @@ public partial class GameSession : Node
 		if (!_driving)
 			return;
 
+		Refii.Core.Engine_SessionLifecycle.Sync(HostBridge.IsInGame, GameWorld.HasActiveWorld);
+
 		if (AsyncGuestThread)
 		{
 			if (HostBridge.SimClock() is { } asyncClock)
@@ -1098,6 +1104,7 @@ public partial class GameSession : Node
 	public override void _ExitTree()
 	{
 		_stopping = true;
+		Refii.Core.Engine_SessionLifecycle.Reset();
 		ReleaseController();
 		if (ReferenceEquals(Current, this))
 		{

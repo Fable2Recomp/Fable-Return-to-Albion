@@ -71,10 +71,18 @@ public partial class GameDevTabSettings : GameDevTab
 	private readonly HashSet<string> _collapsedSections = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, RowBinding> _bindings = new(StringComparer.OrdinalIgnoreCase);
 
+	public const double DebounceDelaySeconds = 0.15;
+
 	private DevSettingsCategory _activeCategory = DevSettingsCategory.Graphics;
 	private List<DevSettingEntry> _allEntries = new();
 	private string _builtSignature = string.Empty;
 	private bool _syncing;
+	private DevSettingEntry? _pendingDebouncedEntry;
+	private string? _pendingDebouncedValue;
+	private double _debounceRemaining;
+
+	/// <summary>Returns true once the slider/spin debounce timer has elapsed and should flush. Pure.</summary>
+	public static bool ShouldFlushDebouncedWrite(double remainingSeconds) => remainingSeconds <= 0.0;
 
 	public GameDevTabSettings()
 	{
@@ -134,6 +142,28 @@ public partial class GameDevTabSettings : GameDevTab
 		_modifiedOnly.Toggled += _ => RebuildList(force: true);
 		_showAllRaw.Toggled += _ => Refresh();
 		_saveBtn.Pressed += SaveToDisk;
+		SetProcess(false);
+	}
+
+	public override void _Process(double delta)
+	{
+		if (_pendingDebouncedEntry is null)
+		{
+			SetProcess(false);
+			return;
+		}
+
+		_debounceRemaining -= delta;
+		if (ShouldFlushDebouncedWrite(_debounceRemaining))
+		{
+			FlushPendingDebouncedApply();
+		}
+	}
+
+	public override void _ExitTree()
+	{
+		FlushPendingDebouncedApply();
+		base._ExitTree();
 	}
 
 	public override void Refresh()
@@ -465,7 +495,7 @@ public partial class GameDevTabSettings : GameDevTab
 					spin.Value = next;
 					innerSync = false;
 					string formatted = GameDevSettingsModel.FormatNumericValue(entry.ValueType, next);
-					ApplyValue(GetLiveEntry(entry), formatted, syncAfter: false);
+					QueueDebouncedApply(GetLiveEntry(entry), formatted);
 				};
 
 				spin.ValueChanged += next =>
@@ -475,7 +505,7 @@ public partial class GameDevTabSettings : GameDevTab
 					slider.Value = Math.Clamp(next, range.Min, range.Max);
 					innerSync = false;
 					string formatted = GameDevSettingsModel.FormatNumericValue(entry.ValueType, next);
-					ApplyValue(GetLiveEntry(entry), formatted, syncAfter: false);
+					QueueDebouncedApply(GetLiveEntry(entry), formatted);
 				};
 
 				LineEdit? spinLineEdit = spin.GetLineEdit();
@@ -502,7 +532,7 @@ public partial class GameDevTabSettings : GameDevTab
 				{
 					if (_syncing) return;
 					string formatted = GameDevSettingsModel.FormatNumericValue(entry.ValueType, next);
-					ApplyValue(GetLiveEntry(entry), formatted, syncAfter: false);
+					QueueDebouncedApply(GetLiveEntry(entry), formatted);
 				};
 
 				LineEdit? spinLineEdit = spin.GetLineEdit();
@@ -539,8 +569,60 @@ public partial class GameDevTabSettings : GameDevTab
 	private DevSettingEntry GetLiveEntry(DevSettingEntry fallback) =>
 		_bindings.TryGetValue(fallback.Key, out RowBinding? b) ? b.Entry : fallback;
 
+	private void QueueDebouncedApply(DevSettingEntry entry, string formatted)
+	{
+		if (entry.ReadOnly)
+		{
+			_status.Text = $"{entry.Label} is init-only (read-only at runtime).";
+			return;
+		}
+
+		if (_pendingDebouncedEntry is not null &&
+			!string.Equals(_pendingDebouncedEntry.Key, entry.Key, StringComparison.OrdinalIgnoreCase))
+		{
+			FlushPendingDebouncedApply();
+		}
+
+		_pendingDebouncedEntry = entry;
+		_pendingDebouncedValue = formatted;
+		_debounceRemaining = DebounceDelaySeconds;
+		SetProcess(true);
+		string preview = GameDevSettingsModel.FormatOptionPreview(entry, formatted);
+		_status.Text = $"{entry.Label} = {preview} (pending…)";
+	}
+
+	private void FlushPendingDebouncedApply()
+	{
+		if (_pendingDebouncedEntry is not { } pending || _pendingDebouncedValue is not { } formatted)
+		{
+			_pendingDebouncedEntry = null;
+			_pendingDebouncedValue = null;
+			SetProcess(false);
+			return;
+		}
+
+		_pendingDebouncedEntry = null;
+		_pendingDebouncedValue = null;
+		SetProcess(false);
+		ApplyValue(GetLiveEntry(pending), formatted, syncAfter: false);
+	}
+
 	private void ApplyValue(DevSettingEntry entry, string newValue, bool syncAfter)
 	{
+		if (_pendingDebouncedEntry is { } pending)
+		{
+			if (string.Equals(pending.Key, entry.Key, StringComparison.OrdinalIgnoreCase))
+			{
+				_pendingDebouncedEntry = null;
+				_pendingDebouncedValue = null;
+				SetProcess(false);
+			}
+			else
+			{
+				FlushPendingDebouncedApply();
+			}
+		}
+
 		if (entry.ReadOnly)
 		{
 			_status.Text = $"{entry.Label} is init-only (read-only at runtime).";
@@ -592,6 +674,7 @@ public partial class GameDevTabSettings : GameDevTab
 
 	private void SaveToDisk()
 	{
+		FlushPendingDebouncedApply();
 		if (_allEntries.Count == 0)
 		{
 			_allEntries = GameDevSettingsModel.CaptureLive(_showAllRaw.ButtonPressed);

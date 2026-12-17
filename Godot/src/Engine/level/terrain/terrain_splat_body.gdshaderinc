@@ -296,10 +296,16 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 	vec2 buv = ground_uv(world_xy, base_scale);
 	vec2 buv_dx = vec2(local_dx.x * mesh_xform.x, -local_dx.z * mesh_xform.y) * base_scale;
 	vec2 buv_dy = vec2(local_dy.x * mesh_xform.x, -local_dy.z * mesh_xform.y) * base_scale;
+	bool need_ao_tex = (FABLE_AO_STRENGTH > 0.001) || (FABLE_UNIFIED <= 0.5);
+#ifndef FABLE_LITE
+	bool need_height_tex = dot(par_dir, par_dir) > 0.0;
+#else
+	bool need_height_tex = false;
+#endif
 #ifdef FABLE_LITE_FLAT_TERRAIN
 	vec4 aoh = vec4(1.0, 1.0, 0.5, 1.0);
 #else
-	vec4 aoh = (sample_detail && !skip_ground && has_ao)
+	vec4 aoh = (sample_detail && !skip_ground && has_ao && (need_ao_tex || need_height_tex))
 		? textureGrad(lod_ao_array, vec3(buv, fs), buv_dx, buv_dy)
 		: vec4(1.0, 1.0, 0.5, 1.0);
 #endif
@@ -384,7 +390,7 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 			normal = mix(normal, cliff_n, cliff_w);
 		}
 
-		if (sample_detail && has_ao) {
+		if (sample_detail && has_ao && need_ao_tex) {
 			// The cavity's G channel rides the cliff's two planes.
 			float cliff_ao = mix(
 				1.0,
@@ -825,24 +831,34 @@ void fragment() {
 	// shadows linearly across the region — "the shadows don't line up". `repeat_disable` on
 	// the sampler is the guest's CLAMP; texel i owns cell span [i, i+1), corner-aligned, so
 	// bilinear at cell/dim needs no +0.5 — adding one would shift the bake half a cell.
+	float combined_ao = 1.0;
+	if (FABLE_UNIFIED > 0.5) {
+		if (FABLE_AO_STRENGTH > 0.001) {
 #ifdef FABLE_VERTEX_TERRAIN_AO
-	float terrain_contact_ao = mix(1.0, v_terrain_contact_ao, step(0.5, FABLE_UNIFIED));
+			float terrain_contact_ao = v_terrain_contact_ao;
 #else
-	float terrain_contact_ao = mix(1.0, fable_sample_terrain_ao(fable_world), step(0.5, FABLE_UNIFIED));
+			float terrain_contact_ao = fable_sample_terrain_ao(fable_world);
 #endif
-	float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * fable_screen_ao_union(terrain_contact_ao, SCREEN_UV, CAMERA_VISIBLE_LAYERS)), step(0.5, FABLE_UNIFIED));
+			combined_ao = fable_apply_ao_strength(max(ao, 0.0) * fable_screen_ao_union(terrain_contact_ao, SCREEN_UV, CAMERA_VISIBLE_LAYERS));
+		}
+	} else {
+		combined_ao = max(ao, 0.0);
+	}
 	v_combined_ao = clamp(combined_ao, 0.0, 1.0);
 	AO_LIGHT_AFFECT = FABLE_UNIFIED * FABLE_AO_LIGHT_AFFECT;
 
 	FABLE_LITE_MP vec3 darken = vec3(1.0);
 #ifndef FABLE_LITE_FLAT_TERRAIN
+	vec3 mapped_world = vec3(0.0);
+	bool has_mapped_world = false;
 	if (has_normals) {
 		vec3 world_geom = normalize((MODEL_MATRIX * vec4(geom_normal, 0.0)).xyz);
 		vec3 world_t = normalize((MODEL_MATRIX * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
 		vec3 world_b = cross(world_geom, world_t);
-		vec3 mapped_world = normalize(
+		mapped_world = normalize(
 			(world_t * mapped_normal.x) + (world_b * mapped_normal.y) +
 			(world_geom * mapped_normal.z));
+		has_mapped_world = true;
 		darken = fable_lean_darken_dir(world_geom, mapped_world, vec3(fable_ambient_ref.x, fable_ambient_ref.z, fable_ambient_ref.y));
 	}
 #endif
@@ -922,15 +938,13 @@ void fragment() {
 	}
 #endif
 
-	if (FABLE_UNIFIED > 0.5) {
-		vec3 terrain_world_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	if (FABLE_UNIFIED > 0.5 && fable_baked_light_grid_dims.w > 0.5) {
 #ifndef FABLE_LITE_FLAT_TERRAIN
-		if (has_normals) {
-			vec3 world_geom_b = normalize((MODEL_MATRIX * vec4(geom_normal, 0.0)).xyz);
-			vec3 world_t_b = normalize((MODEL_MATRIX * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
-			vec3 world_b_b = cross(world_geom_b, world_t_b);
-			terrain_world_n = normalize((world_t_b * mapped_normal.x) + (world_b_b * mapped_normal.y) + (world_geom_b * mapped_normal.z));
-		}
+		vec3 terrain_world_n = has_mapped_world
+			? mapped_world
+			: normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+#else
+		vec3 terrain_world_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 #endif
 		vec3 view_world = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
 		vec3 baked_diff;

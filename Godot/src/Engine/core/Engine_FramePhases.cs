@@ -832,6 +832,38 @@ public sealed partial class Engine_FrameStartNode : Godot.Node
 	}
 }
 
+/// <summary>Single manager node ticking all active <see cref="Refii.Physics.Engine_ClothBody"/> instances after GameEntities (500).</summary>
+public sealed partial class Engine_ClothTickNode : Godot.Node
+{
+	private System.Action<bool>? _onActiveBodiesChanged;
+
+	public override void _Ready()
+	{
+		ProcessPriority = 530;
+		SetProcess(Refii.Physics.Engine_ClothBody.HasActiveBodies);
+		_onActiveBodiesChanged = active =>
+		{
+			if (Godot.GodotObject.IsInstanceValid(this))
+			{
+				SetProcess(active);
+			}
+		};
+		Refii.Physics.Engine_ClothBody.ActiveBodiesChanged += _onActiveBodiesChanged;
+	}
+
+	public override void _ExitTree()
+	{
+		if (_onActiveBodiesChanged is not null)
+		{
+			Refii.Physics.Engine_ClothBody.ActiveBodiesChanged -= _onActiveBodiesChanged;
+			_onActiveBodiesChanged = null;
+		}
+		base._ExitTree();
+	}
+
+	public override void _Process(double delta) => Refii.Physics.Engine_ClothBody.TickAll(delta);
+}
+
 /// <summary>Last process callback of the frame (highest priority node).</summary>
 public sealed partial class Engine_FrameEndNode : Godot.Node
 {
@@ -850,9 +882,12 @@ public sealed partial class Engine_FrameEndNode : Godot.Node
 		{
 			Engine_ServerSyncs.PumpWorkerGpuUploads(Engine_ServerSyncs.LoadCoverActive ? 12.0 : 1.5, waitForWorkers: false);
 		}
-		using (Engine_FramePhases.Measure("cloth_land"))
+		if (!Refii.Physics.Engine_ClothLand.AtPreDraw && Refii.Physics.Engine_ClothBody.HasActiveBodies)
 		{
-			if (!Refii.Physics.Engine_ClothLand.AtPreDraw) Refii.Physics.Engine_ClothBody.LandAll();
+			using (Engine_FramePhases.Measure("cloth_land"))
+			{
+				Refii.Physics.Engine_ClothBody.LandAll();
+			}
 		}
 		Engine_FramePhases.MarkFrameEnd();
 		CallDeferred(DeferredMark);

@@ -488,6 +488,36 @@ public partial class GameEntities
         return count;
     }
 
+    /// <summary>
+    /// Skips idle <see cref="HostBridge.GetDirtyAnimStates"/> polling on dormant non-character rigProps
+    /// (zero active leaves across 3+ reads and unchanged guest state) until an entity delta/wake
+    /// arrives or the slow reconcile cadence elapses. Pure.
+    /// </summary>
+    public static bool ShouldPollRigPropAnimState(
+        bool isCharacterRig,
+        int emptyLeafStreak,
+        bool guestStateChanged,
+        bool wakeRefresh,
+        bool needsBatchRefresh,
+        ref int dormantCountdown,
+        int reconcileCadence = 15)
+    {
+        if (isCharacterRig || guestStateChanged || wakeRefresh || needsBatchRefresh || emptyLeafStreak < 3)
+        {
+            dormantCountdown = 0;
+            return true;
+        }
+
+        if (dormantCountdown > 0)
+        {
+            --dormantCountdown;
+            return false;
+        }
+
+        dormantCountdown = System.Math.Max(0, reconcileCadence - 1);
+        return true;
+    }
+
     private void PrepareGuestFrameAnimBatches(in Transform3D toWorld)
     {
         if (_rigged.Count == 0)
@@ -570,9 +600,23 @@ public partial class GameEntities
                 }
             }
 
+            bool needsBatchRefresh = animator is null || animator.NeedsBatchAnimRefresh(addr);
+            bool guestDeltaThisWalk = rec.LastDeltaSeq == _deltaWalkSeq && rec.LastDeltaChanged;
+            bool isCharRig = isPrincipal || animator is null || animator.IsCharacterRig;
+            if (!ShouldPollRigPropAnimState(
+                    isCharRig,
+                    rec.EmptyAnimLeafStreak,
+                    guestDeltaThisWalk || rec.DirtyMask != HostBridge.AppearanceDirtyMask.None,
+                    wakeRefresh,
+                    needsBatchRefresh,
+                    ref rec.DormantAnimPollCountdown))
+            {
+                continue;
+            }
+
             bool wantPostOps = wantPostOpsCap && (animator is null || animator.IsCharacterRig);
             uint reqFlags = (wantPostOps ? HostBridge.AnimBatchHeader.RequestWantPostOps : 0u) |
-                ((wakeRefresh || animator is null || animator.NeedsBatchAnimRefresh(addr))
+                ((wakeRefresh || needsBatchRefresh)
                     ? HostBridge.AnimBatchHeader.RequestForceRefresh
                     : 0u);
             _batchAnimEntities.Add(addr);
@@ -652,6 +696,18 @@ public partial class GameEntities
                 }
 
                 int leafWords = (int)hdr.LeafCount * 12;
+                if (hdr.LeafCount == 0u && !animator.IsCharacterRig)
+                {
+                    if (rec.EmptyAnimLeafStreak < int.MaxValue)
+                    {
+                        ++rec.EmptyAnimLeafStreak;
+                    }
+                }
+                else
+                {
+                    rec.EmptyAnimLeafStreak = 0;
+                    rec.DormantAnimPollCountdown = 0;
+                }
                 System.ReadOnlySpan<uint> leafSlice = leafWords > 0 && (int)hdr.LeafOffset + leafWords <= _batchLeafWords.Length
                     ? new System.ReadOnlySpan<uint>(_batchLeafWords, (int)hdr.LeafOffset, leafWords)
                     : System.ReadOnlySpan<uint>.Empty;

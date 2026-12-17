@@ -118,6 +118,9 @@ public sealed class DynamicEntityRecord
 	public long LastLitGen = -1;
 	public string? ModelKey;
 	public uint CollectedKeyMask;
+	public int DeferredStaticHiddenGen = -1;
+	public int EmptyAnimLeafStreak;
+	public int DormantAnimPollCountdown;
 
 	// Generation-gated P4.3 appearance state
 	public HostBridge.AppearanceDirtyMask DirtyMask = HostBridge.AppearanceDirtyMask.All;

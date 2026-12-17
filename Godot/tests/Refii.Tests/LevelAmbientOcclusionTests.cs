@@ -299,7 +299,8 @@ public sealed class LevelAmbientOcclusionTests
 		AssertThat(standardBody.Contains("float combined_ao = fable_combine_ao(ao, baked_ao, screen_ao);", StringComparison.Ordinal)).IsTrue();
 		AssertThat(standardBody.Contains("float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * min(max(baked_ao, 0.0), lite_plant_terr_ao) * lite_plant_root_ao), step(0.5, FABLE_UNIFIED));", StringComparison.Ordinal)).IsTrue();
 		AssertThat(standardBody.Contains("fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL)", StringComparison.Ordinal)).IsTrue();
-		AssertThat(terrainBody.Contains("float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * fable_screen_ao_union(terrain_contact_ao, SCREEN_UV, CAMERA_VISIBLE_LAYERS)), step(0.5, FABLE_UNIFIED));", StringComparison.Ordinal)).IsTrue();
+		AssertThat(terrainBody.Contains("if (FABLE_AO_STRENGTH > 0.001)", StringComparison.Ordinal)).IsTrue();
+		AssertThat(terrainBody.Contains("combined_ao = fable_apply_ao_strength(max(ao, 0.0) * fable_screen_ao_union(terrain_contact_ao, SCREEN_UV, CAMERA_VISIBLE_LAYERS));", StringComparison.Ordinal)).IsTrue();
 		AssertThat(terrainBody.Contains("fable_direct_ao_for_light(v_combined_ao, LIGHT_IS_DIRECTIONAL)", StringComparison.Ordinal)).IsTrue();
 		AssertThat(lightingInc.Contains("#define FABLE_UNIFIED fable_unified", StringComparison.Ordinal)).IsTrue();
 		AssertThat(lightingInc.Contains("is_amb3 * 0.35 * amb3_ao", StringComparison.Ordinal)).IsTrue();

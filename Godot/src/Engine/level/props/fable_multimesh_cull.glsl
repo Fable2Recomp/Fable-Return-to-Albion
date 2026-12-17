@@ -35,18 +35,18 @@ layout(set = 0, binding = 3) uniform sampler2D u_hiz_pyramid;
 layout(std140, set = 0, binding = 4) uniform CullParams {
 	mat4 view_proj;
 	vec4 frustum_planes[6];    // xyz = outward normal, w = d (dot(n, p) - d > r => outside)
-	vec4 cam_pos_max_dist;     // xyz = View 0 camera world pos, w = max draw distance (<= 0 disables)
+	vec4 cam_pos;              // xyz = View 0 camera world pos, w = unused
 	vec4 hiz_info;             // x = mip0 width, y = mip0 height, z = max_mip, w = use_hiz (> 0.5)
-	uvec4 counts;              // x = instance_count, y = surface_count, z = active_view_count (1 or 2), w = reserved
-	vec4 frustum_planes_v1[6]; // View 1 outward frustum planes (when counts.z > 1u)
-	vec4 cam_pos_v1;           // xyz = View 1 camera world pos, w = unused
+	uvec4 counts;              // x = active_view_count (1 or 2), y/z/w = reserved
+	vec4 frustum_planes_v1[6]; // View 1 outward frustum planes (when counts.x > 1u)
+	vec4 cam_pos_v1;           // xyz = View 1 camera world pos, w = hi-z uv padding
 } params;
 
 layout(push_constant, std430) uniform PushConstants {
-	uint mode; // 0 = cull & compact, 1 = fixup secondary surfaces, 2 = clear command counts
-	uint pad0;
-	uint pad1;
-	uint pad2;
+	uint mode;           // 0 = cull & compact, 1 = fixup secondary surfaces, 2 = clear command counts
+	uint instance_count; // batch source instance count
+	uint surface_count;  // batch mesh surface count
+	float max_dist;      // per-batch max draw distance (<= 0 disables)
 } pc;
 
 bool test_hiz_visible(vec3 center, float radius) {
@@ -110,7 +110,7 @@ void main() {
 	uint gid = gl_GlobalInvocationID.x;
 	if (pc.mode == 2u) {
 		if (gid == 0u) {
-			uint surf_count = max(params.counts.y, 1u);
+			uint surf_count = max(pc.surface_count, 1u);
 			for (uint s = 0u; s < surf_count; s++) {
 				cmd[s * 5u + 1u] = 0u;
 			}
@@ -121,7 +121,7 @@ void main() {
 	if (pc.mode == 1u) {
 		if (gid == 0u) {
 			uint visible_count = cmd[1];
-			uint surf_count = params.counts.y;
+			uint surf_count = pc.surface_count;
 			for (uint s = 1u; s < surf_count; s++) {
 				cmd[s * 5u + 1u] = visible_count;
 			}
@@ -129,7 +129,7 @@ void main() {
 		return;
 	}
 
-	uint instance_count = params.counts.x;
+	uint instance_count = pc.instance_count;
 	if (gid >= instance_count) {
 		return;
 	}
@@ -138,10 +138,10 @@ void main() {
 	vec3 center = inst.world_sphere.xyz;
 	float radius = inst.world_sphere.w;
 
-	float max_dist = params.cam_pos_max_dist.w;
+	float max_dist = pc.max_dist;
 	bool v0_ok = true;
 	if (max_dist > 0.0) {
-		vec3 delta0 = center - params.cam_pos_max_dist.xyz;
+		vec3 delta0 = center - params.cam_pos.xyz;
 		float limit = max_dist + radius;
 		v0_ok = dot(delta0, delta0) <= limit * limit;
 	}
@@ -156,7 +156,7 @@ void main() {
 	}
 
 	bool v1_ok = false;
-	if (params.counts.z > 1u) {
+	if (params.counts.x > 1u) {
 		v1_ok = true;
 		if (max_dist > 0.0) {
 			vec3 delta1 = center - params.cam_pos_v1.xyz;

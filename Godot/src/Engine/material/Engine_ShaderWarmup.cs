@@ -71,6 +71,7 @@ public partial class Engine_ShaderWarmup : Node
 	private ArrayMesh _uiIconQuadMesh = null!;
 	private ArrayMesh _uiTextMesh = null!;
 	private ArrayMesh _uiTextUv2Mesh = null!;
+	private ArrayMesh _fxBillboardMesh = null!;
 
 	/// <summary>Fable's gold — the loading screen's lettering and seal tone.</summary>
 	private static readonly Color Gold = new(0.78f, 0.63f, 0.35f);
@@ -457,6 +458,7 @@ public partial class Engine_ShaderWarmup : Node
 		_uiIconQuadMesh = null!;
 		_uiTextMesh = null!;
 		_uiTextUv2Mesh = null!;
+		_fxBillboardMesh = null!;
 		_label.Text = "Preparing Albion...";
 		Done = true;
 	}
@@ -558,6 +560,19 @@ public partial class Engine_ShaderWarmup : Node
 				_batchNodes.Add(iconQuad);
 				_batchNodes.Add(uiText);
 				_batchNodes.Add(uiTextUv2);
+			}
+			else if (path.Contains("/fx/fx_particle", System.StringComparison.Ordinal))
+			{
+				// Billboard/ribbon FX emit (Vertex, TexUV, TexUV2, Custom0=RgbaFloat, Custom1=RgbaFloat)
+				// without Normal or Color arrays; warm that exact vertex layout to prevent first-combat PSO hitches.
+				var fxBillboard = new MeshInstance3D
+				{
+					Mesh = _fxBillboardMesh,
+					MaterialOverride = material,
+					CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+				};
+				_spatialRoot.AddChild(fxBillboard);
+				_batchNodes.Add(fxBillboard);
 			}
 		}
 	}
@@ -1136,6 +1151,48 @@ public partial class Engine_ShaderWarmup : Node
 		_uiIconQuadMesh = UiIconQuadAttributeMesh();
 		_uiTextMesh = UiTextAttributeMesh(includeUv2: false);
 		_uiTextUv2Mesh = UiTextAttributeMesh(includeUv2: true);
+		_fxBillboardMesh = FxBillboardAttributeMesh();
+	}
+
+	/// <summary>
+	/// Matches the exact billboard/ribbon vertex layout emitted by <see cref="Refii.Fx.Engine_FxSystem"/>:
+	/// Vertex, TexUV, TexUV2, Custom0 (RgbaFloat motion), and Custom1 (RgbaFloat HDR colour), with no Normal or Color stream.
+	/// </summary>
+	private static ArrayMesh FxBillboardAttributeMesh()
+	{
+		var arrays = new Godot.Collections.Array();
+		arrays.Resize((int)Mesh.ArrayType.Max);
+		arrays[(int)Mesh.ArrayType.Vertex] = new Vector3[]
+		{
+			new(-1, -1, 0), new(1, -1, 0), new(0, 1, 0),
+		};
+		arrays[(int)Mesh.ArrayType.TexUV] = new Vector2[]
+		{
+			new(0, 0), new(1, 0), new(0.5f, 1),
+		};
+		arrays[(int)Mesh.ArrayType.TexUV2] = new Vector2[]
+		{
+			Vector2.Zero, Vector2.Zero, Vector2.Zero,
+		};
+		arrays[(int)Mesh.ArrayType.Custom0] = new float[]
+		{
+			0, 0, 0, 0,
+			0, 0, 0, 0,
+			0, 0, 0, 0,
+		};
+		arrays[(int)Mesh.ArrayType.Custom1] = new float[]
+		{
+			1, 1, 1, 1,
+			1, 1, 1, 1,
+			1, 1, 1, 1,
+		};
+
+		var customFormat = (Mesh.ArrayFormat)(
+			((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift) |
+			((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom1Shift));
+		var mesh = new ArrayMesh();
+		Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, arrays, null, null, customFormat);
+		return mesh;
 	}
 
 	/// <summary>

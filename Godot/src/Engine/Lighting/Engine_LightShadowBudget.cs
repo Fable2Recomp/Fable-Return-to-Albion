@@ -243,6 +243,13 @@ public partial class Engine_LightShadowBudget : Node
 		/// <summary>Deterministic 64-bit light key and its matching slot in <see cref="Engine_BakedLightTable"/> (-1 if FullyDynamic).</summary>
 		public ulong LightKey;
 		public int BakedSlot;
+		public int TableSlot;
+		public float LastBakedEnergy;
+		public float LastBakedShadowFade;
+		public Vector4 LastAtlasRect;
+		public float LastStatedRange;
+		public float LastGodotEnergy;
+		public float LastGodotShadowOpacity;
 
 		/// <summary>Energy-conserving crossfade share in [0, 1] between baked direct (0.0) and live Godot Light3D (1.0).</summary>
 		public float DynamicProgress;

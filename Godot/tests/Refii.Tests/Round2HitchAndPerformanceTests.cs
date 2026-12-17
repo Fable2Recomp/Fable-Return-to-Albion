@@ -122,8 +122,8 @@ public sealed class Round2HitchAndPerformanceTests
     public void PlanarReflections_PreservesFullRangeWhileExcludingTinyPropsAndSwayingFoliage()
     {
         WaterMirrorSpec balanced = Engine_WaterQuality.MirrorFor(WaterQualityTier.Balanced);
-        AssertThat(balanced.FarPlane).IsEqual(140f);
-        AssertThat(balanced.LodPixels).IsEqual(6f);
+        AssertThat(balanced.FarPlane).IsEqual(90f);
+        AssertThat(balanced.LodPixels).IsEqual(10f);
 
         AssertThat(Engine_PropStreamer.ShouldExcludeFromPlanarReflection(extent: 1.5f, swaysInWind: false, isBuilding: false)).IsTrue();
         AssertThat(Engine_PropStreamer.ShouldExcludeFromPlanarReflection(extent: 3.1f, swaysInWind: false, isBuilding: false)).IsTrue();

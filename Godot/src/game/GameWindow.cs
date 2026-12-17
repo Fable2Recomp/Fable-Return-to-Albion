@@ -565,16 +565,22 @@ public partial class GameWindow : Node
 
 	private uint _frontEndCheckGuestFrame;
 
+	/// <summary>Returns true when world-only per-frame helper ticks should run. Pure.</summary>
+	public static bool ShouldRunWorldTicks(bool hasActiveWorld) => hasActiveWorld;
+
 	public override void _Process(double delta)
 	{
 		using var _framePhase = Refii.Core.Engine_FramePhases.Measure("gamewindow");
 		PlatformHost?.OnWindowProcess(delta);
 		UpdateEffectiveMaxFps();
 		SyncRoot3DQualityWithWorldState();
-		Refii.Level.Engine_PropFarShading.Tick(this);
-		Refii.Level.Engine_TreeCards.Tick(this);
-		Refii.Entities.Engine_CharacterLevers.Tick(this);
-		Refii.Entities.Engine_EntityPropLevers.Tick();
+		if (ShouldRunWorldTicks(GameWorld.HasActiveWorld))
+		{
+			Refii.Level.Engine_PropFarShading.Tick(this);
+			Refii.Level.Engine_TreeCards.Tick(this);
+			Refii.Entities.Engine_CharacterLevers.Tick(this);
+			Refii.Entities.Engine_EntityPropLevers.Tick();
+		}
 
 		// The guest frame is sampled at frame start by Engine_FrameStartNode (int.MinValue);
 		// on a new guest frame the entity walk runs on its worker while the UI and the world

@@ -71,9 +71,9 @@ public sealed class WaterMeshAndQualityTests
 		AssertThat(Engine_WaterQuality.ResolveFromValues(customValues, isMobileRenderer: true)).IsEqual(WaterQualityTier.Ultra);
 
 		AssertThat(Engine_WaterQuality.MirrorFor(WaterQualityTier.Low))
-			.IsEqual(new WaterMirrorSpec(false, 256, 4, 50f, 4f));
+			.IsEqual(new WaterMirrorSpec(false, 256, 4, 50f, 10f));
 		AssertThat(Engine_WaterQuality.MirrorFor(WaterQualityTier.Balanced))
-			.IsEqual(new WaterMirrorSpec(true, 272, 4, 140f, 6f));
+			.IsEqual(new WaterMirrorSpec(true, 272, 4, 90f, 10f));
 		AssertThat(Engine_WaterQuality.MirrorFor(WaterQualityTier.High))
 			.IsEqual(new WaterMirrorSpec(true, 352, 2, 1200f, 3.5f));
 		AssertThat(Engine_WaterQuality.MirrorFor(WaterQualityTier.Ultra))
