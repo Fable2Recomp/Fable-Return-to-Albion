@@ -53,7 +53,6 @@ public static class Engine_GpuIndirectFoliage
         public Rid SourceBuffer;
         public Rid DestBuffer;
         public Rid CommandBuffer;
-        public Rid ParamsBuffer;
         public byte[]? PendingSourceBytes;
         public required int InstanceCount;
         public required int SurfaceCount;
@@ -91,17 +90,24 @@ public static class Engine_GpuIndirectFoliage
     private static Rid _shader;
     private static Rid _pipeline;
     private static Rid _nearestSampler;
+    private static Rid _sharedParamsBuffer;
     private static readonly float[] _paramsFloats = new float[CullParamsBytes / 4];
     private static readonly byte[] _paramsBytes = new byte[CullParamsBytes];
-    private static readonly byte[] _pushMode0 = new byte[PushBytesSize];
-    private static readonly byte[] _pushMode1 = CreateModePush(1u);
-    private static readonly byte[] _pushMode2 = CreateModePush(2u);
+    private static readonly byte[] _pushScratch = new byte[PushBytesSize];
+    private static readonly List<(BatchEntry Entry, Rid Set, Rid CmdBuffer)> _dispatchQueue = new();
 
-    private static byte[] CreateModePush(uint mode)
+    /// <summary>Packs the 16-byte std430 per-batch push constant struct for <c>fable_multimesh_cull.glsl</c>. Pure.</summary>
+    public static void PackBatchPushConstants(
+        uint mode,
+        uint instanceCount,
+        uint surfaceCount,
+        float maxDist,
+        Span<byte> destination)
     {
-        var b = new byte[PushBytesSize];
-        BitConverter.TryWriteBytes(b.AsSpan(0, 4), mode);
-        return b;
+        MemoryMarshal.Write(destination[..4], mode);
+        MemoryMarshal.Write(destination.Slice(4, 4), instanceCount);
+        MemoryMarshal.Write(destination.Slice(8, 4), surfaceCount);
+        MemoryMarshal.Write(destination.Slice(12, 4), maxDist);
     }
 
     /// <summary>Probes Godot 4.7 indirect MultiMesh RD buffer support once on the main thread.</summary>
@@ -366,7 +372,6 @@ public static class Engine_GpuIndirectFoliage
             SourceBuffer = default,
             DestBuffer = dstBuf,
             CommandBuffer = cmdBuf,
-            ParamsBuffer = default,
             PendingSourceBytes = srcBytes,
             InstanceCount = count,
             SurfaceCount = surfaceCount,
@@ -445,11 +450,6 @@ public static class Engine_GpuIndirectFoliage
             {
                 Engine_RdRetire.RetireBuffer(entry.SourceBuffer);
                 entry.SourceBuffer = default;
-            }
-            if (entry.ParamsBuffer.IsValid)
-            {
-                Engine_RdRetire.RetireBuffer(entry.ParamsBuffer);
-                entry.ParamsBuffer = default;
             }
         }
     }
@@ -569,11 +569,6 @@ public static class Engine_GpuIndirectFoliage
                 Engine_RdRetire.RetireBuffer(b.SourceBuffer);
                 b.SourceBuffer = default;
             }
-            if (b.ParamsBuffer.IsValid)
-            {
-                Engine_RdRetire.RetireBuffer(b.ParamsBuffer);
-                b.ParamsBuffer = default;
-            }
         }
 
         parked.Items.Clear();
@@ -597,11 +592,6 @@ public static class Engine_GpuIndirectFoliage
                 {
                     Engine_RdRetire.RetireBuffer(b.SourceBuffer);
                     b.SourceBuffer = default;
-                }
-                if (b.ParamsBuffer.IsValid)
-                {
-                    Engine_RdRetire.RetireBuffer(b.ParamsBuffer);
-                    b.ParamsBuffer = default;
                 }
             }
 
@@ -674,10 +664,11 @@ public static class Engine_GpuIndirectFoliage
             RepeatU = RenderingDevice.SamplerRepeatMode.ClampToEdge,
             RepeatV = RenderingDevice.SamplerRepeatMode.ClampToEdge,
         });
-        _ready = _pipeline.IsValid && _nearestSampler.IsValid;
+        _sharedParamsBuffer = rd.UniformBufferCreate(CullParamsBytes, new byte[CullParamsBytes]);
+        _ready = _pipeline.IsValid && _nearestSampler.IsValid && _sharedParamsBuffer.IsValid;
         if (!_ready)
         {
-            GD.PrintErr($"[indirect-foliage] failed to create compute pipeline (pipeline={_pipeline.IsValid}, sampler={_nearestSampler.IsValid})");
+            GD.PrintErr($"[indirect-foliage] failed to create compute pipeline (pipeline={_pipeline.IsValid}, sampler={_nearestSampler.IsValid}, params={_sharedParamsBuffer.IsValid})");
         }
         return _ready;
     }
@@ -758,6 +749,69 @@ public static class Engine_GpuIndirectFoliage
             }
         }
 
+        if (!_sharedParamsBuffer.IsValid)
+        {
+            return;
+        }
+
+        int at = 0;
+        WriteProjection(_paramsFloats, ref at, in viewProj);
+        for (int p = 0; p < 6; p++)
+        {
+            _paramsFloats[at++] = planes[p].Normal.X;
+            _paramsFloats[at++] = planes[p].Normal.Y;
+            _paramsFloats[at++] = planes[p].Normal.Z;
+            _paramsFloats[at++] = planes[p].D;
+        }
+
+        _paramsFloats[at++] = camEye.X;
+        _paramsFloats[at++] = camEye.Y;
+        _paramsFloats[at++] = camEye.Z;
+        _paramsFloats[at++] = Engine_PropStreamer.ReadCullMinPixels();
+
+        _paramsFloats[at++] = hizSize.X;
+        _paramsFloats[at++] = hizSize.Y;
+        _paramsFloats[at++] = Math.Max(0, mipCount - 1);
+        _paramsFloats[at++] = useHiZ ? 1.0f : 0.0f;
+
+        int countsByteOffset = at * 4;
+        at += 4; // uvec4 counts (16 bytes) written below via MemoryMarshal
+
+        (_, float folUvPadX, float folUvPadY) = Engine_VisibilityOracle.GetCurrentMotionHiZPadding(0);
+        float folUvPad = MathF.Max(folUvPadX, folUvPadY);
+
+        if (hasView1)
+        {
+            for (int p = 0; p < 6; p++)
+            {
+                _paramsFloats[at++] = planes1![p].Normal.X;
+                _paramsFloats[at++] = planes1[p].Normal.Y;
+                _paramsFloats[at++] = planes1[p].Normal.Z;
+                _paramsFloats[at++] = planes1[p].D;
+            }
+
+            _paramsFloats[at++] = camEye1.X;
+            _paramsFloats[at++] = camEye1.Y;
+            _paramsFloats[at++] = camEye1.Z;
+            _paramsFloats[at++] = folUvPad;
+        }
+        else
+        {
+            System.Array.Clear(_paramsFloats, at, 28);
+            at += 28;
+            _paramsFloats[at - 1] = folUvPad;
+        }
+
+        Buffer.BlockCopy(_paramsFloats, 0, _paramsBytes, 0, at * 4);
+        MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset, 4), activeViewCount);
+        MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 4, 4), 0u);
+        MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 8, 4), 0u);
+        MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 12, 4), 0u);
+        rd.BufferUpdate(_sharedParamsBuffer, 0u, CullParamsBytes, _paramsBytes);
+
+        _dispatchQueue.Clear();
+        bool anyMultiSurface = false;
+
         for (int b = 0; b < snapshot.Length; b++)
         {
             BatchEntry entry = snapshot[b];
@@ -781,109 +835,41 @@ public static class Engine_GpuIndirectFoliage
                     continue;
                 }
 
-                Rid paramsBuf = rd.UniformBufferCreate(CullParamsBytes, new byte[CullParamsBytes]);
-                if (!Engine_RdHealth.CheckRdValid(paramsBuf, "Engine_GpuIndirectFoliage.ParamsBuffer"))
-                {
-                    Engine_RdRetire.RetireBuffer(srcBuf);
-                    entry.PendingSourceBytes = null;
-                    entry.Detached = true;
-                    continue;
-                }
-
                 lock (Sync)
                 {
                     if (entry.Detached)
                     {
                         Engine_RdRetire.RetireBuffer(srcBuf);
-                        Engine_RdRetire.RetireBuffer(paramsBuf);
                         entry.PendingSourceBytes = null;
                         continue;
                     }
 
                     entry.SourceBuffer = srcBuf;
-                    entry.ParamsBuffer = paramsBuf;
                     entry.PendingSourceBytes = null;
                 }
             }
 
             Rid srcBuffer;
-            Rid paramsBuffer;
             Rid destBuffer;
             Rid cmdBuffer;
             lock (Sync)
             {
-                if (entry.Detached || !entry.SourceBuffer.IsValid || !entry.ParamsBuffer.IsValid ||
+                if (entry.Detached || !entry.SourceBuffer.IsValid ||
                     !entry.DestBuffer.IsValid || !entry.CommandBuffer.IsValid)
                 {
                     continue;
                 }
                 srcBuffer = entry.SourceBuffer;
-                paramsBuffer = entry.ParamsBuffer;
                 destBuffer = entry.DestBuffer;
                 cmdBuffer = entry.CommandBuffer;
             }
-
-            int at = 0;
-            WriteProjection(_paramsFloats, ref at, in viewProj);
-            for (int p = 0; p < 6; p++)
-            {
-                _paramsFloats[at++] = planes[p].Normal.X;
-                _paramsFloats[at++] = planes[p].Normal.Y;
-                _paramsFloats[at++] = planes[p].Normal.Z;
-                _paramsFloats[at++] = planes[p].D;
-            }
-
-            _paramsFloats[at++] = camEye.X;
-            _paramsFloats[at++] = camEye.Y;
-            _paramsFloats[at++] = camEye.Z;
-            _paramsFloats[at++] = entry.MaxDrawDist;
-
-            _paramsFloats[at++] = hizSize.X;
-            _paramsFloats[at++] = hizSize.Y;
-            _paramsFloats[at++] = Math.Max(0, mipCount - 1);
-            _paramsFloats[at++] = useHiZ ? 1.0f : 0.0f;
-
-            int countsByteOffset = at * 4;
-            at += 4; // uvec4 counts (16 bytes) written below via MemoryMarshal
-
-            (_, float folUvPadX, float folUvPadY) = Engine_VisibilityOracle.GetCurrentMotionHiZPadding(0);
-            float folUvPad = MathF.Max(folUvPadX, folUvPadY);
-
-            if (hasView1)
-            {
-                for (int p = 0; p < 6; p++)
-                {
-                    _paramsFloats[at++] = planes1![p].Normal.X;
-                    _paramsFloats[at++] = planes1[p].Normal.Y;
-                    _paramsFloats[at++] = planes1[p].Normal.Z;
-                    _paramsFloats[at++] = planes1[p].D;
-                }
-
-                _paramsFloats[at++] = camEye1.X;
-                _paramsFloats[at++] = camEye1.Y;
-                _paramsFloats[at++] = camEye1.Z;
-                _paramsFloats[at++] = folUvPad;
-            }
-            else
-            {
-                System.Array.Clear(_paramsFloats, at, 28);
-                at += 28;
-                _paramsFloats[at - 1] = folUvPad;
-            }
-
-            Buffer.BlockCopy(_paramsFloats, 0, _paramsBytes, 0, at * 4);
-            MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset, 4), (uint)entry.InstanceCount);
-            MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 4, 4), (uint)entry.SurfaceCount);
-            MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 8, 4), activeViewCount);
-            MemoryMarshal.Write(_paramsBytes.AsSpan(countsByteOffset + 12, 4), 0u);
-            rd.BufferUpdate(paramsBuffer, 0u, CullParamsBytes, _paramsBytes);
 
             keyRids[0] = srcBuffer;
             keyRids[1] = destBuffer;
             keyRids[2] = cmdBuffer;
             keyRids[3] = _nearestSampler;
             keyRids[4] = hizTex;
-            keyRids[5] = paramsBuffer;
+            keyRids[5] = _sharedParamsBuffer;
             Rid set = entry.UniformSet.For(rd, keyRids);
             if (!set.IsValid)
             {
@@ -906,7 +892,7 @@ public static class Engine_GpuIndirectFoliage
                 uniforms.Add(uHiz);
 
                 var uParams = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 4 };
-                uParams.AddId(paramsBuffer);
+                uParams.AddId(_sharedParamsBuffer);
                 uniforms.Add(uParams);
 
                 set = entry.UniformSet.Hold(UniformSetCacheRD.GetCache(_shader, 0, uniforms));
@@ -918,25 +904,74 @@ public static class Engine_GpuIndirectFoliage
                 continue;
             }
 
-            long cl = rd.ComputeListBegin();
-            rd.ComputeListBindComputePipeline(cl, _pipeline);
-            rd.ComputeListBindUniformSet(cl, set, 0);
-            rd.ComputeListSetPushConstant(cl, _pushMode2, PushBytesSize);
-            rd.ComputeListDispatch(cl, 1, 1, 1);
-            rd.ComputeListAddBarrier(cl);
-            rd.ComputeListSetPushConstant(cl, _pushMode0, PushBytesSize);
-            rd.ComputeListDispatch(cl, (uint)((entry.InstanceCount + 63) / 64), 1, 1);
-            if (entry.SurfaceCount > 1 && !entry.Detached)
+            _dispatchQueue.Add((entry, set, cmdBuffer));
+            if (entry.SurfaceCount > 1)
             {
-                rd.ComputeListAddBarrier(cl);
-                rd.ComputeListSetPushConstant(cl, _pushMode1, PushBytesSize);
+                anyMultiSurface = true;
+            }
+        }
+
+        if (_dispatchQueue.Count == 0)
+        {
+            return;
+        }
+
+        // Single batched ComputeList across all foliage batches:
+        // Phase A clears every cmd buffer -> 1 barrier -> Phase B culls/compacts every batch
+        // -> optional 1 barrier -> Phase C copies multi-surface counts (max 2 barriers total).
+        long cl = rd.ComputeListBegin();
+        rd.ComputeListBindComputePipeline(cl, _pipeline);
+
+        for (int i = 0; i < _dispatchQueue.Count; i++)
+        {
+            (BatchEntry entry, Rid set, _) = _dispatchQueue[i];
+            PackBatchPushConstants(2u, (uint)entry.InstanceCount, (uint)entry.SurfaceCount, entry.MaxDrawDist, _pushScratch);
+            rd.ComputeListBindUniformSet(cl, set, 0);
+            rd.ComputeListSetPushConstant(cl, _pushScratch, PushBytesSize);
+            rd.ComputeListDispatch(cl, 1, 1, 1);
+        }
+
+        rd.ComputeListAddBarrier(cl);
+
+        for (int i = 0; i < _dispatchQueue.Count; i++)
+        {
+            (BatchEntry entry, Rid set, _) = _dispatchQueue[i];
+            PackBatchPushConstants(0u, (uint)entry.InstanceCount, (uint)entry.SurfaceCount, entry.MaxDrawDist, _pushScratch);
+            rd.ComputeListBindUniformSet(cl, set, 0);
+            rd.ComputeListSetPushConstant(cl, _pushScratch, PushBytesSize);
+            rd.ComputeListDispatch(cl, (uint)((entry.InstanceCount + 63) / 64), 1, 1);
+        }
+
+        if (anyMultiSurface)
+        {
+            rd.ComputeListAddBarrier(cl);
+            for (int i = 0; i < _dispatchQueue.Count; i++)
+            {
+                (BatchEntry entry, Rid set, _) = _dispatchQueue[i];
+                if (entry.SurfaceCount <= 1 || entry.Detached)
+                {
+                    continue;
+                }
+
+                PackBatchPushConstants(1u, (uint)entry.InstanceCount, (uint)entry.SurfaceCount, entry.MaxDrawDist, _pushScratch);
+                rd.ComputeListBindUniformSet(cl, set, 0);
+                rd.ComputeListSetPushConstant(cl, _pushScratch, PushBytesSize);
                 rd.ComputeListDispatch(cl, 1, 1, 1);
             }
-            rd.ComputeListEnd();
+        }
 
-            if (sampleDiag && !entry.Detached)
+        rd.ComputeListEnd();
+
+        if (sampleDiag)
+        {
+            for (int i = 0; i < _dispatchQueue.Count; i++)
             {
-                BatchEntry diagEntry = entry;
+                (BatchEntry diagEntry, _, Rid cmdBuffer) = _dispatchQueue[i];
+                if (diagEntry.Detached)
+                {
+                    continue;
+                }
+
                 rd.BufferGetDataAsync(cmdBuffer, Callable.From<byte[]>(data =>
                 {
                     if (diagEntry.Detached || data is null || data.Length < 8)
@@ -949,6 +984,8 @@ public static class Engine_GpuIndirectFoliage
                 }), 0u, 8u);
             }
         }
+
+        _dispatchQueue.Clear();
     }
 
     /// <summary>Snapshot of active indirect foliage batches and their last sampled drawn counts (for Dev Menu).</summary>

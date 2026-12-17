@@ -29,7 +29,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 	public const string GlobalValidName = "fable_ssao_valid";
 
 	private const int TraceParamsBytes = 2 * 16 * 4 + 4 * 16; // 2 mat4 + 4 vec4 = 192 bytes
-	private const int BlurParamsBytes = 1 * 16 * 4 + 2 * 16;  // 1 mat4 + 2 vec4 = 96 bytes
+	private const int BlurParamsBytes = 1 * 16 * 4 + 3 * 16;  // 1 mat4 + 3 vec4 = 112 bytes
 
 	private static bool _globalsRegistered;
 	private static readonly Texture2Drd?[] _textures = new Texture2Drd?[2];
@@ -103,6 +103,50 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 	/// <item><description><c>&gt;= 8192</c> (High / Quality): 1:1 full-res trace, 4 directions x 5 steps (20 horizon pairs).</description></item>
 	/// </list>
 	/// </summary>
+	private static string? _ssaoQuality;
+
+	/// <summary>Clears cached config values so <c>ssao_quality</c> re-reads cleanly on preset switches.</summary>
+	public static void ReloadConfig() => _ssaoQuality = null;
+
+	private static string ConfiguredSsaoQuality
+	{
+		get
+		{
+			if (_ssaoQuality is null)
+			{
+				try
+				{
+					_ssaoQuality = Engine_RefiiConfig.String(Engine_RefiiConfig.Read(out _), "ssao_quality", "balanced");
+				}
+				catch (Exception)
+				{
+					_ssaoQuality = "balanced";
+				}
+			}
+
+			return _ssaoQuality;
+		}
+	}
+
+	/// <summary>
+	/// Resolves trace/output resolution and ray counts from <paramref name="ssaoQuality"/>
+	/// (<c>"low"</c>/<c>"balanced"</c> = half-res 2x3, <c>"high"</c> = half-res 3x3,
+	/// <c>"ultra"</c> = full-res 3x4). Pure.
+	/// </summary>
+	public static (Vector2I TraceSize, Vector2I OutSize, int Directions, int Steps) ResolveQualityTier(
+		Vector2I fullSize,
+		string? ssaoQuality)
+	{
+		Vector2I full = new(Math.Max(1, fullSize.X), Math.Max(1, fullSize.Y));
+		Vector2I half = new(Math.Max(1, (full.X + 1) / 2), Math.Max(1, (full.Y + 1) / 2));
+		return ssaoQuality?.Trim().ToLowerInvariant() switch
+		{
+			"high" => (half, full, 3, 3),
+			"ultra" => (full, full, 3, 4),
+			_ => (half, full, 2, 3),
+		};
+	}
+
 	public static (Vector2I TraceSize, Vector2I OutSize, int Directions, int Steps) ResolveQualityTier(
 		Vector2I fullSize,
 		int terrainAoResolution)
@@ -141,10 +185,56 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		RenderingServer.GlobalShaderParameterSet(GlobalValidName, 0.0f);
 	}
 
+	/// <summary>Live <see cref="Engine_ScreenSpaceAoEffect"/> instances tracked for instant <c>Enabled</c> gating.</summary>
+	private static readonly System.Collections.Generic.List<WeakReference<Engine_ScreenSpaceAoEffect>> LiveInstances = new();
+	private static readonly object LiveInstancesGate = new();
+
+	/// <summary>
+	/// Synchronizes <see cref="CompositorEffect.Enabled"/> across all live screen-space AO effects so disabling
+	/// <c>screen_space_ao</c> or setting AO strength to 0 skips Godot's PreOpaque depth resolve completely.
+	/// </summary>
+	public static void SyncEnabledState(bool enabled)
+	{
+		if (Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		if (!Engine_ServerSyncs.OnMainThread)
+		{
+			Callable.From(() => SyncEnabledState(enabled)).CallDeferred();
+			return;
+		}
+
+		lock (LiveInstancesGate)
+		{
+			for (int i = LiveInstances.Count - 1; i >= 0; i--)
+			{
+				if (!LiveInstances[i].TryGetTarget(out Engine_ScreenSpaceAoEffect? effect) ||
+				    !GodotObject.IsInstanceValid(effect) ||
+				    effect._released)
+				{
+					LiveInstances.RemoveAt(i);
+					continue;
+				}
+
+				if (effect.Enabled != enabled)
+				{
+					effect.Enabled = enabled;
+				}
+			}
+		}
+	}
+
 	public Engine_ScreenSpaceAoEffect()
 	{
 		EffectCallbackType = EffectCallbackTypeEnum.PreOpaque;
 		AccessResolvedDepth = true;
+		Enabled = Engine_LevelLighting.ShouldRunCustomScreenSpaceAo();
+		lock (LiveInstancesGate)
+		{
+			LiveInstances.Add(new WeakReference<Engine_ScreenSpaceAoEffect>(this));
+		}
 		RegisterGlobals();
 		RenderingServer.CallOnRenderThread(Callable.From(Initialise));
 	}
@@ -425,7 +515,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		}
 
 		(Vector2I traceSize, Vector2I outSize, int numDirs, int numSteps) =
-			ResolveQualityTier(fullSize, Engine_LevelAmbientOcclusion.TerrainAoResolution);
+			ResolveQualityTier(fullSize, ConfiguredSsaoQuality);
 
 		EnsureTargets(traceSize, outSize);
 		if (Engine_RdHealth.IsDeviceLost || !_rawTraceTex.IsValid || !_outAoTex.IsValid)
@@ -455,6 +545,7 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 		WriteProjection(_blurFloats, ref bAt, in invProj);
 		WriteVec4(_blurFloats, ref bAt, traceSize.X, traceSize.Y, outSize.X, outSize.Y);
 		WriteVec4(_blurFloats, ref bAt, 1.0f / traceSize.X, 1.0f / traceSize.Y, 1.0f / outSize.X, 1.0f / outSize.Y);
+		WriteVec4(_blurFloats, ref bAt, numDirs, numSteps, 0.0f, 0.0f);
 		Buffer.BlockCopy(_blurFloats, 0, _blurBytes, 0, BlurParamsBytes);
 		if (!_blurParamsUploaded || !_blurBytes.AsSpan().SequenceEqual(_lastBlurBytes))
 		{
@@ -562,6 +653,16 @@ public partial class Engine_ScreenSpaceAoEffect : CompositorEffect
 
 		_released = true;
 		_publishedValid = false;
+		lock (LiveInstancesGate)
+		{
+			for (int i = LiveInstances.Count - 1; i >= 0; i--)
+			{
+				if (!LiveInstances[i].TryGetTarget(out Engine_ScreenSpaceAoEffect? target) || ReferenceEquals(target, this))
+				{
+					LiveInstances.RemoveAt(i);
+				}
+			}
+		}
 
 		// Only the pass holding the global gives it up (see _publishers): player one's split view,
 		// freed when local co-op ends, is not what the window draws through after it.

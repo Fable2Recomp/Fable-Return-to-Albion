@@ -2385,14 +2385,17 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // being able to see whether the panel was fitted, to what, or at what depth — the piece
         // ids and the bounds are the two things that decide it, and neither was observable.
         // Printed only when the answer changes, so it costs nothing once it settles.
-        string report = queryBounds is { } r
-            ? $"{_queryPieces} piece(s), rect {r.Position.X:0}, {r.Position.Y:0} {r.Size.X:0}x{r.Size.Y:0} " +
-              $"at z {queryBehind:0.0} | {string.Join("  ", _queryParts)}"
-            : $"{_queryPieces} piece(s), NO BOUNDS — every mesh was rejected as a container or none was drawn";
-        if (_queryPieces != 0 && report != _queryReport)
+        if (_queryPieces != 0)
         {
-            _queryReport = report;
-            GD.Print($"[hud-targeted] {report}");
+            string report = queryBounds is { } r
+                ? $"{_queryPieces} piece(s), rect {r.Position.X:0}, {r.Position.Y:0} {r.Size.X:0}x{r.Size.Y:0} " +
+                  $"at z {queryBehind:0.0} | {string.Join("  ", _queryParts)}"
+                : $"{_queryPieces} piece(s), NO BOUNDS — every mesh was rejected as a container or none was drawn";
+            if (report != _queryReport)
+            {
+                _queryReport = report;
+                GD.Print($"[hud-targeted] {report}");
+            }
         }
 
         foreach ((string key, Engine_UiRoundedPanel panel) in _panels)
@@ -3759,6 +3762,19 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     /// <summary>Updates the HUD view once per process frame.</summary>
     public void StepNow(double delta)
     {
+        ulong frameIndex = Engine.GetProcessFrames();
+        if (frameIndex == _lastSteppedFrame)
+        {
+            return;
+        }
+        _lastSteppedFrame = frameIndex;
+
+        StepNowBody(delta);
+        _glints?.StepNow(delta, ignoreParentViewportMode: !Suppressed && IsVisibleInTree());
+    }
+
+    private void StepNowBody(double delta)
+    {
         // Player one's view is the one the debug channel reads.
         if (Seat != Engine_UiSeats.Seat.PlayerTwo)
         {
@@ -3769,17 +3785,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             CurrentTwo = this;
         }
 
-        ulong frameIndex = Engine.GetProcessFrames();
-        if (frameIndex == _lastSteppedFrame)
-        {
-            return;
-        }
-        _lastSteppedFrame = frameIndex;
-
+        int aspectGeneration = Engine_UiAspectLock.Generation;
         ulong statedVersion = Values.EffectiveStatedVersion;
         if (Enabled && Suppressed && _refreshed && _placedSuppressed && !Visible && !ReadsValues &&
             _modPieces is null && !_lifting && !Values.Seeking &&
             statedVersion == _placedStatedVersion &&
+            aspectGeneration == _placedAspectGeneration &&
             ExpressionPip == _placedPip && ExpressionPlayers == _placedExpression &&
             NoticeSeat == _placedNotice && JobPlayer == _placedJob &&
             Window == _placedWindow && Seat == _placedSeat && SeatFrame == _placedFrame)
@@ -3836,6 +3847,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // A resized window re-places every piece even while the guest is not stepping.
         if (_refreshed && !Refii.Core.Engine_GuestFrame.Changed && !Values.Seeking && !_lifting &&
             statedVersion == _placedStatedVersion &&
+            aspectGeneration == _placedAspectGeneration &&
             ExpressionPip == _placedPip &&
             Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame && NoticeSeat == _placedNotice &&
             JobPlayer == _placedJob &&
@@ -3848,12 +3860,49 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         // The guest's channels change only on its frames; between them the walk re-places the
         // pieces from the values gliding on Godot's clock (Engine_HudValues.Advance).
         bool read = !_refreshed || Refii.Core.Engine_GuestFrame.Changed;
+        if (read && ReadsValues)
+        {
+            Values.Read();
+        }
+
+        ulong readGeneration = Values.EffectiveReadGeneration;
+        ulong feedGen = LiveFeedGeneration;
+        ulong liveFeedDigest;
+        if (CanReuseLiveFeedDigest(_refreshed, feedGen, _cachedLiveFeedGeneration))
+        {
+            liveFeedDigest = _cachedLiveFeedDigest;
+        }
+        else
+        {
+            liveFeedDigest = ComputeLiveFeedDigest();
+            _cachedLiveFeedDigest = liveFeedDigest;
+            _cachedLiveFeedGeneration = feedGen;
+        }
+        bool splitStateChanged = Seat != Engine_UiSeats.Seat.Whole &&
+            (Suppressed != _placedSuppressed || ExpressionPlayers != _placedExpression);
+        if (ShouldSkipHudWalk(
+                refreshed: _refreshed,
+                valuesSeeking: Values.Seeking,
+                lifting: _lifting,
+                valuesChanged: readGeneration != _placedReadGeneration,
+                statedVersionChanged: statedVersion != _placedStatedVersion,
+                liveFeedChanged: liveFeedDigest != _placedLiveDigest,
+                pipChanged: ExpressionPip != _placedPip,
+                layoutChanged: Window != _placedWindow || Seat != _placedSeat || frame != _placedFrame || NoticeSeat != _placedNotice || JobPlayer != _placedJob || aspectGeneration != _placedAspectGeneration,
+                splitStateChanged: splitStateChanged,
+                hasModPieces: _modPieces is { Pieces.Count: > 0 }))
+        {
+            return;
+        }
 
         // Zero-allocation pip-only fast path: between guest frames, when only the timing-meter
         // pip advanced on the host clock, update the cached ExpressionMeter piece alone rather
         // than walking all 69 HUD pieces.
         if (_refreshed && !read && !Values.Seeking && !_lifting &&
+            readGeneration == _placedReadGeneration &&
+            liveFeedDigest == _placedLiveDigest &&
             statedVersion == _placedStatedVersion &&
+            aspectGeneration == _placedAspectGeneration &&
             Window == _placedWindow && Seat == _placedSeat && frame == _placedFrame &&
             NoticeSeat == _placedNotice && JobPlayer == _placedJob &&
             Suppressed == _placedSuppressed && ExpressionPlayers == _placedExpression &&
@@ -3876,7 +3925,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             Window != _placedWindow ||
             Seat != _placedSeat ||
             frame != _placedFrame ||
-            Values.Seeking ||
+            aspectGeneration != _placedAspectGeneration ||
             statedVersion != _placedStatedVersion ||
             Suppressed != _placedSuppressed ||
             ExpressionPlayers != _placedExpression ||
@@ -3885,19 +3934,18 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         _placedWindow = Window;
         _placedSeat = Seat;
         _placedFrame = frame;
+        _placedAspectGeneration = aspectGeneration;
         _placedNotice = NoticeSeat;
         _placedJob = JobPlayer;
         _placedSuppressed = Suppressed;
         _placedExpression = ExpressionPlayers;
         _placedPip = ExpressionPip;
         _placedStatedVersion = statedVersion;
+        _placedReadGeneration = readGeneration;
+        _placedLiveDigest = liveFeedDigest;
         _refreshed = true;
         ++Walks;
         long walkMark = Engine_UiCloneBinding.Mark();
-        if (read && ReadsValues)
-        {
-            Values.Read();
-        }
 
         Engine_UiCloneBinding.Lap(ref TicksValues, ref walkMark);
 
@@ -3918,7 +3966,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             return;
         }
 
-        Vector2 extent = frame.Extent;
+        Vector2 extent = frame.IsWhole ? Engine_HudLayout.HudExtent(Window) : Engine_HudLayout.HudExtent(frame.Window);
         float scale = Engine_HudLayout.Scale(extent);
 
         // PLAYER TWO'S HALF OF A SIDE-BY-SIDE SPLIT MIRRORS PLAYER ONE'S (Engine_HudLayout.MirrorsSeat).
@@ -4196,7 +4244,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
             if (onWindow)
             {
-                Vector2 window = Engine_HudLayout.CanvasExtent(Window);
+                Vector2 window = Engine_HudLayout.HudExtent(Window);
                 float windowScale = Engine_HudLayout.Scale(window);
                 at = frame.FromCanvas(Engine_HudLayout.Place(built.Piece, window) + (StatedDelta(built) * windowScale));
                 drawScale = frame.Scale > 0f ? windowScale / frame.Scale : windowScale;
@@ -4463,6 +4511,8 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
     private bool _refreshed;
 
+    private int _placedAspectGeneration = -1;
+
     private Vector2 _placedWindow;
 
     private Engine_UiSeats.Seat _placedSeat;
@@ -4481,6 +4531,161 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private (string Binding, float Degrees)? _placedPip;
 
     private ulong _placedStatedVersion = ulong.MaxValue;
+
+    private ulong _placedReadGeneration = ulong.MaxValue;
+
+    private ulong _placedLiveDigest = ulong.MaxValue;
+
+    /// <summary>True when all HUD inputs, seeks, and live arrays are unchanged since the last walk. Pure.</summary>
+    public static bool ShouldSkipHudWalk(
+        bool refreshed,
+        bool valuesSeeking,
+        bool lifting,
+        bool valuesChanged,
+        bool statedVersionChanged,
+        bool liveFeedChanged,
+        bool pipChanged,
+        bool layoutChanged,
+        bool splitStateChanged,
+        bool hasModPieces) =>
+        refreshed &&
+        !valuesSeeking &&
+        !lifting &&
+        !valuesChanged &&
+        !statedVersionChanged &&
+        !liveFeedChanged &&
+        !pipChanged &&
+        !layoutChanged &&
+        !splitStateChanged &&
+        !hasModPieces;
+
+    /// <summary>
+    /// Host-supplied monotonic generation bumped whenever any live HUD feed array (<c>LiveSlides</c>,
+    /// <c>ElementActive</c>, <c>LiveTextures</c>, <c>LiveTexts</c>, <c>LiveTransform</c>, etc.)
+    /// changes. When non-zero and unchanged, <see cref="StepNow"/> reuses the cached digest in O(1).
+    /// </summary>
+    public ulong LiveFeedGeneration { get; set; }
+
+    private ulong _cachedLiveFeedGeneration = ulong.MaxValue;
+    private ulong _cachedLiveFeedDigest;
+
+    /// <summary>True when a prior walk succeeded and the caller's live-feed generation matches. Pure.</summary>
+    public static bool CanReuseLiveFeedDigest(bool refreshed, ulong liveFeedGeneration, ulong cachedGeneration) =>
+        refreshed && liveFeedGeneration != 0ul && liveFeedGeneration == cachedGeneration;
+
+    private ulong ComputeLiveFeedDigest()
+    {
+        const ulong Offset = 14695981039346656037ul;
+        const ulong Prime = 1099511628211ul;
+        ulong h = Offset;
+
+        static ulong Mix(ulong state, ulong value) => (state ^ value) * Prime;
+
+        if (Resolve is { } res)
+        {
+            h = Mix(h, (uint)res.SlideRevision);
+            bool[] drawn = res.Drawn;
+            float[] op = res.Opacity;
+            h = Mix(h, (uint)drawn.Length);
+            for (int i = 0; i < drawn.Length; ++i)
+            {
+                h = Mix(h, drawn[i] ? 1ul : 0ul);
+            }
+            for (int i = 0; i < op.Length; ++i)
+            {
+                h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(op[i]));
+            }
+        }
+
+        if (LiveSlides is { } slides)
+        {
+            h = Mix(h, (uint)slides.Count);
+            for (int i = 0; i < slides.Count; ++i)
+            {
+                h = Mix(h, (uint)slides[i]);
+            }
+        }
+
+        if (ElementActive is { } active)
+        {
+            h = Mix(h, (uint)active.Length);
+            for (int i = 0; i < active.Length; ++i)
+            {
+                h = Mix(h, active[i] ? 1ul : 0ul);
+            }
+        }
+
+        if (StatedOpacity is { } statedOp)
+        {
+            h = Mix(h, (uint)statedOp.Count);
+            for (int i = 0; i < statedOp.Count; ++i)
+            {
+                float? v = statedOp[i];
+                h = Mix(h, v is { } f ? (uint)System.BitConverter.SingleToInt32Bits(f) : 0x7FC00001u);
+            }
+        }
+
+        if (LiveTextures is { } textures)
+        {
+            h = Mix(h, (uint)textures.Length);
+            for (int i = 0; i < textures.Length; ++i)
+            {
+                h = Mix(h, textures[i]);
+            }
+        }
+
+        if (LiveTexts is { } texts)
+        {
+            h = Mix(h, (uint)texts.Length);
+            for (int i = 0; i < texts.Length; ++i)
+            {
+                string? s = texts[i];
+                h = Mix(h, s is null ? 0ul : (uint)string.GetHashCode(System.MemoryExtensions.AsSpan(s), System.StringComparison.Ordinal));
+            }
+        }
+
+        if (LiveTransform is { } transforms)
+        {
+            h = Mix(h, (uint)transforms.Count);
+            for (int i = 0; i < transforms.Count; ++i)
+            {
+                if (transforms[i] is { } arr)
+                {
+                    h = Mix(h, (uint)arr.Length);
+                    for (int j = 0; j < arr.Length; ++j)
+                    {
+                        float? tv = arr[j];
+                        h = Mix(h, tv is { } tf ? (uint)System.BitConverter.SingleToInt32Bits(tf) : 0x7FC00002u);
+                    }
+                }
+                else
+                {
+                    h = Mix(h, 0x9E3779B9ul);
+                }
+            }
+        }
+
+        if (LiveColours is { } colours)
+        {
+            h = Mix(h, (uint)colours.Count);
+            for (int i = 0; i < colours.Count; ++i)
+            {
+                if (colours[i] is { } c)
+                {
+                    h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(c.R));
+                    h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(c.G));
+                    h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(c.B));
+                    h = Mix(h, (uint)System.BitConverter.SingleToInt32Bits(c.A));
+                }
+                else
+                {
+                    h = Mix(h, 0x9E3779B1ul);
+                }
+            }
+        }
+
+        return h;
+    }
 
     private ulong _lastSteppedFrame = ulong.MaxValue;
 
@@ -5010,7 +5215,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     private void LayBlock(Engine_HudTextBlock.Rule rule, Engine_UiSeats.Frame frame)
     {
         // The view it stands in: the whole window for a box of the window's, else this view's seat.
-        Vector2 extent = rule.OnceForTheWindow || frame.IsWhole ? Engine_HudLayout.CanvasExtent(Window) : frame.Extent;
+        Vector2 extent = rule.OnceForTheWindow || frame.IsWhole ? Engine_HudLayout.HudExtent(Window) : Engine_HudLayout.HudExtent(frame.Window);
         float unit = Engine_HudLayout.Scale(extent);
         float drawScale = rule.OnceForTheWindow && !frame.IsWhole ? (frame.Scale > 0f ? unit / frame.Scale : unit) : unit;
 

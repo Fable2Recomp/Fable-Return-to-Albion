@@ -52,7 +52,7 @@ namespace Refii.Models;
 /// </remarks>
 public static class Engine_PipelineWarmup
 {
-    public const string ConfigKey = "android_pipeline_warmup";
+    public const string ConfigKey = "pipeline_warmup";
 
     /// <summary>Copies drawn per region, at most: one for each source and light combination.</summary>
     public const int MaxDraws = 1024;

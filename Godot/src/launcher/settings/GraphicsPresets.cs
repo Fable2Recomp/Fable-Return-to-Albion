@@ -19,7 +19,7 @@ namespace Refii.Launcher.Core;
 /// <c>modern_tone_curve</c>), <c>texture_upscaling_enabled</c>, <c>hdr_output</c>, and
 /// <c>bloom_scale</c> untouched.
 /// </remarks>
-public static class GraphicsPresets
+public static partial class GraphicsPresets
 {
     /// <summary>The <c>refii.toml</c> key storing the selected unified graphics preset.</summary>
     public const string Key = "graphics_preset";
@@ -34,20 +34,18 @@ public static class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 33;
+    public const int Revision = 42;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
-    private const int UltraLowPopInAndEntityTuningRevision = 26;
-    private const int UltraLowDepthCopyAndHdr2DRevision = 27;
 
     private static readonly (string Key, string LegacyDefault)[] PromotedLosslessDefaults =
     {
         // Cross-platform lossless optimizations promoted to on/auto/all by default (revs 22-23).
-        ("android_displacement_in_view", "false"),
-        ("android_displacement_rect", "false"),
-        ("android_lean_tree_streams", "false"),
-        ("android_water_zenith_once", "false"),
+        (Refii.Fx.Engine_DisplacementGate.Key, "false"),
+        (Refii.Fx.Engine_DisplacementRect.Key, "false"),
+        (Refii.Models.Engine_MdlTreeStreams.LeanKey, "false"),
+        (Refii.Level.Engine_WaterZenith.Key, "false"),
         ("lite_bake_variants", "false"),
         ("lite_fable_ambient_off", "false"),
         ("lite_fog_trims", "false"),
@@ -59,10 +57,10 @@ public static class GraphicsPresets
         ("lite_vegetation_folds", "false"),
         ("mesh_auto_lod_far", "false"),
         ("prop_shadow_twin_whole", "false"),
-        ("android_cloth_land_predraw", "false"),
-        ("android_interior_no_sun", "false"),
-        ("android_loh_compaction", "false"),
-        ("android_pipeline_warmup", "false"),
+        (Refii.Physics.Engine_ClothLand.Key, "false"),
+        (Refii.Lighting.Engine_InteriorSun.Key, "false"),
+        ("loh_compaction", "false"),
+        (Refii.Models.Engine_PipelineWarmup.ConfigKey, "false"),
         ("anim_collapse_constant_tracks", "false"),
         ("fx_no_depth_reads", "false"),
         ("fx_prefetch_prepare", "false"),
@@ -116,7 +114,7 @@ public static class GraphicsPresets
     private const string LegacyAndroidHigh = "android_high";
 
     private static readonly IReadOnlyDictionary<string, string> ForwardBalanced =
-        new Dictionary<string, string>(StringComparer.Ordinal)
+        Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [Refii.Models.Engine_ShaderVariant.Key] = "full",
             [Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey] = "false",
@@ -132,8 +130,8 @@ public static class GraphicsPresets
             [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Near,
             [Refii.Level.Engine_AtmosphereExtinctionLut.FogKey] = Refii.Level.Engine_AtmosphereExtinctionLut.FogDefault,
             [Refii.Lighting.Engine_LeanModern.Key] = "false",
-            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "0",
-            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "3",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.04",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey] = "false",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey] = "false",
@@ -146,14 +144,10 @@ public static class GraphicsPresets
             [Refii.Models.Engine_CharacterShading.GroundAoKey] = "near",
             [Refii.Models.Engine_CharacterFarLods.Key] = "0",
             [Refii.Models.Engine_TranslucentPass.Key] = "false",
-            [Refii.Entities.Engine_CharacterLevers.LodBiasKey] = "1",
             [Refii.Entities.Engine_CharacterLevers.FarShadingKey] = "0",
             [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "25",
             ["far_rig_pose_hz"] = "15",
             [Refii.Game.GameEntities.PoseFullRateRadiusKey] = "28",
-            [Refii.Entities.Engine_EntityPropLevers.BatchesKey] = Refii.Entities.Engine_EntityPropLevers.Auto,
-            [Refii.Entities.Engine_EntityPropLevers.LodBiasKey] = "1",
-            [Refii.Entities.Engine_EntityPropLevers.DistanceKey] = "1",
             [Refii.Models.Engine_FurShells.Key] = "0",
             [Refii.Models.Engine_FurShellLods.Key] = "true",
             ["fur_quality"] = "balanced",
@@ -163,52 +157,43 @@ public static class GraphicsPresets
             ["render_scale_percent"] = "100",
             ["hdr_2d"] = "true",
             ["screen_space_aa"] = "fxaa",
+            ["ssao_quality"] = "balanced",
             [Refii.Fx.Engine_FxDepthReads.HardAllKey] = "false",
             ["sdfgi_enabled"] = "false",
             ["gi_half_resolution"] = "true",
             ["volumetric_fog"] = "true",
+            ["volumetric_fog_quality"] = "balanced",
+            ["volumetric_close_range"] = "0",
+            ["volumetric_mid_range"] = "15",
+            ["volumetric_far_range"] = "30",
+            ["volumetric_shaft_limit"] = "16",
+            ["volumetric_far_shaft_limit"] = "48",
             ["water_quality"] = "balanced",
             ["sun_shadows"] = "true",
             ["sun_shadow_map"] = "2048",
             ["sun_shadow_splits"] = "4",
             ["sun_shadow_filter"] = "2",
             ["sun_shadow_distance"] = "120",
-            ["sun_shadow_reach_scale"] = "1",
             ["tree_shadow_reach"] = "stated",
-            ["placed_light_limit"] = "32",
+            ["placed_light_limit"] = "2",
             ["placed_light_shadows"] = "true",
             ["placed_shadow_limit"] = "2",
-            ["lighting_preset"] = "balanced",
-            ["placed_light_range"] = "65.0",
-            ["placed_shadow_range"] = "50.0",
-            ["terrain_ao_resolution"] = "4096",
-            ["static_shadow_resolution"] = "2048",
             ["texture_orm_height_enabled"] = "true",
             ["terrain_normal_maps"] = "true",
-            ["anisotropic_filtering"] = "4",
             ["debanding"] = "true",
-            [Refii.Level.Engine_TreeCards.Key] = "false",
-            [Refii.Level.Engine_TreeCards.StartKey] = "1",
-            ["tree_card_lod"] = "true",
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "true",
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
-            [Refii.Level.Engine_TreeReach.TreeHandoverKey] = "1",
             [Refii.Level.Engine_TreeSwayFar.Key] = "0",
-            ["mesh_lod_pixels"] = "1.25",
             [Refii.Models.Engine_MeshCompression.Key] = "false",
-            [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "false",
-            ["tree_lod_bias"] = "1",
-            ["terrain_lod_bias"] = "1",
-            ["prop_cull_distance_scale"] = "0.85",
-            ["entity_draw_distance_scale"] = "1.5",
+            [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "true",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "1",
             [Refii.Level.Engine_LevelProps.FoliageCellKey] = "0",
             [Refii.Physics.Engine_ClothBody.DistanceScaleKey] = "1.25",
             ["corpse_lifetime_seconds"] = "45",
-        };
+        }, ForwardTier(Balanced));
 
     private static readonly IReadOnlyDictionary<string, string> ForwardUltraLow =
-        WithOverrides(ForwardBalanced, new Dictionary<string, string>(StringComparer.Ordinal)
+        WithOverrides(ForwardBalanced, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [Refii.Models.Engine_ShaderVariant.Key] = "ultra_low",
             [Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey] = "true",
@@ -238,101 +223,100 @@ public static class GraphicsPresets
             [Refii.Models.Engine_CharacterShading.GroundAoKey] = "near",
             [Refii.Models.Engine_CharacterFarLods.Key] = "4",
             [Refii.Models.Engine_TranslucentPass.Key] = "true",
-            [Refii.Entities.Engine_CharacterLevers.LodBiasKey] = "0.5",
             [Refii.Entities.Engine_CharacterLevers.FarShadingKey] = "12",
-            [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "15",
+            [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "0",
             ["far_rig_pose_hz"] = "10",
             [Refii.Game.GameEntities.PoseFullRateRadiusKey] = "15",
-            [Refii.Entities.Engine_EntityPropLevers.BatchesKey] = Refii.Entities.Engine_EntityPropLevers.Cells,
-            [Refii.Entities.Engine_EntityPropLevers.LodBiasKey] = "0.5",
-            [Refii.Entities.Engine_EntityPropLevers.DistanceKey] = "0.6",
             [Refii.Models.Engine_FurShells.Key] = "2",
             [Refii.Models.Engine_FurShellLods.Key] = "true",
-            ["fur_quality"] = "low",
             ["hdr_2d"] = "false",
             ["screen_space_aa"] = "off",
+            ["ssao_quality"] = "low",
             [Refii.Fx.Engine_FxDepthReads.HardAllKey] = "true",
             ["volumetric_fog"] = "false",
+            ["volumetric_fog_quality"] = "low",
+            ["volumetric_close_range"] = "0",
+            ["volumetric_mid_range"] = "0",
+            ["volumetric_far_range"] = "0",
+            ["volumetric_shaft_limit"] = "0",
+            ["volumetric_far_shaft_limit"] = "0",
             ["water_quality"] = "low",
             ["fur_quality"] = "low",
             ["glass_quality"] = "low",
             ["sun_shadows"] = "false",
+            ["sun_shadow_map"] = "1024",
             ["sun_shadow_splits"] = "2",
             ["sun_shadow_filter"] = "2",
             ["sun_shadow_distance"] = "0",
-            ["sun_shadow_reach_scale"] = "0.5",
-            ["placed_light_limit"] = "12",
+            ["placed_light_limit"] = "0",
             ["placed_light_shadows"] = "false",
-            ["placed_shadow_limit"] = "1",
-            ["lighting_preset"] = "performance",
-            ["placed_light_range"] = "45.0",
-            ["placed_shadow_range"] = "30.0",
-            ["terrain_ao_resolution"] = "2048",
+            ["placed_shadow_limit"] = "0",
             ["texture_orm_height_enabled"] = "false",
             ["terrain_normal_maps"] = "false",
-            ["anisotropic_filtering"] = "4",
             ["debanding"] = "false",
-            [Refii.Level.Engine_TreeCards.Key] = "true",
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "true",
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
-            [Refii.Level.Engine_TreeReach.TreeHandoverKey] = "0.5",
             [Refii.Level.Engine_TreeSwayFar.Key] = "150",
-            ["mesh_lod_pixels"] = "1.5",
             [Refii.Models.Engine_MeshCompression.Key] = "true",
             [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "true",
-            ["tree_lod_bias"] = "1",
-            ["terrain_lod_bias"] = "1",
-            ["prop_cull_distance_scale"] = "0.7",
-            ["entity_draw_distance_scale"] = "1",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "0.25",
             [Refii.Level.Engine_LevelProps.FoliageCellKey] = "16",
             [Refii.Physics.Engine_ClothBody.DistanceScaleKey] = "0.5",
             ["corpse_lifetime_seconds"] = "0",
-        });
+        }, ForwardTier(UltraLow)));
 
     private static readonly IReadOnlyDictionary<string, string> ForwardLow =
-        WithOverrides(ForwardBalanced, new Dictionary<string, string>(StringComparer.Ordinal)
+        WithOverrides(ForwardBalanced, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [Refii.Models.Engine_ShaderVariant.Key] = "lite",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "2",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.06",
+            ["screen_space_aa"] = "fxaa",
+            ["ssao_quality"] = "low",
             ["volumetric_fog"] = "false",
+            ["volumetric_fog_quality"] = "low",
+            ["volumetric_close_range"] = "0",
+            ["volumetric_mid_range"] = "0",
+            ["volumetric_far_range"] = "25",
+            ["volumetric_shaft_limit"] = "16",
+            ["volumetric_far_shaft_limit"] = "48",
             ["water_quality"] = "low",
             ["fur_quality"] = "low",
-            ["glass_quality"] = "low",
+            ["glass_quality"] = "balanced",
+            ["sun_shadow_map"] = "1024",
             ["sun_shadow_splits"] = "2",
             ["sun_shadow_filter"] = "2",
-            ["sun_shadow_distance"] = "100",
-            ["placed_light_limit"] = "16",
+            ["sun_shadow_distance"] = "80",
+            ["placed_light_limit"] = "1",
             ["placed_shadow_limit"] = "1",
-            ["lighting_preset"] = "performance",
-            ["placed_light_range"] = "45.0",
-            ["placed_shadow_range"] = "30.0",
-            ["terrain_ao_resolution"] = "2048",
             ["texture_orm_height_enabled"] = "false",
-            ["anisotropic_filtering"] = "4",
-            ["debanding"] = "false",
-            [Refii.Level.Engine_TreeCards.Key] = "true",
+            ["debanding"] = "true",
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "true",
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
-            ["mesh_lod_pixels"] = "2",
             [Refii.Models.Engine_MeshCompression.Key] = "true",
             [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "true",
-            ["prop_cull_distance_scale"] = "0.65",
-            ["entity_draw_distance_scale"] = "1",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "0.75",
             [Refii.Physics.Engine_ClothBody.DistanceScaleKey] = "0.75",
             ["corpse_lifetime_seconds"] = "10",
-        });
+        }, ForwardTier(Low)));
 
     private static readonly IReadOnlyDictionary<string, string> ForwardHigh =
-        WithOverrides(ForwardBalanced, new Dictionary<string, string>(StringComparer.Ordinal)
+        WithOverrides(ForwardBalanced, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["screen_space_aa"] = "smaa",
-            ["sdfgi_enabled"] = "true",
+            ["ssao_quality"] = "high",
+            ["volumetric_fog_quality"] = "high",
+            ["volumetric_close_range"] = "5",
+            ["volumetric_mid_range"] = "30",
+            ["volumetric_far_range"] = "60",
+            ["volumetric_shaft_limit"] = "16",
+            ["volumetric_far_shaft_limit"] = "48",
             ["water_quality"] = "high",
             ["fur_quality"] = "high",
             ["glass_quality"] = "high",
             ["sun_shadow_map"] = "4096",
-            ["sun_shadow_filter"] = "4",
+            ["sun_shadow_splits"] = "4",
+            ["sun_shadow_filter"] = "3",
             ["sun_shadow_distance"] = "200",
             [Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "0",
             ["far_rig_pose_hz"] = "0",
@@ -340,45 +324,44 @@ public static class GraphicsPresets
             [Refii.Models.Engine_FurShells.Key] = "0",
             [Refii.Models.Engine_FurShellLods.Key] = "false",
             ["tree_shadow_reach"] = "full",
-            ["placed_light_limit"] = "48",
-            ["placed_shadow_limit"] = "4",
-            ["anisotropic_filtering"] = "16",
+            ["placed_light_limit"] = "3",
+            ["placed_shadow_limit"] = "3",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "4",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.02",
+            [Refii.Models.Engine_MdlAutoLod.SkinnedKey] = "false",
             ["debanding"] = "true",
-            ["tree_card_lod"] = "false",
-            ["mesh_lod_pixels"] = "1",
-            ["prop_cull_distance_scale"] = "1",
-            ["entity_draw_distance_scale"] = "2",
             [Refii.Physics.Engine_ClothBody.DistanceScaleKey] = "2",
             ["corpse_lifetime_seconds"] = "120",
-        });
+        }, ForwardTier(High)));
 
     private static readonly IReadOnlyDictionary<string, string> ForwardUltra =
-        WithOverrides(ForwardHigh, new Dictionary<string, string>(StringComparer.Ordinal)
+        WithOverrides(ForwardHigh, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["gi_half_resolution"] = "false",
+            ["ssao_quality"] = "ultra",
+            ["volumetric_fog_quality"] = "ultra",
+            ["volumetric_close_range"] = "10",
+            ["volumetric_mid_range"] = "60",
+            ["volumetric_far_range"] = "150",
+            ["volumetric_shaft_limit"] = "16",
+            ["volumetric_far_shaft_limit"] = "64",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "0",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0",
             ["water_quality"] = "ultra",
             ["fur_quality"] = "ultra",
             ["glass_quality"] = "ultra",
             ["sun_shadow_map"] = "8192",
             ["sun_shadow_filter"] = "5",
-            ["sun_shadow_distance"] = "250",
-            ["placed_light_limit"] = "0",
-            ["placed_shadow_limit"] = "8",
-            ["lighting_preset"] = "quality",
-            ["placed_light_range"] = "85.0",
-            ["placed_shadow_range"] = "70.0",
-            ["terrain_ao_resolution"] = "8192",
-            ["static_shadow_resolution"] = "4096",
-            ["anisotropic_filtering"] = "16",
-            ["mesh_lod_pixels"] = "0.75",
-            ["prop_cull_distance_scale"] = "1.25",
-            ["entity_draw_distance_scale"] = "2.5",
+            ["sun_shadow_distance"] = "280",
+            ["sun_shadow_splits"] = "4",
+            ["placed_light_limit"] = "4",
+            ["placed_shadow_limit"] = "4",
             [Refii.Physics.Engine_ClothBody.DistanceScaleKey] = "3",
             ["corpse_lifetime_seconds"] = "300",
-        });
+        }, ForwardTier(Ultra)));
 
     private static readonly IReadOnlyDictionary<string, string> MobileBalancedBase =
-        new Dictionary<string, string>(StringComparer.Ordinal)
+        Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["render_scale_percent"] = "50",
             ["hdr_2d"] = "false",
@@ -386,15 +369,10 @@ public static class GraphicsPresets
             ["water_quality"] = "low",
             ["fur_quality"] = "low",
             ["glass_quality"] = "low",
-            ["anisotropic_filtering"] = "2",
-            ["entity_draw_distance_scale"] = "1",
+            ["anisotropic_filtering"] = "16",
             ["corpse_lifetime_seconds"] = "20",
             ["tree_shadow_reach"] = "stated",
-            ["mesh_lod_pixels"] = "2",
-            ["tree_lod_bias"] = "0.75",
-            ["terrain_lod_bias"] = "1",
             [Refii.Level.Engine_TreeSwayFar.Key] = "150",
-            ["prop_cull_distance_scale"] = "0.5",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "0.75",
             [Refii.Level.Engine_LevelProps.FoliageCellKey] = "0",
             ["terrain_normal_maps"] = "false",
@@ -404,14 +382,14 @@ public static class GraphicsPresets
             ["sun_shadow_map"] = "2048",
             ["sun_shadow_filter"] = "2",
             [Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey] = "false",
-            ["placed_light_limit"] = "16",
+            ["placed_light_limit"] = "1",
+            ["placed_shadow_limit"] = "1",
             ["placed_light_shadows"] = "false",
             ["placed_light_range"] = "45.0",
             ["placed_shadow_range"] = "30.0",
             ["tree_card_lod"] = "true",
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "true",
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "true",
-            [Refii.Level.Engine_TreeReach.TreeHandoverKey] = "1",
             [Refii.Level.Engine_TreeCards.Key] = "true",
             [Refii.Level.Engine_TreeCards.StartKey] = "1",
             [Refii.Models.Engine_ShaderVariant.WorldVertexKey] = "false",
@@ -423,8 +401,8 @@ public static class GraphicsPresets
             [Refii.Models.Engine_MobileCutoutPrepass.Key] = "false",
             [Refii.Lighting.Engine_LeanModern.Key] = "true",
             [Refii.Fx.Engine_FxDepthReads.HardAllKey] = "false",
-            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "0",
-            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMaxLayersKey] = "4",
+            [Refii.Models.Engine_ShaderSpecialisation.TerrainMinWeightKey] = "0.02",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainCliffSharpnessKey] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainTrilinearKey] = "false",
             [Refii.Models.Engine_ShaderSpecialisation.TerrainVertexFogKey] = "false",
@@ -433,27 +411,24 @@ public static class GraphicsPresets
             [Refii.Models.Engine_LeanVaryings.PropFragmentWorldKey] = "false",
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "false",
             [Refii.Models.Engine_ShaderVariant.FoldModernModelKey] = "false",
-        };
+        }, MobileTier(Balanced));
 
     private static readonly IReadOnlyDictionary<string, string> MobileUltraLowBase =
-        WithOverrides(MobileBalancedBase, new Dictionary<string, string>(StringComparer.Ordinal)
+        WithOverrides(MobileBalancedBase, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["render_scale_percent"] = "40",
             [Refii.Models.Engine_ShaderVariant.Key] = "ultra_low",
+            ["anisotropic_filtering"] = "4",
             ["sun_shadow_distance"] = "0",
-            ["placed_light_limit"] = "4",
-            ["prop_cull_distance_scale"] = "0.4",
-            ["mesh_lod_pixels"] = "4",
+            ["placed_light_limit"] = "0",
+            ["placed_shadow_limit"] = "0",
             ["corpse_lifetime_seconds"] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey] = "true",
-            ["tree_lod_bias"] = "0.5",
-            ["terrain_lod_bias"] = "0.5",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "0.25",
             [Refii.Level.Engine_LevelProps.FoliageCellKey] = "16",
             [Refii.Models.Engine_ShaderVariant.WorldVertexKey] = "true",
             [Refii.Models.Engine_ShaderVariant.NormalMapsKey] = "off",
             [Refii.Models.Engine_FlatLeaves.Key] = "true",
-            [Refii.Level.Engine_TreeReach.TreeHandoverKey] = "0.5",
             [Refii.Models.Engine_VertexLitProps.Key] = "true",
             [Refii.Models.Engine_VertexLitProps.NoSpecularKey] = "true",
             [Refii.Models.Engine_FlatCutouts.Key] = "true",
@@ -468,50 +443,47 @@ public static class GraphicsPresets
             [Refii.Models.Engine_LeanVaryings.PackLightmapUvKey] = "true",
             [Refii.Models.Engine_GroundShading.Key] = Refii.Models.Engine_GroundShading.Near,
             [Refii.Fx.Engine_FxDepthReads.HardAllKey] = "true",
-        });
+        }, MobileTier(UltraLow)));
 
     private static readonly IReadOnlyDictionary<string, string> MobileLowBase =
-        WithOverrides(MobileBalancedBase, new Dictionary<string, string>(StringComparer.Ordinal)
+        WithOverrides(MobileBalancedBase, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["render_scale_percent"] = "45",
+            ["anisotropic_filtering"] = "8",
             ["sun_shadow_distance"] = "0",
             [Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey] = "true",
-            ["placed_light_limit"] = "8",
-            ["mesh_lod_pixels"] = "3",
+            ["placed_light_limit"] = "0",
+            ["placed_shadow_limit"] = "0",
             ["corpse_lifetime_seconds"] = "10",
-            ["tree_lod_bias"] = "0.5",
-            ["terrain_lod_bias"] = "0.75",
             [Refii.Models.Engine_FlatCutouts.Key] = "true",
             [Refii.Models.Engine_MobileCutoutPrepass.Key] = "true",
-        });
+        }, MobileTier(Low)));
 
     private static readonly IReadOnlyDictionary<string, string> MobileHighBase =
-        WithOverrides(MobileBalancedBase, new Dictionary<string, string>(StringComparer.Ordinal)
+        WithOverrides(MobileBalancedBase, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["render_scale_percent"] = "67",
             ["water_quality"] = "balanced",
             ["fur_quality"] = "balanced",
             ["glass_quality"] = "balanced",
-            ["anisotropic_filtering"] = "4",
+            ["anisotropic_filtering"] = "16",
             [Refii.Level.Engine_TreeCards.StartKey] = "3",
             [Refii.Models.Engine_TreeCardLods.ClusterKey] = "false",
             [Refii.Models.Engine_TreeCardLods.TrunkKey] = "false",
-            ["mesh_lod_pixels"] = "1",
-            ["prop_cull_distance_scale"] = "1",
             ["corpse_lifetime_seconds"] = "45",
             ["sun_shadow_distance"] = "120",
             ["sun_shadow_reach_scale"] = "1",
             ["sun_shadow_filter"] = "3",
-            ["placed_light_limit"] = "32",
+            ["placed_light_limit"] = "1",
+            ["placed_shadow_limit"] = "1",
             ["placed_light_range"] = "65.0",
-            ["tree_lod_bias"] = "1",
             [Refii.Level.Engine_LevelProps.FoliageDensityKey] = "1",
             [Refii.Level.Engine_TreeSwayFar.Key] = "0",
             ["terrain_normal_maps"] = "true",
-        });
+        }, MobileTier(High)));
 
     private static readonly IReadOnlyDictionary<string, string> MobileUltraBase =
-        WithOverrides(MobileHighBase, new Dictionary<string, string>(StringComparer.Ordinal)
+        WithOverrides(MobileHighBase, Merge(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["render_scale_percent"] = "85",
             [Refii.Models.Engine_ShaderVariant.Key] = "full",
@@ -519,16 +491,17 @@ public static class GraphicsPresets
             ["water_quality"] = "high",
             ["fur_quality"] = "high",
             ["glass_quality"] = "high",
-            ["anisotropic_filtering"] = "8",
+            ["anisotropic_filtering"] = "16",
             ["sun_shadows"] = "true",
             ["sun_shadow_distance"] = "200",
             ["sun_shadow_map"] = "4096",
             ["tree_shadow_reach"] = "full",
+            ["placed_light_limit"] = "2",
+            ["placed_shadow_limit"] = "2",
             [Refii.Level.Engine_TreeCards.Key] = "false",
             ["tree_card_lod"] = "false",
-            ["entity_draw_distance_scale"] = "1.5",
             ["corpse_lifetime_seconds"] = "120",
-        });
+        }, MobileTier(Ultra)));
 
     private static readonly IReadOnlyDictionary<string, string> TouchBalanced = WithExtra(MobileBalancedBase, Refii.Game.GameCanvasResolution.Key, "false");
     private static readonly IReadOnlyDictionary<string, string> TouchUltraLow = WithExtra(MobileUltraLowBase, Refii.Game.GameCanvasResolution.Key, "true");
@@ -578,16 +551,16 @@ public static class GraphicsPresets
         bool mobile = IsMobileProfile(capabilities);
         return Canonical(preset) switch
         {
-            UltraLow when mobile => "40% resolution, Ultra Low shaders (unshaded leaves & cut-outs, vertex-lit props, flat bumps), 4 lamps & tree billboards for maximum FPS.",
-            UltraLow => "Native 100%, Ultra Low shaders (no-specular props, flat leaves & cut-outs, shadowless), lean characters, tree billboards & 25% foliage for integrated GPUs.",
-            Low when mobile => "45% resolution, Lite shaders (normal maps on, depth-first hedges), 8 lamps & tree billboards — balanced mobile endurance.",
-            Low => "Native 100%, Lite shaders, fast static shadows, fog off & 1 cubemap lamp shadow — high FPS on entry-level GPUs.",
-            Balanced when mobile => "50% resolution, Lite shaders, 2048 sun shadows where cast, 16 lamps, 75% foliage & tree billboards.",
-            Balanced => "Native 100%, Full shaders, volumetric fog, 2048 sun shadows & 2 cubemap lamp shadows — crisp 60 FPS target.",
-            High when mobile => "67% resolution, 120 m 3-cascade-grade sun shadows, 32 lamps, full foliage, terrain bumps & distant billboards.",
-            High => "Native 100%, SMAA, real-time SDFGI global illumination, 4096 sun & 4 cubemap lamp shadows — recommended for discrete GPUs.",
-            Ultra when mobile => "85% resolution, Full shaders, HDR 2D color, High water, 200 m 4096 sun shadows & real distant trees.",
-            Ultra => "Native 100%, full-res SDFGI, 8192 4-cascade sun shadows, 8 cubemap lamp shadows & extended draw reach.",
+            UltraLow when mobile => "40% resolution, Ultra Low shaders (unshaded leaves & cut-outs, vertex-lit props, flat bumps), 2 hero lamps & baked GI for maximum FPS.",
+            UltraLow => "Native 100%, Ultra Low shaders, baked GI + 2 hero lamps, 4x AF & 25% foliage for integrated GPUs.",
+            Low when mobile => "45% resolution, Lite shaders, baked GI + 3 hero lamps & tree billboards — balanced mobile endurance.",
+            Low => "Native 100%, Lite shaders, baked GI + 3 hero lamps, 1024 sun shadows, fog/SSAO off — >60 FPS iGPU target.",
+            Balanced when mobile => "50% resolution, Lite shaders, 2048 sun shadows where cast, baked GI + 4 hero lamps & tree billboards.",
+            Balanced => "Native 100%, Full shaders, FXAA, 8x AF, optimized fog/GTAO, 2048 sun shadows & baked GI + 4 hero lamps.",
+            High when mobile => "67% resolution, 120 m 2-cascade sun shadows, baked GI + 5 hero lamps, full foliage & terrain bumps.",
+            High => "Native 100%, SMAA, 16x AF, 4096 sun & 2 lamp shadows, baked GI + 5 hero lamps — recommended for discrete GPUs.",
+            Ultra when mobile => "85% resolution, Full shaders, HDR 2D color, High water, 200 m 4096 sun shadows & baked GI + 7 hero lamps.",
+            Ultra => "Native 100%, maximum quality visuals: 8192 4-cascade sun shadows, full-res GTAO, ultra water/fur/glass & baked GI + 7 hero lamps.",
             _ => "One or more graphics or display scaling settings have been customized individually.",
         };
     }
@@ -748,6 +721,7 @@ public static class GraphicsPresets
     /// <summary>Upgrades configurations under explicit <paramref name="capabilities"/>.</summary>
     public static bool Upgrade(IDictionary<string, string> values, SettingCapabilities capabilities)
     {
+        bool migrated = MigrateRenamedAndRetiredKeys(values);
         string currentRev = Revision.ToString(CultureInfo.InvariantCulture);
         int revision = 0;
         string preset;
@@ -756,7 +730,7 @@ public static class GraphicsPresets
         {
             if (!values.TryGetValue(LegacyDesktopKey, out string? legacyDesktop))
             {
-                return false;
+                return migrated;
             }
 
             preset = legacyDesktop;
@@ -767,7 +741,8 @@ public static class GraphicsPresets
                 int.TryParse(storedRev, NumberStyles.Integer, CultureInfo.InvariantCulture, out revision);
             if (hasRevision && revision >= Revision)
             {
-                return revision == Revision && AndroidGraphicsPresets.UpgradeSharedPreset(values, capabilities);
+                bool sharedChanged = revision == Revision && AndroidGraphicsPresets.UpgradeSharedPreset(values, capabilities);
+                return migrated || sharedChanged;
             }
 
             preset = values[Key];
@@ -776,26 +751,6 @@ public static class GraphicsPresets
         string canonical = Canonical(preset);
         values.Remove(LegacyDesktopKey);
         values.Remove(LegacyDesktopRevisionKey);
-        values.Remove("omni_shadow_mode");
-        values.Remove("android_modern_lighting");
-
-        if (values.TryGetValue(Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey, out string? legacyTier))
-        {
-            if (!values.ContainsKey(Refii.Core.Engine_MemoryTier.LowRamModeKey))
-            {
-                values[Refii.Core.Engine_MemoryTier.LowRamModeKey] = legacyTier;
-            }
-            values.Remove(Refii.Core.Engine_MemoryTier.LegacyLowRamModeKey);
-        }
-
-        if (values.TryGetValue(Refii.Fx.Engine_FxDepthReads.LegacyHardAllKey, out string? legacyHardAll))
-        {
-            if (!values.ContainsKey(Refii.Fx.Engine_FxDepthReads.HardAllKey))
-            {
-                values[Refii.Fx.Engine_FxDepthReads.HardAllKey] = legacyHardAll;
-            }
-            values.Remove(Refii.Fx.Engine_FxDepthReads.LegacyHardAllKey);
-        }
 
         if (canonical == UltraLow && revision < LowRamTierRevision &&
             values.TryGetValue(Refii.Core.Engine_MemoryTier.LowRamModeKey, out string? tier) &&
@@ -807,19 +762,6 @@ public static class GraphicsPresets
         if (revision < PromotedLosslessDefaultsRevision)
         {
             MigratePromotedLosslessDefaults(values, capabilities);
-        }
-
-        if (revision < UltraLowPopInAndEntityTuningRevision)
-        {
-            if (values.TryGetValue("entity_still_reconcile_scale", out string? scale) && SameValue(scale, "1"))
-            {
-                values["entity_still_reconcile_scale"] = "4";
-            }
-
-            if (values.TryGetValue(Refii.Entities.Engine_EntityPropLevers.CellKey, out string? cell) && SameValue(cell, "8"))
-            {
-                values[Refii.Entities.Engine_EntityPropLevers.CellKey] = "24";
-            }
         }
 
         if (canonical != Custom) AndroidPhoneLauncher.UpgradeLightingDefaults(values, capabilities);

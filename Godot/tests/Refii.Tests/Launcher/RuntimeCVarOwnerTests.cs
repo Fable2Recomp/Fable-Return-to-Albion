@@ -185,7 +185,7 @@ public class RuntimeCVarOwnerTests
 
 		foreach (string shared in new[]
 				 {
-					 "log_level", "user_language", "camera_invert_y", "lighting_preset", "hdr_output",
+					 "log_level", "user_language", "camera_invert_x", GraphicsPresets.Key, "hdr_output",
 					 "coop_screen_mode", "coop_split_screen_orientation",
 					 "display_resolution", "mouse_input", "texture_upscaling_enabled",
 					 "mouse_sensitivity", "discord_presence", "fx_live_effects",

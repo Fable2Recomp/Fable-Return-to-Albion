@@ -148,6 +148,25 @@ public partial class GameDevTabCulling : GameDevTab
         AddChild(tablesSplit);
     }
 
+    public override void _Notification(int what)
+    {
+        base._Notification(what);
+        if ((long)what == NotificationVisibilityChanged && !IsVisibleInTree() && Engine_CullingAudit.DeepAuditEnabled)
+        {
+            Engine_CullingAudit.DeepAuditEnabled = false;
+            _deepAuditCheck.SetPressedNoSignal(false);
+        }
+    }
+
+    public override void _ExitTree()
+    {
+        base._ExitTree();
+        if (Engine_CullingAudit.DeepAuditEnabled)
+        {
+            Engine_CullingAudit.DeepAuditEnabled = false;
+        }
+    }
+
     public override void Refresh()
     {
         if (_deepAuditCheck.ButtonPressed != Engine_CullingAudit.DeepAuditEnabled)

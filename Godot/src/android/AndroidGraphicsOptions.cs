@@ -79,24 +79,30 @@ public static class AndroidGraphicsOptions
         {
             Linked = new[]
             {
-                ("tree_lod_bias", new[] { "0.5", "0.5", "0.75", "1", "1", "1" }),
-                ("terrain_lod_bias", new[] { "0.5", "0.75", "1", "1", "1", "1" }),
+                ("tree_lod_bias", new[] { "0.5", "0.6", "0.75", "1", "1.25", "1.5" }),
+                ("terrain_lod_bias", new[] { "0.5", "0.75", "1", "1.25", "1.5", "1.75" }),
             },
         },
         // 0 lifts the size culling altogether.
         new("prop_cull_distance_scale", "Object distance", AndroidGraphicsImpact.Medium,
             "How far away small objects (crates, barrels, produce, furniture, fences) are still drawn, as a share of the PC version's distances. All draws every object at any distance.",
-            new[] { "0.4", "0.5", "0.6", "0.8", "1", "1.25", "1.5", "2", "0" },
-            v => v == 0 ? "All" : Number(v * 100) + "%"),
+            new[] { "0.45", "0.6", "0.8", "1", "1.15", "1.5", "2", "0" },
+            v => v == 0 ? "All" : Number(v * 100) + "%")
+        {
+            Linked = new[]
+            {
+                ("prop_draw_distance_scale", new[] { "0.6", "0.75", "0.9", "1", "1.25", "1.5", "1.75", "1.75" }),
+            },
+        },
         // 0 keeps every tree's stated reach (up to about a kilometre).
         new("tree_far_reach", "Tree distance", AndroidGraphicsImpact.Medium,
             "How far away trees are still drawn. Distant trees are many small leaves, which an older phone pays for whatever the resolution; a shorter distance thins the far tree line. With far trees drawn as pictures it costs little.",
             new[] { "200", "250", "300", "350", "500", "0" },
             v => v == 0 ? "All" : Number(v) + " m"),
-        // A share of each tree's stated hand-over distance, held at 40 m or more (Engine_TreeReach).
+        // A share of each tree's stated hand-over distance, held at 40 m or more for scale < 1 (Engine_TreeReach).
         new(Refii.Level.Engine_TreeReach.TreeHandoverKey, "Full-detail tree distance", AndroidGraphicsImpact.Medium,
             "How far away trees keep their full models before the game's simpler far models take over, as a share of the usual distance. Lower is faster in forests; nearby trees look a little plainer.",
-            new[] { "0.5", "0.75", "1" },
+            new[] { "0.5", "0.75", "1", "1.15", "1.35" },
             v => Number(v * 100) + "%"),
         new(Refii.Level.Engine_LevelProps.FoliageDensityKey, "Plant density", AndroidGraphicsImpact.Medium,
             "How much of the grass, ferns and nettles is drawn, thinned evenly. Trees stay whole. Takes effect at the next loading screen.",
@@ -125,13 +131,13 @@ public static class AndroidGraphicsOptions
             Needs = "sun_shadow_distance",
         },
         // 0 lights every one within the range. The range moves with the count: the presets reach further
-        // only once 32 or more are lit.
+        // as dynamic hero lamps increase alongside baked GI.
         new("placed_light_limit", "Lamps", AndroidGraphicsImpact.Low,
-            "How many of the nearest lamps, torches and fires light their surroundings at once, and from how far; the rest fade out until you come near. All lights every one.",
-            new[] { "4", "8", "16", "24", "32", "48", "0" },
-            v => v == 0 ? "All" : Number(v))
+            "How many of the nearest lamps, torches and fires light their surroundings at once, and from how far; the rest are covered by baked lighting until you come near.",
+            new[] { "0", "1", "2", "3", "4", "16", "32" },
+            v => v == 0 ? "0" : Number(v))
         {
-            Linked = new[] { ("placed_light_range", new[] { "45.0", "45.0", "45.0", "45.0", "65.0", "65.0", "85.0" }) },
+            Linked = new[] { ("placed_light_range", new[] { "40.0", "55.0", "65.0", "65.0", "65.0", "65.0", "65.0" }) },
         },
         new("placed_light_shadows", "Lamp shadows", AndroidGraphicsImpact.High,
             "Lets lamps and torches near you cast moving shadows. Each one draws its own shadow, so it costs a lot.",
@@ -250,17 +256,12 @@ internal static class AndroidGraphicsPresets
         Set(Refii.Models.Engine_ShaderVariant.Key, "ultra_low", "lite", "lite", "lite", "lite");
         Set("water_quality", "low", "low", "low", "balanced", "high");
         Set("fur_quality", "low", "low", "low", "balanced", "high");
-        Set("glass_quality", "low", "low", "low", "balanced", "high");
-        Set("anisotropic_filtering", "2", "2", "4", "8", "16");
+        Set("glass_quality", "low", "balanced", "balanced", "high", "high");
+        Set("anisotropic_filtering", "4", "8", "16", "16", "16");
 
-        All("entity_draw_distance_scale", "1");
         Set("corpse_lifetime_seconds", "10", "15", "25", "45", "120");
         All("tree_shadow_reach", "stated");
-        Set("mesh_lod_pixels", "4", "3", "2", "1", "0.75");
-        Set("tree_lod_bias", "0.5", "0.5", "0.75", "1", "1");
-        Set("terrain_lod_bias", "0.5", "0.75", "1", "1", "1");
         Set(Refii.Level.Engine_TreeSwayFar.Key, "150", "150", "150", "0", "0");
-        Set("prop_cull_distance_scale", "0.5", "0.6", "0.8", "1", "1");
         Set(Refii.Level.Engine_LevelProps.FoliageDensityKey, "0.75", "0.75", "0.75", "1", "1");
         Set(Refii.Level.Engine_LevelProps.FoliageCellKey, "16", "16", "0", "0", "0");
         Set("terrain_normal_maps", "false", "false", "false", "true", "true");
@@ -271,16 +272,15 @@ internal static class AndroidGraphicsPresets
         Set("sun_shadow_map", "1024", "1024", "1024", "2048", "2048");
         Set("sun_shadow_filter", "0", "0", "1", "2", "2");
         Set(Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey, "true", "true", "false", "false", "false");
-        Set("placed_light_limit", "4", "8", "24", "32", "32");
+        Set("placed_light_limit", "0", "0", "1", "1", "2");
         All("placed_light_shadows", "false");
-        Set("placed_light_range", "45.0", "45.0", "45.0", "65.0", "65.0");
-        All("placed_shadow_limit", "2");
+        Set("placed_light_range", "40.0", "40.0", "55.0", "55.0", "65.0");
+        Set("placed_shadow_limit", "0", "0", "1", "1", "2");
         All("placed_shadow_range", "30.0");
 
         All("tree_card_lod", "true");
         All(Refii.Models.Engine_TreeCardLods.ClusterKey, "true");
         All(Refii.Models.Engine_TreeCardLods.TrunkKey, "true");
-        Set(Refii.Level.Engine_TreeReach.TreeHandoverKey, "0.5", "0.75", "1", "1", "1");
         All(Refii.Level.Engine_TreeCards.Key, "true");
         Set(Refii.Level.Engine_TreeCards.StartKey, "1", "1", "1", "1.5", "1.5");
 
@@ -305,9 +305,9 @@ internal static class AndroidGraphicsPresets
         Set(Refii.Models.Engine_LeanVaryings.PackLightmapUvKey, "true", "false", "false", "false", "false");
         Set(Refii.Models.Engine_ShaderVariant.FoldModernModelKey, "true", "false", "false", "false", "false");
 
-        Set(Refii.Entities.Engine_CharacterLevers.LodBiasKey, "0.5", "0.75", "1", "1", "1");
         Set(Refii.Entities.Engine_CharacterLevers.FarShadingKey, "12", "18", "0", "0", "0");
         Set(Refii.Entities.Engine_CharacterLevers.FarSinglePassKey, "15", "20", "25", "40", "0");
+        GraphicsPresets.ApplyMobileTierTable(UltraLow, Low, Balanced, High, Ultra);
     }
 
     private static void All(string key, string value) => Set(key, value, value, value, value, value);
@@ -375,11 +375,11 @@ internal static class AndroidGraphicsPresets
     /// <param name="preset">Canonical preset name.</param>
     internal static string? Summary(string preset) => preset switch
     {
-        GraphicsPresets.UltraLow => "40% of 720p, simple surfaces and leaves, 4 lamps and no moving sun shadows.",
-        GraphicsPresets.Low => "45% of 720p, surface detail, 8 lamps and no moving sun shadows.",
-        GraphicsPresets.Balanced => "50% of 720p, 24 lamps and up to 50 m of sun shadows.",
-        GraphicsPresets.High => "67% of screen resolution, full foliage, detailed terrain, 32 lamps and up to 100 m of sun shadows.",
-        GraphicsPresets.Ultra => "75% of screen resolution, finer meshes, high-quality water, fur and glass, 16× filtering and 100 m of sun shadows.",
+        GraphicsPresets.UltraLow => "40% of 720p, simple surfaces and leaves, baked lighting and no moving sun shadows.",
+        GraphicsPresets.Low => "45% of 720p, surface detail, baked lighting and no moving sun shadows.",
+        GraphicsPresets.Balanced => "50% of 720p, 1 hero lamp + baked lighting and up to 50 m of sun shadows.",
+        GraphicsPresets.High => "67% of screen resolution, full foliage, detailed terrain, 1 hero lamp + baked lighting and up to 100 m of sun shadows.",
+        GraphicsPresets.Ultra => "75% of screen resolution, finer meshes, high-quality water, fur and glass, 16× filtering, 2 hero lamps and 100 m of sun shadows.",
         _ => null,
     };
 }

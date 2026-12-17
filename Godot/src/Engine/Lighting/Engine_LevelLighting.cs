@@ -189,60 +189,216 @@ public static class Engine_LevelLighting
 		return light;
 	}
 
-	private static float? _sunScale;
+	private static string? _volumetricFogQuality;
+	private static (int Size, int Depth) _lastVolumetricFogGrid = (-1, -1);
 
 	public static void ReloadConfig()
 	{
 		_sunFarDepth = null;
 		_activeSunShadowDistance = null;
 		_sunSplits = null;
-		_sunScale = null;
 		_giHalfResolution = null;
 		_sdfgiEnabled = null;
+		_volumetricFogQuality = null;
 		SunShadowMap = ReadSunShadowMap();
+		Engine_ScreenSpaceAoEffect.ReloadConfig();
+		Engine_VolumetricLightShafts.ReloadConfig();
+	}
+
+	/// <summary>Resolves the 3D Volumetric Fog froxel dimensions `(size, depth)` from <c>volumetric_fog_quality</c>. Pure.</summary>
+	public static (int Size, int Depth) ResolveVolumetricFogGrid(string? quality) =>
+		quality?.Trim().ToLowerInvariant() switch
+		{
+			"high" => (64, 48),
+			"ultra" => (64, 64),
+			_ => (48, 48),
+		};
+
+	internal static string VolumetricFogQuality
+	{
+		get
+		{
+			if (_volumetricFogQuality is null)
+			{
+				try
+				{
+					_volumetricFogQuality = Refii.Core.Engine_RefiiConfig.String(
+						Refii.Core.Engine_RefiiConfig.Read(out _), "volumetric_fog_quality", "balanced");
+				}
+				catch (System.Exception)
+				{
+					_volumetricFogQuality = "balanced";
+				}
+			}
+
+			return _volumetricFogQuality;
+		}
 	}
 
 	public static void ApplyWeatherSun(DirectionalLight3D light, LightingFrame frame)
 	{
-		float energy = (Refii.Level.Engine_DynamicSkyLighting.OverridesSun
+		float activeToneCurveSunMultiplier = ActiveToneCurveSunMultiplier;
+		float baseEnergy = Refii.Level.Engine_DynamicSkyLighting.OverridesSun
 			? Refii.Level.Engine_DynamicSkyLighting.SunEnergy
-			: frame.SunEnergy * Refii.Level.Engine_DynamicSkyLighting.SunTransmission) * SunScale;
+			: frame.SunEnergy * Refii.Level.Engine_DynamicSkyLighting.SunTransmission;
+		float celestialEnergy = ComputeModernCelestialEnergy(
+			baseEnergy,
+			Engine_LightingFrame.ModernModel,
+			frame.HasSky,
+			frame.SunDirection[1],
+			frame.LightDirection[1]);
+		float energy = celestialEnergy * activeToneCurveSunMultiplier;
 		if (light.LightEnergy != energy) light.LightEnergy = energy;
 		if (Refii.Level.Engine_DynamicSkyLighting.OverridesSun)
 		{
 			Vector3 colour = Refii.Level.Engine_DynamicSkyLighting.SunColour;
-			var linear = new Color(colour.X, colour.Y, colour.Z);
+			Color linear = ResolveModernCelestialColour(
+				new Color(colour.X, colour.Y, colour.Z),
+				frame.SunDirection[1],
+				frame.LightDirection[1],
+				Engine_LightingFrame.ModernModel);
 			if (light.LightColor != Engine_LightColour.ForGodot(linear)) Engine_LightColour.Apply(light, linear);
 		}
 	}
 
 	/// <summary>
-	/// The remaster's `sun_light_scale`. The shipped balance keeps the direct sun mild against
-	/// the bakes — people and ground barely react to it — and the user asked for the opposite.
-	/// 1.0 is the shipped energy exactly.
+	/// Internal daylight boost matching the calibration pattern of <c>Engine_LevelLights.ModernBaseEnergyScale</c>
+	/// delivering crisp physical HDR sunlight radiance without slamming daytime auto-exposure or
+	/// crushing shadows, while leaving sky-less caves and Classic mode untouched.
 	/// </summary>
-	private static float SunScale
-	{
-		get
-		{
-			if (_sunScale is null)
-			{
-				try
-				{
-					_sunScale = Math.Clamp(
-						Refii.Core.Engine_RefiiConfig.Float(
-							Refii.Core.Engine_RefiiConfig.Read(out _), "sun_light_scale", 1.35f),
-						0.0f, 4.0f);
-				}
-				catch (Exception)
-				{
-					_sunScale = 1.35f;
-				}
-			}
+	public const float ModernBaseDaylightSunBoost = 1.70f;
 
-			return _sunScale.Value;
+	/// <summary>
+	/// Internal moonlight multiplier and energy floor in Modern outdoor scenes so low-energy 2008 themes
+	/// (e.g. Bower Lake at 0.05) yield legible, dreamlike silver-blue moonlight without drowning torches.
+	/// </summary>
+	public const float ModernBaseMoonlightBoost = 2.55f;
+
+	/// <inheritdoc cref="ModernBaseMoonlightBoost"/>
+	public const float ModernMoonlightEnergyFloor = 0.55f;
+
+	/// <summary>
+	/// Smoothly ramps directional sun energy toward <see cref="ModernBaseDaylightSunBoost"/> when the sun is
+	/// above the horizon in Modern sky-lit scenes; returns <c>1.0</c> at night, in caves, or in Classic mode.
+	/// </summary>
+	public static float ComputeModernDaylightSunBoost(bool modernModel, bool hasSky, float sunElevationY)
+	{
+		if (!modernModel || !hasSky || sunElevationY <= 0.0f)
+		{
+			return 1.0f;
 		}
+
+		float t = Math.Clamp(sunElevationY / 0.14f, 0.0f, 1.0f);
+		float s = t * t * (3.0f - (2.0f * t));
+		return 1.0f + ((ModernBaseDaylightSunBoost - 1.0f) * s);
 	}
+
+	/// <summary>
+	/// Resolves Modern outdoor directional energy across both daytime sunlight and nighttime moonlight,
+	/// keeping twilight zero crossings continuous while preventing 2008 dark-authored moonlights from vanishing.
+	/// </summary>
+	public static float ComputeModernCelestialEnergy(
+		float authoredEnergy,
+		bool modernModel,
+		bool hasSky,
+		float sunElevationY,
+		float lightElevationY)
+	{
+		if (!modernModel || !hasSky || authoredEnergy <= 1e-4f)
+		{
+			return authoredEnergy;
+		}
+
+		if (sunElevationY > 0.0f)
+		{
+			return authoredEnergy * ComputeModernDaylightSunBoost(modernModel, hasSky, sunElevationY);
+		}
+
+		if (lightElevationY > 0.0f)
+		{
+			float moonFade = Math.Clamp(lightElevationY / 0.14f, 0.0f, 1.0f)
+				* Math.Clamp(-sunElevationY / 0.10f, 0.0f, 1.0f);
+			moonFade = moonFade * moonFade * (3.0f - (2.0f * moonFade));
+			float boosted = authoredEnergy * (1.0f + ((ModernBaseMoonlightBoost - 1.0f) * moonFade));
+			float floor = authoredEnergy > 0.01f ? (ModernMoonlightEnergyFloor * moonFade) : 0.0f;
+			return MathF.Max(boosted, floor);
+		}
+
+		return authoredEnergy;
+	}
+
+	/// <summary>
+	/// Balances Modern directional sun/moon chromaticity by elevation and active body:
+	/// tempers excess midday amber chroma above 0.42 so sunlit plaster/dirt/skin stay natural instead of
+	/// sodium-orange, preserves gentle golden-hour warmth (+6%), and clarifies night moonlight (+10% cool sapphire).
+	/// </summary>
+	public static Color ResolveModernCelestialColour(
+		Color linearLight,
+		float sunElevationY,
+		float lightElevationY,
+		bool modernModel)
+	{
+		if (!modernModel)
+		{
+			return linearLight;
+		}
+
+		float r = MathF.Max(linearLight.R, 0.0f);
+		float g = MathF.Max(linearLight.G, 0.0f);
+		float b = MathF.Max(linearLight.B, 0.0f);
+		float lum = (0.2125f * r) + (0.7154f * g) + (0.0721f * b);
+		float peak = MathF.Max(r, MathF.Max(g, b));
+		float minC = MathF.Min(r, MathF.Min(g, b));
+		if (lum <= 1e-4f || peak <= 1e-4f)
+		{
+			return linearLight;
+		}
+
+		float satScale = 1.0f;
+		if (sunElevationY <= 0.0f && lightElevationY > 0.0f)
+		{
+			satScale = 1.10f;
+		}
+		else if (sunElevationY > 0.25f)
+		{
+			float chroma = (peak - minC) / peak;
+			if (r >= g && g > b && chroma > 0.42f)
+			{
+				float highT = Math.Clamp((sunElevationY - 0.25f) / 0.30f, 0.0f, 1.0f);
+				float highSmooth = highT * highT * (3.0f - (2.0f * highT));
+				float excess = Math.Clamp((chroma - 0.42f) / 0.30f, 0.0f, 1.0f);
+				satScale = 1.0f - (0.28f * highSmooth * excess);
+			}
+		}
+		else if (sunElevationY > 0.0f)
+		{
+			float lowT = Math.Clamp((0.25f - sunElevationY) / 0.20f, 0.0f, 1.0f);
+			float lowSmooth = lowT * lowT * (3.0f - (2.0f * lowT));
+			satScale = 1.0f + (0.06f * lowSmooth);
+		}
+
+		return new Color(
+			MathF.Max(lum + ((r - lum) * satScale), 0.0f),
+			MathF.Max(lum + ((g - lum) * satScale), 0.0f),
+			MathF.Max(lum + ((b - lum) * satScale), 0.0f),
+			linearLight.A);
+	}
+
+	/// <summary>
+	/// Backwards-compatible wrapper forwarding to <see cref="ResolveModernCelestialColour"/>.
+	/// </summary>
+	public static Color EnrichModernSunColour(Color linearSun, float sunElevationY, bool modernModel) =>
+		ResolveModernCelestialColour(linearSun, sunElevationY, sunElevationY, modernModel);
+
+	/// <summary>
+	/// Sun multiplier compensating for active tone-curve ambient scaling (<c>FilmicBaseAmbientScale = 2.0</c>
+	/// doubles sky ambient under Filmic, so scaling direct sun by <c>1.45x</c> preserves strong outdoor
+	/// Sun-to-Shadow HDR contrast across all tone curves).
+	/// </summary>
+	public static float ActiveToneCurveSunMultiplier =>
+		!Engine_LightingFrame.ModernModel
+			? 1.0f
+			: (Engine_PostFxParams.FilmicCurve ? 1.45f : (Engine_PostFxParams.AgxCurve ? 1.15f : 1.0f));
 
 	/// <summary>
 	/// Whether Godot's sun casts: the debug override, else the frame's. Never under classic: every
@@ -259,7 +415,11 @@ public static class Engine_LevelLighting
 		{
 			// Linear (the theme's value through ToLinearInput), so it goes in encoded like every
 			// other guest light colour: Godot decodes LightColor before it shades.
-			var linear = new Color(frame.SunColour[0], frame.SunColour[1], frame.SunColour[2]);
+			Color linear = ResolveModernCelestialColour(
+				new Color(frame.SunColour[0], frame.SunColour[1], frame.SunColour[2]),
+				frame.SunDirection[1],
+				frame.LightDirection[1],
+				Engine_LightingFrame.ModernModel);
 			if (light.LightColor != Engine_LightColour.ForGodot(linear)) Engine_LightColour.Apply(light, linear);
 		}
 		ApplyWeatherSun(light, frame);
@@ -673,11 +833,11 @@ public static class Engine_LevelLighting
 				try
 				{
 					_sdfgiEnabled = Refii.Core.Engine_RefiiConfig.Bool(
-						Refii.Core.Engine_RefiiConfig.Read(out _), "sdfgi_enabled", true);
+						Refii.Core.Engine_RefiiConfig.Read(out _), "sdfgi_enabled", false);
 				}
 				catch (System.Exception)
 				{
-					_sdfgiEnabled = true;
+					_sdfgiEnabled = false;
 				}
 			}
 
@@ -699,8 +859,8 @@ public static class Engine_LevelLighting
 			_giHalfEverApplied = true;
 		}
 
-		// A rebuild in progress holds it off for a frame or two; see Engine_GiRefresh.
-		bool enableGi = unified && SdfgiEnabled;
+		// Retire voxel SDFGI whenever a leak-free GPU-BVH baked GI volume (.lgi) is active.
+		bool enableGi = unified && SdfgiEnabled && !Engine_LevelStaticLighting.HasActiveVolume;
 		bool sdfgiOn = enableGi &&
 			!Engine_GiRefresh.HoldingOff &&
 			!Engine_GiRefresh.ForcedOff &&
@@ -744,6 +904,8 @@ public static class Engine_LevelLighting
 		// On Forward+, Engine_ScreenSpaceAoEffect runs unified dual-scale GTAO in PreOpaque and folds
 		// directly into combined_ao (covering custom light(), EMISSION, depth_prepass_alpha cutouts,
 		// and Debug View 11). Disable Godot's opaque-only Environment SSAO so GPU work is never duplicated.
+		bool shouldRunCustomSsao = ShouldRunCustomScreenSpaceAo();
+		Engine_ScreenSpaceAoEffect.SyncEnabledState(shouldRunCustomSsao);
 		if (string.Equals(RenderingServer.GetCurrentRenderingMethod(), "forward_plus", StringComparison.Ordinal))
 		{
 			Engine_ScreenSpaceAoEffect.RegisterGlobals();
@@ -835,6 +997,7 @@ public static class Engine_LevelLighting
 		// The gate is the theme stating no main light; the interior dials are remaster choices.
 		bool interior = Engine_LightingFrame.ModernModel && !frame.HasSky;
 		Engine_LightingFrame.CurrentInterior = interior;
+		Engine_LightingFrame.CurrentSunEnergy = frame.HasSky ? frame.SunEnergy : 0f;
 
 		float ambientScale = Engine_LevelBakedLighting.AmbientScale;
 		if (unified)
@@ -854,6 +1017,13 @@ public static class Engine_LevelLighting
 				skyBakeG + (routeThemeAmbient ? themeAmbient.Y : 0f),
 				skyBakeB + (routeThemeAmbient ? themeAmbient.Z : 0f),
 			};
+			bool isNightOutdoor = frame.HasSky && frame.SunDirection[1] <= 0.0f;
+			float lgiSkyDeDup = isNightOutdoor
+				? 1.15f
+				: ((frame.HasSky && Engine_LevelStaticLighting.HasActiveVolume) ? 0.82f : 1.0f);
+			float lgiFloorDeDup = isNightOutdoor
+				? 1.05f
+				: ((frame.HasSky && Engine_LevelStaticLighting.HasActiveVolume) ? 0.88f : 1.0f);
 			if (frame.HasSky || !sdfgiActive)
 			{
 				float peak = MathF.Max(godotAmbient[0], MathF.Max(godotAmbient[1], godotAmbient[2]));
@@ -863,7 +1033,7 @@ public static class Engine_LevelLighting
 					: Colors.Black;
 				if (environment.AmbientLightColor != skyColour) environment.AmbientLightColor = skyColour;
 				float traced = 1f - floorShare;
-				float skyEnergy = peak * traced * ambientScale;
+				float skyEnergy = peak * traced * ambientScale * lgiSkyDeDup;
 				if (environment.AmbientLightEnergy != skyEnergy) { environment.AmbientLightEnergy = skyEnergy; Engine_EnvironmentWrites.Touch(); }
 			}
 			else
@@ -875,7 +1045,7 @@ public static class Engine_LevelLighting
 				if (environment.AmbientLightEnergy != 0f) { environment.AmbientLightEnergy = 0f; Engine_EnvironmentWrites.Touch(); }
 			}
 
-			float floor = floorShare * ambientScale;
+			float floor = floorShare * ambientScale * lgiFloorDeDup;
 			LastFillFloor.Set(FableFillFloorName, new Vector3(skyBakeR * floor, skyBakeG * floor, skyBakeB * floor));
 		}
 		else
@@ -902,6 +1072,7 @@ public static class Engine_LevelLighting
 		LastInterior.Set(FableInteriorName, interior ? 1.0f : 0.0f);
 		// The bent-normal reference: the rig's sun direction, dome convention like `atmos_sun`.
 		LastAmbientRef.Set(FableAmbientRefName, Refii.Level.Engine_SkyFrame.ToDome(frame.AmbientReference));
+		Engine_LevelStaticLighting.UpdateDynamicWeights(frame);
 		float interiorContrastFactor = interior
 			? ComputeInteriorFogContrastFactor(
 				Refii.Level.Engine_SkyEnvironment.LastAtmosphereState,
@@ -951,6 +1122,7 @@ public static class Engine_LevelLighting
 			volBaseDensity = ComputeVolumetricMediumParameters(
 				atmosState,
 				effectiveFogScale,
+				interior,
 				out volAlbedo,
 				out volLinearTint,
 				out volEmission,
@@ -958,48 +1130,54 @@ public static class Engine_LevelLighting
 		}
 
 		bool hasMistVolumes = unified && Refii.Level.Engine_ModernMist.HasActiveVolumes;
+		// Replace Godot's built-in 3D froxel VolumetricFog in Modern Forward+:
+		// `fable_atmosphere.gdshaderinc` computes exact 32-bit float analytical distance fog (0..2000m),
+		// and `Engine_VolumetricLightShafts` raymarches local light shafts and ground mist volumes at half-res.
 		bool fogEnabled = ResolveVolumetricFogEnabled(unified, volBaseDensity, hasMistVolumes);
+		if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
+
+		// Compute ambient + sun mist illumination tint for custom mist raymarching.
+		float ambR = frame.AmbientColour[0] * frame.AmbientEnergy;
+		float ambG = frame.AmbientColour[1] * frame.AmbientEnergy;
+		float ambB = frame.AmbientColour[2] * frame.AmbientEnergy;
+		float sunFloor = activeVolumetric ? MathF.Max(volEmissionEnergy * 0.35f, 0.25f) : 0.25f;
+		var mistAmbient = new Vector3(
+			MathF.Max(ambR * 0.45f + volLinearTint.R * sunFloor, 0.12f),
+			MathF.Max(ambG * 0.45f + volLinearTint.G * sunFloor, 0.12f),
+			MathF.Max(ambB * 0.45f + volLinearTint.B * sunFloor, 0.12f));
+		Engine_VolumetricLightShafts.SetMistAmbientColor(mistAmbient);
+
 		if (volBaseDensity > 1e-5f)
 		{
 			float fogStart = Refii.Level.Engine_SkyEnvironment.LastAtmosphereState is { HasFog: true } fs
 				? MathF.Max(fs.ScatteringMisc[0], 0.0f)
 				: 0.0f;
-			float startAtten = 1.0f / (1.0f + fogStart * 0.045f);
-			if (!environment.VolumetricFogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
-			if (environment.VolumetricFogDensity != volBaseDensity) environment.VolumetricFogDensity = volBaseDensity;
-			if (environment.VolumetricFogAlbedo != volAlbedo) environment.VolumetricFogAlbedo = volAlbedo;
-			if (environment.VolumetricFogEmission != volEmission) environment.VolumetricFogEmission = volEmission;
-			float emissionEnergy = interior ? volEmissionEnergy : (volEmissionEnergy * startAtten * 0.45f);
-			if (environment.VolumetricFogEmissionEnergy != emissionEnergy) environment.VolumetricFogEmissionEnergy = emissionEnergy;
-			ConfigureFogMedium(environment, interior);
 			Engine_VolumetricLightShafts.SetMedium(MathF.Max(volBaseDensity, 0.0022f), volLinearTint, 0.65f, fogStart);
 		}
 		else if (activeVolumetric)
 		{
-			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
-			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
-			if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
-			ConfigureFogMedium(environment, interior);
 			Engine_VolumetricLightShafts.SetMedium(0.0022f, Colors.White, 0.65f, 0.0f);
 		}
 		else
 		{
-			if (environment.VolumetricFogEnabled != fogEnabled) { environment.VolumetricFogEnabled = fogEnabled; Engine_EnvironmentWrites.Touch(); }
-			if (environment.VolumetricFogDensity != 0.0f) environment.VolumetricFogDensity = 0.0f;
-			if (hasMistVolumes)
-			{
-				if (environment.VolumetricFogEmissionEnergy != 0.0f) environment.VolumetricFogEmissionEnergy = 0.0f;
-				ConfigureFogMedium(environment, interior);
-			}
 			Engine_VolumetricLightShafts.SetMedium(0.0f, Colors.Black, 0.65f);
 		}
 
+		if (!fogEnabled)
+		{
+			volBaseDensity = 0.0f;
+		}
 		LastVolumetricFogEnd.Set(FableVolumetricFogEndName, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
 		Refii.Level.Engine_AtmosphereExtinctionLut.LevelFog(effectiveFogScale, Refii.Renderer.Mobile.MobileNearFog.Published(volBaseDensity));
 	}
 
-	internal static bool ResolveVolumetricFogEnabled(bool unified, float volBaseDensity, bool hasMistVolumes) =>
-		unified && (volBaseDensity > 1e-5f || hasMistVolumes);
+	internal static bool ResolveVolumetricFogEnabled(bool unified, float volBaseDensity, bool hasMistVolumes)
+	{
+		_ = unified;
+		_ = volBaseDensity;
+		_ = hasMistVolumes;
+		return false;
+	}
 
 	public const float VolumetricFogEndMetres = 128.0f;
 
@@ -1009,9 +1187,19 @@ public static class Engine_LevelLighting
 	/// </summary>
 	private static void ConfigureFogMedium(Godot.Environment environment, bool interior)
 	{
+		if (!Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			(int fogSize, int fogDepth) = ResolveVolumetricFogGrid(VolumetricFogQuality);
+			if (_lastVolumetricFogGrid != (fogSize, fogDepth))
+			{
+				_lastVolumetricFogGrid = (fogSize, fogDepth);
+				RenderingServer.EnvironmentSetVolumetricFogVolumeSize(fogSize, fogDepth);
+			}
+		}
+
 		float ambientInject = interior ? 0.15f : 0.20f;
 		float giInject = interior ? 0.85f : 0.30f;
-		float skyAffect = interior ? 1.0f : 0.45f;
+		float skyAffect = ResolveVolumetricFogSkyAffect(interior);
 		if (environment.VolumetricFogLength != VolumetricFogEndMetres) environment.VolumetricFogLength = VolumetricFogEndMetres;
 		if (environment.VolumetricFogDetailSpread != 2.0f) environment.VolumetricFogDetailSpread = 2.0f;
 		if (environment.VolumetricFogAnisotropy != 0.65f) environment.VolumetricFogAnisotropy = 0.65f;
@@ -1020,6 +1208,17 @@ public static class Engine_LevelLighting
 		if (environment.VolumetricFogSkyAffect != skyAffect) environment.VolumetricFogSkyAffect = skyAffect;
 		if (!environment.VolumetricFogTemporalReprojectionEnabled) environment.VolumetricFogTemporalReprojectionEnabled = true;
 		if (environment.VolumetricFogTemporalReprojectionAmount != 0.90f) environment.VolumetricFogTemporalReprojectionAmount = 0.90f;
+	}
+
+	/// <summary>
+	/// Returns the fraction of Godot's 3D Volumetric Fog applied to the sky dome (<c>1.0f</c> both
+	/// indoors and outdoors so distant mountains and landmarks beyond <c>128 m</c> never sit in
+	/// fuller fog glow than the sky behind them). Pure.
+	/// </summary>
+	public static float ResolveVolumetricFogSkyAffect(bool interior)
+	{
+		_ = interior;
+		return 1.0f;
 	}
 
 	/// <summary>
@@ -1068,6 +1267,7 @@ public static class Engine_LevelLighting
 		ComputeVolumetricMediumParameters(
 			state,
 			effectiveFogScale,
+			interior: true,
 			out albedo,
 			out _,
 			out emission,
@@ -1080,6 +1280,28 @@ public static class Engine_LevelLighting
 	public static float ComputeVolumetricMediumParameters(
 		Refii.Level.AtmosphereState state,
 		float effectiveFogScale,
+		out Color albedo,
+		out Color linearTint,
+		out Color emission,
+		out float emissionEnergy) =>
+		ComputeVolumetricMediumParameters(
+			state,
+			effectiveFogScale,
+			interior: true,
+			out albedo,
+			out linearTint,
+			out emission,
+			out emissionEnergy);
+
+	/// <summary>
+	/// Derives Godot's 32-bit float <c>Environment.VolumetricFog*</c> uniform medium parameters
+	/// and the unclamped linear scattering tint from the solved <see cref="Refii.Level.AtmosphereState"/>,
+	/// separating interior cave contrast clamping from outdoor sky-matched emission.
+	/// </summary>
+	public static float ComputeVolumetricMediumParameters(
+		Refii.Level.AtmosphereState state,
+		float effectiveFogScale,
+		bool interior,
 		out Color albedo,
 		out Color linearTint,
 		out Color emission,
@@ -1132,19 +1354,19 @@ public static class Engine_LevelLighting
 		float closeB = MathF.Max(state.FogCloseColour[2], 0.0f);
 
 		// Blend CloseFogColour with the solved sky in-scatter LUT at representative near-field
-		// distance (16m * 1/CloseFogMaxDistance) whenever the sky LUT is brighter than CloseFogColour,
-		// so levels like Hall of Light (`templeoflight`) and Wraithmarsh retain their full near-field
-		// in-scatter luminance in scene-referred HDR space without dimming caves like Howling Halls
-		// where CloseFogColour carries the near-field fog brightness.
+		// distance (16m * 1/CloseFogMaxDistance). Inside caves (interior == true), keep MathF.Max so
+		// unlit rock contrast in levels like Howling Halls stays crisp; outdoors, lerp directly toward
+		// low-elevation extinguished sky radiance so dark nights do not inherit bright CloseFogColour.
 		Refii.Level.Engine_SkyAtmosphere.SampleInScatter(state, 0.50f, out float skyR, out float skyG, out float skyB);
-		skyR = MathF.Max(skyR, 0.0f);
-		skyG = MathF.Max(skyG, 0.0f);
-		skyB = MathF.Max(skyB, 0.0f);
+		float skyScale = interior ? 1.0f : 0.78f;
+		skyR = MathF.Max(skyR * skyScale, 0.0f);
+		skyG = MathF.Max(skyG * skyScale, 0.0f);
+		skyB = MathF.Max(skyB * skyScale, 0.0f);
 		float skyBlend = Math.Clamp(16.0f * state.ScatteringMisc[2], 0.0f, 1.0f);
 
-		float r = MathF.Max(closeR, Mathf.Lerp(closeR, skyR, skyBlend));
-		float g = MathF.Max(closeG, Mathf.Lerp(closeG, skyG, skyBlend));
-		float b = MathF.Max(closeB, Mathf.Lerp(closeB, skyB, skyBlend));
+		float r = interior ? MathF.Max(closeR, Mathf.Lerp(closeR, skyR, skyBlend)) : Mathf.Lerp(closeR, skyR, skyBlend);
+		float g = interior ? MathF.Max(closeG, Mathf.Lerp(closeG, skyG, skyBlend)) : Mathf.Lerp(closeG, skyG, skyBlend);
+		float b = interior ? MathF.Max(closeB, Mathf.Lerp(closeB, skyB, skyBlend)) : Mathf.Lerp(closeB, skyB, skyBlend);
 		float peak = MathF.Max(r, MathF.Max(g, b));
 
 		if (peak > 1e-4f)

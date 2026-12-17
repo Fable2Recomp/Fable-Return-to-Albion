@@ -20,7 +20,7 @@ namespace Refii.Level;
 public static class Engine_WaterZenith
 {
     /// <summary>The refii.toml setting.</summary>
-    public const string Key = "android_water_zenith_once";
+    public const string Key = "water_zenith_once";
 
     /// <summary>The water shader's zenith vertex define.</summary>
     public const string Define = "FABLE_WATER_ZENITH_VERTEX";

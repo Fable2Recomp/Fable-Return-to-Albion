@@ -100,6 +100,11 @@ public static class GdbHash
     public const uint Scale = 0xF110C125;
     public const uint GraphicAppearanceComponent = 0xA7B6EF56;
     public const uint GraphicAppearanceAnimatedMeshComponent = 0x21D312CA;
+    /// <summary>
+    /// Lionhead's legacy distant interior-occlusion meshes (<c>CECGraphicAppearancePortal</c>,
+    /// <c>*_portal*.mdl</c>). Intentionally excluded from static prop extraction so modern Refii
+    /// relies on GPU Hi-Z occlusion culling with zero compute/draw overhead.
+    /// </summary>
     public const uint GraphicAppearancePortalComponent = 0xD2632C58;
     public const uint StaticMeshComponent = 0x29CF50D1;
     public const uint StaticMultipleMeshComponent = 0xCE642A15;
@@ -735,13 +740,6 @@ public static class Engine_GdbPlacements
                     }
                 }
 
-                if (!strippedSlots.Contains(GdbHash.GraphicAppearancePortalComponent) &&
-                    view.TryFindLocalRaw(current, GdbHash.GraphicAppearancePortalComponent, 6, out uint portalCompRaw, out _) &&
-                    portalCompRaw != 0)
-                {
-                    CollectModelFileFieldsAndParentsMulti(views, portalCompRaw, hashes, out _);
-                }
-
                 if (hashes.Count > 0)
                 {
                     break;
@@ -1073,12 +1071,6 @@ public static class Engine_GdbPlacements
                 CollectModelFileFields(view, current, hashes);
             }
 
-            // 5. Portal appearance component (Fable 3: mounts alongside or instead of StaticMeshComponent)
-            if (!strippedSlots.Contains(GdbHash.GraphicAppearancePortalComponent))
-            {
-                CollectPortalModelPathHashes(view, current, hashes);
-            }
-
             // Once a record provides an appearance that resolves models, we stop!
             // Descendants override ancestral appearances.
             if (hashes.Count > 0)
@@ -1144,8 +1136,6 @@ public static class Engine_GdbPlacements
                     view.TryFindLocalRaw(current, GdbHash.GraphicAppearanceAnimatedMeshComponent, 6, out _, out _)) ||
                 (!strippedSlots.Contains(GdbHash.StaticMultipleMeshComponent) &&
                     view.TryFindLocalRaw(current, GdbHash.StaticMultipleMeshComponent, 6, out _, out _)) ||
-                (!strippedSlots.Contains(GdbHash.GraphicAppearancePortalComponent) &&
-                    view.TryFindLocalRaw(current, GdbHash.GraphicAppearancePortalComponent, 6, out _, out _)) ||
                 (!strippedSlots.Contains(GdbHash.GraphicAppearanceComponent) &&
                     view.TryFindLocalRaw(current, GdbHash.GraphicAppearanceComponent, 6, out _, out _)))
             {
@@ -1342,19 +1332,6 @@ public static class Engine_GdbPlacements
         }
 
         CollectModelFileFieldsAndParents(view, modelRecord, hashes);
-    }
-
-    private static void CollectPortalModelPathHashes(
-        GdbView view, int record, List<uint> hashes)
-    {
-        if (!view.TryFindLocalRaw(
-                record, GdbHash.GraphicAppearancePortalComponent, 6, out uint portalRaw, out _) ||
-            !view.TryLookup(portalRaw, out int portalRecord))
-        {
-            return;
-        }
-
-        CollectModelFileFieldsAndParents(view, portalRecord, hashes);
     }
 
     private static bool TryReadScaleVec3(GdbView view, int record, out float scale)

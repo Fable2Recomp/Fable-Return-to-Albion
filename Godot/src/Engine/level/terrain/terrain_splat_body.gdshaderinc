@@ -41,9 +41,15 @@
 #endif
 #endif
 
+#if defined(FABLE_LITE) || defined(FABLE_SPEC_NO_WEATHER)
+#ifndef FABLE_NO_SPEC_PATH
+#define FABLE_NO_SPEC_PATH
+#endif
+#endif
+
 #include "res://src/Engine/material/fable_lighting.gdshaderinc"
 #include "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc"
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 #include "res://src/Engine/level/environment/dynamic/dynamic_surface_weather.gdshaderinc"
 varying vec3 v_weather_normal;
 varying float v_weather_specular;
@@ -75,14 +81,14 @@ uniform sampler2DArray lod_detail_array : FABLE_TERRAIN_LOD_FILTER, repeat_enabl
 // guest does — `sub_82215BE0` passes the SAME scale float to the ground pair (material+0xB0 and
 // +0xB4, samplers s0/s2, both scaled by UVGroundFactor at +0xBC) and a different one to the
 // cliff pair (+0xC8/+0xCC, s13/s14, UVCliffFactor at +0xD4). There is no normal-only UV set.
-uniform sampler2DArray lod_normal_array : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2DArray lod_detail_normal_array : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2DArray lod_normal_array : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2DArray lod_detail_normal_array : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform bool has_normals = false;
 
 // The ground's share of the ORM: per-layer cavity derived from the normal slices — base
 // occlusion in R, the cliff projection's in G — sampled with the colour's own tiling. Linear
 // data, no source_color. It darkens only the AMBIENT half below, like the props' ao does.
-uniform sampler2DArray lod_ao_array : filter_linear_mipmap_anisotropic, repeat_enable, hint_default_white;
+uniform sampler2DArray lod_ao_array : filter_linear_mipmap, repeat_enable, hint_default_white;
 uniform bool has_ao = false;
 
 // The ground's PARALLAX — the same offset-mapping the props run, from a height the same
@@ -210,7 +216,7 @@ void vertex() {
 	v_fog_t = fog_t;
 	v_fog_c = fog_c;
 #endif
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 	v_weather_normal = normalize(MODEL_NORMAL_MATRIX * NORMAL);
 #endif
 #ifndef FABLE_NO_MIRROR_CLIP
@@ -253,7 +259,8 @@ vec2 ground_uv(vec2 world_xy, float scale) {
 /// fetches leaves every output bit for bit as it was, and the lanes that do fetch are the same
 /// ones, with the same derivatives.
 void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, vec2 par_dir,
-		bool cliff_live, vec3 local_dx, vec3 local_dy, out vec3 colour, out vec3 normal, out float cavity) {
+		bool cliff_live, bool sample_detail, float detail_fade, vec3 local_dx, vec3 local_dy,
+		out vec3 colour, out vec3 normal, out float cavity) {
 	int max_slice = max(int(chunk_grid_size.z) - 1, 0);
 	int s = min(max(slice, 0), max_slice);
 	float fs = float(s);
@@ -274,7 +281,7 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 #else
 	bool live = (!fable_zero_cliff_work || (cliff_live && mp.z > 0.0)) && (cliff_w > 1e-4);
 #endif
-#ifdef FABLE_LITE_NO_CLIFF
+#if defined(FABLE_LITE_NO_CLIFF) || defined(FABLE_SPEC_NO_CLIFF)
 	bool skip_ground = false;
 #else
 	bool skip_ground = live && (cliff_w >= 0.9999);
@@ -289,10 +296,18 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 	vec2 buv = ground_uv(world_xy, base_scale);
 	vec2 buv_dx = vec2(local_dx.x * mesh_xform.x, -local_dx.z * mesh_xform.y) * base_scale;
 	vec2 buv_dy = vec2(local_dy.x * mesh_xform.x, -local_dy.z * mesh_xform.y) * base_scale;
-#ifdef FABLE_LITE_FLAT_TERRAIN
-	vec4 aoh = vec4(0.0);
+	bool need_ao_tex = (FABLE_AO_STRENGTH > 0.001) || (FABLE_UNIFIED <= 0.5);
+#ifndef FABLE_LITE
+	bool need_height_tex = dot(par_dir, par_dir) > 0.0;
 #else
-	vec4 aoh = (!skip_ground && has_ao) ? textureGrad(lod_ao_array, vec3(buv, fs), buv_dx, buv_dy) : vec4(0.0);
+	bool need_height_tex = false;
+#endif
+#ifdef FABLE_LITE_FLAT_TERRAIN
+	vec4 aoh = vec4(1.0, 1.0, 0.5, 1.0);
+#else
+	vec4 aoh = (sample_detail && !skip_ground && has_ao && (need_ao_tex || need_height_tex))
+		? textureGrad(lod_ao_array, vec3(buv, fs), buv_dx, buv_dy)
+		: vec4(1.0, 1.0, 0.5, 1.0);
 #endif
 
 	// One-tap offset mapping in this layer's own UV space, exactly the props' line. The cliff
@@ -322,14 +337,14 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 	// gives the same answer for a three-channel map.
 	normal = vec3(0.0, 0.0, 1.0);
 #ifndef FABLE_LITE_FLAT_TERRAIN
-	if (!skip_ground && has_normals) {
-		vec2 gxy = textureGrad(lod_normal_array, vec3(buv, fs), buv_dx, buv_dy).xy * 2.0 - 1.0;
+	if (sample_detail && !skip_ground && has_normals) {
+		vec2 gxy = (textureGrad(lod_normal_array, vec3(buv, fs), buv_dx, buv_dy).xy * 2.0 - 1.0) * detail_fade;
 		normal = vec3(gxy, sqrt(max(1.0 - dot(gxy, gxy), 0.0)));
 	}
 #endif
-	cavity = aoh.r;
+	cavity = (sample_detail && has_ao) ? mix(1.0, aoh.r, detail_fade) : 1.0;
 
-#ifndef FABLE_LITE_NO_CLIFF
+#if !defined(FABLE_LITE_NO_CLIFF) && !defined(FABLE_SPEC_NO_CLIFF)
 	if (live) {
 		vec2 uv_x;
 		vec2 uv_z;
@@ -357,14 +372,14 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 		colour = mix(base, cliff, cliff_w);
 
 #ifndef FABLE_LITE_FLAT_TERRAIN
-		if (has_normals) {
+		if (sample_detail && has_normals) {
 			// EACH CLIFF PLANE DECODED ON ITS OWN, then turned into the ground's frame by its own
 			// swizzle (blob 0197 1337-1417): the plane facing X (a, on (Y, -h)) and the plane
 			// facing Y (b, on (X, -h)) give
 			//     x = -wA a.x - sign(n.y) wB b.y,   y = -wA a.y + wB b.x,   z = wA a.z + wB b.z
 			// and only the mix with the ground is normalised.
-			vec2 axy = textureGrad(lod_detail_normal_array, vec3(uv_x, fs), local_dx.zy * cliff_scale, local_dy.zy * cliff_scale).xy * 2.0 - 1.0;
-			vec2 bxy = textureGrad(lod_detail_normal_array, vec3(uv_z, fs), local_dx.xy * cliff_scale, local_dy.xy * cliff_scale).xy * 2.0 - 1.0;
+			vec2 axy = (textureGrad(lod_detail_normal_array, vec3(uv_x, fs), local_dx.zy * cliff_scale, local_dy.zy * cliff_scale).xy * 2.0 - 1.0) * detail_fade;
+			vec2 bxy = (textureGrad(lod_detail_normal_array, vec3(uv_z, fs), local_dx.xy * cliff_scale, local_dy.xy * cliff_scale).xy * 2.0 - 1.0) * detail_fade;
 			vec3 a = vec3(axy, sqrt(max(1.0 - dot(axy, axy), 0.0)));
 			vec3 b = vec3(bxy, sqrt(max(1.0 - dot(bxy, bxy), 0.0)));
 			float facing = n.z >= 0.0 ? 1.0 : -1.0;
@@ -375,12 +390,14 @@ void sample_layer(int slice, vec2 world_xy, vec3 local, vec3 n, float slope_w, v
 			normal = mix(normal, cliff_n, cliff_w);
 		}
 
-		if (has_ao) {
+		if (sample_detail && has_ao && need_ao_tex) {
 			// The cavity's G channel rides the cliff's two planes.
-			float cliff_ao =
+			float cliff_ao = mix(
+				1.0,
 				textureGrad(lod_ao_array, vec3(uv_x, fs), local_dx.zy * cliff_scale, local_dy.zy * cliff_scale).g * pw.x +
-				textureGrad(lod_ao_array, vec3(uv_z, fs), local_dx.xy * cliff_scale, local_dy.xy * cliff_scale).g * pw.y;
-			cavity = mix(aoh.r, cliff_ao, cliff_w);
+				textureGrad(lod_ao_array, vec3(uv_z, fs), local_dx.xy * cliff_scale, local_dy.xy * cliff_scale).g * pw.y,
+				detail_fade);
+			cavity = mix(cavity, cliff_ao, cliff_w);
 		}
 #endif
 	}
@@ -398,7 +415,7 @@ void fragment() {
     vec2 page_dy = dFdy(UV);
     vec3 geom_cross = cross(dFdx(VERTEX), dFdy(VERTEX));
     vec3 geom_normal = normalize(v_local_normal);
-#ifdef FABLE_LITE_NO_CLIFF
+#if defined(FABLE_LITE_NO_CLIFF) || defined(FABLE_SPEC_NO_CLIFF)
     // The chunk was proven flat at build (Engine_TerrainSplatMaterial.ForChunk): every vertex
     // normal, so every interpolated one, is inside the ground band and this is exactly zero.
     float slope_w = 0.0;
@@ -425,7 +442,7 @@ void fragment() {
 	// this pair since the beginning; the splat never did.
 	float side = fable_normal_side_precomputed(NORMAL, geom_cross, VIEW);
 	NORMAL *= side;
-#if !defined(FABLE_LITE_FLAT_TERRAIN) && !defined(FABLE_LITE_TERRAIN_NM_ANALYTIC)
+#if !defined(FABLE_LITE_FLAT_TERRAIN) && (!defined(FABLE_LITE_TERRAIN_NM_ANALYTIC) || !defined(FABLE_LITE))
 	BINORMAL *= side;
 #endif
 
@@ -443,12 +460,14 @@ void fragment() {
 	// The view direction in the mesh's tangent frame, once per fragment — the analytic frame
 	// ToArrayMesh emits (T = local +X, B = local -Z via w = +1) maps tangent xy straight onto
 	// the ground UV's axes, so this IS the props' offset-mapping line on the ground's UVs.
+	float view_dist_sq = dot(VERTEX, VERTEX);
+	bool sample_detail = view_dist_sq < 1024.0;
+	float detail_fade = sample_detail ? clamp((32.0 - sqrt(view_dist_sq)) * 0.125, 0.0, 1.0) : 0.0;
 	vec2 par_dir = vec2(0.0);
 #ifndef FABLE_LITE
 	if (has_height && parallax_scale > 0.0) {
-		float view_dist_sq = dot(VERTEX, VERTEX);
-		if (view_dist_sq < 324.0) {
-			float par_fade = clamp((18.0 - sqrt(view_dist_sq)) * (1.0 / 6.0), 0.0, 1.0);
+		if (view_dist_sq < 196.0) {
+			float par_fade = clamp((14.0 - sqrt(view_dist_sq)) * 0.25, 0.0, 1.0);
 			vec3 tangent_view = normalize(vec3(
 				dot(VIEW, TANGENT), dot(VIEW, BINORMAL), dot(VIEW, NORMAL)));
 			par_dir = tangent_view.xy * (parallax_scale * par_fade) / max(tangent_view.z, 0.4);
@@ -472,7 +491,7 @@ void fragment() {
 		ao = 1.0;
 	}
 #else
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NOT_PAGE)
 	if (page_mode) {
 		vec2 half_texel = 0.5 / vec2(textureSize(page_albedo, 0));
 		vec2 page_uv = clamp(UV, v_page_rect.xy + half_texel, max(v_page_rect.zw - half_texel, v_page_rect.xy + half_texel));
@@ -510,7 +529,7 @@ void fragment() {
 	float tl_total = 0.0;
 	bool tl_dropped = false;
 
-#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MAX_LAYERS)
+#ifdef FABLE_LITE_TERRAIN_MAX_LAYERS
 	// Scalar top-K insertion registers (1 <= K <= 4) avoid OpVectorExtractDynamic on DXIL.
 	float w0 = 0.0, g0 = 0.0; int i0 = -1;
 	float w1 = 0.0, g1 = 0.0; int i1 = -1;
@@ -542,6 +561,9 @@ void fragment() {
 #if FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE >= 4
 		if (cw > w3) { w3 = cw; g3 = cg; i3 = ci; }
 #endif
+		if (tl_total >= 0.999) {
+			break;
+		}
 	}
 	if (i0 < 0) {
 		w0 = 1.0; g0 = 1.0; i0 = 0;
@@ -562,7 +584,8 @@ void fragment() {
 		vec3 layer_colour;
 		vec3 layer_normal;
 		float layer_cavity;
-		sample_layer(si, world_xy, v_local, geom_normal, slope_w * sg, par_dir, quad_cliff, local_dx, local_dy,
+		sample_layer(si, world_xy, v_local, geom_normal, slope_w * sg, par_dir, quad_cliff,
+			sample_detail && (k == 0 || sw >= 0.08), detail_fade, local_dx, local_dy,
 			layer_colour, layer_normal, layer_cavity);
 		final += layer_colour * sw;
 #ifndef FABLE_LITE_FLAT_TERRAIN
@@ -578,7 +601,7 @@ void fragment() {
 	}
 	tl_dropped = tl_sampled < tl_weighed;
 #else
-#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MIN_WEIGHT)
+#ifdef FABLE_LITE_TERRAIN_MIN_WEIGHT
 	float tl_low_w = 0.0;
 	float tl_low_g = 1.0;
 	int tl_low_i = 0;
@@ -594,7 +617,7 @@ void fragment() {
 			if (weight_sum > 0.001) {
 				break;
 			}
-#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MIN_WEIGHT)
+#ifdef FABLE_LITE_TERRAIN_MIN_WEIGHT
 			if (tl_low_w > 0.0) {
 				slice = tl_low_i;
 				w = tl_low_w;
@@ -613,7 +636,7 @@ void fragment() {
 			if (w <= 0.001) {
 				continue;
 			}
-#if defined(FABLE_LITE) && defined(FABLE_LITE_TERRAIN_MIN_WEIGHT)
+#ifdef FABLE_LITE_TERRAIN_MIN_WEIGHT
 			tl_total += w;
 			if (w < FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE) {
 				tl_dropped = true;
@@ -632,7 +655,8 @@ void fragment() {
 		vec3 layer_colour;
 		vec3 layer_normal;
 		float layer_cavity;
-		sample_layer(slice, world_xy, v_local, geom_normal, layer_slope, par_dir, quad_cliff, local_dx, local_dy,
+		sample_layer(slice, world_xy, v_local, geom_normal, layer_slope, par_dir, quad_cliff,
+			sample_detail && (last || w >= 0.08), detail_fade, local_dx, local_dy,
 			layer_colour, layer_normal, layer_cavity);
 		final += layer_colour * w;
 #ifndef FABLE_LITE_FLAT_TERRAIN
@@ -660,7 +684,7 @@ void fragment() {
 
 	mapped_normal /= weight_sum;
 	ao /= weight_sum;
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NOT_PAGE)
 	}
 #endif
 #endif
@@ -686,7 +710,7 @@ void fragment() {
 	ROUGHNESS = 1.0;
 	METALLIC = 0.0;
 	SPECULAR = 0.0;
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 	v_weather_specular = 0.0;
 	v_weather_power = 70.0;
 	vec3 weather_weights = vec3(0.0);
@@ -711,16 +735,17 @@ void fragment() {
 	nm_t *= inversesqrt(max(dot(nm_t, nm_t), 1e-30));
 	vec3 nm_b = cross(NORMAL, nm_t);
 	nm_b *= dot(nm_b, mat3(VIEW_MATRIX) * MODEL_MATRIX[2].xyz) > 0.0 ? -side : side;
+	vec3 base_geom_n = NORMAL;
 #endif
 	if (has_normals) {
 #ifdef FABLE_LITE_TERRAIN_NM_ANALYTIC
-		NORMAL = normalize((nm_t * mapped_normal.x) + (nm_b * mapped_normal.y) + (NORMAL * mapped_normal.z));
+		NORMAL = normalize((nm_t * mapped_normal.x) + (nm_b * mapped_normal.y) + (base_geom_n * mapped_normal.z));
 #else
 		NORMAL_MAP = mapped_normal * 0.5 + 0.5;
 #endif
 	}
 #endif
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 	if (max(weather_weights.y, weather_weights.z) > 0.001) {
 		vec2 ripple = surface_ripple(fable_world) * weather_weights.z;
 #if !defined(FABLE_LITE_TERRAIN_NM_ANALYTIC) || defined(FABLE_LITE_FLAT_TERRAIN)
@@ -728,14 +753,9 @@ void fragment() {
 			max(weather_weights.z, weather_weights.y * 0.8));
 #else
 		vec3 base_nm = has_normals ? mapped_normal : vec3(0.0, 0.0, 1.0);
-		vec3 geom_n = NORMAL;
 		vec3 wnm = mix(base_nm, vec3(ripple.x * 2.0, ripple.y * 2.0, 1.0),
 			max(weather_weights.z, weather_weights.y * 0.8));
-		if (has_normals) {
-			NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (geom_n * wnm.z));
-		} else {
-			NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (geom_n * wnm.z));
-		}
+		NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (base_geom_n * wnm.z));
 #endif
 	}
 #endif
@@ -807,24 +827,34 @@ void fragment() {
 	// shadows linearly across the region — "the shadows don't line up". `repeat_disable` on
 	// the sampler is the guest's CLAMP; texel i owns cell span [i, i+1), corner-aligned, so
 	// bilinear at cell/dim needs no +0.5 — adding one would shift the bake half a cell.
+	float combined_ao = 1.0;
+	if (FABLE_UNIFIED > 0.5) {
+		if (FABLE_AO_STRENGTH > 0.001) {
 #ifdef FABLE_VERTEX_TERRAIN_AO
-	float terrain_contact_ao = mix(1.0, v_terrain_contact_ao, step(0.5, FABLE_UNIFIED));
+			float terrain_contact_ao = v_terrain_contact_ao;
 #else
-	float terrain_contact_ao = mix(1.0, fable_sample_terrain_ao(fable_world), step(0.5, FABLE_UNIFIED));
+			float terrain_contact_ao = fable_sample_terrain_ao(fable_world);
 #endif
-	float combined_ao = mix(max(ao, 0.0), fable_apply_ao_strength(max(ao, 0.0) * fable_screen_ao_union(terrain_contact_ao, SCREEN_UV, CAMERA_VISIBLE_LAYERS)), step(0.5, FABLE_UNIFIED));
+			combined_ao = fable_apply_ao_strength(max(ao, 0.0) * fable_screen_ao_union(terrain_contact_ao, SCREEN_UV, CAMERA_VISIBLE_LAYERS));
+		}
+	} else {
+		combined_ao = max(ao, 0.0);
+	}
 	v_combined_ao = clamp(combined_ao, 0.0, 1.0);
 	AO_LIGHT_AFFECT = FABLE_UNIFIED * FABLE_AO_LIGHT_AFFECT;
 
 	FABLE_LITE_MP vec3 darken = vec3(1.0);
 #ifndef FABLE_LITE_FLAT_TERRAIN
+	vec3 mapped_world = vec3(0.0);
+	bool has_mapped_world = false;
 	if (has_normals) {
 		vec3 world_geom = normalize((MODEL_MATRIX * vec4(geom_normal, 0.0)).xyz);
 		vec3 world_t = normalize((MODEL_MATRIX * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
 		vec3 world_b = cross(world_geom, world_t);
-		vec3 mapped_world = normalize(
+		mapped_world = normalize(
 			(world_t * mapped_normal.x) + (world_b * mapped_normal.y) +
 			(world_geom * mapped_normal.z));
+		has_mapped_world = true;
 		darken = fable_lean_darken_dir(world_geom, mapped_world, vec3(fable_ambient_ref.x, fable_ambient_ref.z, fable_ambient_ref.y));
 	}
 #endif
@@ -832,13 +862,17 @@ void fragment() {
 #if defined(FABLE_LITE_MODERN) || defined(FABLE_MODERN_DIRECT)
 	// THE MODERN MODEL EMITS NONE OF IT. The ground is never amb3, so `fable_ambient` scales the
 	// whole authored term below by max(1 - fable_unified, 0) = 0: the lightmap fetch and the tether
-	// are compiled out, and the flat floor is what reaches EMISSION. The cavity and contact AO
+	// are compiled out, and the flat floor + baked static GI reach EMISSION. The cavity and contact AO
 	// occlude both the GI and the ambient floor.
-	EMISSION = final * fable_ambient_occluded(vec3(0.0), combined_ao, darken);
+	vec3 world_normal = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	EMISSION = final * (fable_ambient_occluded(vec3(0.0), combined_ao, darken)
+		+ fable_sample_baked_gi_ao(fable_world, world_normal, combined_ao));
 	AO = combined_ao;
 #else
 	if (FABLE_UNIFIED > 0.999) {
-		EMISSION = final * fable_ambient_occluded(vec3(0.0), combined_ao, darken);
+		vec3 world_normal = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+		EMISSION = final * (fable_ambient_occluded(vec3(0.0), combined_ao, darken)
+			+ fable_sample_baked_gi_ao(fable_world, world_normal, combined_ao));
 		AO = combined_ao;
 	} else {
 	// D3D12 warning: `lightmap` uses `filter_linear` (no mipmaps) and sits inside divergent
@@ -900,6 +934,31 @@ void fragment() {
 	}
 #endif
 
+	if (FABLE_UNIFIED > 0.5 && fable_baked_light_grid_dims.w > 0.5) {
+#ifndef FABLE_LITE_FLAT_TERRAIN
+		vec3 terrain_world_n = has_mapped_world
+			? mapped_world
+			: normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+#else
+		vec3 terrain_world_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+#endif
+		vec3 view_world = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+		vec3 baked_diff;
+		vec3 baked_spec;
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
+		vec3 w_spec_col = v_weather_specular > 0.001 ? vec3(0.04 * v_weather_specular) : vec3(0.0);
+		float w_spec_pow = v_weather_power;
+#else
+		vec3 w_spec_col = vec3(0.0);
+		float w_spec_pow = 4.0;
+#endif
+		fable_sample_baked_direct_lights(
+			fable_world, terrain_world_n, view_world,
+			w_spec_col, w_spec_pow, combined_ao, 0.0,
+			baked_diff, baked_spec);
+		EMISSION += max((final * baked_diff) + baked_spec, vec3(0.0));
+	}
+
 	// LAST, because it attenuates everything above it. Exact here: the ground is
 	// `specular_disabled`, so ALBEDO and EMISSION between them carry the whole surface, and the
 	// guest's landscape pixel shader (blob 0007) runs the same block instruction for instruction
@@ -919,40 +978,42 @@ void fragment() {
 	// DIFFUSE_LIGHT by ALBEDO after light()), so each mode isolates one half of
 	// `albedo * (direct + bake)`: 1 = bake only, 2 = direct only, 3 = raw albedo,
 	// 4 = the normal-map darken term. Specular still rides modes 1/3/4 — minor.
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
-	if (fable_light_debug == 1) {
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 2) {
-		EMISSION = vec3(0.0);
-	} else if (fable_light_debug == 3) {
-		EMISSION = final;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 4) {
-		EMISSION = darken;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 8) {
-		EMISSION = (NORMAL * 0.5) + 0.5;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 9) {
-		// Every light, and under the unified model Godot's ambient and GI, on a WHITE ground.
-		EMISSION = vec3(0.0);
-		ALBEDO = vec3(1.0);
-	} else if (fable_light_debug == 10) {
-		EMISSION = FRONT_FACING ? vec3(0.1, 1.0, 0.1) : vec3(1.0, 0.1, 0.1);
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 5) {
-		// Terrain has one bake source: cyan = its lightmap texture is bound, red = missing.
-		EMISSION = has_lightmap ? vec3(0.1, 1.0, 1.0) : vec3(1.0, 0.1, 0.1);
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 6 || fable_light_debug == 7) {
-		// 6: the directional shadow term alone; 7: SIGNED NdotL (0.5 = grazing, white =
-		// facing the sun, black = facing away) — see the same views in standard_material.
-		EMISSION = vec3(0.0);
-		ALBEDO = vec3(1.0);
-	} else if (fable_light_debug == 11) {
-		// 11: combined ambient occlusion (micro-cavity normal AO * baked terrain contact AO).
-		EMISSION = vec3(combined_ao);
-		ALBEDO = vec3(0.0);
+#ifdef FABLE_LITE_DEBUG_VIEWS
+	if (fable_light_debug != 0) {
+		if (fable_light_debug == 1) {
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 2) {
+			EMISSION = vec3(0.0);
+		} else if (fable_light_debug == 3) {
+			EMISSION = final;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 4) {
+			EMISSION = darken;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 8) {
+			EMISSION = (NORMAL * 0.5) + 0.5;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 9) {
+			// Every light, and under the unified model Godot's ambient and GI, on a WHITE ground.
+			EMISSION = vec3(0.0);
+			ALBEDO = vec3(1.0);
+		} else if (fable_light_debug == 10) {
+			EMISSION = FRONT_FACING ? vec3(0.1, 1.0, 0.1) : vec3(1.0, 0.1, 0.1);
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 5) {
+			// Terrain has one bake source: cyan = its lightmap texture is bound, red = missing.
+			EMISSION = has_lightmap ? vec3(0.1, 1.0, 1.0) : vec3(1.0, 0.1, 0.1);
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 6 || fable_light_debug == 7) {
+			// 6: the directional shadow term alone; 7: SIGNED NdotL (0.5 = grazing, white =
+			// facing the sun, black = facing away) — see the same views in standard_material.
+			EMISSION = vec3(0.0);
+			ALBEDO = vec3(1.0);
+		} else if (fable_light_debug == 11) {
+			// 11: combined ambient occlusion (micro-cavity normal AO * baked terrain contact AO).
+			EMISSION = vec3(combined_ao);
+			ALBEDO = vec3(0.0);
+		}
 	}
 #endif
 #ifndef FABLE_LITE
@@ -965,7 +1026,7 @@ void fragment() {
     }
 #endif
 #ifdef FABLE_LITE_AMBIENT_FOLD
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
 	if (fable_light_debug == 0)
 #endif
 	{
@@ -984,7 +1045,7 @@ void light() {
 	// shutter over the last ~7 degrees before the terminator, multiplied with plain NdotL.
 	// For the directional light LIGHT is that primary direction, so the gate reuses it.
 	float ndotl = dot(NORMAL, LIGHT);
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
 	if (fable_light_debug == 6) {
 		// VIEW 6 — the raw directional shadow term; see standard_material's light().
 		if (LIGHT_IS_DIRECTIONAL) {
@@ -1009,7 +1070,7 @@ void light() {
 				NORMAL, LIGHT,
 				atten,
 				LIGHT_COLOR);
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_WEATHER)
 			if (v_weather_specular > 0.001) {
 				SPECULAR_LIGHT += fable_specular(NORMAL, LIGHT, VIEW,
 					atten * spec_amb * fable_specular_ao(v_combined_ao),

@@ -26,7 +26,9 @@ public sealed partial class Engine_TickTimeline
 	private readonly bool _stillWhenUnchanged;
 	private bool _started;
 	private Engine_ArrivalFit? _arrivals;
+	private Transform3D _older;
 	private Transform3D _previous;
+	private bool _hasOlder;
 	private double _previousStamp;
 	private double _stamp;
 	private Quaternion _newestRotation = Quaternion.Identity;
@@ -100,7 +102,9 @@ public sealed partial class Engine_TickTimeline
 	{
 		_started = true;
 		Quaternion rot = sample.Basis.GetRotationQuaternion();
+		_older = sample;
 		_previous = sample;
+		_hasOlder = false;
 		_previousStamp = tick - 1.0;
 		_stamp = tick;
 		Newest = sample;
@@ -117,6 +121,7 @@ public sealed partial class Engine_TickTimeline
 	public void Clear()
 	{
 		_started = false;
+		_hasOlder = false;
 		_lastUsec = 0UL;
 		ReleaseArrivals();
 	}
@@ -149,6 +154,7 @@ public sealed partial class Engine_TickTimeline
 		Quaternion rotation = turn.GetRotationQuaternion().Normalized();
 		Transform3D Turned(Transform3D t) => new(turn * t.Basis, pivot + (turn * (t.Origin - pivot)));
 
+		_older = Turned(_older);
 		_previous = Turned(_previous);
 		Newest = Turned(Newest);
 		_newestRotation = (rotation * _newestRotation).Normalized();
@@ -194,6 +200,8 @@ public sealed partial class Engine_TickTimeline
 		Quaternion rot = sample.Basis.GetRotationQuaternion();
 		_arrivals.Observe(sample.Origin, rot, scalar, still: false);
 
+		_older = (tick - _stamp) <= 1.5 ? _previous : Newest;
+		_hasOlder = true;
 		_previous = Newest;
 		_previousStamp = _stamp;
 		_stamp = tick;
@@ -202,8 +210,15 @@ public sealed partial class Engine_TickTimeline
 		_newestRotation = rot;
 	}
 
+	/// <summary>Current self-adapted draw delay from <see cref="Engine_ArrivalFit"/> in microseconds, or null when settled.</summary>
+	public double? CurrentDelayUsec => _arrivals?.CurrentDelayUsec;
+
 	/// <summary>Advances the drawn transform to this frame using pause-frozen wall time.</summary>
-	public Transform3D Advance(ulong nowUsec, double drawTick = double.NaN)
+	public Transform3D Advance(ulong nowUsec, double drawTick = double.NaN) =>
+		Advance(nowUsec, drawTick, sharedDelayUsec: null);
+
+	/// <summary>Advances the drawn transform using an optional shared <see cref="Engine_ArrivalFit"/> delay override.</summary>
+	public Transform3D Advance(ulong nowUsec, double drawTick, double? sharedDelayUsec)
 	{
 		_ = drawTick;
 		if (!_started)
@@ -227,7 +242,7 @@ public sealed partial class Engine_TickTimeline
 			return DrawnTransform;
 		}
 
-		_arrivals.Advance(clockUsec, out _position, out _rotation, out _drawnScalar);
+		_arrivals.Advance(clockUsec, out _position, out _rotation, out _drawnScalar, sharedDelayUsec);
 		if (_arrivals.Resting)
 		{
 			_position = Newest.Origin;
@@ -236,6 +251,47 @@ public sealed partial class Engine_TickTimeline
 			ReleaseArrivals();
 		}
 
+		return DrawnTransform;
+	}
+
+	/// <summary>
+	/// Advances the drawn transform locked directly to <paramref name="drawTick"/> using the same
+	/// tick-phase formula as <see cref="Refii.Animations.Engine_ClipPlayhead"/> (<c>drawTick - (_stamp - 1.0)</c>),
+	/// eliminating <see cref="Engine_ArrivalFit"/> lag during scripted cutscenes while keeping
+	/// <see cref="_position"/> and <see cref="_rotation"/> continuous for handoff back to free roam.
+	/// </summary>
+	public Transform3D AdvanceTickLocked(double drawTick)
+	{
+		if (!_started)
+		{
+			return Newest;
+		}
+
+		ReleaseArrivals();
+
+		if (double.IsNaN(drawTick))
+		{
+			_position = Newest.Origin;
+			_rotation = _newestRotation;
+			_drawnScalar = NewestScalar;
+			return DrawnTransform;
+		}
+
+		double alpha = drawTick - (_stamp - 1.0);
+		if (alpha >= 1.0)
+		{
+			_position = Newest.Origin;
+			_rotation = _newestRotation;
+			_drawnScalar = NewestScalar;
+			return DrawnTransform;
+		}
+
+		float clampedAlpha = (float)System.Math.Clamp(alpha, _hasOlder ? -1.0 : 0.0, 1.0);
+		Transform3D blended = Refii.Entities.Engine_DrawnFrame.Blend(
+			_older, _previous, Newest, _hasOlder, clampedAlpha);
+		_position = blended.Origin;
+		_rotation = blended.Basis.GetRotationQuaternion().Normalized();
+		_drawnScalar = NewestScalar;
 		return DrawnTransform;
 	}
 

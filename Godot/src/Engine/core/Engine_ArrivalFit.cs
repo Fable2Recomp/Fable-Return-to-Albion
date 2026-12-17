@@ -270,7 +270,15 @@ public sealed class Engine_ArrivalFit
 	}
 
 	/// <summary>The drawn transform for the frame at <paramref name="nowUsec"/>.</summary>
-	public void Advance(ulong nowUsec, out Vector3 position, out Quaternion rotation, out float scalar)
+	public void Advance(ulong nowUsec, out Vector3 position, out Quaternion rotation, out float scalar) =>
+		Advance(nowUsec, out position, out rotation, out scalar, sharedDelayUsec: null);
+
+	/// <summary>
+	/// The drawn transform for the frame at <paramref name="nowUsec"/>, optionally locking playhead
+	/// delay to a shared authority (such as the follow camera's <see cref="CurrentDelayUsec"/>) so
+	/// hero and camera never drift apart in screen space.
+	/// </summary>
+	public void Advance(ulong nowUsec, out Vector3 position, out Quaternion rotation, out float scalar, double? sharedDelayUsec)
 	{
 		bool newestWasUnstamped = _count > 0 && Back(0).Usec == 0UL;
 
@@ -304,12 +312,12 @@ public sealed class Engine_ArrivalFit
 			if (_hasObservedMove)
 			{
 				double gapSec = (Back(0).Usec - Back(1).Usec) * 1e-6;
-				if (gapSec is >= 0.035 and <= 0.140)
+				if (gapSec is >= 0.020 and <= 0.140)
 				{
 					_periodSec += (gapSec - _periodSec) * 0.12;
 				}
 
-				if (gapSec is >= 0.035 and <= 0.160)
+				if (gapSec is >= 0.020 and <= 0.160)
 				{
 					double lateSec = System.Math.Max(0.0, gapSec - _periodSec);
 					_jitterSec += (lateSec - _jitterSec) * (lateSec > _jitterSec ? 0.35 : 0.05);
@@ -328,6 +336,19 @@ public sealed class Engine_ArrivalFit
 		double maxRise = 0.040 * seconds * 1e6;
 		double maxFall = 0.015 * seconds * 1e6;
 		_delayUsec += System.Math.Clamp(wantDelayUsec - _delayUsec, -maxFall, maxRise);
+		if (sharedDelayUsec is > 0.0)
+		{
+			double targetDelay = System.Math.Clamp(sharedDelayUsec.Value, MinDelayUsec, MaxDelayUsec);
+			if (_count <= 1 || seconds <= 0.0)
+			{
+				_delayUsec = targetDelay;
+			}
+			else
+			{
+				double sharedSlew = 0.160 * seconds * 1e6;
+				_delayUsec += System.Math.Clamp(targetDelay - _delayUsec, -sharedSlew, sharedSlew);
+			}
+		}
 
 		// Wall-time stop detection: explicit still restatements collapse after StillUsec, whereas
 		// implicit silence (omitted observations during deferrals/hitches) waits >= 3.2 periods.
@@ -486,7 +507,7 @@ public sealed class Engine_ArrivalFit
 		}
 
 		double past = ((double)nowUsec - _delayUsec - newest.Usec) * 1e-6;
-		if ((!_stillWhenUnchanged || _count == 2) && past >= 0.0)
+		if (!_stillWhenUnchanged && past >= 0.0)
 		{
 			target = newest.Origin;
 			turn = newest.Rotation;

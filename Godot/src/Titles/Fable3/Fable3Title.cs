@@ -11,7 +11,11 @@ using Refii.Ui;
 public sealed class Fable3Title : Engine_TitleGame
 {
 	[ModuleInitializer]
-	internal static void RegisterTitle() => Register(new Fable3Title());
+	internal static void RegisterTitle()
+	{
+		Register(new Fable3Title());
+		Fable3Rig.RegisterDogFurBones();
+	}
 
 	public override Engine_Title Title => Engine_Title.Fable3;
 
@@ -266,6 +270,18 @@ public sealed class Fable3Title : Engine_TitleGame
 		// The menu pointer's picture: the game's own cursor.
 		layer.AddChild(new Fable3MenuCursor { Name = "MenuCursor" });
 
+		var menuPillarboxLayer = new Godot.CanvasLayer { Name = "MenuPillarboxLayer", Layer = 6 };
+		var menuPillarbox = new Engine_UiMenuPillarbox
+		{
+			Name = "MenuPillarbox",
+			ActiveWhen = static () =>
+				!Engine_UiLoadingScreen.Up &&
+				!Refii.Game.GameVideo.PlayedWithin(2) &&
+				(Fable3Splash.Showing || Fable3ListScreen.AnyOpen()),
+		};
+		menuPillarboxLayer.AddChild(menuPillarbox);
+		layer.AddChild(menuPillarboxLayer);
+
 		var loading = new Godot.CanvasLayer { Name = "Fable3Loading", Layer = LoadingLayer };
 		loading.AddChild(new Fable3LoadingScreen { Name = "LoadingScreen", OutOfTheStill = new[] { layer, loading } });
 		layer.AddChild(loading);
@@ -518,6 +534,33 @@ public sealed class Fable3Title : Engine_TitleGame
 
 	public override Refii.Game.GameDevLuaTitleKit DevLuaKit() => DevKit;
 
+	private static string BuildDogBreedChunk(string characterRecordName, string label, string? requiredDlc = null)
+	{
+		string recLiteral = Refii.Mods.ModLuaLane.Literal(characterRecordName);
+		string labelLiteral = Refii.Mods.ModLuaLane.Literal(label);
+		string missingMsg = string.IsNullOrEmpty(requiredDlc)
+			? $"{label} breed record not found ({characterRecordName})"
+			: $"{label} requires the {requiredDlc} DLC (GDB record '{characterRecordName}' is not installed)";
+		string missingLiteral = Refii.Mods.ModLuaLane.Literal(missingMsg);
+
+		return
+			"local h = (GetLocalHero and GetLocalHero()) or (QuestManager and QuestManager.HeroEntity)\n" +
+			"assert(h, 'no active hero')\n" +
+			"local dog = (GetLocalHeroDog and GetLocalHeroDog()) or (GetDog and GetDog(h))\n" +
+			"assert(dog and dog:IsAlive(), 'no active dog')\n" +
+			"assert(GraphicAppearanceMorph and GraphicAppearanceMorph.IsAvailable and GraphicAppearanceMorph.IsAvailable(dog), 'GraphicAppearanceMorph unavailable on dog')\n" +
+			"local rec = GDB.GetRecord(" + recLiteral + ")\n" +
+			"if not rec or rec:IsNull() then error(" + missingLiteral + ") end\n" +
+			"if GraphicAppearanceMorph.IsUsingCharacterRecordWithName and GraphicAppearanceMorph.IsUsingCharacterRecordWithName(dog, " + recLiteral + ") then\n" +
+			"\treturn 'Dog is already ' .. " + labelLiteral + "\n" +
+			"end\n" +
+			"GraphicAppearanceMorph.SetCharacterRecord(dog, " + recLiteral + ")\n" +
+			"if GraphicAppearanceMorph.IsUsingCharacterRecordWithName and not GraphicAppearanceMorph.IsUsingCharacterRecordWithName(dog, " + recLiteral + ") then\n" +
+			"\terror('Failed to apply ' .. " + labelLiteral + " .. ' - ' .. " + missingLiteral + ")\n" +
+			"end\n" +
+			"return 'Dog breed swapped to ' .. " + labelLiteral;
+	}
+
 	private static readonly Refii.Game.GameDevLuaTitleKit DevKit = BuildDevKit();
 
 	private const string UnlockIntroLocksBodyLua =
@@ -609,12 +652,55 @@ public sealed class Fable3Title : Engine_TitleGame
 			"Debug.SetHeroPrimal", "Primal", "Refii.local_hero()"));
 
 		// Hero -> Dog
-		presets.Add(new(
-			"dog_teleport", "Dog", "Teleport Dog to Hero",
-			"Teleport your dog near the hero.",
-			"if Debug and Debug.TeleportDogToHero then Debug.TeleportDogToHero(); return 'Teleported dog to hero' end\n" +
-			"local h = " + f3HeroEntityExpr + "; local d = GetDog and h and GetDog(h); assert(d and d:IsAlive(), 'no active dog'); Dog.TeleportNearMasterOffScreen(d); return 'Teleported dog near hero'",
-			Tab: "Hero"));
+		presets.AddRange(new Refii.Game.GameDevLuaPreset[]
+		{
+			new(
+				"dog_breed_collie", "Dog", "Border Collie (Default)",
+				"Swap your companion dog to the default Fable III Border Collie.",
+				BuildDogBreedChunk("DogCollet", "Border Collie"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_boxer", "Dog", "Boxer",
+				"Swap your companion dog to the Collector's Edition Boxer breed.",
+				BuildDogBreedChunk("DogBoxer", "Boxer", "Collector's Edition"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_setter", "Dog", "Red Setter",
+				"Swap your companion dog to the Red Setter breed.",
+				BuildDogBreedChunk("DogSetter", "Red Setter", "Red Setter"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_alsatian", "Dog", "Alsatian",
+				"Swap your companion dog to the Dog Breed Set DLC Alsatian breed.",
+				BuildDogBreedChunk("DogAlsatian", "Alsatian", "Dog Breed Set"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_doberman", "Dog", "Doberman",
+				"Swap your companion dog to the Dog Breed Set DLC Doberman breed.",
+				BuildDogBreedChunk("DogDoberman", "Doberman", "Dog Breed Set"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_poodle_white", "Dog", "Poodle (White)",
+				"Swap your companion dog to the Dog Breed Set DLC White Poodle breed.",
+				BuildDogBreedChunk("DogPoodleWhite", "Poodle (White)", "Dog Breed Set"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_poodle_pink", "Dog", "Poodle (Pink)",
+				"Swap your companion dog to the Dog Breed Set DLC Pink Poodle breed.",
+				BuildDogBreedChunk("DogPoodlePink", "Poodle (Pink)", "Dog Breed Set"),
+				Tab: "Hero"),
+			new(
+				"dog_breed_clockwork", "Dog", "Clockwork Dog",
+				"Swap your companion dog to the Traitor's Keep DLC Clockwork Dog.",
+				BuildDogBreedChunk("DogClockwork", "Clockwork Dog", "Traitor's Keep"),
+				Tab: "Hero"),
+			new(
+				"dog_teleport", "Dog", "Teleport Dog to Hero",
+				"Teleport your dog near the hero.",
+				"if Debug and Debug.TeleportDogToHero then Debug.TeleportDogToHero(); return 'Teleported dog to hero' end\n" +
+				"local h = " + f3HeroEntityExpr + "; local d = GetDog and h and GetDog(h); assert(d and d:IsAlive(), 'no active dog'); Dog.TeleportNearMasterOffScreen(d); return 'Teleported dog near hero'",
+				Tab: "Hero"),
+		});
 
 		// World -> Camera & Time (shared Free Camera, Time of Day, Pause/Speed, AI/Physics/Quest toggles)
 		presets.AddRange(Refii.Game.GameDevLuaShared.BuildWorldCameraAndTimePresets(
@@ -692,6 +778,29 @@ public sealed class Fable3Title : Engine_TitleGame
 			ReloadLevelChunk: Refii.Game.GameDevLuaShared.ReloadLevelChunk,
 			DefaultWorld: "Fable3");
 	}
+
+	/// <summary>
+	/// Fable 3 builds a vista ocean on every playable level with .water bodies and gates visibility
+	/// data-driven via each level's .envtheme `Disable Vista Water` parameter (0x82189B08).
+	/// Sanctuary map-table dioramas under `maps/` carry no LevelSpecificData and never use an ocean sheet.
+	/// </summary>
+	public override bool? AllowsVistaOcean(Refii.Level.LevelEntry level)
+	{
+		string path = (level.LevelPath ?? string.Empty).ToLowerInvariant().Replace('\\', '/');
+		string world = (level.World ?? string.Empty).ToLowerInvariant();
+		if (world == "maps" || path.StartsWith("maps/") || path.Contains("/maps/"))
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Keep Fable 3 vista oceans calm without breaking coastal rollers so lakes, harbors, and inland vistas
+	/// never get ocean beach surf.
+	/// </summary>
+	public override bool? AllowsCoastalSurf(Refii.Level.LevelEntry level) => false;
 
 	public override bool HandleBusLine(int kind, string fields)
 	{

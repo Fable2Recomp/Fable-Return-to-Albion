@@ -472,10 +472,11 @@ public class VisibilityOracleAndHiZTests
         AssertThat(Engine_CullingAudit.IsAuditExemptNodeName("prop BS_Market_Tavern interior")).IsFalse();
 
         (float volHalfSmall, float volGuardSmall) = Engine_LightShadowBudget.ComputeVolumetricHiZProbe(0.2f);
-        (float volHalfLarge, _) = Engine_LightShadowBudget.ComputeVolumetricHiZProbe(20.0f);
-        AssertThat(volHalfSmall).IsEqual(1.0f);
-        AssertThat(volGuardSmall).IsEqual(1.0f);
-        AssertThat(volHalfLarge).IsEqual(4.0f);
+        (float volHalfLarge, float volGuardLarge) = Engine_LightShadowBudget.ComputeVolumetricHiZProbe(20.0f);
+        AssertThat(volHalfSmall).IsEqual(2.0f);
+        AssertThat(volGuardSmall).IsEqual(2.5f);
+        AssertThat(volHalfLarge).IsEqual(7.0f);
+        AssertThat(volGuardLarge).IsEqual(6.0f);
 
         Engine_VisibilityOracle.Clear();
         try
@@ -692,11 +693,11 @@ public class VisibilityOracleAndHiZTests
             AssertThat(Engine_VisibilityOracle.Query(extBuilding)).IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
             AssertThat(Engine_VisibilityOracle.Query(intProp)).IsEqual(Engine_VisibilityOracle.VisibilityTier.Occluded);
 
-            // Sustained 5 deg/frame at 60 FPS (= 300 deg/s >= 220 deg/s swing threshold, < 12 deg/frame bypass):
+            // Sustained 8 deg/frame at 60 FPS (= 480 deg/s >= 420 deg/s swing threshold, < 35 deg/frame snap & < 720 deg/s spin bypass):
             // exterior large building pre-wakes selectively while interior occluded prop stays Occluded!
             for (int s = 1; s <= 3; s++)
             {
-                float rad = Mathf.DegToRad(s * 5f);
+                float rad = Mathf.DegToRad(s * 8f);
                 Vector3 fwd = new Vector3(Mathf.Sin(rad), 0f, -Mathf.Cos(rad)).Normalized();
                 Engine_VisibilityOracle.SetTestView(0, active: true, Vector3.Zero, fwd, frustum, timeStepSec: 1.0 / 60.0);
             }

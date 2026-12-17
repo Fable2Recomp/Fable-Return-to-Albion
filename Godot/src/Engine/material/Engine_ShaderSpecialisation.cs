@@ -116,24 +116,36 @@ public static class Engine_ShaderSpecialisation
 
     private static bool ReadInitialDebugViews()
     {
-        if (Refii.Core.Engine_AppRoot.IsTestHost || !Engine_ShaderVariant.Lite)
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
         {
             return false;
         }
 
-        // Desktop Forward+ compiles lite debug views from launch so toggling `lighting_debug_view` is instant (0 ms hitch).
+        // Desktop Forward+ (both Full and Lite) compiles debug views from launch behind an `if (fable_light_debug != 0)`
+        // uniform branch so toggling `lighting_debug_view` in the Dev Menu is instant (0 ms hitch, 0 free_rid errors).
+        // Mobile/Android compiles them out at launch for register pressure and injects them on demand.
         if (!Refii.Core.Engine_Platform.IsMobileRenderer)
         {
             return true;
         }
 
+        return ConfiguredDebugView() != 0;
+    }
+
+    private static int ConfiguredDebugView()
+    {
+        if (!string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("REFII_LEVEL_DEBUG")))
+        {
+            return 1;
+        }
+
         try
         {
-            return Refii.Core.Engine_RefiiConfig.Int(Refii.Core.Engine_RefiiConfig.Read(out _), "lighting_debug_view", 0) != 0;
+            return Refii.Core.Engine_RefiiConfig.Int(Refii.Core.Engine_RefiiConfig.Read(out _), "lighting_debug_view", 0);
         }
         catch (Exception)
         {
-            return false;
+            return 0;
         }
     }
 
@@ -230,6 +242,177 @@ public static class Engine_ShaderSpecialisation
         if (tree) defines.Add("FABLE_SPEC_TREE_NO_TRANSFER");
         return defines.ToArray();
     }
+
+    /// <summary>Material facts used for lossless compile-time specialisation of Full surface shaders.</summary>
+    public readonly record struct FullMaterialFacts(
+        bool Pbr,
+        bool Orm,
+        bool Emission,
+        bool Premultiplied,
+        bool NormalMap,
+        bool GrassBend,
+        bool Specular,
+        bool Envmap,
+        bool Glass,
+        bool Foliage,
+        bool Grass,
+        bool FoliageNormals,
+        bool Tree);
+
+    /// <summary>
+    /// True when the active session permanently uses Modern lighting without Classic shaders
+    /// (allowing Full shaders to strip Classic PRT transfers and debug branches at compile time).
+    /// </summary>
+    public static bool IsModernOnlySession() =>
+        Refii.Lighting.Engine_LightingFrame.ModernModel && !Engine_ClassicMaterial.Active;
+
+    /// <summary>
+    /// Computes the lossless compile-time define set for a Desktop Full surface shader pass,
+    /// collapsing per-material flag permutations into 7 structural archetypes (Grass, Foliage/Tree,
+    /// Glass, Standard NormalMap Specular, Standard NormalMap Matte, Standard NoNormal Specular,
+    /// Standard NoNormal Matte) driven by runtime uniforms so Dev Menu toggles and combat spawns
+    /// never trigger mid-game D3D12 PSO stalls while letting matte props strip specular/ORM/envmap
+    /// and tangent/binormal overhead. Pure.
+    /// </summary>
+    public static string[] FullDefines(FullMaterialFacts facts, bool surfaceWeather, bool cloudShadows, bool modernOnly = false)
+    {
+        var defines = new List<string>(14);
+        if (modernOnly)
+        {
+            defines.Add("FABLE_MODERN_DIRECT");
+            defines.Add("FABLE_SPEC_NO_PRT");
+        }
+        if (!surfaceWeather) defines.Add("FABLE_SPEC_NO_WEATHER");
+        if (!cloudShadows) defines.Add("FABLE_SPEC_NO_CLOUD_SHADOW");
+
+        if (facts.Grass)
+        {
+            defines.Add("FABLE_SPEC_GRASS");
+            defines.Add("FABLE_SPEC_NO_GLASS");
+            defines.Add("FABLE_SPEC_NO_ENVMAP");
+            defines.Add("FABLE_SPEC_NO_FOLIAGE_NORMALS");
+        }
+        else if (facts.Foliage || facts.Tree)
+        {
+            defines.Add("FABLE_SPEC_FOLIAGE");
+            defines.Add("FABLE_SPEC_NOT_GRASS");
+            defines.Add("FABLE_SPEC_NO_GRASS_BEND");
+            defines.Add("FABLE_SPEC_NO_GLASS");
+            if (facts.Tree)
+            {
+                defines.Add("FABLE_SPEC_TREE_NO_TRANSFER");
+            }
+        }
+        else if (facts.Glass)
+        {
+            defines.Add("FABLE_SPEC_NOT_FOLIAGE");
+            defines.Add("FABLE_SPEC_NOT_GRASS");
+            defines.Add("FABLE_SPEC_NO_GRASS_BEND");
+            defines.Add("FABLE_SPEC_NO_FOLIAGE_NORMALS");
+        }
+        else
+        {
+            defines.Add("FABLE_SPEC_NOT_FOLIAGE");
+            defines.Add("FABLE_SPEC_NOT_GRASS");
+            defines.Add("FABLE_SPEC_NO_GRASS_BEND");
+            defines.Add("FABLE_SPEC_NO_FOLIAGE_NORMALS");
+            defines.Add("FABLE_SPEC_NO_GLASS");
+            if (modernOnly)
+            {
+                defines.Add("FABLE_SPEC_NEAR_GROUND_AO");
+                defines.Add("FABLE_LITE_GROUND_AO_GATHER");
+            }
+            if (!facts.NormalMap)
+            {
+                defines.Add("FABLE_SPEC_NO_NORMAL_MAP");
+            }
+            bool matte = !facts.Specular && !facts.Envmap && !facts.Pbr && !facts.Orm;
+            if (matte)
+            {
+                defines.Add("FABLE_SPEC_NO_SPECULAR");
+                defines.Add("FABLE_SPEC_NO_ENVMAP");
+                defines.Add("FABLE_SPEC_NO_ORM");
+            }
+        }
+
+        return defines.ToArray();
+    }
+
+    /// <summary>
+    /// Computes the compile-time defines for Full terrain splat shaders, including lossless
+    /// weather/cliff/page specialisation and optional splat layer pruning. Pure.
+    /// </summary>
+    public static string[] TerrainFullDefines(
+        bool surfaceWeather,
+        bool cloudShadows,
+        bool noCliff = false,
+        int maxLayers = 0,
+        double minWeight = 0.0,
+        bool modernOnly = false,
+        bool notPage = false)
+    {
+        var defines = new List<string>(10);
+        if (modernOnly)
+        {
+            defines.Add("FABLE_MODERN_DIRECT");
+            defines.Add("FABLE_SPEC_TERRAIN_ONE_SAMPLE");
+            defines.Add("FABLE_SPEC_VERTEX_TERRAIN_AO");
+            defines.Add("FABLE_LITE_TERRAIN_NM_ANALYTIC");
+        }
+        if (notPage) defines.Add("FABLE_SPEC_NOT_PAGE");
+        if (!surfaceWeather) defines.Add("FABLE_SPEC_NO_WEATHER");
+        if (!cloudShadows) defines.Add("FABLE_SPEC_NO_CLOUD_SHADOW");
+        if (noCliff) defines.Add("FABLE_SPEC_NO_CLIFF");
+        if (maxLayers >= 1 && maxLayers < TerrainMaxLayersCap + 1)
+        {
+            defines.Add("FABLE_LITE_TERRAIN_MAX_LAYERS");
+            defines.Add("FABLE_LITE_TERRAIN_MAX_LAYERS_VALUE " + maxLayers.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        if (minWeight > 0.0)
+        {
+            defines.Add("FABLE_LITE_TERRAIN_MIN_WEIGHT");
+            defines.Add("FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE " + ShaderFloat(Math.Min(minWeight, 0.5)));
+        }
+        return defines.ToArray();
+    }
+
+    internal static (int MaxLayers, double MinWeight) ReadFullTerrainSplatLevers()
+    {
+        try
+        {
+            var cfg = Refii.Core.Engine_RefiiConfig.Read(out _);
+            int maxLayers = Refii.Core.Engine_RefiiConfig.Int(cfg, TerrainMaxLayersKey, 0);
+            double minWeight = Refii.Core.Engine_RefiiConfig.Float(cfg, TerrainMinWeightKey, 0f);
+            return (
+                maxLayers >= 1 && maxLayers < TerrainMaxLayersCap + 1 ? maxLayers : 0,
+                minWeight > 0.0 ? Math.Min(minWeight, 0.5) : 0.0);
+        }
+        catch (Exception)
+        {
+            return (0, 0.0);
+        }
+    }
+
+    internal static (bool SurfaceWeather, bool CloudShadows) ReadDynamicWeatherFlags()
+    {
+        try
+        {
+            return (
+                Refii.Level.Engine_DynamicSurfaceWeather.Enabled,
+                Refii.Level.Engine_DynamicSky.Enabled && Refii.Level.Engine_DynamicSky.CloudShadows);
+        }
+        catch (Exception)
+        {
+            return (false, false);
+        }
+    }
+
+    internal static bool IsDynamicWeatherConfigKey(string name) =>
+        string.Equals(name, Refii.Level.Engine_DynamicSky.SwitchKey, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, Refii.Level.Engine_DynamicSurfaceWeather.SwitchKey, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, Refii.Level.Engine_DynamicSky.CloudShadowsKey, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, TerrainMaxLayersKey, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, TerrainMinWeightKey, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The defines for the lite terrain splat (not the vista page, which has no loop):
@@ -426,7 +609,7 @@ public static class Engine_ShaderSpecialisation
     {
         // A define every lite build states already (`lite_normal_maps = "off"`) would only split a build.
         string[] sorted = Array.FindAll(Normalise(defines), d => !Engine_ShaderVariant.ProcessWide(d));
-        bool shadowless = Shadowless;
+        bool shadowless = Engine_ShaderVariant.Lite && Shadowless;
         if (sorted.Length == 0 && !shadowless)
         {
             return file ?? LoadFile(path);
@@ -586,19 +769,43 @@ public static class Engine_ShaderSpecialisation
     }
 
     /// <summary>
-    /// Enables <see cref="DebugViewsDefine"/> on already-built <c>lite</c>/<c>ultra_low</c> shaders
-    /// on demand so <c>lighting_debug_view</c> works at runtime without normal-play register cost.
+    /// Enables <see cref="DebugViewsDefine"/> on already-built <c>lite</c>/<c>ultra_low</c> and
+    /// specialised <c>full</c> shaders on demand so <c>lighting_debug_view</c> works at runtime without normal-play register cost.
     /// </summary>
-    public static void EnableDebugViews()
+    public static void EnableDebugViews() => SetDebugViews(true);
+
+    /// <summary>
+    /// Applies the compiled <see cref="DebugViewsDefine"/> state for <paramref name="mode"/>:
+    /// Desktop Forward+ compiles debug views in from launch behind a scalar uniform branch for instant
+    /// zero-rebuild switching, while Mobile/Compatibility enables them on demand without tearing down
+    /// live shaders on exit.
+    /// </summary>
+    public static void ApplyDebugViewMode(int mode)
     {
-        if (!Engine_ShaderVariant.Lite)
+        if (!Refii.Core.Engine_Platform.IsMobileRenderer)
         {
+            if (mode != 0 && !_debugViews)
+            {
+                SetDebugViews(true);
+            }
             return;
         }
 
+        if (mode != 0)
+        {
+            SetDebugViews(true);
+        }
+    }
+
+    /// <summary>
+    /// Toggles <see cref="DebugViewsDefine"/> on already-built shaders. Disabling restores the clean
+    /// shader source without <see cref="DebugViewsDefine"/> so normal gameplay pays zero register overhead.
+    /// </summary>
+    public static void SetDebugViews(bool enabled)
+    {
         if (!Refii.Core.Engine_ServerSyncs.OnMainThread)
         {
-            Callable.From(EnableDebugViews).CallDeferred();
+            Callable.From(() => SetDebugViews(enabled)).CallDeferred();
             return;
         }
 
@@ -607,12 +814,12 @@ public static class Engine_ShaderSpecialisation
         bool shadowless;
         lock (Gate)
         {
-            if (_debugViews)
+            if (_debugViews == enabled)
             {
                 return;
             }
 
-            _debugViews = true;
+            _debugViews = enabled;
             shadowless = _shadowless == true;
             foreach (Built built in ByKey.Values)
             {
@@ -630,7 +837,7 @@ public static class Engine_ShaderSpecialisation
 
         foreach (Built built in baseShaders)
         {
-            built.Shader.Code = InjectDebugViews(built.Source);
+            built.Shader.Code = enabled ? InjectDebugViews(built.Source) : built.Source;
         }
 
         foreach (Built built in specShaders)
@@ -638,7 +845,7 @@ public static class Engine_ShaderSpecialisation
             built.Shader.Code = Compose(built.Source, built.Defines, shadowless);
         }
 
-        GD.Print($"[shader] {DebugViewsDefine} enabled: rebuilt {baseShaders.Count + specShaders.Count} lite shader(s) with debug views");
+        GD.Print($"[shader] {DebugViewsDefine} {(enabled ? "enabled" : "disabled")}: rebuilt {baseShaders.Count + specShaders.Count} shader(s)");
     }
 
     /// <summary>Sets debug-view compile state directly; intended for unit tests.</summary>

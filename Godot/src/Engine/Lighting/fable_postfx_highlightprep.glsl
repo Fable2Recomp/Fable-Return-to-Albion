@@ -30,6 +30,8 @@ layout(push_constant, std430) uniform Params {
 	int slots;
 	float pad0;
 	vec4 depth;
+	ivec2 origin;
+	ivec2 rect_size;
 } push;
 
 const float OcclusionTolerance = 0.15;
@@ -42,7 +44,11 @@ float linear_depth(float z) {
 }
 
 void main() {
-	ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 local = ivec2(gl_GlobalInvocationID.xy);
+	if (local.x >= push.rect_size.x || local.y >= push.rect_size.y) {
+		return;
+	}
+	ivec2 coord = push.origin + local;
 	if (coord.x >= push.size.x || coord.y >= push.size.y) {
 		return;
 	}

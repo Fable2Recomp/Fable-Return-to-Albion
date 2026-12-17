@@ -44,6 +44,8 @@ layout(push_constant, std430) uniform Params {
 	int slots;
 	float pad0;
 	vec4 depth;
+	ivec2 origin;
+	ivec2 rect_size;
 } push;
 
 float linear_depth(float z) {
@@ -54,39 +56,59 @@ float linear_depth(float z) {
 }
 
 void main() {
-	ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 local = ivec2(gl_GlobalInvocationID.xy);
+	if (local.x >= push.rect_size.x || local.y >= push.rect_size.y) {
+		return;
+	}
+	ivec2 coord = push.origin + local;
 	if (coord.x >= push.size.x || coord.y >= push.size.y) {
 		return;
 	}
 
 	vec2 uv = (vec2(coord) + 0.5) / vec2(push.size);
+	int count = min(push.slots, 32);
+	uint hit_mask = 0u;
+	for (int k = 0; k < count; ++k) {
+		vec4 rect = objects.data[k * 3 + 1];
+		if (rect.x < rect.z && uv.x >= rect.x && uv.x <= rect.z && uv.y >= rect.y && uv.y <= rect.w) {
+			hit_mask |= (1u << uint(k));
+		}
+	}
+	if (hit_mask == 0u) {
+		return;
+	}
+
 	ivec2 lhi = textureSize(layer_tex, 0) - ivec2(1);
 	ivec2 lat = clamp(ivec2(uv * vec2(textureSize(layer_tex, 0))), ivec2(0), lhi);
 	if (texelFetch(layer_tex, lat, 0).g > 0.5) {
 		return;
 	}
 
-	float scene = linear_depth(texelFetch(depth_tex, coord, 0).r);
 	vec4 glow = clamp(texture(glow_tex, uv), vec4(0.0), vec4(1.0));
-	vec4 c = imageLoad(color_image, coord);
-	vec3 rgb = c.rgb;
-	bool touched = false;
+	if (max(glow.a, max(glow.r, max(glow.g, glow.b))) <= 1e-6) {
+		return;
+	}
 
-	for (int k = 0; k < push.slots; ++k) {
-		vec4 rect = objects.data[k * 3 + 1];
-		if (rect.x >= rect.z || uv.x < rect.x || uv.x > rect.z || uv.y < rect.y || uv.y > rect.w) {
-			continue;
-		}
-
+	float scene = linear_depth(texelFetch(depth_tex, coord, 0).r);
+	int passes = 0;
+	uint remaining = hit_mask;
+	while (remaining != 0u) {
+		int k = findLSB(remaining);
+		remaining &= remaining - 1u;
 		vec4 depths = objects.data[k * 3 + 2];
 		float test = depths.x;
 		if (test <= scene) {
-			rgb = glow.rgb + rgb * (1.0 - glow.a);
-			touched = true;
+			++passes;
 		}
 	}
-
-	if (touched) {
-		imageStore(color_image, coord, vec4(rgb, c.a));
+	if (passes == 0) {
+		return;
 	}
+
+	vec4 c = imageLoad(color_image, coord);
+	vec3 rgb = c.rgb;
+	for (int p = 0; p < passes; ++p) {
+		rgb = glow.rgb + rgb * (1.0 - glow.a);
+	}
+	imageStore(color_image, coord, vec4(rgb, c.a));
 }

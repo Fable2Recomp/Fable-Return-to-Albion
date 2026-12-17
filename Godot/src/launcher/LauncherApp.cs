@@ -293,7 +293,7 @@ public partial class LauncherApp : Control
 	}
 
 	/// <summary>Runtime configuration key controlling whether the launcher skips straight into Play when ready.</summary>
-	public const string SkipLauncherKey = "android_skip_launcher";
+	public const string SkipLauncherKey = "skip_launcher";
 
 	/// <summary>Whether the configured settings ask to skip the launcher straight into the game.</summary>
 	public static bool ShouldSkipLauncher(IReadOnlyDictionary<string, string> values) =>

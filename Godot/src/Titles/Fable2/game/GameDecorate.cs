@@ -876,6 +876,14 @@ public partial class GameDecorate : Node
         SelectUid(0); Active = false; _mouse = Vector2.Zero; _dirty = false; _dragReady = false; _cancelPending = false; _awaitSelection = false; _adding = false;
         GameInput.ReleaseForPhotoMode(); Engine_UiKeyGlyphs.Update();
     }
+    internal void OnLeaveGame()
+    {
+        Close(false);
+        RefreshHighlights.Clear();
+        _revision = -1;
+        _guestRequested = false;
+    }
+
     public override void _ExitTree() => Close();
 
     public override void _Input(InputEvent input)

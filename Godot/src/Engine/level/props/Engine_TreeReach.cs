@@ -154,7 +154,7 @@ public static class Engine_TreeReach
 	}
 
 	/// <summary>`tree_handover_scale`: where a tree's main model hands over to its `_LOD1` model, as a
-	/// fraction of the stated LOD distance; 1 keeps the stated distance.</summary>
+	/// fraction or multiple of the stated LOD distance; 1 keeps the stated distance.</summary>
 	public const string TreeHandoverKey = "tree_handover_scale";
 
 	/// <summary>The nearest a scaled hand-over may come, in metres.</summary>
@@ -162,7 +162,7 @@ public static class Engine_TreeReach
 	/// enough of the screen that its simpler far model would show.</remarks>
 	public const float HandoverFloorMetres = 40f;
 
-	/// <summary>`tree_handover_scale` as last read, held to [0.25, 1].</summary>
+	/// <summary>`tree_handover_scale` as last read, held to [0.25, 2.5].</summary>
 	public static float TreeHandover { get; private set; } = ReadTreeHandover();
 
 	private static float ReadTreeHandover()
@@ -170,7 +170,7 @@ public static class Engine_TreeReach
 		try
 		{
 			float scale = Refii.Core.Engine_RefiiConfig.Float(Refii.Core.Engine_RefiiConfig.Read(out _), TreeHandoverKey, 1f);
-			return float.IsFinite(scale) ? Mathf.Clamp(scale, 0.25f, 1f) : 1f;
+			return float.IsFinite(scale) ? Mathf.Clamp(scale, 0.25f, 2.5f) : 1f;
 		}
 		catch (System.Exception)
 		{
@@ -179,16 +179,18 @@ public static class Engine_TreeReach
 	}
 
 	/// <summary>
-	/// A tree node's band and range with the hand-over between its main and `_LOD1` models moved in
-	/// to <paramref name="scale"/> times the stated LOD distance; unchanged at 1 and for a tree
+	/// A tree node's band and range with the hand-over between its main and `_LOD1` models scaled
+	/// by <paramref name="scale"/> times the stated LOD distance; unchanged at 1 and for a tree
 	/// with no `_LOD1` model.
 	/// </summary>
 	internal static (float[] Band, float[] Stated) ScaleHandover(float[] band, float[] stated, float scale)
 	{
-		if (!(scale > 0f) || !(scale < 1f) || band.Length < 6 || stated.Length < 3)
+		if (!(scale > 0f) || !float.IsFinite(scale) || Mathf.Abs(scale - 1f) < 1e-4f || band.Length < 6 || stated.Length < 3)
 		{
 			return (band, stated);
 		}
+
+		scale = Mathf.Clamp(scale, 0.25f, 2.5f);
 
 		// The stated L, from whichever node this is, and the scale held so the hand-over never comes
 		// nearer than HandoverFloorMetres: a tree that already hands over close by keeps its distance.
@@ -198,10 +200,13 @@ public static class Engine_TreeReach
 			return (band, stated);
 		}
 
-		scale = Mathf.Max(scale, Mathf.Min(1f, HandoverFloorMetres / stat));
-		if (!(scale < 1f))
+		if (scale < 1f)
 		{
-			return (band, stated);
+			scale = Mathf.Max(scale, Mathf.Min(1f, HandoverFloorMetres / stat));
+			if (!(scale < 1f))
+			{
+				return (band, stated);
+			}
 		}
 
 		var scaledBand = (float[])band.Clone();
@@ -209,6 +214,19 @@ public static class Engine_TreeReach
 		if (band[1] > 0f)
 		{
 			// The `_LOD1` node: its fade-in starts at 0.875 L and runs over 0.125 L.
+			// When extending (> 1), clamp L safely below 0.9 * reach so fade-in never exceeds fade-out.
+			float reach = band[3];
+			if (scale > 1f && reach > 0f)
+			{
+				float maxLod = reach * 0.9f;
+				if (stat >= maxLod)
+				{
+					return (band, stated);
+				}
+
+				scale = Mathf.Min(scale, maxLod / stat);
+			}
+
 			float pad = Mathf.Max(stated[2] - band[3], 0f);
 			scaledBand[0] = band[0] * scale;
 			scaledBand[1] = band[1] / scale;

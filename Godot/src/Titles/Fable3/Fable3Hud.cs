@@ -147,9 +147,7 @@ public partial class Fable3Hud : Fable3Canvas
 	private static Fable3Hud? _standing;
 	private Engine_UiScreenFade _fade = null!;
 	private readonly List<Fable3HudDocument> _documents = new();
-	private ulong _lastVisualGen;
-	private Vector2I _lastViewportSize;
-	private int _hudWarmFrames = 2;
+	// Viewport state is tracked by _viewportController (Engine_UiViewportController).
 
 	protected override void Build()
 	{
@@ -258,47 +256,21 @@ public partial class Fable3Hud : Fable3Canvas
 			Fable3ScreenFrames.Gate(document);
 			if (document.View is { } view)
 			{
-				visualGen = unchecked((visualGen * 31ul) + view.VisualGeneration + (view.Visible ? 1ul : 0ul));
+				visualGen = unchecked((visualGen * 31ul) + view.VisualGeneration + (view.GlintDriver?.RenderGeneration ?? 0ul) + (view.Visible ? 1ul : 0ul));
 			}
 			if (document.ViewTwo is { } viewTwo)
 			{
-				visualGen = unchecked((visualGen * 131ul) + viewTwo.VisualGeneration + (viewTwo.Visible ? 1ul : 0ul));
+				visualGen = unchecked((visualGen * 131ul) + viewTwo.VisualGeneration + (viewTwo.GlintDriver?.RenderGeneration ?? 0ul) + (viewTwo.Visible ? 1ul : 0ul));
 			}
 		}
 
-		if (!active)
-		{
-			_hudWarmFrames = 2;
-			if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
-			{
-				CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
-			}
-			return;
-		}
-
-		Vector2I vpSize = CanvasViewport.Size;
-		if (vpSize != _lastViewportSize)
-		{
-			_lastViewportSize = vpSize;
-			_hudWarmFrames = 2;
-		}
-
-		bool dirty = _hudWarmFrames > 0 || visualGen != _lastVisualGen;
-		if (_hudWarmFrames > 0)
-		{
-			--_hudWarmFrames;
-		}
-		_lastVisualGen = visualGen;
-
-		if (dirty)
-		{
-			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
-		}
-		else if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
-		{
-			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
-		}
+		_viewportController.Apply(
+			CanvasViewport,
+			active ? UiViewportDemand.DirtyTracked : UiViewportDemand.Concealed,
+			visualGen);
 	}
+
+	private readonly Engine_UiViewportController _viewportController = new();
 
 	/// <summary>Names every component under `Layer` with art that is neither cut nor owned: a widget the file added.</summary>
 	private static void ReportUncut(Engine_UiScreen screen)

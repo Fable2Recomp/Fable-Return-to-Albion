@@ -405,7 +405,7 @@ public static class Engine_BodyVariants
 }
 
 /// <summary>
-/// <c>android_body_merge_any_lods</c> (default on): a dressed body's same-material surfaces
+/// <c>body_merge_any_lods</c> (default on): a dressed body's same-material surfaces
 /// (<see cref="Engine_BodyVariants"/>) join even when their coarser levels switch at different keys, on the
 /// union of the keys. The same picture at every distance.
 /// </summary>
@@ -423,7 +423,7 @@ public static class Engine_BodyVariants
 /// </remarks>
 public static class Engine_BodyMerge
 {
-	public const string Key = "android_body_merge_any_lods";
+	public const string Key = "body_merge_any_lods";
 
 	private static readonly Lazy<bool> Chosen = new(Read, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
 

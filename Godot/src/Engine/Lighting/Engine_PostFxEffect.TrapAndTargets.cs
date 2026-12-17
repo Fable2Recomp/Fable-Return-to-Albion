@@ -13,9 +13,80 @@ public partial class Engine_PostFxEffect
 
     private int _shaftDiv;
 
-    /// <summary>Selects volumetric shaft resolution divisor (quarter-res on Balanced/Low or &gt;= 2560px displays).</summary>
+    internal readonly record struct VolumetricShaftQuality(
+        int CloseDiv,
+        int MidDiv,
+        int CloseRaySteps,
+        int MidRaySteps,
+        int FarRaySteps,
+        float StaticTemporalAlpha,
+        float DynamicTemporalAlpha,
+        float ShadowSoftness,
+        bool UseHalfResMid)
+    {
+        public int ShaftDiv => CloseDiv;
+        public int NearRaySteps => CloseRaySteps;
+    }
+
+    /// <summary>
+    /// Resolves preset-scaled 3-tier volumetric shaft resolutions, per-tier raymarch step counts,
+    /// temporal blend weights, and shadow softness from <c>volumetric_fog_quality</c>.
+    /// Tier-1 Close and Tier-2 Mid run at half resolution (<c>CloseDiv = 2, MidDiv = 2</c>) while
+    /// Tier-3 Far runs at quarter resolution; Close keeps higher ray-step density, dynamic capsule
+    /// occlusion, and tighter shadow softness so Close shafts read crisper than Mid. Pure.
+    /// </summary>
+    internal static VolumetricShaftQuality ResolveShaftQuality(Vector2I size, string? volumetricQuality)
+    {
+        _ = size;
+        string q = (volumetricQuality ?? "balanced").Trim().ToLowerInvariant();
+        return q switch
+        {
+            "low" => new VolumetricShaftQuality(
+                CloseDiv: 2,
+                MidDiv: 2,
+                CloseRaySteps: 8,
+                MidRaySteps: 6,
+                FarRaySteps: 4,
+                StaticTemporalAlpha: 0.82f,
+                DynamicTemporalAlpha: 0.62f,
+                ShadowSoftness: 0.018f,
+                UseHalfResMid: true),
+            "high" => new VolumetricShaftQuality(
+                CloseDiv: 2,
+                MidDiv: 2,
+                CloseRaySteps: 14,
+                MidRaySteps: 8,
+                FarRaySteps: 4,
+                StaticTemporalAlpha: 0.76f,
+                DynamicTemporalAlpha: 0.56f,
+                ShadowSoftness: 0.012f,
+                UseHalfResMid: true),
+            "ultra" => new VolumetricShaftQuality(
+                CloseDiv: 2,
+                MidDiv: 2,
+                CloseRaySteps: 16,
+                MidRaySteps: 10,
+                FarRaySteps: 6,
+                StaticTemporalAlpha: 0.72f,
+                DynamicTemporalAlpha: 0.52f,
+                ShadowSoftness: 0.010f,
+                UseHalfResMid: true),
+            _ => new VolumetricShaftQuality(
+                CloseDiv: 2,
+                MidDiv: 2,
+                CloseRaySteps: 10,
+                MidRaySteps: 6,
+                FarRaySteps: 4,
+                StaticTemporalAlpha: 0.78f,
+                DynamicTemporalAlpha: 0.60f,
+                ShadowSoftness: 0.016f,
+                UseHalfResMid: true),
+        };
+    }
+
+    /// <summary>Selects volumetric shaft resolution divisor for legacy shadow-map callers. Pure.</summary>
     internal static int ResolveShaftDiv(Vector2I size, int sunShadowMap) =>
-        (Math.Max(size.X, size.Y) >= 2560 || sunShadowMap < 4096) ? 4 : 2;
+        ResolveShaftQuality(size, sunShadowMap >= 8192 ? "ultra" : (sunShadowMap >= 4096 ? "high" : "low")).CloseDiv;
 
     /// <summary>Asks the armed trap to write its ring on the next rendered frame.</summary>
     public static void RequestTrapDump() => _trapDumpRequested = true;
@@ -27,7 +98,9 @@ public partial class Engine_PostFxEffect
             return;
         }
 
-        int shaftDiv = ResolveShaftDiv(size, Engine_LevelLighting.SunShadowMap);
+        VolumetricShaftQuality shaftQuality = ResolveShaftQuality(size, Engine_LevelLighting.VolumetricFogQuality);
+        _shaftQuality = shaftQuality;
+        int shaftDiv = shaftQuality.CloseDiv;
         if (_quarter.IsValid && size == _fullSize && shaftDiv == _shaftDiv)
         {
             return;
@@ -37,6 +110,7 @@ public partial class Engine_PostFxEffect
         _fullSize = size;
         _shaftDiv = shaftDiv;
         _quarterSize = new Vector2I(Math.Max(size.X / 4, 1), Math.Max(size.Y / 4, 1));
+        _midSize = new Vector2I(Math.Max(size.X / 2, 1), Math.Max(size.Y / 2, 1));
         _halfSize = new Vector2I(Math.Max(size.X / shaftDiv, 1), Math.Max(size.Y / shaftDiv, 1));
 
         _quarter = CreateTexture(_quarterSize.X, _quarterSize.Y, RenderingDevice.DataFormat.R16G16B16A16Sfloat);
@@ -63,6 +137,7 @@ public partial class Engine_PostFxEffect
         }
 
         _shaftHistoryValid = false;
+        _farShaftHistoryValid = false;
         _raysZeroCleared = true;
         _occlZeroCleared = true;
         _bloomZeroCleared = true;
@@ -188,6 +263,11 @@ public partial class Engine_PostFxEffect
                 for (int i = 0; i < 2; i++)
                 {
                     _volShaftsSets[i].Release(_rd);
+                    _volMidSets[i].Release(_rd);
+                    _volFarSets[i].Release(_rd);
+                }
+                for (int i = 0; i < _volUpsampleSets.Length; i++)
+                {
                     _volUpsampleSets[i].Release(_rd);
                 }
             }
@@ -210,9 +290,15 @@ public partial class Engine_PostFxEffect
                 FreeTexture(ref _glow[i]);
                 FreeTexture(ref _shaftHalf[i]);
                 FreeTexture(ref _shaftDepthHalf[i]);
+                FreeTexture(ref _midShaftHalf[i]);
+                FreeTexture(ref _midShaftDepthHalf[i]);
+                FreeTexture(ref _farShaftQuarter[i]);
+                FreeTexture(ref _farShaftDepthQuarter[i]);
             }
 
             _shaftHistoryValid = false;
+            _midShaftHistoryValid = false;
+            _farShaftHistoryValid = false;
             _raysZeroCleared = true;
             _occlZeroCleared = true;
             _bloomZeroCleared = true;
@@ -329,6 +415,8 @@ public partial class Engine_PostFxEffect
             FreeTexture(ref _exposureRd);
             Free(ref _nearestSampler);
             Free(ref _linearSampler);
+            Free(ref _linearRepeatSampler);
+            FreeTexture(ref _mistNoiseTex);
             FreeTexture(ref _haloFallbackArray);
             Free(ref _haloBuffer);
             FreeTexture(ref _shadowFallbackArray);
@@ -338,6 +426,10 @@ public partial class Engine_PostFxEffect
             _immediateFree = prevImmediate;
         }
         Free(ref _shaftBuffer);
+        Free(ref _midBuffer);
+        Free(ref _farBuffer);
+        FreeTexture(ref _farFallbackTex);
+        FreeTexture(ref _farFallbackDepthTex);
         Free(ref _highlightBuffer);
         Free(ref _paramsBuffer);
         Free(ref _stateBuffer);
@@ -355,6 +447,7 @@ public partial class Engine_PostFxEffect
         Free(ref _highlightCompositePipeline);
         Free(ref _halolayerPipeline);
         Free(ref _volShaftsPipeline);
+        Free(ref _volFarPipeline);
         Free(ref _volUpsamplePipeline);
         Free(ref _downscale4Pipeline);
         Free(ref _histogramPipeline);
@@ -373,6 +466,7 @@ public partial class Engine_PostFxEffect
         Free(ref _highlightCompositeShader);
         Free(ref _halolayerShader);
         Free(ref _volShaftsShader);
+        Free(ref _volFarShader);
         Free(ref _volUpsampleShader);
         Free(ref _downscale4Shader);
         Free(ref _histogramShader);
@@ -417,9 +511,13 @@ public partial class Engine_PostFxEffect
             1.0f / MathF.Max(d.DofFarPlane - d.DofFarFocal, 1e-4f));
         bool fableStyle = !classic && Engine_PostFxParams.FableStyleTonemap;
         Set(p, 7, d.DofFarBlur, d.DofNearBlur, dofOn ? 1.0f : 0.0f, classic ? 1.0f : Engine_PostFxParams.DarkLift);
-        Set(p, 13, Engine_PostFxParams.DarkLiftOnsetNow, Engine_PostFxParams.FilmicCurve ? 1.0f : 0.0f,
+        Set(p, 13, Engine_PostFxParams.DarkLiftOnsetNow, classic ? 0.0f : (float)Engine_PostFxParams.ToneCurveMode,
             Engine_PostFxParams.OutputHeadroom, fableStyle ? 1.0f : 0.0f);
         Set(p, 14, _trapRatio > 0f ? (float)_frameIndex : 0.0f, _trapRatio, classic ? 1.0f : 0.0f, _maskWanted ? 1.0f : 0.0f);
+        float wideGamutMode = (!classic && Engine_PostFxParams.OutputHeadroom > 1.001f && Engine_PostFxParams.HdrWideGamut)
+            ? (Engine_PostFxParams.HdrWcgScRgb ? 2.0f : 1.0f)
+            : 0.0f;
+        Set(p, 15, wideGamutMode, 0.0f, 0.0f, 0.0f);
         Set(p, 8, d.Saturation, d.Brightness + 1.0f, d.SaturationMasked, d.BrightnessMasked);
 
         float gammaRatio = d.Gamma > 0.0f && MathF.Abs(d.Gamma - 1.0f) > 1e-4f ? d.Gamma : 0.0f;

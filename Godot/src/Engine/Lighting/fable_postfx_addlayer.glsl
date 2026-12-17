@@ -46,23 +46,24 @@ void main() {
 
 	vec2 uv = (vec2(coord) + 0.5) / vec2(push.size);
 
-	// Bilinear sample in linear scene radiance space.
-	// A NaN texel would composite to black and the histogram would bin it at zero: one
-	// bad particle vertex must not be able to flash a frame, and clamp() does not define NaN.
-	ivec2 lsize = textureSize(layer_tex, 0);
-	vec2 t = uv * vec2(lsize) - 0.5;
-	vec2 base = floor(t);
-	vec2 f = t - base;
-	ivec2 b = ivec2(base);
-	ivec2 hi = lsize - ivec2(1);
-	vec3 taps[4];
-	for (int i = 0; i < 4; ++i) {
-		ivec2 at = clamp(b + ivec2(i & 1, i >> 1), ivec2(0), hi);
-		vec3 tap = texelFetch(layer_tex, at, 0).rgb;
-		taps[i] = (any(isnan(tap)) || any(isinf(tap))) ? vec3(0.0) : max(tap, vec3(0.0));
+	// Bilinear sample via hardware sampler in linear scene radiance space.
+	// Only if the filtered sample produces NaN/Inf/negative do we fall back to the 4-tap sanitized path.
+	vec3 layer = textureLod(layer_tex, uv, 0.0).rgb;
+	if (any(isnan(layer)) || any(isinf(layer)) || min(layer.r, min(layer.g, layer.b)) < 0.0) {
+		ivec2 lsize = textureSize(layer_tex, 0);
+		vec2 t = uv * vec2(lsize) - 0.5;
+		vec2 base = floor(t);
+		vec2 f = t - base;
+		ivec2 b = ivec2(base);
+		ivec2 hi = lsize - ivec2(1);
+		vec3 taps[4];
+		for (int i = 0; i < 4; ++i) {
+			ivec2 at = clamp(b + ivec2(i & 1, i >> 1), ivec2(0), hi);
+			vec3 tap = texelFetch(layer_tex, at, 0).rgb;
+			taps[i] = (any(isnan(tap)) || any(isinf(tap))) ? vec3(0.0) : max(tap, vec3(0.0));
+		}
+		layer = mix(mix(taps[0], taps[1], f.x), mix(taps[2], taps[3], f.x), f.y);
 	}
-
-	vec3 layer = mix(mix(taps[0], taps[1], f.x), mix(taps[2], taps[3], f.x), f.y);
 	if (max(layer.r, max(layer.g, layer.b)) <= 1e-6) {
 		return;
 	}

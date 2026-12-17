@@ -306,7 +306,7 @@ public static partial class Engine_CullingAudit
         new(_deepAuditEnabled, _summary, _topLeaks);
 
     /// <summary>Main-frame hook from GameWorld; single branch no-op when all toggles are OFF.</summary>
-    public static void Tick(double delta, Camera3D? camera, Node3D? regionRoot, Node? entitiesRoot = null)
+    public static void Tick(double delta, Camera3D? camera, Node3D? regionRoot, Node? entitiesRoot = null, bool inputPaused = false)
     {
         if (!AnyActive || Engine_AppRoot.IsTestHost)
         {
@@ -320,7 +320,7 @@ public static partial class Engine_CullingAudit
 
         if (_freezeFreeCamActive)
         {
-            StepFreezeFreeCam((float)delta, camera);
+            StepFreezeFreeCam((float)delta, camera, inputPaused);
             if (_needsFreezeSnapshot && Engine_VisibilityOracle.TryGetViewEye(0, out Vector3 frozenEye))
             {
                 _needsFreezeSnapshot = false;
@@ -351,7 +351,7 @@ public static partial class Engine_CullingAudit
         }
     }
 
-    private static void StepFreezeFreeCam(float delta, Camera3D? camera)
+    private static void StepFreezeFreeCam(float delta, Camera3D? camera, bool inputPaused)
     {
         if (camera is null || !GodotObject.IsInstanceValid(camera) || !camera.IsInsideTree())
         {
@@ -407,7 +407,7 @@ public static partial class Engine_CullingAudit
             _freeCamController.CaptureFrom(camera.GlobalTransform);
         }
 
-        _freezeFreeCam.GlobalTransform = _freeCamController.StepFromKeyboardAndMouse(delta, camera);
+        _freezeFreeCam.GlobalTransform = _freeCamController.StepFromKeyboardAndMouse(delta, camera, inputPaused: inputPaused);
     }
 
     private static void RunDeepSceneAudit(Node3D? regionRoot, Node? entitiesRoot)

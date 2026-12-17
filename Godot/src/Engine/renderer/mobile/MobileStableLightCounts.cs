@@ -44,6 +44,7 @@ public partial class MobileStableLightCounts : Node
 
 	private static bool _enabled;
 	private static bool _sentinel;
+	private static bool _hooked;
 
 	private readonly List<Rid> _lights = new();
 	private readonly List<Rid> _instances = new();
@@ -76,9 +77,25 @@ public partial class MobileStableLightCounts : Node
 	/// <summary>Whether this renderer specialises on per-instance light counts at all.</summary>
 	public static bool Applies => Refii.Core.Engine_Platform.IsMobileRenderer;
 
-	/// <summary>Applies the settings at launch; the debug channel may change them afterwards.</summary>
+	/// <summary>Applies the settings at launch and subscribes to live config changes.</summary>
 	public static void Configure(IReadOnlyDictionary<string, string> config)
 	{
+		if (!_hooked && !Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			_hooked = true;
+			Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
+			{
+				if (name.Equals(Key, StringComparison.OrdinalIgnoreCase))
+				{
+					Enabled = Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), Key, true);
+				}
+				else if (name.Equals(SentinelKey, StringComparison.OrdinalIgnoreCase))
+				{
+					Sentinel = Refii.Core.Engine_RefiiConfig.Bool(Refii.Core.Engine_RefiiConfig.Read(out _), SentinelKey, false);
+				}
+			};
+		}
+
 		_enabled = Refii.Core.Engine_RefiiConfig.Bool(config, Key, true);
 		_sentinel = Refii.Core.Engine_RefiiConfig.Bool(config, SentinelKey, false);
 		RefreshAll();

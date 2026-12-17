@@ -23,6 +23,28 @@ namespace Refii.Lighting;
 /// </summary>
 public static partial class Engine_LevelLights
 {
+	private static StringName? _stationaryHeroSn;
+	private static StringName? _unscaledBaseEnergySn;
+	private static StringName? _baseEnergySn;
+	private static StringName? _rawIntensitySn;
+	private static StringName? _rawRangeSn;
+	private static StringName? _floatingAmbientSn;
+	private static StringName? _surfaceSoftCoreSn;
+	private static StringName? _volumetricSoftCoreSn;
+	private static StringName? _runtimeActiveSn;
+	private static StringName? _initialActiveSn;
+
+	private static StringName CachedSn(string key, ref StringName? cache) =>
+		cache ??= new StringName(key);
+
+	private static bool HasMetaCached(GodotObject node, string key, ref StringName? cache) =>
+		node.HasMeta(CachedSn(key, ref cache));
+
+	private static Variant GetMetaCached(GodotObject node, string key, ref StringName? cache) =>
+		node.GetMeta(CachedSn(key, ref cache));
+
+	private static void SetMetaCached(GodotObject node, string key, ref StringName? cache, Variant value) =>
+		node.SetMeta(CachedSn(key, ref cache), value);
 
 	/// <summary>
 	/// FNV-1 of "GraphicAppearanceLightComponent" — the property an entity states to carry a light.
@@ -79,6 +101,13 @@ public static partial class Engine_LevelLights
 	public const uint FlickeringRadiusRange = 0x553EE81A;
 
 	public const uint FlickeringRate = 0x5CD3FCE3;
+
+	// Fable 3 GraphicAppearanceLightComponent additions (IDA 0x827CE880):
+	public const uint SpriteOnly = 0x3B248FE0;
+
+	public const uint LightPoint1 = 0x38535D04;
+
+	public const uint LightPoint2 = 0x38535D07;
 
 	/// <summary>
 	/// The dummy a light hangs on, and the reason a lamp lights its own head rather than its foot.
@@ -138,7 +167,157 @@ public static partial class Engine_LevelLights
 	/// Base intensity multiplier applied to all placed lights in Modern mode while keeping the
 	/// user-facing <c>placed_light_scale</c> CVar default at <c>1.0</c>. Leaves light range untouched.
 	/// </summary>
-	public const float ModernBaseEnergyScale = 2.0f;
+	public const float ModernBaseEnergyScale = 3.5f;
+
+	/// <summary>
+	/// Title-specific Modern energy multiplier for Fable 3, compensating for its systematically
+	/// lower authored GDB <c>Intensity</c> values (<c>0.40..0.90</c> vs Fable 2's <c>1.0..1.5</c>)
+	/// under Godot's built-in <c>1/d</c> light falloff (safe without wall blowout thanks to the 1.65x
+	/// source-radius diffuse near-field cap in <c>fable_lighting.gdshaderinc</c>).
+	/// </summary>
+	public const float Fable3ModernEnergyScale = 2.50f;
+
+	/// <summary>
+	/// Title-specific Modern reach multiplier for Fable 3 placed lights so default <c>1.0x</c>
+	/// room fill matches Fable 2 parity.
+	/// </summary>
+	public const float Fable3ModernReachScale = 1.35f;
+
+	/// <summary>
+	/// Minimum authored raw intensity floor for active Fable 3 fixtures in Modern mode
+	/// (lifts ultra-dim <c>0.10</c> chandeliers into natural room illumination).
+	/// </summary>
+	public const float Fable3MinFixtureIntensity = 0.45f;
+
+	/// <summary>Returns the title-specific Modern energy multiplier (<c>1.0</c> for Fable 2, <c>2.50</c> for Fable 3).</summary>
+	public static float ComputeTitleModernEnergyMultiplier(bool isFable3) =>
+		isFable3 ? Fable3ModernEnergyScale : 1.0f;
+
+	/// <summary>Returns the title-specific Modern reach multiplier (<c>1.0</c> for Fable 2, <c>1.35</c> for Fable 3).</summary>
+	public static float ComputeTitleModernReachMultiplier(bool isFable3) =>
+		isFable3 ? Fable3ModernReachScale : 1.0f;
+
+	/// <summary>How a placed light participates in hybrid GPU-BVH static GI (<c>.lgi</c>).</summary>
+	public enum LightBakeRole
+	{
+		StaticBaked = 0,
+		StationaryHero = 1,
+		FullyDynamic = 2,
+	}
+
+	/// <summary>Metadata key marking whether a spawned placed light is 100% covered by baked static GI (<c>.lgi</c>).</summary>
+	public const string StaticBakedMeta = "refii_static_baked";
+
+	/// <summary>Metadata key marking whether a spawned placed light is a hybrid <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
+	public const string StationaryHeroMeta = "refii_stationary_hero";
+
+	/// <summary>Metadata key marking whether a spawned light belongs to an always-on flame/brazier/torch fixture.</summary>
+	public const string SyntheticFlameMeta = "refii_synthetic_flame";
+
+	/// <summary>Fraction of direct radiance from <see cref="LightBakeRole.StationaryHero"/> fixtures baked into <c>.lgi</c> so static world surfaces receive 100% full-brightness illumination with zero pop-in at any distance.</summary>
+	public const float StationaryBakedDirectShare = 1.0f;
+
+	/// <summary>
+	/// Returns true when flicker amplitude is prominent enough to warrant keeping the fixture live
+	/// as <see cref="LightBakeRole.StationaryHero"/> instead of folding 100% into static baked GI. Pure.
+	/// </summary>
+	public static bool IsProminentFlicker(float brightnessRange, float radiusRange, float rate) =>
+		rate > 1e-4f && (brightnessRange >= 0.12f || radiusRange >= 0.25f);
+
+	/// <summary>Returns the runtime dynamic energy scale for a placed light (always 1.0x physical energy; crossfade handles baked/dynamic balance). Pure.</summary>
+	public static float ComputeBakedGiDynamicEnergyScale(bool isStationaryHero, bool bakedGiActive) => 1.0f;
+
+	/// <summary>
+	/// Returns true when a light's entity or fixture name represents an always-burning flame
+	/// source (torch, brazier, campfire, candle, hearth) that stays active during daytime. Pure.
+	/// </summary>
+	public static bool IsAlwaysOnFlameFixture(string? nameOrPath)
+	{
+		if (string.IsNullOrEmpty(nameOrPath))
+		{
+			return false;
+		}
+
+		return nameOrPath.Contains("torch", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("brazier", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("campfire", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("bonfire", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("firegrate", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("fireplace", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("candle", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("candelabra", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("hearth", StringComparison.OrdinalIgnoreCase) ||
+		       nameOrPath.Contains("flame", StringComparison.OrdinalIgnoreCase);
+	}
+
+	/// <summary>
+	/// Returns true when a baked light belongs in the Always-On (<c>IndoorRgb9E5</c>) channel rather
+	/// than the dusk/night channel: indoor fixtures and always-burning flames/braziers/torches
+	/// remain visible in baked GI at midday, while outdoor streetlamps route to Night. Pure.
+	/// </summary>
+	public static bool IsBakedAlwaysOnChannel(
+		bool isIndoorLight,
+		bool isSyntheticFlame,
+		bool isFlameFixture,
+		bool initialActive = true) =>
+		isIndoorLight || isSyntheticFlame || (initialActive && isFlameFixture);
+
+	/// <summary>Returns whether <paramref name="node"/> is marked as a <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
+	/// <summary>Returns whether <paramref name="node"/> is marked as a <see cref="LightBakeRole.StationaryHero"/> fixture.</summary>
+	public static bool IsStationaryHero(Light3D node) =>
+		HasMetaCached(node, StationaryHeroMeta, ref _stationaryHeroSn) &&
+		GetMetaCached(node, StationaryHeroMeta, ref _stationaryHeroSn).AsBool();
+
+	/// <summary>Metadata key holding the unscaled Modern base energy for volumetric light shafts.</summary>
+	public const string UnscaledBaseEnergyMeta = "unscaled_base_energy";
+
+	/// <summary>Reads the unscaled (<c>1.0x</c>) Modern base energy of <paramref name="node"/> for volumetric light shafts.</summary>
+	public static float ReadUnscaledBaseEnergy(Light3D node)
+	{
+		if (HasMetaCached(node, UnscaledBaseEnergyMeta, ref _unscaledBaseEnergySn))
+		{
+			return (float)GetMetaCached(node, UnscaledBaseEnergyMeta, ref _unscaledBaseEnergySn).AsDouble();
+		}
+
+		float baseEnergy = HasMetaCached(node, BaseEnergyMeta, ref _baseEnergySn)
+			? (float)GetMetaCached(node, BaseEnergyMeta, ref _baseEnergySn).AsDouble()
+			: node.LightEnergy;
+		float scale = ComputeBakedGiDynamicEnergyScale(IsStationaryHero(node), Engine_LevelStaticLighting.HasActiveVolume);
+		return scale > 1e-4f ? baseEnergy / scale : baseEnergy;
+	}
+
+	/// <summary>
+	/// Classifies a placed light into <see cref="LightBakeRole.StaticBaked"/> (100% baked into <c>.lgi</c>
+	/// and hidden at runtime when baked GI is active), <see cref="LightBakeRole.StationaryHero"/>
+	/// (partial direct + indirect bounce baked, dynamic hero direct/specular + shadow/flicker live), or
+	/// <see cref="LightBakeRole.FullyDynamic"/> (excluded from static direct bake).
+	/// </summary>
+	public static LightBakeRole ClassifyLightBakeRole(
+		bool initialActive,
+		bool hasFlicker,
+		bool castShadows,
+		bool isSpot,
+		bool isFloatingAmbient,
+		bool isDynamicTarget)
+	{
+		if (!initialActive || isDynamicTarget)
+		{
+			return LightBakeRole.FullyDynamic;
+		}
+
+		if (!isFloatingAmbient && (castShadows || hasFlicker || isSpot))
+		{
+			return LightBakeRole.StationaryHero;
+		}
+
+		return LightBakeRole.StaticBaked;
+	}
+
+	/// <summary>Normalizes positive authored intensity on Fable 3 in Modern mode so dim fixtures match Fable 2 radiance.</summary>
+	public static float NormalizeRawIntensityForTitle(float rawIntensity, bool isFable3, bool modernModel) =>
+		(isFable3 && modernModel && rawIntensity > 0.0f)
+			? MathF.Max(rawIntensity, Fable3MinFixtureIntensity)
+			: rawIntensity;
 
 	/// <summary>
 	/// Base reach multiplier (+50%) applied to all placed lights in Modern mode while keeping the
@@ -245,7 +424,9 @@ public static partial class Engine_LevelLights
 		float FlickerRadiusRange,
 		bool IgnoreZoning = false,
 		bool IsSyntheticFlame = false,
-		bool IsFloatingAmbient = false);
+		bool IsFloatingAmbient = false,
+		string? LightPoint1 = null,
+		string? LightPoint2 = null);
 
 	/// <summary>
 	/// Builds the region's placed lights under <paramref name="container"/>, and returns how many.
@@ -273,19 +454,31 @@ public static partial class Engine_LevelLights
 		"placed_light_shadows",
 		"placed_shadow_limit",
 		"placed_shadow_range",
+		"baked_light_range",
+		"baked_shadow_range",
+		"volumetric_fog",
+		"volumetric_close_range",
+		"volumetric_mid_range",
+		"volumetric_far_range",
+		"volumetric_shaft_limit",
+		"volumetric_far_shaft_limit",
+		"volumetric_fog_quality",
+		"outdoor_volumetric_shaft_scale",
+		"interior_volumetric_shaft_scale",
+		"outdoor_fog_scale",
+		"interior_fog_scale",
 		"building_interior_light_scale",
 		"floating_light_softness",
-		"ambient_scale",
+		"ambient_light_scale",
 		"interior_ambient_scale",
 		"building_interior_ambient_scale",
 		"screen_space_ao",
+		"ssao_quality",
 		"baked_ao_strength",
 		"ao_light_affect",
-		"terrain_ao_strength",
 		"sun_shadow_distance",
 		"sun_shadow_splits",
 		"sun_shadow_map",
-		"sun_light_scale",
 		"gi_half_resolution",
 		"sdfgi_enabled",
 		Refii.Models.Engine_ShaderSpecialisation.ShadowlessKey,
@@ -367,20 +560,28 @@ public static partial class Engine_LevelLights
 		ComputeEffectiveLightValues(rawIntensity, rawRange, isIndoorLight, out baseEnergy, out authoredRange);
 	}
 
-	public static void ComputeEffectiveLightValues(Light3D node, out float baseEnergy, out float authoredRange)
+	public static void ComputeEffectiveLightValues(Light3D node, out float baseEnergy, out float authoredRange) =>
+		ComputeEffectiveLightValues(node, out _, out baseEnergy, out authoredRange);
+
+	internal static void ComputeEffectiveLightValues(
+		Light3D node,
+		out float unscaledBaseEnergy,
+		out float baseEnergy,
+		out float authoredRange)
 	{
-		float rawIntensity = node.HasMeta(RawIntensityMeta)
-			? (float)node.GetMeta(RawIntensityMeta).AsDouble()
+		float rawIntensity = HasMetaCached(node, RawIntensityMeta, ref _rawIntensitySn)
+			? (float)GetMetaCached(node, RawIntensityMeta, ref _rawIntensitySn).AsDouble()
 			: DefaultIntensity;
-		float rawRange = node.HasMeta(RawRangeMeta)
-			? (float)node.GetMeta(RawRangeMeta).AsDouble()
+		float rawRange = HasMetaCached(node, RawRangeMeta, ref _rawRangeSn)
+			? (float)GetMetaCached(node, RawRangeMeta, ref _rawRangeSn).AsDouble()
 			: 8.0f;
 		ComputeEffectiveLightValues(
 			rawIntensity,
 			rawRange,
 			Engine_LightZones.IsIndoorLight(node),
-			out baseEnergy,
+			out unscaledBaseEnergy,
 			out authoredRange);
+		baseEnergy = unscaledBaseEnergy * ComputeBakedGiDynamicEnergyScale(IsStationaryHero(node), Engine_LevelStaticLighting.HasActiveVolume);
 	}
 
 	/// <summary>Refreshes all lighting settings and rechecks the active scenario's bake caches.</summary>
@@ -397,9 +598,11 @@ public static partial class Engine_LevelLights
 		_placedFade = null;
 
 		Engine_LightShadowBudget.ReloadConfig();
+		Engine_BakePackResolver.ReloadConfig();
 		Engine_LevelBakedLighting.ReloadConfig();
 		Engine_LevelLighting.ReloadConfig();
 		Engine_LevelShadowMaps.ReloadConfig();
+		Engine_LevelStaticLighting.ReloadConfig();
 		if (reloadBakes)
 		{
 			Engine_LevelShadowPrebuild.OnLightingConfigReloaded();
@@ -407,6 +610,7 @@ public static partial class Engine_LevelLights
 
 		RefreshAllLightScales();
 		Refii.Models.Engine_ShaderSpecialisation.SettingsChanged();
+		Engine_ScreenSpaceAoEffect.SyncEnabledState(Engine_LevelLighting.ShouldRunCustomScreenSpaceAo());
 	}
 
 	/// <summary>Copies the live placed lights into <paramref name="into"/>, pruning dead ones.</summary>
@@ -420,6 +624,7 @@ public static partial class Engine_LevelLights
 				if (!GodotObject.IsInstanceValid(FxRegistry[i]))
 				{
 					FxRegistry.RemoveAt(i);
+					LightRegistryGeneration++;
 					continue;
 				}
 
@@ -504,8 +709,14 @@ public static partial class Engine_LevelLights
 		bool matchedRigAttachment,
 		string? entityName,
 		string? modelPath,
-		bool isZeroDrawDistance = false)
+		bool isZeroDrawDistance = false,
+		bool isSpot = false)
 	{
+		if (isSpot)
+		{
+			return false;
+		}
+
 		if (hasVisualFx)
 		{
 			return false;
@@ -547,21 +758,49 @@ public static partial class Engine_LevelLights
 	/// Aligns a fixture's <c>Prop.Layout.Light</c> dummy height to its flame emitter height when the
 	/// light dummy was authored above the suspended lamp/flame (e.g. up on the chandelier chain in
 	/// <c>BS_Light_Ceiling.mdl</c> at Y=0.698 vs. the lamp ring at Y=0.394, or inside the top cap of
-	/// <c>BS_Lights_Town.mdl</c> at Y=3.397 vs. the globe flame at Y=3.214). Leaves floor grates and
+	/// <c>BS_Lights_Town.mdl</c> at Y=3.397 vs. the globe flame at Y=3.214). Prefers coaxial flames
+	/// on the same arm/head so multi-head lampposts do not cross-pull between heads, while falling
+	/// back to a centered chandelier ring only when no coaxial flame exists. Leaves floor grates and
 	/// campfires (<c>flameY &lt;= 0.35f</c>) untouched.
 	/// </summary>
 	public static Transform3D AlignLightDummyToFlame(Transform3D lightDummy, IReadOnlyList<Vector3> flameOrigins)
 	{
-		float bestFlameY = float.NegativeInfinity;
+		const float coaxialRadiusSq = 0.30f * 0.30f;
+		const float ringRadiusSq = 0.90f * 0.90f;
+
+		bool hasCoaxial = false;
+		float bestCoaxialY = float.NegativeInfinity;
+		float bestRingY = float.NegativeInfinity;
+
 		for (int i = 0; i < flameOrigins.Count; i++)
 		{
-			float fy = flameOrigins[i].Y;
-			if (fy > 0.35f && fy < lightDummy.Origin.Y - 0.02f && fy > bestFlameY)
+			Vector3 flame = flameOrigins[i];
+			float fy = flame.Y;
+			if (fy <= 0.35f)
 			{
-				bestFlameY = fy;
+				continue;
+			}
+
+			float dx = flame.X - lightDummy.Origin.X;
+			float dz = flame.Z - lightDummy.Origin.Z;
+			float horizSq = (dx * dx) + (dz * dz);
+
+			if (horizSq <= coaxialRadiusSq)
+			{
+				hasCoaxial = true;
+				if (fy < lightDummy.Origin.Y - 0.02f && fy > bestCoaxialY)
+				{
+					bestCoaxialY = fy;
+				}
+			}
+			else if (!hasCoaxial && horizSq <= ringRadiusSq &&
+			         fy < lightDummy.Origin.Y - 0.02f && fy > bestRingY)
+			{
+				bestRingY = fy;
 			}
 		}
 
+		float bestFlameY = hasCoaxial ? bestCoaxialY : bestRingY;
 		if (float.IsFinite(bestFlameY))
 		{
 			lightDummy.Origin = new Vector3(lightDummy.Origin.X, bestFlameY, lightDummy.Origin.Z);
@@ -688,6 +927,7 @@ public static partial class Engine_LevelLights
 		{
 			FxRegistry.Clear();
 			_fxLightCacheFrame = ulong.MaxValue;
+			LightRegistryGeneration++;
 		}
 	}
 
@@ -768,13 +1008,18 @@ public static partial class Engine_LevelLights
 	}
 
 	public static bool IsFloatingAmbient(Light3D node) =>
-		node.HasMeta(FloatingAmbientMeta) && node.GetMeta(FloatingAmbientMeta).AsBool();
+		HasMetaCached(node, FloatingAmbientMeta, ref _floatingAmbientSn) &&
+		GetMetaCached(node, FloatingAmbientMeta, ref _floatingAmbientSn).AsBool();
 
 	public static float SurfaceSoftCoreOf(Light3D node) =>
-		node.HasMeta(SurfaceSoftCoreMeta) ? (float)node.GetMeta(SurfaceSoftCoreMeta).AsDouble() : 0.0f;
+		HasMetaCached(node, SurfaceSoftCoreMeta, ref _surfaceSoftCoreSn)
+			? (float)GetMetaCached(node, SurfaceSoftCoreMeta, ref _surfaceSoftCoreSn).AsDouble()
+			: 0.0f;
 
 	public static float VolumetricSoftCoreOf(Light3D node) =>
-		node.HasMeta(VolumetricSoftCoreMeta) ? (float)node.GetMeta(VolumetricSoftCoreMeta).AsDouble() : 0.0f;
+		HasMetaCached(node, VolumetricSoftCoreMeta, ref _volumetricSoftCoreSn)
+			? (float)GetMetaCached(node, VolumetricSoftCoreMeta, ref _volumetricSoftCoreSn).AsDouble()
+			: 0.0f;
 
 	/// <summary>`building_interior_light_scale`: multiplier on placed light intensity inside town buildings in outdoor levels; 1.0 default.</summary>
 	public static float BuildingInteriorLightScale
@@ -904,6 +1149,34 @@ public static partial class Engine_LevelLights
 		}
 	}
 
+	/// <summary>`baked_light_range`: max metres from the eye for visible baked static lights; 150.0 default.</summary>
+	public static float BakedLightRange()
+	{
+		try
+		{
+			return Math.Clamp(Refii.Core.Engine_RefiiConfig.Float(
+				Refii.Core.Engine_RefiiConfig.Read(out _), "baked_light_range", 150.0f), 20.0f, 500.0f);
+		}
+		catch (Exception)
+		{
+			return 150.0f;
+		}
+	}
+
+	/// <summary>`baked_shadow_range`: max metres from the eye for sampling the static shadow atlas on baked lights; 60.0 default (0 = disabled).</summary>
+	public static float BakedShadowRange()
+	{
+		try
+		{
+			return Math.Clamp(Refii.Core.Engine_RefiiConfig.Float(
+				Refii.Core.Engine_RefiiConfig.Read(out _), "baked_shadow_range", 60.0f), 0.0f, 300.0f);
+		}
+		catch (Exception)
+		{
+			return 60.0f;
+		}
+	}
+
 	/// <summary>
 	/// `placed_light_shadows`, ON by default: every fixture competes for one of the
 	/// <see cref="Engine_LightShadowBudget.Budget"/> maps. OFF leaves only a spot whose
@@ -1016,8 +1289,8 @@ public static partial class Engine_LevelLights
 	internal static void RegisterRuntimeLightForTest(
 		uint recordHash, Light3D node, bool initialActive, uint[]? clusterMembers = null)
 	{
-		node.SetMeta(RuntimeActiveMeta, initialActive);
-		node.SetMeta(InitialActiveMeta, initialActive);
+		SetMetaCached(node, RuntimeActiveMeta, ref _runtimeActiveSn, initialActive);
+		SetMetaCached(node, InitialActiveMeta, ref _initialActiveSn, initialActive);
 		if (clusterMembers is { Length: > 1 })
 		{
 			var state = new ClusterActiveState();
@@ -1072,13 +1345,60 @@ public static partial class Engine_LevelLights
 	}
 
 	/// <summary>
+	/// Bumped only when the set of registered placed lights changes structurally (spawned, removed,
+	/// or cleared), separating structural fixture rebuilds from in-place energy/radius updates.
+	/// </summary>
+	public static int LightRegistryGeneration { get; private set; }
+
+	/// <summary>
 	/// Bumped whenever a placed light's stated values change in place — its base energy, its
 	/// reach, a scale reload — so a reader caching them per light (the shadow budget) re-reads
 	/// once instead of asking every light every pass.
 	/// </summary>
 	public static int LightMetaGeneration { get; private set; }
 
-	public static void BumpLightMetaGeneration() => LightMetaGeneration++;
+	private static readonly object DirtyMetaGate = new();
+	private static readonly HashSet<Light3D> DirtyMetaLights = new();
+
+	public static void BumpLightMetaGeneration()
+	{
+		LightMetaGeneration++;
+		lock (DirtyMetaGate)
+		{
+			DirtyMetaLights.Clear();
+		}
+	}
+
+	/// <summary>Records a single light whose stated metadata changed so consumers refresh only that light instead of scanning the entire level.</summary>
+	public static void MarkLightMetaDirty(Light3D node)
+	{
+		if (node is null)
+		{
+			return;
+		}
+		lock (DirtyMetaGate)
+		{
+			DirtyMetaLights.Add(node);
+		}
+	}
+
+	/// <summary>Drains individually dirtied lights into <paramref name="destination"/>.</summary>
+	public static void DrainDirtyLightMeta(List<Light3D> destination)
+	{
+		destination.Clear();
+		lock (DirtyMetaGate)
+		{
+			if (DirtyMetaLights.Count == 0)
+			{
+				return;
+			}
+			foreach (Light3D node in DirtyMetaLights)
+			{
+				destination.Add(node);
+			}
+			DirtyMetaLights.Clear();
+		}
+	}
 
 	/// <summary>
 	/// Static architecture and rigid props (outdoor Layer 1 + indoor Layer 14), excluding lamp-host
@@ -1163,5 +1483,10 @@ public static partial class Engine_LevelLights
 		Engine_LevelFx.Inherited(views, record, field, GdbFieldType.Bool) is { } found
 			? found.Raw != 0
 			: fallback;
+
+	private static string? ReadString(List<GdbView> views, uint record, uint field) =>
+		Engine_LevelFx.Inherited(views, record, field, GdbFieldType.String) is { Text.Length: > 0 } found
+			? found.Text
+			: null;
 
 }

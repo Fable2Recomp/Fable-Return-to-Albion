@@ -345,12 +345,12 @@ public sealed class Round3RubberbandingAndStabilityTests
 	}
 
 	[TestCase]
-	public void UiParticles_ResolveGlintViewportSizeUsesHalfResolutionWithFloor()
+	public void UiParticles_ResolveGlintViewportSizeUsesQuarterResolutionWithFloor()
 	{
 		AssertThat(Engine_UiParticles.ResolveGlintViewportSize(new Vector2I(1920, 1080)))
-			.IsEqual(new Vector2I(960, 540));
+			.IsEqual(new Vector2I(480, 270));
 		AssertThat(Engine_UiParticles.ResolveGlintViewportSize(new Vector2I(2560, 1440)))
-			.IsEqual(new Vector2I(1280, 720));
+			.IsEqual(new Vector2I(640, 360));
 		AssertThat(Engine_UiParticles.ResolveGlintViewportSize(new Vector2I(1, 0)))
 			.IsEqual(new Vector2I(2, 2));
 	}

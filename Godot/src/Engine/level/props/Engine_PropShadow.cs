@@ -304,6 +304,12 @@ public static class Engine_PropShadow
 			twin.VisibilityRangeFadeMode = fadeMode;
 		}
 
+		float shadowLodBias = Refii.Lighting.Engine_ShadowReach.ComputeShadowLodBias(reachScale);
+		if (twin.LodBias != shadowLodBias)
+		{
+			twin.LodBias = shadowLodBias;
+		}
+
 		Refii.Lighting.Engine_ShadowReach.MarkNativeRangeGoverned(twin.GetInstanceId());
 	}
 

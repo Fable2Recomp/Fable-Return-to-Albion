@@ -36,7 +36,7 @@ namespace Refii.Fx;
 /// </remarks>
 public static class Engine_DisplacementRect
 {
-    public const string Key = "android_displacement_rect";
+    public const string Key = "displacement_rect";
 
     /// <summary>The apply shader's uniform: the copied rect in screen uv, (min x, min y, max x, max y).</summary>
     public const string CopyRectParam = "copy_rect";

@@ -115,9 +115,23 @@ public class ShadowReachTests
     public void TestCvarScaledSkinnedRangeAndFrustumShadowCulling()
     {
         // Skinned range scales with sun_shadow_reach_scale and caps at sunFarDepth
-        AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(1.0f, 200f)).IsEqual(75.0f);
-        AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(0.5f, 200f)).IsEqual(37.5f);
+        AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(1.0f, 200f)).IsEqual(55.0f);
+        AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(0.5f, 200f)).IsEqual(27.5f);
         AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(2.0f, 100f)).IsEqual(100.0f);
+
+        // Tall monsters/bosses (> 2.5m) extend skinned shadow reach up to 2x while humanoids keep 1x
+        AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(1.0f, 200f, entityHeight: 1.8f)).IsEqual(55.0f);
+        AssertThat(Engine_ShadowReach.ComputeSkinnedShadowRange(1.0f, 200f, entityHeight: 6.0f)).IsEqual(110.0f);
+
+        // Body draw range never overrides a tighter skinned shadow range cap
+        AssertThat(Engine_ShadowReach.ResolveSkinnedShadowRangeEnd(150f, 55f)).IsEqual(55f);
+        AssertThat(Engine_ShadowReach.ResolveSkinnedShadowRangeEnd(40f, 55f)).IsEqual(40f);
+        AssertThat(Engine_ShadowReach.ResolveSkinnedShadowRangeEnd(0f, 55f)).IsEqual(55f);
+
+        // ShadowsOnly proxies use coarser LODs on Low/Balanced/High while Ultra keeps 1.0
+        AssertThat(Engine_ShadowReach.ComputeShadowLodBias(1.0f)).IsEqual(0.55f);
+        AssertThat(Engine_ShadowReach.ComputeShadowLodBias(1.2f)).IsEqual(0.75f);
+        AssertThat(Engine_ShadowReach.ComputeShadowLodBias(1.5f)).IsEqual(1.0f);
 
         // Large buildings (>= 8m) keep 360-degree shadow casting behind camera within reach
         AssertThat(Engine_ShadowReach.ShouldCastShadowWithFrustum(

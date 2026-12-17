@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://iu6pmma56mud"
+path="res://.godot/imported/fable_postfx_volumetric_far.glsl-dfc45c0398d771fa9336f50260e60129.res"
+
+[deps]
+
+source_file="res://src/Engine/Lighting/fable_postfx_volumetric_far.glsl"
+dest_files=["res://.godot/imported/fable_postfx_volumetric_far.glsl-dfc45c0398d771fa9336f50260e60129.res"]
+
+[params]
+

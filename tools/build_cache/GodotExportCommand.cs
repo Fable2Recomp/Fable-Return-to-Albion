@@ -42,7 +42,7 @@ public sealed record GodotExportOptions(
 /// </summary>
 public static class GodotExportCommand
 {
-    private const string SchemaVersion = "Refii.GodotExport.v1";
+    private const string SchemaVersion = "Refii.GodotExport.v2";
     internal const string ExportManifestFileName = ".export-manifest.txt";
 
     private static readonly Regex EmbeddedLauncherRegex = new(
@@ -185,6 +185,32 @@ public static class GodotExportCommand
             CleanupTempDir(tempPayloadDir);
             Console.Error.WriteLine(validationError);
             return 1;
+        }
+
+        string exportedExe = ExportedExecutablePath(tempPayloadDir, options.OutBinary);
+        string exportedExeName = Path.GetFileName(exportedExe);
+        ScRgbBlitPatchResult patchResult = GodotBinaryPatcher.PatchScRgbBlit(exportedExe);
+        switch (patchResult.Status)
+        {
+            case ScRgbBlitPatchStatus.Patched:
+                string checksumNote = patchResult.PeChecksumUpdated ? ", PE checksum updated" : string.Empty;
+                Console.WriteLine(
+                    $"[export-cache] Patched blit.glsl scRGB wide-gamut clamp in '{exportedExeName}' " +
+                    $"({patchResult.PatchedCount} slice(s){checksumNote}).");
+                break;
+            case ScRgbBlitPatchStatus.AlreadyPatched:
+                Console.WriteLine(
+                    $"[export-cache] blit.glsl scRGB wide-gamut clamp already patched in '{exportedExeName}'.");
+                break;
+            case ScRgbBlitPatchStatus.AlreadyUpstreamFixed:
+                Console.WriteLine(
+                    $"[export-cache] blit.glsl scRGB clamp already fixed upstream in '{exportedExeName}'; no patch needed.");
+                break;
+            case ScRgbBlitPatchStatus.TargetNotFound:
+                Console.WriteLine(
+                    $"[export-cache] WARNING: blit.glsl scRGB clamp signature not found in '{exportedExeName}'; " +
+                    "continuing unpatched (hdr_wcg_scrgb=auto will remain off).");
+                break;
         }
 
         // A macOS bundle is a directory; the exporter has already made its executable 0755.

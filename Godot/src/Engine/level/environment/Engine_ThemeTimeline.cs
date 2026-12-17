@@ -539,6 +539,11 @@ public static class Engine_ThemeTimeline
     public static bool TryExtractWaterBlended(
         IReadOnlyList<byte[]> gdbs, float targetTime, out WaterTheme theme)
     {
+        if (Engine_EnvironmentTheme.CarriesEnvThemes(gdbs))
+        {
+            return Engine_WaterTheme.TryExtract(gdbs, targetTime, out theme);
+        }
+
         if (!CachedTimes(gdbs, out List<float> times) ||
             times.Count < 2)
         {
@@ -558,6 +563,10 @@ public static class Engine_ThemeTimeline
         theme.SourceTimeOfDay = targetTime - MathF.Floor(targetTime);
         return true;
     }
+
+    public static bool TryExtractWaterBlended(
+        IReadOnlyList<byte[]> gdbs, float targetTime, uint daySetHash, out WaterTheme theme) =>
+        Engine_WaterTheme.TryExtract(gdbs, targetTime, daySetHash, out theme);
 
     public static WaterTheme BlendWater(WaterTheme a, WaterTheme b, float w) =>
         BlendWaterInto(a, b, w, new WaterTheme());
@@ -591,12 +600,16 @@ public static class Engine_ThemeTimeline
         return o;
     }
 
-    public static ToneMapTheme BlendToneMap(ToneMapTheme a, ToneMapTheme b, float w)
+    public static ToneMapTheme BlendToneMap(ToneMapTheme a, ToneMapTheme b, float w) =>
+        BlendToneMapInto(a, b, w, new ToneMapTheme());
+
+    /// <summary>
+    /// <see cref="BlendToneMap"/> written into <paramref name="o"/>, every field of it, so a kept
+    /// instance comes out as a new one would.
+    /// </summary>
+    public static ToneMapTheme BlendToneMapInto(ToneMapTheme a, ToneMapTheme b, float w, ToneMapTheme o)
     {
-        var o = new ToneMapTheme
-        {
-            HasAny = a.HasAny || b.HasAny,
-        };
+        o.HasAny = a.HasAny || b.HasAny;
 
         for (int i = 0; i < ToneMapTheme.ParamCount; i++)
         {
@@ -718,13 +731,17 @@ public static class Engine_ThemeTimeline
         return o;
     }
 
-    public static CloudTheme BlendClouds(CloudTheme a, CloudTheme b, float w)
+    public static CloudTheme BlendClouds(CloudTheme a, CloudTheme b, float w) =>
+        BlendCloudsInto(a, b, w, new CloudTheme());
+
+    /// <summary>
+    /// <see cref="BlendClouds"/> written into <paramref name="o"/>, every field of it, so a kept
+    /// instance comes out as a new one would.
+    /// </summary>
+    public static CloudTheme BlendCloudsInto(CloudTheme a, CloudTheme b, float w, CloudTheme o)
     {
         CloudTheme near = w < 0.5f ? a : b;
-        var o = new CloudTheme
-        {
-            HasAny = a.HasAny || b.HasAny,
-        };
+        o.HasAny = a.HasAny || b.HasAny;
 
         int count = 0;
         for (int i = 0; i < 4; i++)

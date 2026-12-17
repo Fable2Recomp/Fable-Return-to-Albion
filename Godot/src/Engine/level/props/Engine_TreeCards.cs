@@ -341,6 +341,58 @@ public partial class Engine_TreeCards : Node
         Engine_PropStreamer.ApplyVisibilityRange(node, mesh);
     }
 
+    /// <summary>
+    /// Re-applies billboard card caps to registered tree nodes after live draw-distance or
+    /// handover updates re-stamp their base ranges.
+    /// </summary>
+    internal static void ReapplyLiveStamps()
+    {
+        if (!On || _instance is not { } self || !IsInstanceValid(self) || Order.Count == 0)
+        {
+            return;
+        }
+
+        float startScale = Chosen.Value.StartScale;
+        for (int k = 0; k < Order.Count; k++)
+        {
+            Kind kind = Order[k];
+            float minStart = float.MaxValue;
+            for (int i = 0; i < kind.Sources.Count; i++)
+            {
+                Source s = kind.Sources[i];
+                if (!IsInstanceValid(s.Node) || MeshOf(s.Node) is not { } mesh)
+                {
+                    continue;
+                }
+
+                float f = s.F;
+                float statedCull = s.StatedCull;
+                if (s.Node.HasMeta(Refii.Models.Engine_ClassicBillboards.Meta) &&
+                    s.Node.GetMeta(Refii.Models.Engine_ClassicBillboards.Meta).AsFloat32Array() is { Length: >= 2 } updated &&
+                    updated[0] > 0f)
+                {
+                    f = updated[0];
+                    statedCull = updated[1];
+                    float newStart = Engine_TreeCardMaths.Start(f, statedCull, startScale);
+                    kind.Sources[i] = s with { F = f, StatedCull = statedCull, Start = newStart };
+                    minStart = MathF.Min(minStart, newStart);
+                }
+                else
+                {
+                    minStart = MathF.Min(minStart, s.Start);
+                }
+
+                Restamp(s.Node, mesh, f, statedCull);
+            }
+
+            if (minStart < float.MaxValue)
+            {
+                kind.Start = minStart;
+            }
+            kind.Dirty = true;
+        }
+    }
+
     /// <summary>For a region change, where the props go away (Engine_LevelCaches). Main thread.</summary>
     public static void Forget()
     {

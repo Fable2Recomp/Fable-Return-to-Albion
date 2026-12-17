@@ -15,11 +15,100 @@ public static partial class Engine_TerrainSplatMaterial
     /// <summary>On a chunk mesh: the smallest |n.y| of its vertex normals (Engine_LevelMesh).</summary>
     public static readonly StringName MinUpMeta = "terrain_min_up";
 
-    /// <summary>One no-cliff copy per lite splat: the same parameters and textures, the shader
+    /// <summary>One no-cliff copy per splat: the same parameters and textures, the shader
     /// without its cliff block. Shallow, so no texture is duplicated.</summary>
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderMaterial, ShaderMaterial> NoCliff = new();
 
-    /// <summary>Loads the lite splat shaders under the lite variant; nothing under "full".</summary>
+    private static readonly object FullSplatGate = new();
+    private static readonly System.Collections.Generic.List<WeakReference<ShaderMaterial>> FullSplats = new();
+    private static bool _fullTerrainWeatherHooked;
+    private static (bool SurfaceWeather, bool CloudShadows) _lastFullTerrainWeatherFlags;
+    private static (int MaxLayers, double MinWeight) _lastFullTerrainSplatLevers;
+
+    private static void EnsureFullTerrainWeatherHook()
+    {
+        if (Refii.Core.Engine_AppRoot.IsTestHost)
+        {
+            return;
+        }
+
+        lock (FullSplatGate)
+        {
+            if (_fullTerrainWeatherHooked)
+            {
+                return;
+            }
+
+            _fullTerrainWeatherHooked = true;
+            _lastFullTerrainWeatherFlags = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+            _lastFullTerrainSplatLevers = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
+            Refii.Core.Engine_RefiiConfig.OnConfigChanged += static (name, _) =>
+            {
+                if (Refii.Models.Engine_ShaderSpecialisation.IsDynamicWeatherConfigKey(name))
+                {
+                    Callable.From(RefreshFullTerrainWeatherSpecialisations).CallDeferred();
+                }
+            };
+        }
+    }
+
+    private static void RefreshFullTerrainWeatherSpecialisations()
+    {
+        if (Refii.Models.Engine_ShaderVariant.Lite)
+        {
+            return;
+        }
+
+        (bool surfaceWeather, bool cloudShadows) next = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+        (int maxLayers, double minWeight) nextLevers = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
+        System.Collections.Generic.List<ShaderMaterial> live;
+        lock (FullSplatGate)
+        {
+            if (next == _lastFullTerrainWeatherFlags && nextLevers == _lastFullTerrainSplatLevers)
+            {
+                return;
+            }
+
+            _lastFullTerrainWeatherFlags = next;
+            _lastFullTerrainSplatLevers = nextLevers;
+            live = new System.Collections.Generic.List<ShaderMaterial>(FullSplats.Count);
+            for (int i = FullSplats.Count - 1; i >= 0; i--)
+            {
+                if (FullSplats[i].TryGetTarget(out ShaderMaterial? splat))
+                {
+                    live.Add(splat);
+                }
+                else
+                {
+                    FullSplats.RemoveAt(i);
+                }
+            }
+        }
+
+        Shader? baseShader = Refii.Models.Engine_ShaderSpecialisation.LoadFile(ShaderPath);
+        bool modernOnly = Refii.Models.Engine_ShaderSpecialisation.IsModernOnlySession();
+        foreach (ShaderMaterial splat in live)
+        {
+            if (Refii.Models.Engine_ShaderSpecialisation.Load(
+                    ShaderPath,
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: false, nextLevers.maxLayers, nextLevers.minWeight, modernOnly, notPage: true),
+                    baseShader) is { } updated)
+            {
+                splat.Shader = updated;
+            }
+
+            if (NoCliff.TryGetValue(splat, out ShaderMaterial? noCliffCopy) &&
+                Refii.Models.Engine_ShaderSpecialisation.Load(
+                    ShaderPath,
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(next.surfaceWeather, next.cloudShadows, noCliff: true, nextLevers.maxLayers, nextLevers.minWeight, modernOnly, notPage: true),
+                    baseShader) is { } updatedNoCliff)
+            {
+                noCliffCopy.Shader = updatedNoCliff;
+            }
+        }
+    }
+
+    /// <summary>Loads the lite splat shaders under the lite variant, or common Full terrain shaders under "full".</summary>
     private static void WarmLiteShaders()
     {
         if (Refii.Models.Engine_ShaderVariant.Lite)
@@ -31,7 +120,23 @@ public static partial class Engine_TerrainSplatMaterial
                     _ = Refii.Models.Engine_ShaderSpecialisation.LoadFile(path);
                 }
             }
+
+            return;
         }
+
+        EnsureFullTerrainWeatherHook();
+        (bool surfaceWeather, bool cloudShadows) = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+        (int maxLayers, double minWeight) = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
+        bool modernOnly = Refii.Models.Engine_ShaderSpecialisation.IsModernOnlySession();
+        Shader? baseShader = Refii.Models.Engine_ShaderSpecialisation.LoadFile(ShaderPath);
+        _ = Refii.Models.Engine_ShaderSpecialisation.Load(
+            ShaderPath,
+            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false, maxLayers, minWeight, modernOnly, notPage: true),
+            baseShader);
+        _ = Refii.Models.Engine_ShaderSpecialisation.Load(
+            ShaderPath,
+            Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: true, maxLayers, minWeight, modernOnly, notPage: true),
+            baseShader);
     }
 
     /// <summary>
@@ -49,8 +154,16 @@ public static partial class Engine_TerrainSplatMaterial
     /// </remarks>
     internal static Material? ForChunk(Material? material, ArrayMesh mesh)
     {
-        if (material is not ShaderMaterial splat || !splat.HasMeta(CliffBandMeta) ||
-            Refii.Models.Engine_ShaderVariant.TerrainNoCliffPath(Refii.Models.Engine_ShaderSpecialisation.PathOf(splat.Shader)) is not { } noCliffPath)
+        if (material is not ShaderMaterial splat || !splat.HasMeta(CliffBandMeta))
+        {
+            return material;
+        }
+
+        string currentPath = Refii.Models.Engine_ShaderSpecialisation.PathOf(splat.Shader);
+        string? noCliffPath = Refii.Models.Engine_ShaderVariant.Lite
+            ? Refii.Models.Engine_ShaderVariant.TerrainNoCliffPath(currentPath)
+            : (currentPath == ShaderPath ? ShaderPath : null);
+        if (noCliffPath is null)
         {
             return material;
         }
@@ -72,9 +185,12 @@ public static partial class Engine_TerrainSplatMaterial
         return NoCliff.GetValue(splat, source =>
         {
             var copy = Refii.Models.Engine_MaterialCopy.Shallow(source);
+            var existingDefines = Refii.Models.Engine_ShaderSpecialisation.DefinesOf(source.Shader);
+            var targetDefines = Refii.Models.Engine_ShaderVariant.Lite
+                ? existingDefines
+                : [.. existingDefines, "FABLE_SPEC_NO_CLIFF"];
             // The same specialisations as the splat it copies (Engine_ShaderSpecialisation).
-            if (Refii.Models.Engine_ShaderSpecialisation.Load(
-                    noCliffPath, Refii.Models.Engine_ShaderSpecialisation.DefinesOf(source.Shader)) is { } shader)
+            if (Refii.Models.Engine_ShaderSpecialisation.Load(noCliffPath, targetDefines) is { } shader)
             {
                 copy.Shader = shader;
             }
@@ -128,19 +244,37 @@ public static partial class Engine_TerrainSplatMaterial
     {
         // The ground's draw order class (Engine_MobileOpaqueOrder), under either shader set; the no-cliff copy inherits it.
         Refii.Models.Engine_MobileOpaqueOrder.Terrain(material);
-        if (!Refii.Models.Engine_ShaderVariant.Lite)
-        {
-            return;
-        }
 
         // The level's own band when its header states one (TryBuild), else (-8, 10).
         Variant stated = material.GetShaderParameter("cliff_blend");
         Vector2 cliffBand = stated.VariantType == Variant.Type.Vector2 ? stated.AsVector2() : new Vector2(-8f, 10f);
-        if (Refii.Models.Engine_ShaderSpecialisation.Load(
-                Refii.Models.Engine_ShaderVariant.TerrainPath(normalsBound),
-                Refii.Models.Engine_ShaderSpecialisation.TerrainDefines) is { } lite)
+        if (Refii.Models.Engine_ShaderVariant.Lite)
         {
-            material.Shader = lite;
+            if (Refii.Models.Engine_ShaderSpecialisation.Load(
+                    Refii.Models.Engine_ShaderVariant.TerrainPath(normalsBound),
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainDefines) is { } lite)
+            {
+                material.Shader = lite;
+            }
+        }
+        else
+        {
+            EnsureFullTerrainWeatherHook();
+            (bool surfaceWeather, bool cloudShadows) = Refii.Models.Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+            (int maxLayers, double minWeight) = Refii.Models.Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
+            bool modernOnly = Refii.Models.Engine_ShaderSpecialisation.IsModernOnlySession();
+            if (Refii.Models.Engine_ShaderSpecialisation.Load(
+                    ShaderPath,
+                    Refii.Models.Engine_ShaderSpecialisation.TerrainFullDefines(surfaceWeather, cloudShadows, noCliff: false, maxLayers, minWeight, modernOnly, notPage: true),
+                    Refii.Models.Engine_ShaderSpecialisation.LoadFile(ShaderPath)) is { } full)
+            {
+                material.Shader = full;
+            }
+
+            lock (FullSplatGate)
+            {
+                FullSplats.Add(new WeakReference<ShaderMaterial>(material));
+            }
         }
 
         bool anyCliff = false;

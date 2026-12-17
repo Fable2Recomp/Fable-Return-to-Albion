@@ -528,7 +528,10 @@ public partial class SettingsPanel : VBoxContainer
 		bool injectedWindowMode = false;
 		foreach ((string section, List<RuntimeCVarDefinition> rows) in essential)
 		{
-			VBoxContainer card = BuildSectionCard(section);
+			Control? headerAction = activeTab == SettingsTab.Graphics && section == "Lighting & Shadows"
+				? BuildLightingFineTuneButton()
+				: null;
+			VBoxContainer card = BuildSectionCard(section, headerAction);
 			if (activeTab == SettingsTab.Display &&
 			    section == "Window & Monitor" &&
 			    !SettingMetadata.IsTouchLayout &&
@@ -826,7 +829,7 @@ public partial class SettingsPanel : VBoxContainer
 		_syncingHero = false;
 	}
 
-	private VBoxContainer BuildSectionCard(string title)
+	private VBoxContainer BuildSectionCard(string title, Control? headerAction = null)
 	{
 		var col = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
 		col.AddThemeConstantOverride("separation", 4);
@@ -834,7 +837,20 @@ public partial class SettingsPanel : VBoxContainer
 		Label header = MakeLabel(title);
 		header.AddThemeColorOverride("font_color", LauncherTokens.GoldInk);
 		header.AddThemeFontSizeOverride("font_size", Math.Max(13, _fontSize - 1));
-		col.AddChild(header);
+		if (headerAction is not null)
+		{
+			var headerRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+			headerRow.AddThemeConstantOverride("separation", LauncherTokens.Sp2);
+			header.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+			header.VerticalAlignment = VerticalAlignment.Center;
+			headerRow.AddChild(header);
+			headerRow.AddChild(headerAction);
+			col.AddChild(headerRow);
+		}
+		else
+		{
+			col.AddChild(header);
+		}
 
 		var sep = new HSeparator();
 		col.AddChild(sep);
@@ -993,13 +1009,7 @@ public partial class SettingsPanel : VBoxContainer
 		}, baseline);
 		row.AddChild(resetBtn);
 
-		// Special inline modal buttons on Lighting Quality and HDR Output
-		if (definition.Name == "lighting_preset")
-		{
-			AddLightingPresetControls(row, definition);
-			return;
-		}
-
+		// Special inline modal buttons on HDR Output
 		if (definition.Name == "hdr_output")
 		{
 			AddHdrControls(row, definition, current);
@@ -1012,15 +1022,8 @@ public partial class SettingsPanel : VBoxContainer
 		AddSettingNote(parent, definition, current); // SettingsPanel.SettingNotes.cs
 	}
 
-	private void AddLightingPresetControls(HBoxContainer row, RuntimeCVarDefinition definition)
+	private Button BuildLightingFineTuneButton()
 	{
-		var group = new HBoxContainer
-		{
-			CustomMinimumSize = new Vector2(ControlColumnWidth, 0),
-		};
-		group.AddThemeConstantOverride("separation", LauncherScale.Px(6));
-		row.AddChild(group);
-
 		var fineTuneBtn = new Button { Text = "Fine-Tune..." };
 		StyleCompactButton(fineTuneBtn);
 		fineTuneBtn.TooltipText = "Open Advanced Lighting & Shadow Range tuning dialog.";
@@ -1035,46 +1038,7 @@ public partial class SettingsPanel : VBoxContainer
 			Node top = (Node?)GetTree()?.Root.GetNodeOrNull("Launcher") ?? (Node?)GetWindow() ?? this;
 			top.AddChild(dialog);
 		};
-		group.AddChild(fineTuneBtn);
-
-		List<RuntimeCVarOption> options = RuntimeSettingsModel.OptionsFor(definition, _model.Values);
-		string activePreset = _model.CurrentLightingPreset();
-		var opt = new OptionButton
-		{
-			FitToLongestItem = false,
-			TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-			SizeFlagsHorizontal = SizeFlags.ExpandFill,
-			CustomMinimumSize = new Vector2(LauncherScale.Px(96), 0),
-		};
-		StyleDropdown(opt);
-
-		int selected = 0;
-		int customIdx = -1;
-		for (int i = 0; i < options.Count; i++)
-		{
-			opt.AddItem(options[i].Label, i);
-			if (options[i].Value == activePreset) selected = i;
-			if (options[i].Value == "custom") customIdx = i;
-		}
-
-		if (customIdx >= 0)
-		{
-			opt.SetItemDisabled(customIdx, activePreset != "custom");
-		}
-		opt.Selected = selected;
-		opt.ItemSelected += idx =>
-		{
-			string chosen = options[(int)idx].Value;
-			if (chosen == "custom")
-			{
-				return;
-			}
-
-			_model.ApplyLightingPreset(chosen);
-			UpdateStatusText(_model.StatusMessage);
-			Rebuild();
-		};
-		group.AddChild(opt);
+		return fineTuneBtn;
 	}
 
 	private void AddHdrControls(HBoxContainer row, RuntimeCVarDefinition definition, string current)
@@ -1447,6 +1411,17 @@ public partial class SettingsPanel : VBoxContainer
 	private void Commit(RuntimeCVarDefinition definition, string value, bool forceRebuild = false)
 	{
 		_model.Values[definition.Name] = value;
+		if (definition.Name == "display_aspect" && value == "21:9")
+		{
+			foreach (string lockKey in new[] { "hud_aspect_lock", "menu_aspect_lock" })
+			{
+				if (_model.Values.TryGetValue(lockKey, out string? currentLock) &&
+					currentLock.Trim().Trim('"') == "32:9")
+				{
+					_model.Values[lockKey] = "21:9";
+				}
+			}
+		}
 		_model.Save();
 		if (_model.RefreshGraphicsPreset(definition.Name))
 		{

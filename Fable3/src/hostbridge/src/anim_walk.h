@@ -80,6 +80,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "anim_batch_cache.h"
 #include "guest_span.h"
 #include "../../vfs/include/fable3_guest_build.h"
 
@@ -437,8 +438,9 @@ struct Flattener {
             }
         }
         leaf[3] = Bits(frame.weight);
-        leaf[4] = (tail.Byte(40u) != 0u ? 1u : 0u) | (frame.additive ? 2u : 0u) | (frame.replica ? 8u : 0u) |
-                  stated.role | ((stated.priority & 0xFFu) << 8) | ((stated.track & 0xFFu) << 16);
+        const uint32_t role_flags = (tail.Byte(40u) != 0u ? 1u : 0u) | (frame.additive ? 2u : 0u) |
+                                    (frame.replica ? 8u : 0u) | stated.role;
+        leaf[4] = refii::hostcore::PackAnimLeafFlags(role_flags, stated.priority, stated.track);
         leaf[5] = stated.uid;
         leaf[6] = stated.ramp_in_bits;
         leaf[7] = stated.ramp_out_bits;

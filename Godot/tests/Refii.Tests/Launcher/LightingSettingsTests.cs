@@ -14,66 +14,55 @@ using Refii.Lighting;
 public class LightingSettingsTests
 {
     [TestCase]
-    public void TestLightingPresetsResolveCorrectly()
+    public void TestLightingRangesFollowMainGraphicsPresets()
     {
-        var model = new RuntimeSettingsModel();
+        var ultraLow = GraphicsPresets.Values(GraphicsPresets.UltraLow, SettingMetadata.DesktopForwardPlus)!;
+        AssertThat(ultraLow["placed_light_range"]).IsEqual("35.0");
+        AssertThat(ultraLow["placed_shadow_range"]).IsEqual("30.0");
+        AssertThat(ultraLow["terrain_ao_resolution"]).IsEqual("2048");
+        AssertThat(ultraLow["static_shadow_resolution"]).IsEqual("2048");
 
-        // 1. Performance preset
-        model.ApplyLightingPreset("performance");
-        AssertThat(model.CurrentLightingPreset()).IsEqual("performance");
-        AssertThat(model.Values["placed_light_range"]).IsEqual("45.0");
-        AssertThat(model.Values["placed_shadow_range"]).IsEqual("30.0");
-        AssertThat(model.Values["terrain_ao_resolution"]).IsEqual("2048");
-        AssertThat(model.Values["static_shadow_resolution"]).IsEqual("2048");
+        var balanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
+        AssertThat(balanced["placed_light_range"]).IsEqual("50.0");
+        AssertThat(balanced["placed_shadow_range"]).IsEqual("50.0");
+        AssertThat(balanced["terrain_ao_resolution"]).IsEqual("4096");
+        AssertThat(balanced["static_shadow_resolution"]).IsEqual("2048");
 
-        // 2. Balanced preset
-        model.ApplyLightingPreset("balanced");
-        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
-        AssertThat(model.Values["placed_light_range"]).IsEqual("65.0");
-        AssertThat(model.Values["placed_shadow_range"]).IsEqual("50.0");
-        AssertThat(model.Values["terrain_ao_resolution"]).IsEqual("4096");
-        AssertThat(model.Values["static_shadow_resolution"]).IsEqual("2048");
-
-        // 3. Quality preset
-        model.ApplyLightingPreset("quality");
-        AssertThat(model.CurrentLightingPreset()).IsEqual("quality");
-        AssertThat(model.Values["placed_light_range"]).IsEqual("85.0");
-        AssertThat(model.Values["placed_shadow_range"]).IsEqual("70.0");
-        AssertThat(model.Values["terrain_ao_resolution"]).IsEqual("8192");
-        AssertThat(model.Values["static_shadow_resolution"]).IsEqual("4096");
+        var ultra = GraphicsPresets.Values(GraphicsPresets.Ultra, SettingMetadata.DesktopForwardPlus)!;
+        AssertThat(ultra["placed_light_range"]).IsEqual("80.0");
+        AssertThat(ultra["placed_shadow_range"]).IsEqual("70.0");
+        AssertThat(ultra["terrain_ao_resolution"]).IsEqual("8192");
+        AssertThat(ultra["static_shadow_resolution"]).IsEqual("4096");
     }
 
     [TestCase]
-    public void TestModifyingAnySettingSwitchesToCustom()
+    public void TestModifyingLightingRangeSwitchesGraphicsPresetToCustom()
     {
-        var model = new RuntimeSettingsModel();
-        model.ApplyLightingPreset("balanced");
-        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        GraphicsPresets.Apply(GraphicsPresets.Balanced, values, SettingMetadata.DesktopForwardPlus);
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
 
-        // Tweak light range
-        model.Values["placed_light_range"] = "50.0";
-        AssertThat(model.CurrentLightingPreset()).IsEqual("custom");
+        // Tweak light range -> custom
+        values["placed_light_range"] = "65.0";
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Custom);
 
-        // Restore it
-        model.Values["placed_light_range"] = "65.0";
-        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
+        // Restore it -> balanced
+        values["placed_light_range"] = "50.0";
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
 
-        // Tweak shadow range
-        model.Values["placed_shadow_range"] = "40.0";
-        AssertThat(model.CurrentLightingPreset()).IsEqual("custom");
+        // Tweak shadow range -> custom
+        values["placed_shadow_range"] = "40.0";
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Custom);
 
-        // Restore it
-        model.Values["placed_shadow_range"] = "50.0";
-        AssertThat(model.CurrentLightingPreset()).IsEqual("balanced");
+        // Restore it -> balanced
+        values["placed_shadow_range"] = "50.0";
+        AssertThat(GraphicsPresets.Current(values, SettingMetadata.DesktopForwardPlus)).IsEqual(GraphicsPresets.Balanced);
     }
 
     [TestCase]
     public void TestLightingCategoryAndHdrPlacement()
     {
-        RuntimeCVarDefinition? presetDef = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "lighting_preset");
-        AssertThat(presetDef).IsNotNull();
-        AssertThat(presetDef!.Category).IsEqual(RuntimeCVarsGodot.LightingCategory);
-        AssertThat(RuntimeSettingsModel.IsAdvanced(presetDef)).IsFalse();
+        AssertThat(RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "lighting_preset")).IsNull();
 
         RuntimeCVarDefinition? hdrDef = RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "hdr_output");
         AssertThat(hdrDef).IsNotNull();
@@ -98,7 +87,7 @@ public class LightingSettingsTests
         AssertThat(lightingGroup).IsNotNull();
 
         var names = lightingGroup!.Definitions.Select(d => d.Name).ToList();
-        AssertThat(names).Contains("lighting_preset");
+        AssertThat(names).NotContains("lighting_preset");
         AssertThat(names).Contains("hdr_output");
         AssertThat(names).NotContains("placed_shadow_range");
         AssertThat(names).NotContains("sun_shadows");
@@ -660,8 +649,8 @@ public class LightingSettingsTests
         AssertThat(reachDef).IsNotNull();
         AssertThat(reachDef!.DefaultValue).IsEqual("1.0");
 
-        // 2. ModernBaseEnergyScale doubles base energy (2.0x) and ModernBaseReachScale increases reach by 50% (1.5x)
-        AssertThat(Engine_LevelLights.ModernBaseEnergyScale).IsEqualApprox(2.0f, 1e-4f);
+        // 2. ModernBaseEnergyScale raises base energy (3.5x) and ModernBaseReachScale increases reach by 50% (1.5x)
+        AssertThat(Engine_LevelLights.ModernBaseEnergyScale).IsEqualApprox(3.5f, 1e-4f);
         AssertThat(Engine_LevelLights.ModernBaseReachScale).IsEqualApprox(1.5f, 1e-4f);
         AssertThat(Engine_LevelLights.DefaultModernIntensity).IsEqualApprox(1.05f, 1e-4f);
         AssertThat(Engine_LevelLights.DefaultVolumetricFogScale).IsEqualApprox(5.0f, 1e-4f);
@@ -709,7 +698,13 @@ public class LightingSettingsTests
 
             Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("modern_tone_curve", "all");
             AssertThat(Engine_PostFxParams.FilmicCurve).IsTrue();
+            AssertThat(Engine_PostFxParams.ToneCurveMode).IsEqual(1);
             AssertThat(Engine_LevelBakedLighting.EffectiveAmbientScale(null)).IsEqualApprox(2.0f, 1e-4f);
+
+            Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("modern_tone_curve", "agx");
+            AssertThat(Engine_PostFxParams.ToneCurveMode).IsEqual(2);
+            AssertThat(Engine_PostFxParams.AgxCurve).IsTrue();
+            AssertThat(Engine_LevelBakedLighting.EffectiveAmbientScale(null)).IsEqualApprox(1.0f, 1e-4f);
         }
         finally
         {
@@ -748,9 +743,63 @@ public class LightingSettingsTests
         AssertThat(limitDef.DefaultValue).IsEqual("2");
 
         AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string>())).IsEqual(2);
-        AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string> { ["placed_shadow_limit"] = "0" })).IsEqual(1);
+        AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string> { ["placed_shadow_limit"] = "0" })).IsEqual(0);
         AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string> { ["placed_shadow_limit"] = "4" })).IsEqual(4);
         AssertThat(Engine_LightShadowBudget.ParseShadowLimit(new Dictionary<string, string> { ["placed_shadow_limit"] = "99" })).IsEqual(16);
+    }
+
+    [TestCase]
+    public void TestOutdoorNightVolumetricFogAndSunScaleRemoval()
+    {
+        // 1. sun_light_scale CVar removed; sun baseline is hardcoded cleanly.
+        AssertThat(RuntimeCVarSet.All.FirstOrDefault(d => d.Name == "sun_light_scale")).IsNull();
+
+        // 2. Sky receives full 1.0 volumetric fog affect both indoors and outdoors so distant silhouettes match the sky.
+        AssertThat(Engine_LevelLighting.ResolveVolumetricFogSkyAffect(false)).IsEqualApprox(1.0f, 1e-5f);
+        AssertThat(Engine_LevelLighting.ResolveVolumetricFogSkyAffect(true)).IsEqualApprox(1.0f, 1e-5f);
+
+        // 3. Outdoor night volumetric fog follows the dim night sky instead of clamping up to bright CloseFogColour,
+        // while interior caves still preserve CloseFogColour contrast.
+        var nightTheme = new SkyTheme
+        {
+            HasFogColour = true,
+            HasNearFog = true,
+            HasFarFog = true,
+            HasNearDistance = true, NearDistance = 26f,
+            HasNearDensity = true, NearDensity = 0.25f,
+            HasFarDistance = true, FarDistance = 2000f,
+            HasFarDensity = true, FarDensity = 0.60f,
+            HasFoggingStart = true, FoggingStart = 20f,
+            HasCloseFogMaxDistance = true, CloseFogMaxDistance = 1f,
+            HasSunIntensity = true, SunIntensity = 0.04f,
+            HasSkyColour = true,
+            HasComplementaryColour = true,
+        };
+        nightTheme.FogColour[0] = 0.30f;
+        nightTheme.FogColour[1] = 0.45f;
+        nightTheme.FogColour[2] = 0.90f;
+        nightTheme.SkyColour[0] = 0.04f;
+        nightTheme.SkyColour[1] = 0.06f;
+        nightTheme.SkyColour[2] = 0.14f;
+        nightTheme.ComplementaryColour[0] = 0.04f;
+        nightTheme.ComplementaryColour[1] = 0.06f;
+        nightTheme.ComplementaryColour[2] = 0.14f;
+
+        SkyFrame nightFrame = Engine_SkyFrame.Evaluate(nightTheme, 0.0f);
+        AtmosphereState nightState = Engine_SkyAtmosphere.Compute(
+            Engine_SkyAtmosphere.FromFrame(nightFrame, nightTheme));
+
+        float outdoorSigma = Engine_LevelLighting.ComputeVolumetricMediumParameters(
+            nightState, 1.0f, interior: false,
+            out _, out _, out _, out float outdoorEmissionEnergy);
+        AssertThat(outdoorSigma).IsGreater(0.0f);
+        AssertThat(outdoorEmissionEnergy).IsLess(0.10f);
+
+        float interiorSigma = Engine_LevelLighting.ComputeVolumetricMediumParameters(
+            nightState, 1.0f, interior: true,
+            out _, out _, out _, out float interiorEmissionEnergy);
+        AssertThat(interiorSigma).IsGreater(0.0f);
+        AssertThat(interiorEmissionEnergy).IsGreater(0.80f);
     }
 
 }

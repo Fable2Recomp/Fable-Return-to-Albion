@@ -7,19 +7,14 @@ namespace Refii.Entities;
 
 /// <summary>
 /// The levers on RIGID entity props (crates, stall parts, bottles, railings: an entity node with no
-/// rig, GameEntities' unrigged set, and the entity batches that stand for the still ones):
-/// `android_entity_batches`, `android_entity_batch_cell_metres`, `android_entity_prop_lod_bias` and
-/// `android_entity_prop_distance_scale`. Characters are left alone (Engine_CharacterLevers has theirs).
+/// rig, GameEntities' unrigged set):
+/// `entity_prop_lod_bias` and `entity_prop_distance_scale`. Characters are left alone (Engine_CharacterLevers has theirs).
 /// </summary>
 public static class Engine_EntityPropLevers
 {
-    public const string BatchesKey = "android_entity_batches";
+    public const string LodBiasKey = "entity_prop_lod_bias";
 
-    public const string CellKey = "android_entity_batch_cell_metres";
-
-    public const string LodBiasKey = "android_entity_prop_lod_bias";
-
-    public const string DistanceKey = "android_entity_prop_distance_scale";
+    public const string DistanceKey = "entity_prop_distance_scale";
 
     public const string Auto = "auto";
     public const string Off = "off";
@@ -35,16 +30,16 @@ public static class Engine_EntityPropLevers
     public const float MaxCellMetres = Refii.Level.Engine_LevelProps.BatchCellMetres * 2f;
 
     /// <summary>What a stated mode reads as; anything else is <see cref="Auto"/>. Pure.</summary>
-    public static string Mode(IReadOnlyDictionary<string, string> values)
+    public static string Mode(IReadOnlyDictionary<string, string> values, string key = "entity_batches")
     {
-        string mode = Engine_RefiiConfig.String(values, BatchesKey, Auto).ToLowerInvariant();
+        string mode = Engine_RefiiConfig.String(values, key, Auto).ToLowerInvariant();
         return mode is Off or On or Cells ? mode : Auto;
     }
 
     /// <summary>The cell size the configuration asks for, held to <see cref="MinCellMetres"/>..<see cref="MaxCellMetres"/>. Pure.</summary>
-    public static float WantedCell(IReadOnlyDictionary<string, string> values)
+    public static float WantedCell(IReadOnlyDictionary<string, string> values, string key = "entity_batch_cell_metres")
     {
-        float metres = Engine_RefiiConfig.Float(values, CellKey, DefaultCellMetres);
+        float metres = Engine_RefiiConfig.Float(values, key, DefaultCellMetres);
         return float.IsFinite(metres) && metres > 0f ? Math.Clamp(metres, MinCellMetres, MaxCellMetres) : DefaultCellMetres;
     }
 
@@ -55,11 +50,11 @@ public static class Engine_EntityPropLevers
         return float.IsFinite(bias) && bias > 0f ? Math.Clamp(bias, 0.1f, 4f) : 1f;
     }
 
-    /// <summary>The distance scale the configuration asks for: 1 unless set, held to 0.25..2. Pure.</summary>
+    /// <summary>The distance scale the configuration asks for: 1 unless set, held to 0.25..4. Pure.</summary>
     public static float WantedDistance(IReadOnlyDictionary<string, string> values)
     {
         float scale = Engine_RefiiConfig.Float(values, DistanceKey, 1f);
-        return float.IsFinite(scale) && scale > 0f ? Math.Clamp(scale, 0.25f, 2f) : 1f;
+        return float.IsFinite(scale) && scale > 0f ? Math.Clamp(scale, 0.25f, 4f) : 1f;
     }
 
     /// <summary>
@@ -233,9 +228,7 @@ public static class Engine_EntityPropLevers
     {
         return new Dictionary<string, object?>
         {
-            [BatchesKey] = Off,
             ["batchesEnabled"] = false,
-            [CellKey] = 0f,
             ["batched"] = 0,
             ["batches"] = 0,
             ["promotions"] = 0,

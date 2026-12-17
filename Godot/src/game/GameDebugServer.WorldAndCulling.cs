@@ -502,7 +502,7 @@ public partial class GameDebugServer
 						$"fade={(light.DistanceFadeEnabled ? $"{light.DistanceFadeBegin:0}+{light.DistanceFadeLength:0}" : "off")} " +
 						$"visible={light.Visible} shadow={light.ShadowEnabled} cull=0x{light.LightCullMask:X8} " +
 						$"host={(light.HasMeta(Refii.Lighting.Engine_LightZones.HostRecordMeta) ? $"0x{(uint)light.GetMeta(Refii.Lighting.Engine_LightZones.HostRecordMeta).AsInt64():X8}" : "-")}" +
-						(softCore > 0f ? $" softCore={softCore:0.1}" : string.Empty));
+						(softCore > 0f ? $" softCore={softCore:0.0}" : string.Empty));
 				}
 
 				return Ok(new Dictionary<string, object?>
@@ -513,6 +513,123 @@ public partial class GameDebugServer
 					["eye"] = $"({eye.X:0.0},{eye.Y:0.0},{eye.Z:0.0})",
 					["lights"] = described,
 					["fxLights"] = Refii.Game.GameFx.Current?.DescribeLights(eye, take) ?? new List<string>(),
+				});
+			}
+
+			case "hdr_stats":
+			{
+				Viewport? vp = GetViewport();
+				Window? win = vp as Window ?? GetWindow();
+				Image? img = vp?.GetTexture()?.GetImage();
+				if (img is null || img.IsEmpty())
+				{
+					return new Dictionary<string, object?> { ["ok"] = false, ["error"] = "no viewport image available" };
+				}
+
+				const int Main = (int)DisplayServer.MainWindowId;
+				bool hdrEnabled = DisplayServer.WindowIsHdrOutputEnabled(Main);
+				float refNits = DisplayServer.WindowGetHdrOutputCurrentReferenceLuminance(Main);
+				float peakNits = DisplayServer.WindowGetHdrOutputCurrentMaxLuminance(Main);
+				float headroom = Refii.Lighting.Engine_PostFxParams.OutputHeadroom;
+				float emissionBoost = Refii.Lighting.Engine_PostFxParams.EmissionBoost;
+				int toneCurveMode = Refii.Lighting.Engine_PostFxParams.ToneCurveMode;
+				bool wideGamut = Refii.Lighting.Engine_PostFxParams.HdrWideGamut;
+
+				Image.Format fmt = img.GetFormat();
+				bool isLinear = fmt is Image.Format.Rgbah or Image.Format.Rgbaf || (win?.UseHdr2D ?? false);
+				int w = img.GetWidth();
+				int h = img.GetHeight();
+				int stride = root.TryGetProperty("stride", out JsonElement st) && st.ValueKind == JsonValueKind.Number
+					? System.Math.Clamp(st.GetInt32(), 1, 16) : 4;
+
+				int estCap = ((w / stride) + 1) * ((h / stride) + 1);
+				var lums = new List<float>(estCap);
+				var peaks = new List<float>(estCap);
+				float minChan = float.MaxValue;
+				float minR = float.MaxValue;
+				float minG = float.MaxValue;
+				float minB = float.MaxValue;
+				float maxChan = 0.0f;
+				int above1 = 0;
+				int above2 = 0;
+				int negScRgbCount = 0;
+				int outOfRec2020Count = 0;
+
+				for (int y = 0; y < h; y += stride)
+				{
+					for (int x = 0; x < w; x += stride)
+					{
+						Color c = img.GetPixel(x, y);
+						float lo = System.MathF.Min(c.R, System.MathF.Min(c.G, c.B));
+						float hi = System.MathF.Max(c.R, System.MathF.Max(c.G, c.B));
+						float lum = Refii.Lighting.Engine_PostFxModel.Luminance(c.R, c.G, c.B);
+						if (lo < minChan) minChan = lo;
+						if (c.R < minR) minR = c.R;
+						if (c.G < minG) minG = c.G;
+						if (c.B < minB) minB = c.B;
+						if (hi > maxChan) maxChan = hi;
+						if (hi > 1.001f) above1++;
+						if (hi > 2.0f) above2++;
+						if (lo < -0.001f)
+						{
+							negScRgbCount++;
+							Vector3 rec2020 = Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(new Vector3(c.R, c.G, c.B));
+							if (System.MathF.Min(rec2020.X, System.MathF.Min(rec2020.Y, rec2020.Z)) < -0.002f)
+							{
+								outOfRec2020Count++;
+							}
+						}
+						lums.Add(lum);
+						peaks.Add(hi);
+					}
+				}
+
+				lums.Sort();
+				peaks.Sort();
+				int n = peaks.Count;
+				float P(List<float> list, float q) => n == 0 ? 0f : list[System.Math.Clamp((int)(q * (n - 1)), 0, n - 1)];
+
+				return Ok(new Dictionary<string, object?>
+				{
+					["hdrEnabled"] = hdrEnabled,
+					["useHdr2D"] = win?.UseHdr2D ?? false,
+					["imageFormat"] = fmt.ToString(),
+					["isLinear"] = isLinear,
+					["size"] = $"{w}x{h}",
+					["samples"] = n,
+					["referenceNits"] = refNits,
+					["peakNits"] = peakNits,
+					["headroom"] = headroom,
+					["emissionBoost"] = emissionBoost,
+					["toneCurveMode"] = toneCurveMode,
+					["wideGamut"] = wideGamut,
+					["minChannel"] = n == 0 ? 0f : minChan,
+					["minChannelRGB"] = new Dictionary<string, object?>
+					{
+						["r"] = n == 0 ? 0f : minR,
+						["g"] = n == 0 ? 0f : minG,
+						["b"] = n == 0 ? 0f : minB,
+					},
+					["pctNegativeScRgb"] = n > 0 ? (100.0 * negScRgbCount / n) : 0.0,
+					["pctOutOfRec2020"] = n > 0 ? (100.0 * outOfRec2020Count / n) : 0.0,
+					["max"] = maxChan,
+					["estimatedPeakNits"] = maxChan * (refNits > 0f ? refNits : 200f),
+					["pctAbove1_0"] = n > 0 ? (100.0 * above1 / n) : 0.0,
+					["pctAbove2_0"] = n > 0 ? (100.0 * above2 / n) : 0.0,
+					["maxChannelPercentiles"] = new Dictionary<string, object?>
+					{
+						["p50"] = P(peaks, 0.50f),
+						["p90"] = P(peaks, 0.90f),
+						["p99"] = P(peaks, 0.99f),
+						["p99_9"] = P(peaks, 0.999f),
+					},
+					["lumaPercentiles"] = new Dictionary<string, object?>
+					{
+						["p50"] = P(lums, 0.50f),
+						["p90"] = P(lums, 0.90f),
+						["p99"] = P(lums, 0.99f),
+						["p99_9"] = P(lums, 0.999f),
+					},
 				});
 			}
 
@@ -670,10 +787,7 @@ public partial class GameDebugServer
 				if (root.TryGetProperty("lightDebug", out JsonElement ld) && ld.ValueKind == JsonValueKind.Number)
 				{
 					_lightDebug = System.Math.Clamp(ld.GetInt32(), 0, 11);
-					if (_lightDebug != 0)
-					{
-						Refii.Models.Engine_ShaderSpecialisation.EnableDebugViews();
-					}
+					Refii.Models.Engine_ShaderSpecialisation.ApplyDebugViewMode(_lightDebug);
 					RenderingServer.GlobalShaderParameterSet("fable_light_debug", _lightDebug);
 				}
 
@@ -1306,9 +1420,25 @@ public partial class GameDebugServer
 					["volumetrics"] = new Dictionary<string, object?>
 					{
 						["activeShafts"] = Refii.Lighting.Engine_LightShadowBudget.ActiveVolumetricShafts,
+						["activeNearShafts"] = Refii.Lighting.Engine_LightShadowBudget.ActiveNearShaftCount,
+						["activeFarShafts"] = Refii.Lighting.Engine_LightShadowBudget.ActiveFarShaftCount,
 						["hiZCulledShafts"] = Refii.Lighting.Engine_LightShadowBudget.HiZCulledVolumetricShafts,
 						["activeMist"] = Refii.Level.Engine_ModernMist.ActiveMistVolumes,
 						["hiZCulledMist"] = Refii.Level.Engine_ModernMist.HiZCulledMistVolumes,
+					},
+					["bakedLighting"] = new Dictionary<string, object?>
+					{
+						["hasActiveVolume"] = Refii.Lighting.Engine_LevelStaticLighting.HasActiveVolume,
+						["hasActiveBakedLights"] = Refii.Lighting.Engine_LevelStaticLighting.HasActiveBakedLights,
+						["activeBakedLights"] = Refii.Lighting.Engine_LightShadowBudget.ActiveBakedLightCount,
+						["shadowSkippedBakedLights"] = Refii.Lighting.Engine_LightShadowBudget.ShadowSkippedBakedLightCount,
+						["coupledDynamicLights"] = Refii.Lighting.Engine_LightShadowBudget.CoupledDynamicLightCount,
+						["lgiBoundsSize"] = Refii.Lighting.Engine_LevelStaticLighting.Current is { } lgiCur
+							? new[] { lgiCur.BoundsSize.X, lgiCur.BoundsSize.Y, lgiCur.BoundsSize.Z }
+							: null,
+						["bakedGridDims"] = Refii.Lighting.Engine_LevelStaticLighting.Current is { } lgiGrid
+							? new[] { lgiGrid.LightGridCellsX, lgiGrid.LightGridCellsY, lgiGrid.LightGridCellsZ }
+							: null,
 					},
 					["waterReflections"] = new Dictionary<string, object?>
 					{

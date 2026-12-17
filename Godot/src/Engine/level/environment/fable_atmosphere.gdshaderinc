@@ -58,6 +58,11 @@ global uniform vec3 atmos_beta;
 /// The direction to the sun, in the same axes `sky_dome.gdshaderinc` takes its ray in.
 global uniform vec3 atmos_sun;
 
+/// Sky dome Rayleigh and Mie extinction coefficients (published by Engine_SkyEnvironment),
+/// used in Modern outdoor mode so atmospheric in-scatter matches the sky dome's elevation curve.
+global uniform vec3 fable_sky_beta_rayleigh;
+global uniform vec3 fable_sky_beta_mie;
+
 /// The theme's CloseFogColour, raw. The guest forces its w to zero and never uses it.
 global uniform vec3 atmos_close_fog;
 
@@ -133,7 +138,7 @@ const float FABLE_FOG_TABLE_TEXELS = 1025.0;
 ///
 /// Lean maths (always on): one inverse square root gives both radial distance and unit view
 /// direction; `atmos_sun` is published unit length (`Engine_SkyFrame.Normalise`) and rotated into
-/// view space via `vec3(-atmos_sun.x, atmos_sun.z, atmos_sun.y) * mat3(inv_view)`; `atmos_inscatter`
+/// view space via `vec3(atmos_sun.x, atmos_sun.z, atmos_sun.y) * mat3(inv_view)`; `atmos_inscatter`
 /// is 64 texels wide (`half_texel = 0.5 / 64.0`); `atmos_factors` are constant 1.0.
 bool fable_atmosphere_terms_ex(
 		vec3 view_vertex,
@@ -168,15 +173,32 @@ bool fable_atmosphere_terms_ex(
 
 	const float knot = 7.8125;
 
-	// The world direction from the eye toward this fragment, in dome axes (-x, z, y).
-	// dot(s, R * v) == dot(s * R, v), rotating the uniform sun direction into view space once.
-	vec3 sun_view = vec3(-atmos_sun.x, atmos_sun.z, atmos_sun.y) * mat3(inv_view);
+	// Rotate atmos_sun into view space via vec * mat3(inv_view). atmos_sun is already
+	// published in Godot-mirrored dome axes (g.x, g.z, g.y) by Engine_SkyFrame.ToDome,
+	// matching sky.gdshader and water.gdshader with NO second X flip.
+	vec3 sun_view = vec3(atmos_sun.x, atmos_sun.z, atmos_sun.y) * mat3(inv_view);
 	float sun_dot = dot(sun_view, view_vertex) * inv_radial;
 	// Clamped to the edge texel centres (LutWidth = 64): a global sampler takes no hint and Godot's
 	// default REPEATS. Explicit textureLod avoids implicit derivatives under non-uniform quad flow.
 	const float half_texel = 0.5 / 64.0;
 	vec3 sky = textureLod(atmos_inscatter,
 		vec2(clamp(sun_dot, half_texel, 1.0 - half_texel), 0.5), 0.0).rgb;
+
+	// Modern outdoor sky-matched extinction (atmos_range.w > 0.0; 0.0 in Classic/Fable and sky-less caves).
+	float aerial_strength = atmos_range.w;
+	float world_y = 0.0;
+	if (aerial_strength > 0.0) {
+		world_y = (mat3(inv_view) * view_vertex).y * inv_radial;
+		float up = max(abs(world_y), 0.0001);
+		float h_sky = exp2(log2(up) * 0.2);
+		float k_sky = 1900.0 * (1.05 - h_sky);
+		vec3 sky_tau = (fable_sky_beta_rayleigh * mix(k_sky, 150.0, h_sky))
+			+ (fable_sky_beta_mie * mix(k_sky, 100.0, h_sky));
+		sky *= (vec3(1.0) - exp2(-sky_tau * 1.442695));
+		float zenith_t = smoothstep(0.05, 0.75, clamp(world_y, 0.0, 1.0));
+		float sky_lum = dot(sky, vec3(0.2125, 0.7154, 0.0721));
+		sky = max(vec3(sky_lum) + ((sky - vec3(sky_lum)) * mix(1.0, 1.22, zenith_t)), vec3(0.0));
+	}
 
 	vec3 raw;
 #if defined(FABLE_LITE_FOG_TABLE)
@@ -226,8 +248,31 @@ bool fable_atmosphere_terms_ex(
 #endif
 #endif
 
-	transmittance = raw;
-	fog_colour = close_fog_blend ? mix(atmos_close_fog, sky, clamp(d * atmos_range.z, 0.0, 1.0)) : sky;
+	vec3 base_fog_c = close_fog_blend ? mix(atmos_close_fog, sky, clamp(d * atmos_range.z, 0.0, 1.0)) : sky;
+	if (aerial_strength > 0.0 && cancel_volumetric_froxels && radial_dist > 150.0) {
+		float far_t = smoothstep(150.0, 700.0, radial_dist) * aerial_strength;
+		float sun_elev = clamp(atmos_sun.z, -1.0, 1.0);
+		float day_factor = smoothstep(-0.10, 0.22, sun_elev);
+		float low_sun = (1.0 - smoothstep(0.05, 0.42, sun_elev)) * smoothstep(-0.22, -0.02, sun_elev);
+		float backlit = smoothstep(0.15, 0.88, sun_dot);
+
+		float base_veil = mix(0.45, 0.68, day_factor);
+		float backlit_drop = mix(0.22, 0.48, low_sun) * backlit;
+		float horizon_soft = mix(1.0, 1.18, 1.0 - smoothstep(0.0, 0.14, abs(world_y)));
+		float target_veil = clamp(base_veil * (1.0 - backlit_drop) * horizon_soft, 0.26, 0.82);
+		float veil_scale = mix(1.0, target_veil, far_t);
+
+		float target_surf = mix(0.32, 0.55, day_factor) * (1.0 - (0.30 * low_sun));
+		float surface_atten = mix(1.0, target_surf, far_t);
+
+		vec3 t_eff = raw * surface_atten;
+		vec3 in_scatter = (vec3(1.0) - raw) * (base_fog_c * veil_scale);
+		transmittance = t_eff;
+		fog_colour = in_scatter / max(vec3(1.0) - t_eff, vec3(1e-4));
+	} else {
+		transmittance = raw;
+		fog_colour = base_fog_c;
+	}
 	return true;
 }
 
@@ -276,6 +321,14 @@ void fable_atmosphere_apply(
 		float alpha,
 		inout vec3 albedo,
 		inout vec3 emission) {
+	if (atmos_range.w > 0.0) {
+		float atm_depth = clamp(1.0 - dot(transmittance, vec3(0.2125, 0.7154, 0.0721)), 0.0, 1.0);
+		float desat = smoothstep(0.32, 0.78, atm_depth) * 0.72 * atmos_range.w;
+		float alb_lum = dot(albedo, vec3(0.2125, 0.7154, 0.0721));
+		float em_lum = dot(emission, vec3(0.2125, 0.7154, 0.0721));
+		albedo = mix(albedo, vec3(alb_lum), desat);
+		emission = mix(emission, vec3(em_lum), desat);
+	}
 	albedo *= transmittance;
 	emission = (emission * transmittance) + ((vec3(1.0) - transmittance) * fog_colour * alpha);
 }

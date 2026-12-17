@@ -7,20 +7,20 @@ namespace Refii.Entities;
 
 /// <summary>
 /// Three live levers on every CHARACTER body (a rigged entity mesh, <see cref="Engine_CharacterCensus.IsCharacterBody"/>)
-/// and what hangs on it: `android_character_lod_bias`, `android_character_far_shading_metres` and
-/// `android_character_far_single_pass_metres`.
+/// and what hangs on it: `character_lod_bias`, `character_far_shading_metres` and
+/// `character_far_single_pass_metres`.
 /// </summary>
 /// <remarks>
-/// <para>`android_character_lod_bias` is Godot's lod_bias on the body, its skinned parts, its fur
+/// <para>`character_lod_bias` is Godot's lod_bias on the body, its skinned parts, its fur
 /// shells and its attachments (1 keeps the shared `mesh_lod_pixels` rule; 0.5 switches each level at
 /// half the distance).</para>
-/// <para>`android_character_far_shading_metres` is `prop_far_shading_metres` for people: past it a
+/// <para>`character_far_shading_metres` is `prop_far_shading_metres` for people: past it a
 /// body's lite surfaces draw their FAR copy (Engine_ShaderSpecialisation.FarCopy, the normal map,
 /// tangent and binormal compiled out), measured to the body's box with the same hysteresis
 /// (Engine_PropFarShading.Decide). A surface carrying another override (a covered cluster's collapse)
 /// is left alone; a far copy is taken off before the body's mesh is swapped (<see cref="BeforeMeshSwap"/>),
 /// since an override keeps its index across a swap.</para>
-/// <para>`android_character_far_single_pass_metres` is `android_translucent_single_pass` past a distance:
+/// <para>`character_far_single_pass_metres` is `character_translucent_single_pass` past a distance:
 /// a far body's translucent surfaces (hair cards, lace: the alpha-tested opaque pass and the blended pass
 /// over it) draw the opaque pass alone, cut at the title's cutout reference (GREATER 128) instead of 254,
 /// so a far character pays one lit pass, not two and a blend.</para>
@@ -29,11 +29,11 @@ namespace Refii.Entities;
 /// </remarks>
 public static class Engine_CharacterLevers
 {
-    public const string LodBiasKey = "android_character_lod_bias";
+    public const string LodBiasKey = "character_lod_bias";
 
-    public const string FarShadingKey = "android_character_far_shading_metres";
+    public const string FarShadingKey = "character_far_shading_metres";
 
-    public const string FarSinglePassKey = "android_character_far_single_pass_metres";
+    public const string FarSinglePassKey = "character_far_single_pass_metres";
 
     /// <summary>The cut a single-pass copy draws at: Engine_MdlMaterial's CutoutAlpha, the title's GREATER 128.</summary>
     public const float CutoutAlpha = 128.5f / 255.0f;

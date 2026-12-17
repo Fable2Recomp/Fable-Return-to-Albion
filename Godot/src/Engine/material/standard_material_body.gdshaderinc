@@ -32,6 +32,11 @@
 #define FABLE_LITE
 #endif
 #endif
+// Lossless specular strip for Full shaders without forcing FABLE_LITE (keeps parallax, full normal maps, debug views).
+// Keep v_specular alive while dynamic surface weather is active, because rain wetness writes specular reflectance.
+#if defined(FABLE_LITE_NO_SPEC) || (defined(FABLE_SPEC_NO_SPECULAR) && (defined(FABLE_LITE) || defined(FABLE_TRANSLUCENT) || defined(FABLE_SPEC_NO_WEATHER)))
+#define FABLE_NO_SPEC_PATH
+#endif
 // Prop vertex-space and normal-map switches (must precede fable_lighting so FABLE_MODEL_HEIGHT marks FABLE_VARY_PROPS).
 #ifdef FABLE_LITE_WORLD_VERTEX
 render_mode world_vertex_coords;
@@ -52,7 +57,7 @@ render_mode world_vertex_coords;
 #endif
 #endif
 
-#if defined(FABLE_TRANSLUCENT) || (!defined(FABLE_LITE) && !defined(FABLE_TREE_WIND) && !defined(FABLE_WIND))
+#if (defined(FABLE_TRANSLUCENT) || (!defined(FABLE_LITE) && !defined(FABLE_TREE_WIND) && !defined(FABLE_WIND))) && !defined(FABLE_SPEC_NO_GLASS)
 #define FABLE_GLASS_ENABLED
 #endif
 
@@ -63,7 +68,7 @@ render_mode depth_prepass_alpha;
 #include "res://src/Engine/material/fable_lighting.gdshaderinc"
 #include "res://src/Engine/material/fable_dither.gdshaderinc"
 #include "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc"
-#if !defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT)
+#if !defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT) && !defined(FABLE_SPEC_NO_WEATHER)
 #include "res://src/Engine/level/environment/dynamic/dynamic_surface_weather.gdshaderinc"
 #endif
 #ifndef FABLE_NO_MIRROR_CLIP
@@ -120,7 +125,7 @@ uniform bool has_envmap = false;
 ///
 /// It does NOT replace the specular map. There is no ORM slot for specular colour, and that
 /// colour is also what weights the environment reflection.
-uniform sampler2D orm_tex : hint_default_white, filter_linear_mipmap_anisotropic;
+uniform sampler2D orm_tex : hint_default_white, filter_linear_mipmap;
 uniform bool has_orm = false;
 
 /// Flag indicating that the material uses modern authored PBR assets rather than legacy 2008 Blinn-Phong.
@@ -298,9 +303,10 @@ instance uniform vec4 entity_tint = vec4(1.0);
 /// (254.5/255), and a cutout only its own 128.5/255, so a threshold above
 /// FABLE_TWIN_ALPHA_REF_FROM is the twin's. Pinned clear of the unhinted 0..6 and the pins 9..15.
 instance uniform bool entity_no_alpha_depth : instance_index(7) = false;
+instance uniform float fable_surface_indoor : instance_index(8) = 0.0;
 #define FABLE_TWIN_ALPHA_REF_FROM 0.75
 
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
 varying vec3 v_specular;
 varying float v_specular_power;
 #endif
@@ -343,7 +349,7 @@ instance uniform float xr_fade_alpha : instance_index(13) = 1.0;
 varying FABLE_TREE_FADE_QUAL float v_tree_fade;
 #endif
 varying float v_combined_ao;
-#if !defined(FABLE_LITE) || !defined(FABLE_SOLID)
+#if (!defined(FABLE_LITE) || !defined(FABLE_SOLID)) && !(defined(FABLE_SPEC_NOT_GRASS) && defined(FABLE_SPEC_NOT_FOLIAGE))
 varying float v_model_height;
 #endif
 #ifdef FABLE_LITE_VERTEX_FOG
@@ -384,7 +390,7 @@ void vertex() {
         NORMAL = normalize(mix(FABLE_MODEL_NORMAL, bent, w));
     }
 #endif
-#if !defined(FABLE_LITE) || !defined(FABLE_SOLID)
+#if (!defined(FABLE_LITE) || !defined(FABLE_SOLID)) && !(defined(FABLE_SPEC_NOT_GRASS) && defined(FABLE_SPEC_NOT_FOLIAGE))
     v_model_height = FABLE_MODEL_HEIGHT(VERTEX);
 #endif
     float tree_fade = 1.0;
@@ -518,7 +524,7 @@ void fragment() {
     METALLIC = 0.0;
     ROUGHNESS = 1.0;
     SPECULAR = 0.0;
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
     v_specular = vec3(0.0);
     v_specular_power = 1.0;
 #endif
@@ -652,7 +658,7 @@ void fragment() {
     if (!FABLE_FOLIAGE_NORMALS) {
         side = fable_normal_side_precomputed(NORMAL, geom_cross, VIEW);
         NORMAL *= side;
-#if !defined(FABLE_SPEC_NO_NORMAL_MAP) && !defined(FABLE_LITE_NM_DERIV)
+#if (!defined(FABLE_SPEC_NO_NORMAL_MAP) || (!defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT) && !defined(FABLE_SPEC_NO_WEATHER))) && !defined(FABLE_LITE_NM_DERIV)
         BINORMAL *= side;
 #endif
     }
@@ -666,7 +672,7 @@ void fragment() {
         mapped_view = normalize(NORMAL + ((TANGENT + BINORMAL) * 1e-4));
 #else
         nm = textureGrad(normal_tex, uv, base_uv_dx, base_uv_dy).rgb;
-#ifndef FABLE_LITE_NM_DIRECT
+#if defined(FABLE_LITE) && !defined(FABLE_LITE_NM_DIRECT)
         NORMAL_MAP = nm;
 #endif
         vec2 nxy = (nm.xy * 2.0) - 1.0;
@@ -706,7 +712,7 @@ void fragment() {
     FABLE_LITE_MP vec3 spec_colour = vec3(0.0);
     float spec_power = spec_power_min;
 
-#ifdef FABLE_LITE_NO_SPEC
+#if defined(FABLE_NO_SPEC_PATH) || defined(FABLE_SPEC_NO_SPECULAR)
     ROUGHNESS = 1.0;
     SPECULAR = 0.0;
 #else
@@ -742,7 +748,7 @@ void fragment() {
     // ORM HAS NOWHERE TO PUT A SPECULAR COLOUR, so the pair is reconstructed from what it does
     // carry: the exponent inverts the `sqrt(2 / (power + 2))` mapping above, and the colour is
     // the dielectric/metal split. Ours, not the guest's — it has no packed path.
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
     v_specular = spec_colour;
     v_specular_power = spec_power;
     // Legacy / upscaled vanilla assets (`!FABLE_IS_PBR`) carry their authored (and upscaled)
@@ -775,7 +781,7 @@ void fragment() {
     float lite_plant_terr_ao = 1.0;
     float lite_plant_root_ao = 1.0;
 #if (!defined(FABLE_LITE) || (!defined(FABLE_SOLID) && !defined(FABLE_VERTEX_GROUND_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO) && !defined(FABLE_LITE_NO_TERRAIN_GROUND_AO) && !defined(FABLE_LITE_NO_BAKED_AO))) && !defined(FABLE_TRANSLUCENT)
-#ifndef FABLE_TREE_WIND
+#if !defined(FABLE_TREE_WIND) && !(defined(FABLE_SPEC_NOT_GRASS) && defined(FABLE_SPEC_NOT_FOLIAGE))
     if (FABLE_GRASS || FABLE_FOLIAGE) {
         vec2 terr_ao_h = fable_sample_terrain_ao_and_height(fable_world);
         float terr_fade = 1.0 - smoothstep(0.10, 0.75, abs(fable_world.y - terr_ao_h.y));
@@ -812,7 +818,7 @@ void fragment() {
         SPECULAR = 0.5;
     }
 
-#if !defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT)
+#if !defined(FABLE_LITE) && !defined(FABLE_TRANSLUCENT) && !defined(FABLE_SPEC_NO_WEATHER)
     vec3 weather_weights = surface_weights(fable_world, world_normal);
     surface_material(weather_weights, fable_world, alb.rgb, ROUGHNESS, METALLIC);
     ALBEDO = alb.rgb;
@@ -823,7 +829,7 @@ void fragment() {
         v_specular_power = mix(v_specular_power, mix(70.0, 350.0, weather_weights.z), weather_wet);
         v_specular *= 1.0 - weather_weights.y;
         vec2 ripple = surface_ripple(fable_world) * weather_weights.z;
-#if !defined(FABLE_LITE_NM_DIRECT)
+#if defined(FABLE_LITE) && !defined(FABLE_LITE_NM_DIRECT)
         NORMAL_MAP = mix(nm, vec3(0.5 + ripple.x, 0.5 + ripple.y, 1.0),
             max(weather_weights.z, weather_weights.y * 0.8));
 #elif defined(FABLE_LITE_NM_DERIV)
@@ -856,7 +862,8 @@ void fragment() {
     if (FABLE_MODE > 3.5) {
         ambient_half = fable_bake_amb3(FABLE_LIGHTMAP_UV) * fable_lightmap_rgb() * darken;
     }
-    FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken);
+    FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken)
+        + fable_sample_baked_gi_ao(fable_world, world_normal, combined_ao);
 #ifdef FABLE_GLASS_ENABLED
     glass_ambient_ref = amb_fill;
 #endif
@@ -868,7 +875,8 @@ void fragment() {
         if (FABLE_MODE > 3.5) {
             ambient_half = fable_bake_amb3(FABLE_LIGHTMAP_UV) * fable_lightmap_rgb() * darken;
         }
-        FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken);
+        FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken)
+        + fable_sample_baked_gi_ao(fable_world, world_normal, combined_ao);
 #ifdef FABLE_GLASS_ENABLED
         glass_ambient_ref = amb_fill;
 #endif
@@ -917,7 +925,8 @@ void fragment() {
         ambient_half = fable_sky_tether(ambient_half);
     }
 
-    FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken);
+    FABLE_LITE_MP vec3 amb_fill = fable_ambient_occluded(ambient_half, combined_ao, darken)
+        + fable_sample_baked_gi_ao(fable_world, world_normal, combined_ao);
 #ifdef FABLE_GLASS_ENABLED
     glass_ambient_ref = amb_fill;
 #endif
@@ -934,21 +943,21 @@ void fragment() {
         if (FABLE_IS_PBR) {
             EMISSION += selfIllum * self_illum_scale;
         } else {
-            EMISSION += (selfIllum * selfIllum) * (self_illum_scale * fable_emission_boost);
+            EMISSION += fable_legacy_emissive_hdr(selfIllum * selfIllum, fable_emission_boost) * self_illum_scale;
         }
     }
 
 #ifdef FABLE_GLASS_ENABLED
     if (is_glass) {
         float pane_mask = 1.0;
-#if !defined(FABLE_TRANSLUCENT) && !defined(FABLE_LITE_NO_SPEC)
+#if !defined(FABLE_TRANSLUCENT) && !defined(FABLE_NO_SPEC_PATH)
         if (has_specular) {
             float spec_luma = clamp(dot(spec_colour, LUMA), 0.0, 1.0);
             pane_mask = smoothstep(0.015, 0.14, spec_luma);
         }
 #endif
         float glass_rough = mix(0.10, 0.24, clamp(alb.a, 0.0, 1.0));
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
         if (has_specular && (spec_power_max > (spec_power_min + 0.5))) {
             glass_rough = clamp(sqrt(2.0 / (spec_power + 2.0)), 0.04, 0.55);
         } else if (has_specular) {
@@ -1004,7 +1013,7 @@ void fragment() {
         vec3 glass_env = vec3(0.0);
         float amb_luma = dot(glass_ambient_ref, LUMA);
         float env_mood = mix(0.45, 1.10, clamp(amb_luma * 3.5, 0.0, 1.0));
-#ifndef FABLE_LITE_NO_ENVMAP
+#if !defined(FABLE_LITE_NO_ENVMAP) && !defined(FABLE_SPEC_NO_ENVMAP)
         if (has_envmap) {
             float glass_mip = (fable_glass_quality >= 1) ? (glass_rough * 3.5) : 0.0;
             vec3 c = textureLod(envmap_tex, g_reflected, glass_mip).rgb;
@@ -1042,7 +1051,7 @@ void fragment() {
         }
 
         float spec_hint = 0.90;
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
         spec_hint = has_specular ? mix(0.55, 1.35, clamp(dot(spec_colour, LUMA) * 2.5, 0.0, 1.0)) : 0.90;
 #endif
         if (fable_glass_quality >= 1) {
@@ -1069,8 +1078,8 @@ void fragment() {
     } else
 #endif
     {
-#ifndef FABLE_LITE_NO_SPEC
-#ifndef FABLE_LITE_NO_ENVMAP
+#ifndef FABLE_NO_SPEC_PATH
+#if !defined(FABLE_LITE_NO_ENVMAP) && !defined(FABLE_SPEC_NO_ENVMAP)
     if (has_envmap && any(greaterThan(spec_colour, vec3(0.0)))) {
         // THE REFLECTION, exactly as the guest builds it:
         //
@@ -1101,11 +1110,30 @@ void fragment() {
 #endif
     }
 
+    if (FABLE_UNIFIED > 0.5 && fable_baked_light_grid_dims.w > 0.5) {
+        vec3 baked_direct_diff;
+        vec3 baked_direct_spec;
+        vec3 mapped_world_n = normalize((INV_VIEW_MATRIX * vec4(mapped_view, 0.0)).xyz);
+        vec3 view_world = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+#ifdef FABLE_NO_SPEC_PATH
+        vec3 bd_spec_col = vec3(0.0);
+        float bd_spec_pow = 4.0;
+#else
+        vec3 bd_spec_col = FABLE_FOLIAGE ? vec3(0.0) : v_specular;
+        float bd_spec_pow = v_specular_power;
+#endif
+        fable_sample_baked_direct_lights(
+            fable_world, mapped_world_n, view_world,
+            bd_spec_col, bd_spec_pow, combined_ao, fable_surface_indoor,
+            baked_direct_diff, baked_direct_spec);
+        EMISSION += max((alb.rgb * baked_direct_diff) + baked_direct_spec, vec3(0.0));
+    }
+
     // THE ENTITY TINT, over everything lit so far and under the fog, where the guest's
     // `r1.xyz = r5.xyz * g_StandardMaterialTintColour.xyz` sits.
     ALBEDO *= entity_tint.rgb;
     EMISSION *= entity_tint.rgb;
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
     v_specular *= entity_tint.rgb;
 #endif
 
@@ -1138,57 +1166,59 @@ void fragment() {
 	// DIFFUSE_LIGHT by ALBEDO after light()), so each mode isolates one half of
 	// `albedo * (direct + bake)`: 1 = bake only, 2 = direct only, 3 = raw albedo,
 	// 4 = the normal-map darken term. Specular still rides modes 1/3/4 — minor.
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
-	if (fable_light_debug == 1) {
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 2) {
-		EMISSION = vec3(0.0);
-	} else if (fable_light_debug == 3) {
-		EMISSION = alb.rgb;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 4) {
-		EMISSION = darken;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 5) {
-		// WHICH BAKE MODE THIS SURFACE TOOK: red = flat ambient (0), yellow = probe (1),
-		// magenta = mode 2, green = vertex bake (3), blue = texture lightmap (4).
-		float m = lightmap_colour.w;
-		vec3 tag = m > 3.5 ? vec3(0.1, 0.3, 1.0)
-			: m > 2.5 ? vec3(0.1, 1.0, 0.1)
-			: m > 1.5 ? vec3(1.0, 0.1, 1.0)
-			: m > 0.5 ? vec3(1.0, 1.0, 0.1)
-			: vec3(1.0, 0.1, 0.1);
-		EMISSION = tag;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 6 || fable_light_debug == 7) {
-		// 6: the directional SHADOW TERM alone; 7: signed NdotL — light() writes them into
-		// DIFFUSE_LIGHT, and a white albedo with no emission lets them through unscaled.
-		EMISSION = vec3(0.0);
-		ALBEDO = vec3(1.0);
-	} else if (fable_light_debug == 9) {
-		// 9: every light's direct term on a WHITE albedo — the summed light itself, unscaled.
-		EMISSION = vec3(0.0);
-		ALBEDO = vec3(1.0);
-	} else if (fable_light_debug == 10) {
-		// WHICH WAY THE RASTERISER SAYS THIS FACE POINTS: green front, red back. Culling is off, so
-		// a surface wound inside out still draws; the only sign is that its normal is negated above.
-		EMISSION = FRONT_FACING ? vec3(0.1, 1.0, 0.1) : vec3(1.0, 0.1, 0.1);
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 8) {
-		// The VIEW-SPACE NORMAL as colour — the terrain-parity diagnostic.
-		EMISSION = (NORMAL * 0.5) + 0.5;
-		ALBEDO = vec3(0.0);
-	} else if (fable_light_debug == 11) {
-		// 11: combined ambient occlusion (micro-cavity ORM AO * baked vertex/inter-object AO).
-		EMISSION = vec3(combined_ao);
-		ALBEDO = vec3(0.0);
+#ifdef FABLE_LITE_DEBUG_VIEWS
+	if (fable_light_debug != 0) {
+		if (fable_light_debug == 1) {
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 2) {
+			EMISSION = vec3(0.0);
+		} else if (fable_light_debug == 3) {
+			EMISSION = alb.rgb;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 4) {
+			EMISSION = darken;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 5) {
+			// WHICH BAKE MODE THIS SURFACE TOOK: red = flat ambient (0), yellow = probe (1),
+			// magenta = mode 2, green = vertex bake (3), blue = texture lightmap (4).
+			float m = lightmap_colour.w;
+			vec3 tag = m > 3.5 ? vec3(0.1, 0.3, 1.0)
+				: m > 2.5 ? vec3(0.1, 1.0, 0.1)
+				: m > 1.5 ? vec3(1.0, 0.1, 1.0)
+				: m > 0.5 ? vec3(1.0, 1.0, 0.1)
+				: vec3(1.0, 0.1, 0.1);
+			EMISSION = tag;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 6 || fable_light_debug == 7) {
+			// 6: the directional SHADOW TERM alone; 7: signed NdotL — light() writes them into
+			// DIFFUSE_LIGHT, and a white albedo with no emission lets them through unscaled.
+			EMISSION = vec3(0.0);
+			ALBEDO = vec3(1.0);
+		} else if (fable_light_debug == 9) {
+			// 9: every light's direct term on a WHITE albedo — the summed light itself, unscaled.
+			EMISSION = vec3(0.0);
+			ALBEDO = vec3(1.0);
+		} else if (fable_light_debug == 10) {
+			// WHICH WAY THE RASTERISER SAYS THIS FACE POINTS: green front, red back. Culling is off, so
+			// a surface wound inside out still draws; the only sign is that its normal is negated above.
+			EMISSION = FRONT_FACING ? vec3(0.1, 1.0, 0.1) : vec3(1.0, 0.1, 0.1);
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 8) {
+			// The VIEW-SPACE NORMAL as colour — the terrain-parity diagnostic.
+			EMISSION = (NORMAL * 0.5) + 0.5;
+			ALBEDO = vec3(0.0);
+		} else if (fable_light_debug == 11) {
+			// 11: combined ambient occlusion (micro-cavity ORM AO * baked vertex/inter-object AO).
+			EMISSION = vec3(combined_ao);
+			ALBEDO = vec3(0.0);
+		}
 	}
 #endif
-#ifdef FABLE_LITE_NM_DIRECT
+#if defined(FABLE_LITE_NM_DIRECT) || !defined(FABLE_LITE)
     NORMAL = mapped_view;
 #endif
 #ifdef FABLE_LITE_AMBIENT_FOLD
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
     if (fable_light_debug == 0)
 #endif
     {
@@ -1196,7 +1226,7 @@ void fragment() {
     }
 #endif
 #ifdef FABLE_LITE_FLAT_LEAVES
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
     if (fable_light_debug == 0) {
 #endif
 #ifndef FABLE_LITE_AMBIENT_FOLD
@@ -1204,7 +1234,7 @@ void fragment() {
 #endif
     ALBEDO = ALBEDO * (fable_sun_colour * (0.5 * fable_direct_ao_for_light(v_combined_ao, true))) + EMISSION;
     EMISSION = vec3(0.0);
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
     } else if (fable_light_debug != 2 && fable_light_debug != 6 && fable_light_debug != 7 && fable_light_debug != 9) {
         ALBEDO = EMISSION;
         EMISSION = vec3(0.0);
@@ -1256,7 +1286,7 @@ void light() {
 #endif
     if (has_surface_response) {
     float ndotl = dot(NORMAL, LIGHT);
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
     // VIEW 6: the directional light's RAW shadow term, greyscale, on every surface — white
     // is unshadowed, black fully shadowed. The one view that separates "the shadow map does
     // not reach this surface" from "the direct term is too weak for the shadow to show".
@@ -1274,7 +1304,7 @@ void light() {
     {
 #ifdef FABLE_GLASS_ENABLED
         bool allow_glass_light = true;
-#if !defined(FABLE_LITE) || defined(FABLE_LITE_DEBUG_VIEWS)
+#ifdef FABLE_LITE_DEBUG_VIEWS
         allow_glass_light = (fable_light_debug == 0);
 #endif
         float glass_geo_ndotl = ndotl;
@@ -1316,7 +1346,7 @@ void light() {
             // 0524 is never reached), and a one-light tree has no specular (559 also serves SP1).
             DIFFUSE_LIGHT += fable_direct(NORMAL, LIGHT, atten, LIGHT_COLOR);
             // A black specular colour (no map, grass, a black texel) takes no highlight.
-#ifndef FABLE_LITE_NO_SPEC
+#ifndef FABLE_NO_SPEC_PATH
 #ifdef FABLE_LITE
             if (!FABLE_FOLIAGE && any(notEqual(v_specular, vec3(0.0)))) {
 #else
@@ -1337,7 +1367,7 @@ void light() {
                 if (fable_glass_quality >= 3) {
                     coat = (0.65 * coat) + (0.55 * fable_glass_ggx_coat(v_glass_normal, VIEW, LIGHT, max(glass_rough * 0.35, 0.025)));
                 }
-                SPECULAR_LIGHT += LIGHT_COLOR * (atten * coat * (0.15 + (0.85 * v_glass_params.y)) * v_glass_params.z * v_glass_params.w * 0.65);
+                SPECULAR_LIGHT += LIGHT_COLOR * (atten * coat * (0.15 + (0.85 * v_glass_params.y)) * v_glass_params.z * v_glass_params.w * 0.95);
             }
 #endif
         }

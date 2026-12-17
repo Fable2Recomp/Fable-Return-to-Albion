@@ -114,11 +114,32 @@ public partial class Engine_HeroInstance : Refii.Entities.Engine_EntityInstance
                 from.GetMeta(Refii.Models.Engine_MdlComposite.PartPathsMeta));
         }
 
+        if (from.HasMeta(Refii.Models.Engine_MdlComposite.PartSlotsMeta))
+        {
+            to.SetMeta(
+                Refii.Models.Engine_MdlComposite.PartSlotsMeta,
+                from.GetMeta(Refii.Models.Engine_MdlComposite.PartSlotsMeta));
+        }
+
         if (from.HasMeta(Refii.Models.Engine_MdlComposite.PartSpansMeta))
         {
             to.SetMeta(
                 Refii.Models.Engine_MdlComposite.PartSpansMeta,
                 from.GetMeta(Refii.Models.Engine_MdlComposite.PartSpansMeta));
+        }
+
+        if (from.HasMeta(Refii.Models.Engine_MdlComposite.SurfacePartsMeta))
+        {
+            to.SetMeta(
+                Refii.Models.Engine_MdlComposite.SurfacePartsMeta,
+                from.GetMeta(Refii.Models.Engine_MdlComposite.SurfacePartsMeta));
+        }
+
+        if (from.HasMeta(Refii.Models.Engine_MdlMesh.SurfaceClothRecordsMeta))
+        {
+            to.SetMeta(
+                Refii.Models.Engine_MdlMesh.SurfaceClothRecordsMeta,
+                from.GetMeta(Refii.Models.Engine_MdlMesh.SurfaceClothRecordsMeta));
         }
     }
 

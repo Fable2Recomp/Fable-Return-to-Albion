@@ -202,6 +202,9 @@ public static class Engine_LightingFrame
 	/// </summary>
 	public static bool CurrentInterior { get; set; }
 
+	/// <summary>Current frame's outdoor directional sun energy published alongside <see cref="CurrentInterior"/>.</summary>
+	public static float CurrentSunEnergy { get; set; }
+
 	/// <summary>
 	/// THE INTERIOR DARK LIFT (`interior_dark_lift`): normalized multiplier (1.0 = calibrated
 	/// baseline for the active tone curve) on the exposure floor lift in sky-less cave levels.

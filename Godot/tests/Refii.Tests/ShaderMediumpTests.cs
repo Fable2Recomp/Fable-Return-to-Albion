@@ -140,7 +140,8 @@ public sealed class ShaderMediumpTests
         AssertThat(on).Contains("vec3 fable_direct(vec3 normal, vec3 light, float attenuation, vec3 light_colour) {");
         AssertThat(on).Contains("mediump vec3 n = normal, l = light, c = light_colour; mediump float a = attenuation; return clamp(dot(n, l), 0.0, 1.0) * a * (c / PI);");
         AssertThat(on).Contains("mediump vec3 n = normal, l = light, c = light_colour, s = specular_colour;");
-        AssertThat(on).Contains("return lobe * gate * a * (c / PI) * s;");
+        AssertThat(on).Contains("mediump float spec_boost = 1.0;");
+        AssertThat(on).Contains("return lobe * gate * a * spec_boost * (c / PI) * s;");
         AssertThat(on).Contains("mediump float atten = fable_attenuation_weighted_spec(");
         AssertThat(on).Contains("mediump float lobe = abs(specular_power - 4.0) < 1e-3");
         AssertThat(on).Contains("float cosine = clamp(dot(view, reflect(-light, normal)), 0.0, 1.0);");

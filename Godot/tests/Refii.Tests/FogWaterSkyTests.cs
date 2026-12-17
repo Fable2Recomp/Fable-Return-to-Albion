@@ -244,4 +244,75 @@ public sealed class FogWaterSkyTests
         // lite_flat_cutouts alone still leaves the wind builds per pixel.
         AssertThat(Engine_FlatCutouts.Marks(windModern, cutout: true, blended: false, grass: false, character: false, on: true)).IsFalse();
     }
+
+    [TestCase]
+    public void AtmosphereMatchesSkySunAxisAndAerialPerspective()
+    {
+        const string atmosPath = "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc";
+        string atmos = File(atmosPath);
+        AssertThat(atmos).NotContains("vec3(-atmos_sun.x");
+        AssertThat(atmos).Contains("vec3(atmos_sun.x, atmos_sun.z, atmos_sun.y)");
+        AssertThat(atmos).Contains("global uniform vec3 fable_sky_beta_rayleigh;");
+        AssertThat(atmos).Contains("global uniform vec3 fable_sky_beta_mie;");
+
+        var clearMarket = new SkyTheme
+        {
+            HasNearFog = true,
+            HasFarFog = true,
+            HasNearDistance = true, NearDistance = 26f,
+            HasNearDensity = true, NearDensity = 0.13f,
+            HasFarDistance = true, FarDistance = 2000f,
+            HasFarDensity = true, FarDensity = 0.28f,
+            HasFoggingStart = true, FoggingStart = 18.8f,
+            HasCloseFogMaxDistance = true, CloseFogMaxDistance = 1f,
+        };
+        AtmosphereState clearState = Engine_SkyAtmosphere.Compute(
+            Engine_SkyAtmosphere.FromFrame(Engine_SkyFrame.Evaluate(clearMarket, 0.5f), clearMarket));
+        AssertThat(Engine_SkyEnvironment.ComputeAerialPerspectiveStrength(clearState, modernModel: false, hasSky: true))
+            .IsEqualApprox(0f, 1e-5f);
+        AssertThat(Engine_SkyEnvironment.ComputeAerialPerspectiveStrength(clearState, modernModel: true, hasSky: false))
+            .IsEqualApprox(0f, 1e-5f);
+        AssertThat(Engine_SkyEnvironment.ComputeAerialPerspectiveStrength(clearState, modernModel: true, hasSky: true))
+            .IsEqualApprox(1.0f, 1e-5f);
+
+        var heavySwamp = new SkyTheme
+        {
+            HasNearFog = true,
+            HasFarFog = true,
+            HasNearDistance = true, NearDistance = 15f,
+            HasNearDensity = true, NearDensity = 1.6f,
+            HasFarDistance = true, FarDistance = 85f,
+            HasFarDensity = true, FarDensity = 3.5f,
+            HasFoggingStart = true, FoggingStart = 0f,
+            HasCloseFogMaxDistance = true, CloseFogMaxDistance = 40f,
+            Rayleigh = 1.2f,
+            Mie = 2.0f,
+        };
+        AtmosphereState swampState = Engine_SkyAtmosphere.Compute(
+            Engine_SkyAtmosphere.FromFrame(Engine_SkyFrame.Evaluate(heavySwamp, 0.5f), heavySwamp));
+        float swampStrength = Engine_SkyEnvironment.ComputeAerialPerspectiveStrength(
+            swampState, modernModel: true, hasSky: true);
+        AssertThat(swampStrength).IsGreaterEqual(0.249f);
+        AssertThat(swampStrength).IsLessEqual(0.30f);
+    }
+
+    [TestCase]
+    public void PostFxAndCelestialPipelineInvariants()
+    {
+        string atmos = File("res://src/Engine/level/environment/fable_atmosphere.gdshaderinc");
+        AssertThat(atmos).Contains("if (atmos_range.w > 0.0)");
+        AssertThat(atmos).Contains("smoothstep(0.32, 0.78, atm_depth)");
+
+        string overlay = File("res://src/Engine/level/environment/celestial/celestial_overlay.gdshader");
+        AssertThat(overlay).Contains("global uniform float fable_emission_boost = 1.0;");
+        AssertThat(overlay).Contains("mix(1.0, max(fable_emission_boost, 1.0), 0.45)");
+
+        string celestialCs = File("res://src/Engine/level/environment/celestial/Engine_CelestialElements.cs");
+        AssertThat(celestialCs).Contains("isClassic ? 1.0f : 4.5f");
+        AssertThat(celestialCs).Contains("isClassic ? 1.0f : 2.2f");
+
+        string layers = File("res://src/Engine/Lighting/Engine_PostFxEffect.Layers.cs");
+        AssertThat(layers).Contains("_ = TryBuild(HighlightCompositeShaderPath");
+        AssertThat(layers).Contains("float haloBoost = 1.0f;");
+    }
 }

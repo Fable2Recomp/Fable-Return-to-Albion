@@ -21,6 +21,15 @@ namespace Refii.Fx;
 /// - Both systems are kept strictly separate at runtime while sharing pure static math and
 ///   keyframe-table helpers on <see cref="Engine_FxSystem"/>.
 /// </remarks>
+internal static class FableFxKeyUtility
+{
+	internal static string ExtractTextureFromMaterialKey(string key)
+	{
+		int sep = key.IndexOf('|');
+		return sep >= 0 ? key[..sep] : key;
+	}
+}
+
 [Tool]
 [GlobalClass]
 public partial class FableFx : Node3D
@@ -52,6 +61,56 @@ public partial class FableFx : Node3D
 	public const string DispShaderPath = "res://src/Engine/fx/fx_particle_disp.gdshader";
 
 	public const string AddLayerShaderPath = "res://src/Engine/fx/fx_particle_addone.gdshader";
+
+	private const double GameplayBuildBudgetMs = 1.0;
+	private static long _frameBuildTicks;
+	private static int _frameBuildCount;
+	private static bool _buildBudgetExhausted;
+
+	internal static void BeginBuildBudgetFrame()
+	{
+		_frameBuildTicks = 0L;
+		_frameBuildCount = 0;
+		if (_buildBudgetExhausted)
+		{
+			_buildBudgetExhausted = false;
+			Engine_FxSystem.NotifyTextureReady();
+		}
+	}
+
+	private static bool CanStartBuildThisFrame()
+	{
+		if (Refii.Core.Engine_ServerSyncs.LoadCoverActive || _frameBuildCount == 0)
+		{
+			return true;
+		}
+
+		double spentMs = _frameBuildTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+		if (spentMs < GameplayBuildBudgetMs)
+		{
+			return true;
+		}
+
+		_buildBudgetExhausted = true;
+		return false;
+	}
+
+	internal static void WarmShaders()
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return;
+		}
+
+		LoadSharedShader(MixShaderPath);
+		LoadSharedShader(AddShaderPath);
+		LoadSharedShader(MixAlphaShaderPath);
+		LoadSharedShader(DarkenShaderPath);
+		LoadSharedShader(SubShaderPath);
+		LoadSharedShader(DispShaderPath);
+		LoadSharedShader(AddLayerShaderPath);
+		LoadSharedShader(MeshDispShaderPath);
+	}
 
 	public const string TextureFolder = "art/fx/pfx_textures/";
 
@@ -195,6 +254,7 @@ public partial class FableFx : Node3D
 	/// <summary>Displacement mesh effects: instances in the displacement layer's world, by path;
 	/// the node in <see cref="_meshNodes"/> is kept for its MultiMesh and never enters the tree.</summary>
 	private readonly Dictionary<string, Engine_FxLayerInstance> _meshInstances = new();
+	private readonly FxPlacement[] _singlePlacement = new FxPlacement[1];
 	private bool _built;
 	private string _builtName = string.Empty;
 	private bool _hasDisplacement;
@@ -961,8 +1021,16 @@ public partial class FableFx : Node3D
 		ref long lapAt = ref LapAt;
 		if (!_built || _builtName != _effectName)
 		{
+			if (!CanStartBuildThisFrame())
+			{
+				return;
+			}
+
+			long buildFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 			FrameWork.Lap(1, ref lapAt);
 			EnsureBuilt();
+			_frameBuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - buildFrom;
+			++_frameBuildCount;
 			FrameWork.Lap(0, ref lapAt);
 		}
 
@@ -1288,7 +1356,7 @@ public partial class FableFx : Node3D
 		if (_system.LastSteps == 0 && !_system.LastRebased && !turned && !ribbonDirty && (addMesh is null) == _emitAddNull && !meshArrived)
 		{
 			if (_emitDispActive) Engine_DisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
-			if (_emitAddActive) Engine_FxAdditiveLayer.NotifyActive();
+			if (_emitAddActive && Visible) Engine_FxAdditiveLayer.NotifyActive();
 			if (fast) PublishStepAlphaFast();
 			FrameWork.Lap(4, ref lapAt);
 			if (_hasActiveMeshParticles || _meshNodes.Count > 0)
@@ -1345,7 +1413,10 @@ public partial class FableFx : Node3D
 		if (_emitDispActive) Engine_DisplacementGate.WakeEffect(this, CachedGlobalTransform, _dispMesh);
 		if (_emitAddActive)
 		{
-			Engine_FxAdditiveLayer.NotifyActive();
+			if (Visible)
+			{
+				Engine_FxAdditiveLayer.NotifyActive();
+			}
 			Engine_FxAdditiveLayer.NotifyDirty();
 		}
 		else if (wasAddActive)
@@ -2152,6 +2223,21 @@ public partial class FableFx : Node3D
 			return;
 		}
 
+		long buildStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+		try
+		{
+			EnsureBuiltCore(bank);
+		}
+		finally
+		{
+			_frameBuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - buildStartTicks;
+			_frameBuildCount++;
+		}
+	}
+
+	private void EnsureBuiltCore(FxBank bank)
+	{
+
 		foreach (MultiMeshInstance3D node in _meshNodes.Values)
 		{
 			node.QueueFree();
@@ -2200,7 +2286,8 @@ public partial class FableFx : Node3D
 			placement.EffectName = _effectName;
 		}
 
-		_system.Build(bank, new[] { placement });
+		_singlePlacement[0] = placement;
+		_system.Build(bank, _singlePlacement);
 		_system.GroundConform = placement.EffectHash != 0u && Engine_FxGroundConform.ShouldConformEffect(placement.EffectHash);
 		BuildPieces(bank, placement);
 		_hasDisplacement = _system.HasDisplacement;
@@ -2416,9 +2503,14 @@ public partial class FableFx : Node3D
 			return shared;
 		}
 
+		Texture2D? tex = LoadTexture(FableFxKeyUtility.ExtractTextureFromMaterialKey(key), out bool pendingAsync);
+		if (pendingAsync)
+		{
+			return null;
+		}
+
 		long madeFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 		string[] segments = key.Split('|');
-		string texture = segments[0];
 		string mode = segments.Length > 1 ? segments[1] : string.Empty;
 		bool satMask = false;
 		float softDepth = 0f;
@@ -2475,11 +2567,6 @@ public partial class FableFx : Node3D
 			material.SetShaderParameter(FxSrcAlphaName, mode == "add" ? 1.0f : 0.0f);
 		}
 
-		Texture2D? tex = LoadTexture(texture, out bool pendingAsync);
-		if (pendingAsync)
-		{
-			return null;
-		}
 		if (tex is not null)
 		{
 			material.SetShaderParameter(FxTexName, tex);
@@ -2526,14 +2613,17 @@ public partial class FableFx : Node3D
 
 		// Decoded already by the level-load prefetch: the same bytes through the same decode,
 		// only the texture object is made here.
-		if (PrefetchedImages.TryTake(name, out Image taken) && TakePrefetched(name, taken) is { } prefetched)
+		if (CanStartBuildThisFrame() && PrefetchedImages.TryTake(name, out Image taken) && TakePrefetched(name, taken) is { } prefetched)
 		{
 			bool uploaded = false;
+			long uploadFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 			try
 			{
 				var ready = Engine_TextureUpload.CreateTexture(prefetched);
 				uploaded = true;
 				SharedTextures[name] = ready;
+				_frameBuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - uploadFrom;
+				++_frameBuildCount;
 				Refii.Core.Engine_SpikeNotes.Since(Refii.Core.Engine_SpikeNotes.Kind.FxTexture, madeFrom);
 				return ready;
 			}
@@ -2571,7 +2661,11 @@ public partial class FableFx : Node3D
 								decoded.Dispose();
 								decoded = ready;
 							}
-							if (!PrefetchedImages.Offer(name, decoded))
+							if (PrefetchedImages.Offer(name, decoded))
+							{
+								Engine_FxSystem.NotifyTextureReady();
+							}
+							else
 							{
 								decoded.Dispose();
 							}
@@ -2749,6 +2843,7 @@ public partial class FableFx : Node3D
 					{
 						++decoded;
 						bytesHeld += image.GetDataSize();
+						Engine_FxSystem.NotifyTextureReady();
 					}
 				}
 				catch (Exception e)

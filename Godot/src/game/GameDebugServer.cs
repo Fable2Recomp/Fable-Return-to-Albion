@@ -302,10 +302,10 @@ public partial class GameDebugServer : Node
 	}
 
 	/// <summary>
-	/// `android_debug_idle_quit_minutes` (0, off by default): ends the game if no debug-channel
+	/// `debug_idle_quit_minutes` (0, off by default): ends the game if no debug-channel
 	/// request arrives for the configured number of minutes after the first request arms it.
 	/// </summary>
-	public const string IdleQuitMinutesKey = "android_debug_idle_quit_minutes";
+	public const string IdleQuitMinutesKey = "debug_idle_quit_minutes";
 
 	private static long _idleQuitLastHeardMs = -1;
 

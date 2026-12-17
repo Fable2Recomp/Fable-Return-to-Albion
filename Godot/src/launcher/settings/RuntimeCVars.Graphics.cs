@@ -12,27 +12,32 @@ public static partial class RuntimeCVarsGodot
             + "single-band circle."),
 
         new("texture_upscaling_enabled", Category, RuntimeCVarType.Bool, Refii.AndroidRuntime.AndroidPhoneLauncher.TextureUpscalingDefault,
-            "Enhance textures at runtime. Off keeps the original assets exactly as shipped."),
+            "Enhance textures at runtime. Off keeps the original assets exactly as shipped. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_upscaling_model", Category, RuntimeCVarType.String, "resample",
             "Which upscaler to use: 'resample' is the built-in classical filter, "
-            + "'realesrgan' the neural one (falls back to resample if unavailable).",
-            "resample,realesrgan"),
+            + "'realesrgan' the neural one (falls back to resample if unavailable). Takes effect at the next launch.",
+            "resample,realesrgan",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_upscaling_workers", Category, RuntimeCVarType.Int, "0",
-            "Textures enhanced at once; 0 picks half the CPU cores. Clamped to 1-4 — measured to stop scaling past four."),
+            "Textures enhanced at once; 0 picks half the CPU cores. Clamped to 1-4 — measured to stop scaling past four. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_upscaling_weights", Category, RuntimeCVarType.String, "realesr-general-x4v3",
             "Base name of the neural weights beside the build (.param/.bin). The scale is "
-            + "read from this name."),
+            + "read from this name. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_upscaling_when", Category, RuntimeCVarType.String, "boot",
             "When textures are enhanced — all of them: props, UI and terrain alike. "
             + "'boot' prepares the whole game behind the start-up screen, so everything "
             + "is sharp from the first frame; 'play' spreads the cost through play — "
             + "props and menus sharpen moments after they appear, terrain pays a longer "
-            + "FIRST load per region; 'off' turns enhancement off everywhere.",
-            "boot,play,off"),
+            + "FIRST load per region; 'off' turns enhancement off everywhere. Takes effect at the next launch.",
+            "boot,play,off",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_orm_enabled", Category, RuntimeCVarType.Bool, "true",
             "Modernized materials: occlusion, roughness, metallic and height packed into one "
@@ -43,26 +48,31 @@ public static partial class RuntimeCVarsGodot
 
         new("texture_orm_ao_strength_percent", Category, RuntimeCVarType.Int, "50",
             "How strongly cavity occlusion derived from the normal map fills the ORM's red "
-            + "channel. 0 disables it; the original game applies no occlusion at all."),
+            + "channel. 0 disables it; the original game applies no occlusion at all. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("texture_orm_metallic_strength_percent", Category, RuntimeCVarType.Int, "100",
             "How strongly a metallic channel is derived from the specular map's colour, which "
             + "is a Fresnel term in all but name — bright and coloured is metal, grey and dim is "
             + "not. 0 disables it. About a fifth of the game's specular maps describe metal; the "
-            + "rest are untouched whatever this says. Needs texture_orm_enabled."),
+            + "rest are untouched whatever this says. Needs texture_orm_enabled. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("texture_orm_height_enabled", Category, RuntimeCVarType.Bool, "true",
             "Solve a height field from the normal map into the ORM's alpha channel, so "
             + "surfaces can take parallax. 89.8% of materials have a normal map to derive it "
             + "from. Off buys back half the ORM's bytes — a varying alpha forces a larger "
-            + "block format. Needs texture_orm_enabled."),
+            + "block format. Needs texture_orm_enabled. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("texture_cache_enabled", Category, RuntimeCVarType.Bool, "true",
-            "Keep decoded and enhanced textures on disk so the work happens once per asset."),
+            "Keep decoded and enhanced textures on disk so the work happens once per asset. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("texture_cache_max_mb", Category, RuntimeCVarType.Int, "0",
             "Disk the texture cache may hold; 0 picks 4 GB, or 12 GB with upscaling on. "
-            + "The oldest entries are evicted above it."),
+            + "The oldest entries are evicted above it. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Textures.Engine_CompositeCache.ConfigKey, Category, RuntimeCVarType.Bool, "true",
             "Keep prepared multi-layer composite textures on disk so level loads skip rebuilding them. "
@@ -70,32 +80,31 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("android_tex_upload_cache", DisplayCategory, RuntimeCVarType.Bool, "true",
-            "Mobile renderer: keep each texture's GPU-ready form on disk so later loads skip the conversion.",
-            Capabilities: SettingCapabilities.MobileRenderer),
+            "Mobile renderer: keep each texture's GPU-ready form on disk so later loads skip the conversion. Applies at the next launch.",
+            Capabilities: SettingCapabilities.MobileRenderer,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("android_eac_normals", DisplayCategory, RuntimeCVarType.Bool, "false",
             "Mobile GPUs without BC: store normal maps as EAC RG11 rather than RG8, at half the "
-            + "memory. A one-time conversion cost as each is first loaded.",
-            Capabilities: SettingCapabilities.MobileRenderer),
+            + "memory. A one-time conversion cost as each is first loaded. Applies at the next launch.",
+            Capabilities: SettingCapabilities.MobileRenderer,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("pubgame_vector_shapes", Category, RuntimeCVarType.Bool, "true",
             "Draw the pub games (Keystone and friends) as vector geometry, so their artwork "
             + "is sharp at any window size. Off falls back to drawing it into bitmaps at the "
-            + "size it was authored at, which is softer, slower and uses more memory.",
-            OwnerTitle: Fable2PubGames),
+            + "size it was authored at, which is softer, slower and uses more memory. Applies at the next launch.",
+            OwnerTitle: Fable2PubGames,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("pubgame_raster_scale_percent", Category, RuntimeCVarType.Int, "100",
             "How sharply the pub games (Keystone and friends) draw their Flash artwork. "
             + "100 is the size it was authored at; 0 follows the window. Higher is sharper "
             + "but slower to load — Keystone measures 4.6 s and 109 MB at 100, and 11.9 s "
             + "and 348 MB at 250, because the artwork is drawn on the CPU. Ignored unless "
-            + "pubgame_vector_shapes is off.",
-            OwnerTitle: Fable2PubGames),
-
-        new("lighting_preset", LightingCategory, RuntimeCVarType.String, "balanced",
-            "Overall lighting and shadow fidelity preset: Performance, Balanced, Quality, or Custom. "
-            + "Controls light and shadow budgets and reach.",
-            "performance|Performance,balanced|Balanced,quality|Quality,custom|Custom"),
+            + "pubgame_vector_shapes is off. Applies at the next launch.",
+            OwnerTitle: Fable2PubGames,
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("hdr_output", LightingCategory, RuntimeCVarType.Bool, "false",
             "Output HDR to a display that supports it: highlights the SDR picture clips at "
@@ -113,6 +122,12 @@ public static partial class RuntimeCVarsGodot
             "The brightest the display can show, in nits, which bounds the highlights. 0 "
             + "uses what the display reports; set it when that report is wrong.",
             Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("baked_light_range", LightingCategory, RuntimeCVarType.Double, "150.0",
+            "Maximum distance from the eye in metres beyond which baked static lights fade and cull (UltraLow: 90m, Low: 110m, Balanced: 150m, High: 200m, Ultra: 260m)."),
+
+        new("baked_shadow_range", LightingCategory, RuntimeCVarType.Double, "60.0",
+            "Maximum distance from the eye in metres beyond which baked static light shadows are sampled (UltraLow: 30m, Low: 45m, Balanced: 60m, High: 80m, Ultra: 110m)."),
 
         new("placed_shadow_range", LightingCategory, RuntimeCVarType.Double, "50.0",
             "Maximum distance from the eye in metres beyond which placed light shadows fade and cull (Performance: 30m, Balanced: 50m, Quality: 70m)."),
@@ -161,12 +176,6 @@ public static partial class RuntimeCVarsGodot
             "full|Full Cascade Depth (recommended),stated|Stated Range (authentic 360)",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("sun_light_scale", LightingCategory, RuntimeCVarType.Double, "1.35",
-            "Multiplier on the sun and moon's light energy. The shipped balance keeps the "
-            + "direct sun mild against the baked lighting, so people and ground barely "
-            + "react to it — raising this makes characters and terrain visibly sun-lit "
-            + "and deepens their shadows. 1.0 follows the shipped energy exactly."),
-
         new("placed_light_limit", LightingCategory, RuntimeCVarType.Int, "0",
             "The most placed lights (lamps, torches, fixtures) lit at once: the nearest that "
             + "reach the view, the others fading out until they are among the nearest again. "
@@ -196,14 +205,13 @@ public static partial class RuntimeCVarsGodot
             + "Off follows the shipped data, where only the few spot lights marked to cast do."),
 
         new("placed_shadow_limit", LightingCategory, RuntimeCVarType.Int, "2",
-            "Maximum number of nearby torches, lamps, and braziers that cast dynamic cubemap shadows on "
-            + "characters at once within placed_shadow_range (Low: 1, Balanced: 2, High: 4, Ultra: 8). "
-            + "Static world shadows are pre-baked separately at zero per-light pass cost."),
+            "Maximum number of nearby torches, lamps, and braziers that cast dynamic lights and dynamic cubemap shadows "
+            + "on characters and static world at once within placed_shadow_range (UltraLow: 0, Low: 1, Balanced: 2, High: 3, Ultra: 4). "
+            + "All remaining static fixtures render via per-light baked direct lighting and static octahedral shadows."),
 
-        new("sdfgi_enabled", LightingCategory, RuntimeCVarType.Bool, "true",
-            "Enable real-time bounced sky and surface global illumination (SDFGI) in Modern mode. "
-            + "Off keeps Modern direct lighting, sky-tethered ambient fill, and ambient occlusion while "
-            + "saving significant GPU frame time on integrated GPUs.",
+        new("sdfgi_enabled", LightingCategory, RuntimeCVarType.Bool, "false",
+            "Legacy fallback only: enable Godot voxel SDFGI when no pre-baked .lgi GI volume is active. "
+            + "Retired by default in favor of leak-free multi-bounce GPU-BVH baked lighting (.lgi).",
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("water_quality", LightingCategory, RuntimeCVarType.String, "balanced",
@@ -296,7 +304,14 @@ public static partial class RuntimeCVarsGodot
             "2048|2048 (Performance),4096|4096 (Balanced),8192|8192 (Quality)"),
 
         new("screen_space_ao", LightingCategory, RuntimeCVarType.Bool, "true",
-            "Enable GTAO (Screen-Space Ambient Occlusion / SSAO) contact & crevice darkening in Modern mode."),
+            "Enable GTAO (Screen-Space Ambient Occlusion / SSAO) contact & crevice darkening in Modern mode.",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("ssao_quality", LightingCategory, RuntimeCVarType.String, "balanced",
+            "Quality preset for custom PreOpaque GTAO screen-space ambient occlusion: "
+            + "Low/Balanced run half-res 2x3 horizon tracing, High runs half-res 3x3, Ultra runs full-res 3x4.",
+            "low|Low,balanced|Balanced,high|High,ultra|Ultra",
+            Capabilities: SettingCapabilities.ForwardPlus),
 
         new("baked_ao_enabled", LightingCategory, RuntimeCVarType.Bool, "true",
             "Enable Baked Ambient Occlusion (pre-baked model self-AO and cropped GPU ground contact AO) in Modern mode."),
@@ -306,8 +321,17 @@ public static partial class RuntimeCVarsGodot
             + "1.0 is the calibrated baseline; 0.0 disables AO darkening."),
 
         new("ao_light_affect", LightingCategory, RuntimeCVarType.Double, "0.25",
-            "How strongly ambient occlusion (GTAO and baked AO) attenuates direct lights in deep crevices in Modern mode (0.0 to 1.0). "
-            + "0.25 is the subtle default; 0.0 affects indirect and ambient fill only."),
+            "How strongly ambient occlusion (GTAO / SSAO and baked AO) attenuates direct lights in crevices (0.0 to 1.0)."),
+
+        new("baked_lighting_quality", LightingCategory, RuntimeCVarType.String, "medium",
+            "Quality preset for GPU-BVH multi-bounce baked lighting (.lgi sparse 3D L1-SH GI brickmap and spatial light grid): "
+            + "Low/Balanced/High/Ultra control probe spacing and ray bounces when baking locally. "
+            + "If a native .rfbake prebaked pack is present, it is used automatically regardless of preset.",
+            "low|Low,medium|Balanced,high|High,ultra|Ultra"),
+
+        new("prefer_prebaked_packs", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Accept native prebaked .rfbake packs (and <app>/prebaked files) unconditionally at their full "
+            + "authored resolution across shadows, AO, and multi-bounce GI regardless of preset settings."),
 
         new("lighting_model", LightingCategory, RuntimeCVarType.String, "modern",
             "How the world is lit. 'modern' is the remaster: Godot's lighting and modern materials, with the "
@@ -333,6 +357,18 @@ public static partial class RuntimeCVarsGodot
             + "market stalls, torches) so they do not produce oversized screen halos at long distance. "
             + "Sun and moon glare remain unaffected. Default is on."),
 
+        new("hdr_wide_gamut", LightingCategory, RuntimeCVarType.Bool, "true",
+            "Expand high-luminance chromatic lights and legacy SDR emissives into HDR 3D color volume "
+            + "when HDR output is active, while keeping neutral midtones and low-luminance "
+            + "albedos anchored. Default is on."),
+
+        new("hdr_wcg_scrgb", LightingCategory, RuntimeCVarType.String, "auto",
+            "Emit negative linear scRGB channels for true Display-P3 / Rec.2020 wide gamut when running "
+            + "a patched Godot build (auto-patched on export, or source patch 0018). 'auto' enables it "
+            + "automatically when the running binary has the patched blit.glsl and keeps it off on "
+            + "unpatched stock Godot builds.",
+            "auto|Auto (Patched Builds),true|Force On,false|Off"),
+
         new("ambient_light_scale", LightingCategory, RuntimeCVarType.Double, "1.0",
             "The one fill dial. In the modern model it scales both halves of the fill: the flat "
             + "floor every surface keeps in shadow, and the sky light Godot's global illumination "
@@ -354,9 +390,10 @@ public static partial class RuntimeCVarsGodot
             "The tone curve in the modern model. 'fable' (the default) uses the original's "
             + "Extended Reinhard + smoothed CDF local contrast + HDR/SDR highlight shoulder "
             + "+ shadow toe everywhere; 'filmic' applies an ACES curve where there is no sky "
-            + "(caves, rooms); 'all' applies the ACES curve outdoors too. The original's "
-            + "exposure, key and floors are kept either way.",
-            "fable|Fable (Stylised HDR + CDF contrast),filmic|Filmic (Interiors only),all|All (Filmic everywhere)"),
+            + "(caves, rooms); 'all' applies the ACES curve outdoors too; 'agx' uses a modern "
+            + "chromaticity-preserving AgX + AllenWP HDR curve. The original's exposure, key and "
+            + "floors are kept in every mode.",
+            "fable|Fable (Stylised HDR + CDF contrast),filmic|Filmic (Interiors only),all|All (Filmic everywhere),agx|AgX (Modern HDR Filmic)"),
 
         new("modern_depth_of_field", LightingCategory, RuntimeCVarType.Bool, "false",
             "Whether the modern model applies the original's depth of field. The "
@@ -392,23 +429,54 @@ public static partial class RuntimeCVarsGodot
             + "produce volumetric light shafts. Modern model only.",
             Capabilities: SettingCapabilities.ForwardPlus),
 
+        new("volumetric_fog_quality", LightingCategory, RuntimeCVarType.String, "balanced",
+            "Volumetric light-shaft raymarch step & temporal quality (Close 1/2x crisper, Mid 1/2x, Far 1/4x): "
+            + "Low (8/6/4 steps), Balanced (10/6/4 steps), High (14/8/4 steps), Ultra (16/10/6 steps).",
+            "low|Low,balanced|Balanced,high|High,ultra|Ultra",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_close_range", LightingCategory, RuntimeCVarType.Double, "0",
+            "Distance in metres from the eye for Tier-1 half-resolution Close crisp volumetric light shafts with dynamic character capsule shadows (High/Ultra).",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_mid_range", LightingCategory, RuntimeCVarType.Double, "15",
+            "Distance in metres from the eye for Tier-2 half-resolution Mid volumetric light shafts (0 to 120 m).",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_far_range", LightingCategory, RuntimeCVarType.Double, "30",
+            "Distance in metres from the eye for Tier-3 Far quarter-resolution static volumetric light shafts (0 to 200 m).",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_shaft_limit", LightingCategory, RuntimeCVarType.Int, "16",
+            "Safety ceiling on simultaneous Tier-1 Close volumetric light shafts ray-marched per frame on Forward+ (0 to 16).",
+            "0|Off (0),4|4,8|8,12|12,16|16 (Default)",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
+        new("volumetric_far_shaft_limit", LightingCategory, RuntimeCVarType.Int, "48",
+            "Safety ceiling on simultaneous Mid+Far volumetric light shafts on Forward+ (0 to 64).",
+            "0|Off (0),12|12,24|24,32|32,48|48 (Default),64|64 (Ultra)",
+            Capabilities: SettingCapabilities.ForwardPlus),
+
         new("baked_light_weight", LightingCategory, RuntimeCVarType.Double, "0.45",
             "FABLE MODEL ONLY: the modern model lights every surface from Godot's ambient and GI and emits no authored bake. One weight on every AUTHORED exterior bake — the terrain lightmap and prop "
             + "vertex colours — so adjacent surfaces scale together. Lower hands the look "
             + "to the live sun, lamps and their shadows, which is what makes their "
             + "shadows READ; 1.0 is the shipped richness exactly. In the modern model "
             + "interior lightmaps ignore this (they have no live sun to fall back on), "
-            + "and the probe ambient and flat ambient floor are never scaled."),
+            + "and the probe ambient and flat ambient floor are never scaled. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("prop_probe_bake_weight", LightingCategory, RuntimeCVarType.Bool, "false",
             "FABLE MODEL ONLY: the modern model emits no probe fill to weight. Apply baked_light_weight to STATIC PROPS the artists never baked, which fall "
-            + "back to probe ambient — a silver birch, a barrel, a door."),
+            + "back to probe ambient — a silver birch, a barrel, a door. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("fx_additive_gain", LightingCategory, RuntimeCVarType.Double, "1.0",
             "How strongly the additive particle layer (fire, sparkles, spell cores — every "
             + "ONE/ONE effect) joins the scene before the bloom extract and the tonemap. "
             + "The original composited that layer scaled by its framebuffer brightness; "
-            + "1.0 adds it as scene radiance."),
+            + "1.0 adds it as scene radiance. Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Renderer.Mobile.MobileNearFog.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
             "Mobile renderer, modern lighting model: keep the haze near the camera. The modern model takes "
@@ -424,11 +492,11 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Lighting.Engine_LeanModern.LampReachKey, DisplayCategory, RuntimeCVarType.Double, "1",
-            "Modern lighting model with android_lean_modern: how far lamps, torches and "
+            "Modern lighting model with lean_modern: how far lamps, torches and "
             + "effect lights reach, as a multiple of the original game's reach (0.5 to 1.5). Takes effect live."),
 
         new(Refii.Lighting.Engine_LeanModern.LampFadeKey, DisplayCategory, RuntimeCVarType.Double, "0",
-            "Modern lighting model with android_lean_modern: the share of a lamp's fade "
+            "Modern lighting model with lean_modern: the share of a lamp's fade "
             + "distance over which it fades out. 0 keeps the modern model's; 0.05 to 1. Takes effect live."),
 
         new(Refii.Lighting.Engine_InteriorSun.Key, DisplayCategory, RuntimeCVarType.Bool, "true",

@@ -28,6 +28,7 @@ much rarer on the desktop.
 | `0015-mobile-front-to-back-near-bands.diff` | On top of 0012: `rendering/renderer/opaque_front_to_back_reach_mobile` (metres, default 0 = all) leaves everything past it in the stock order, for fewer pipeline and material binds. Set from `android_opaque_front_to_back_reach`. | Not sent; a game-specific switch. |
 | `0016-mobile-depth-not-stored.diff` | Mobile writes its 3D depth buffer back to memory after every pass though the next frame clears it. `rendering/renderer/depth_not_stored_mobile` (default off) marks it discardable when nothing later in the frame reads it. Set from `android_depth_not_stored`. | A gated redo of part of godotengine/godot#113781. |
 | `0017-mobile-cutout-depth-prepass.diff` | Mobile has no depth pre-pass, and on an Adreno 640 a cut-out's depth test runs after its shader, so every layer of a hedge is shaded. `rendering/renderer/cutout_depth_prepass_mobile` (default off) draws cut-out surfaces depth-only first, then shades them with an equal-or-closer depth test. Same picture. Set from `android_cutout_depth_prepass`. | Not sent; a game-specific switch. |
+| `0018-hdr-scrgb-wide-gamut.diff` | Desktop HDR linear scRGB output (`COLOR_SPACE_REC709_LINEAR` in `blit.glsl`, Godot 4.7.1 & 4.8) hard-clamps negative RGB channels at `0.0`, confining chromaticities to SDR Rec.709. Widening the lower clamp to `-data.output_max_value` allows true Display-P3 / Rec.2020 colors to reach `DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709`. | Tracked under godot-proposals#12783 / #13750. |
 
 ## Building
 

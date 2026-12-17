@@ -21,16 +21,7 @@ public class HdrTonemapTests
 
     private static float FableFilmicHdr(float x, float headroom)
     {
-        const float FilmicKnee = 0.5f;
-        if (x <= FilmicKnee)
-        {
-            return FableFilmic(x);
-        }
-
-        float at = FableFilmic(FilmicKnee);
-        float slope = (FableFilmic(FilmicKnee + 1e-3f) - at) / 1e-3f;
-        float room = headroom - at;
-        return at + room * (1.0f - MathF.Exp(-(x - FilmicKnee) * slope / room));
+        return Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(x, headroom);
     }
 
     private static float FableReinhard(float x, float invWhiteSq)
@@ -202,28 +193,31 @@ public class HdrTonemapTests
     [TestCase]
     public void TestMiddleGrayConsistentBetweenSdrAndHdr()
     {
-        // Middle gray input (0.18 scene luminance * 0.6 curve scale = 0.108)
-        const float InputMids = 0.18f * 0.6f;
+        // Middle gray input (0.18 scene luminance, inside HDR pivot 0.25).
+        // FableFilmicHdr applies the ACES pre-scale u = x * 0.6f internally before FableFilmic(u).
+        const float InputMids = 0.18f;
 
-        float sdrVal = FableFilmic(InputMids);
+        float sdrCurveVal = FableFilmic(InputMids * 0.6f);
+        float sdrVal = FableFilmicHdr(InputMids, 1.0f);
         float hdrVal = FableFilmicHdr(InputMids, 5.0f);
 
-        // Midtones below the knee (0.5) evaluate to the EXACT same display response:
-        AssertThat(sdrVal).IsEqual(hdrVal);
+        // Shadows and midtones up to the pivot (0.25) evaluate to the EXACT same display response:
+        AssertThat(sdrVal).IsEqualApprox(sdrCurveVal, 1e-6f);
+        AssertThat(sdrVal).IsEqualApprox(hdrVal, 1e-6f);
         AssertThat(sdrVal).IsGreater(0.0f);
     }
 
     [TestCase]
     public void TestHdrEmissionBoostScaling()
     {
-        // Dynamic formula: Boost = 1.0 + 0.375 * (headroom - 1.0)
+        // Dynamic formula: Boost = clamp(1.0 + 0.65 * (headroom - 1.0), 1.0, 4.0)
         // SDR mode: boost is always 1.0
         float sdrBoost = CalculateDynamicBoost(1.0f);
         AssertThat(sdrBoost).IsEqual(1.0f);
 
-        // HDR mode (1000 peak / 200 white = 5.0 headroom): auto-scales to 2.50x
+        // HDR mode (1000 peak / 200 white = 5.0 headroom): auto-scales to 3.60x
         float hdrBoost = CalculateDynamicBoost(5.0f);
-        AssertThat(hdrBoost).IsEqualApprox(2.5f, 1e-4f);
+        AssertThat(hdrBoost).IsEqualApprox(3.60f, 1e-4f);
     }
 
     [TestCase]
@@ -442,22 +436,26 @@ public class HdrTonemapTests
     [TestCase]
     public void TestDynamicHeadroomBoostFormula()
     {
-        // Formula: Boost(H) = 1.0 + 0.375 * (H - 1.0)
+        // Formula: Boost(H) = clamp(1.0 + 0.65 * (H - 1.0), 1.0, 4.0)
         // SDR mode (headroom = 1.0):
         float sdrBoost = CalculateDynamicBoost(1.0f);
         AssertThat(sdrBoost).IsEqual(1.0f);
 
         // DisplayHDR 600 (600 peak / 200 white = 3.0 headroom):
         float hdr600Boost = CalculateDynamicBoost(3.0f);
-        AssertThat(hdr600Boost).IsEqualApprox(1.75f, 1e-4f);
+        AssertThat(hdr600Boost).IsEqualApprox(2.30f, 1e-4f);
+
+        // 300-nit white / 1000-nit peak (3.333x headroom):
+        float hdr300WhiteBoost = CalculateDynamicBoost(1000.0f / 300.0f);
+        AssertThat(hdr300WhiteBoost).IsEqualApprox(2.5167f, 1e-3f);
 
         // Standard HDR (1000 peak / 200 white = 5.0 headroom):
         float hdr1000Boost = CalculateDynamicBoost(5.0f);
-        AssertThat(hdr1000Boost).IsEqualApprox(2.50f, 1e-4f);
+        AssertThat(hdr1000Boost).IsEqualApprox(3.60f, 1e-4f);
 
-        // DisplayHDR 1400 (1400 peak / 200 white = 7.0 headroom):
+        // DisplayHDR 1400 (1400 peak / 200 white = 7.0 headroom): clamped at 4.0x cap
         float hdr1400Boost = CalculateDynamicBoost(7.0f);
-        AssertThat(hdr1400Boost).IsEqualApprox(3.25f, 1e-4f);
+        AssertThat(hdr1400Boost).IsEqualApprox(4.00f, 1e-4f);
 
         // Headroom clamped to 1.0 minimum (never darkens below SDR):
         float subSdrBoost = CalculateDynamicBoost(0.8f);
@@ -862,11 +860,8 @@ public class HdrTonemapTests
         }
     }
 
-    private static float CalculateDynamicBoost(float headroom)
-    {
-        float clampedHeadroom = Math.Max(headroom, 1.0f);
-        return 1.0f + 0.375f * (clampedHeadroom - 1.0f);
-    }
+    private static float CalculateDynamicBoost(float headroom) =>
+        Refii.Lighting.Engine_PostFxModel.ComputeEmissionBoost(headroom);
 
     private static Vector3 CalculateMaterialEmission(Vector3 selfIllum, float selfIllumScale, float emissionBoost, bool isPbr)
     {
@@ -1077,5 +1072,348 @@ public class HdrTonemapTests
         {
             System.Environment.SetEnvironmentVariable("REFII_LIGHTING_MODEL", prevEnv);
         }
+    }
+
+    [TestCase]
+    public void TestFableToneCurveSdrParity()
+    {
+        float[] invWhiteSqs = { 0.25f, 0.0837f, 0.04f };
+        foreach (float invW2 in invWhiteSqs)
+        {
+            for (int i = 0; i <= 200; i++)
+            {
+                float x = i * 0.1f;
+                float expected = Refii.Lighting.Engine_PostFxModel.FableShoulder(
+                    Refii.Lighting.Engine_PostFxModel.FableReinhard(x, invW2),
+                    1.0f);
+                float actual = Refii.Lighting.Engine_PostFxModel.FableToneCurve(x, invW2, 1.0f);
+                AssertThat(MathF.Abs(actual - expected)).IsLess(1e-6f);
+            }
+        }
+    }
+
+    [TestCase]
+    public void TestFableToneCurveHdrMonotonicityAndContinuity()
+    {
+        const float InvW2 = 0.0837f;
+        const float Headroom = 5.0f;
+
+        // C0 continuity across the midtone pivot x = 0.25 and across headroom transition 1.0 -> 1.35:
+        float leftPivot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.25f, InvW2, Headroom);
+        float rightPivot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.2501f, InvW2, Headroom);
+        AssertThat(MathF.Abs(rightPivot - leftPivot)).IsLess(5e-4f);
+
+        float lowHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(2.0f, InvW2, 1.002f);
+        float sdrRef = Refii.Lighting.Engine_PostFxModel.FableToneCurve(2.0f, InvW2, 1.0f);
+        AssertThat(MathF.Abs(lowHdr - sdrRef)).IsLess(1e-3f);
+
+        // Strictly monotonic up to solar radiance (x <= 20.0) and monotonic/bounded up to x = 50.0:
+        float prev = 0.0f;
+        for (int i = 1; i <= 500; i++)
+        {
+            float x = i * 0.1f;
+            float cur = Refii.Lighting.Engine_PostFxModel.FableToneCurve(x, InvW2, Headroom);
+            if (x <= 20.0f)
+            {
+                AssertThat(cur).IsGreater(prev);
+            }
+            else
+            {
+                AssertThat(cur).IsGreaterEqual(prev);
+            }
+            AssertThat(cur).IsLessEqual(Headroom);
+            prev = cur;
+        }
+    }
+
+    [TestCase]
+    public void TestFableToneCurveHdrNitTargets()
+    {
+        // Outdoor SunView (SmWhite = 2.5 -> W_x = 3.46 -> invW2 = 0.0837) at 200-nit white / 1000-nit peak (5.0x):
+        const float InvW2 = 0.0837f;
+        const float Headroom = 5.0f;
+
+        float shadowSdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.05f, InvW2, 1.0f);
+        float shadowHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.05f, InvW2, Headroom);
+        AssertThat(MathF.Abs(shadowHdr - shadowSdr)).IsLess(1e-5f);
+
+        float lowMidSdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.18f, InvW2, 1.0f);
+        float lowMidHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.18f, InvW2, Headroom);
+        AssertThat(MathF.Abs(lowMidHdr - lowMidSdr)).IsLess(1e-5f);
+
+        float midSdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.25f, InvW2, 1.0f);
+        float midHdr = Refii.Lighting.Engine_PostFxModel.FableToneCurve(0.25f, InvW2, Headroom);
+        AssertThat(MathF.Abs(midHdr - midSdr)).IsLess(0.005f);
+
+        // Lit hotspot beside torch / sunlit edge (x = 2.0) exceeds 280 nits (1.4x):
+        float hotspot = Refii.Lighting.Engine_PostFxModel.FableToneCurve(2.0f, InvW2, Headroom);
+        AssertThat(hotspot).IsGreater(1.4f);
+
+        // Specular glint / bright fire (x = 6.0) exceeds 700 nits (3.5x):
+        float glint = Refii.Lighting.Engine_PostFxModel.FableToneCurve(6.0f, InvW2, Headroom);
+        AssertThat(glint).IsGreater(3.5f);
+
+        // Direct solar disc core (x = 20.0) reaches near 1000-nit peak (>= 960 nits = 4.8x):
+        float sunCore = Refii.Lighting.Engine_PostFxModel.FableToneCurve(20.0f, InvW2, Headroom);
+        AssertThat(sunCore).IsGreaterEqual(4.8f);
+        AssertThat(sunCore).IsLess(Headroom);
+    }
+
+    [TestCase]
+    public void TestHdrWideGamutCvarHotReload()
+    {
+        try
+        {
+            AssertThat(Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("hdr_wide_gamut", "false")).IsTrue();
+            AssertThat(Refii.Lighting.Engine_PostFxParams.HdrWideGamut).IsFalse();
+
+            AssertThat(Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("hdr_wide_gamut", "true")).IsTrue();
+            AssertThat(Refii.Lighting.Engine_PostFxParams.HdrWideGamut).IsTrue();
+        }
+        finally
+        {
+            Refii.Core.Engine_RefiiConfig.TrySetGodotCvar("hdr_wide_gamut", "true");
+        }
+    }
+
+    [TestCase]
+    public void TestLegacyEmissiveHdrChromaAndPbrIsolation()
+    {
+        // PBR emissive material stays 1:1 untouched regardless of EmissionBoost:
+        var selfIllum = new Vector3(0.95f, 0.25f, 0.05f);
+        Vector3 pbrOut = CalculateMaterialEmission(selfIllum, selfIllumScale: 1.0f, emissionBoost: 2.20f, isPbr: true);
+        AssertThat(pbrOut).IsEqual(selfIllum);
+
+        // Non-PBR legacy SDR emissive preserves luma ratio before scaling by boost and pushes purity:
+        Vector3 lin = selfIllum * selfIllum;
+        float eff = Refii.Lighting.Engine_PostFxModel.ComputeEmissionBoost(5.0f);
+        float lum = lin.Dot(LumaWeights);
+        float peak = MathF.Max(lin.X, MathF.Max(lin.Y, lin.Z));
+        float minC = MathF.Min(lin.X, MathF.Min(lin.Y, lin.Z));
+        float purity = (peak - minC) / peak;
+        float hdrT = Math.Clamp((eff - 1.0f) * 0.65f, 0.0f, 1.0f);
+        float chromaLift = 1.0f + (0.28f * hdrT * Mathf.SmoothStep(0.12f, 0.65f, purity));
+        Vector3 vivid = new Vector3(
+            MathF.Max(lum + ((lin.X - lum) * chromaLift), 0.0f),
+            MathF.Max(lum + ((lin.Y - lum) * chromaLift), 0.0f),
+            MathF.Max(lum + ((lin.Z - lum) * chromaLift), 0.0f));
+        vivid *= (lum / vivid.Dot(LumaWeights)) * eff;
+
+        AssertThat(vivid.Dot(LumaWeights)).IsEqualApprox(lum * eff, 1e-4f);
+        AssertThat(vivid.X / vivid.Dot(LumaWeights)).IsGreater(lin.X / lum);
+    }
+
+    [TestCase]
+    public void TestFableFilmicHdrExpandsIntoHeadroomAndPreservesMidtones()
+    {
+        // Both 300-nit paper white / 1000-nit peak (3.33x) and 200-nit / 1000-nit (5.0x)
+        // must keep shadows & midtones <= 0.25 anchored to SDR while expanding highlights well above 1.0.
+        float shadowSdr = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(0.18f, 1.0f);
+        float shadowHdr300 = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(0.18f, 1000.0f / 300.0f);
+        float shadowHdr200 = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(0.18f, 5.0f);
+        AssertThat(MathF.Abs(shadowHdr300 - shadowSdr)).IsLess(1e-5f);
+        AssertThat(MathF.Abs(shadowHdr200 - shadowSdr)).IsLess(1e-5f);
+
+        float lit300 = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(1.5f, 1000.0f / 300.0f);
+        float lit200 = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(1.5f, 5.0f);
+        AssertThat(lit300).IsGreater(1.1f);
+        AssertThat(lit200).IsGreater(1.3f);
+
+        float prev = 0.0f;
+        for (int i = 0; i <= 120; i++)
+        {
+            float x = i * 0.1f;
+            float cur = Refii.Lighting.Engine_PostFxModel.FableFilmicHdr(x, 5.0f);
+            AssertThat(cur).IsGreaterEqual(prev - 1e-6f);
+            AssertThat(cur).IsLessEqual(5.0f);
+            prev = cur;
+        }
+    }
+
+    [TestCase]
+    public void TestAgxHdrTonemapProperties()
+    {
+        const float Headroom = 3.3333f;
+        Vector3 black = Refii.Lighting.Engine_PostFxModel.AgxHdr(Vector3.Zero, Headroom);
+        AssertThat(black.Length()).IsLess(1e-6f);
+
+        Vector3 mid = Refii.Lighting.Engine_PostFxModel.AgxHdr(new Vector3(0.18f, 0.18f, 0.18f), Headroom);
+        AssertThat(mid.X).IsGreater(0.08f);
+        AssertThat(mid.X).IsLess(0.35f);
+
+        Vector3 hot = Refii.Lighting.Engine_PostFxModel.AgxHdr(new Vector3(4.0f, 1.5f, 0.4f), Headroom);
+        AssertThat(hot.X).IsGreater(1.2f);
+        AssertThat(hot.X).IsLessEqual(Headroom);
+        AssertThat(hot.Z).IsGreater(0.0f);
+    }
+
+    [TestCase]
+    public void TestFableHdrColorVolumeNonNegativeAndHeadroomSafe()
+    {
+        const float Headroom = 5.0f;
+        // Neutral grays stay neutral:
+        var gray = new Vector3(1.8f, 1.8f, 1.8f);
+        Vector3 grayOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(gray, Headroom, 1.0f);
+        AssertThat(MathF.Abs(grayOut.X - grayOut.Y)).IsLess(1e-5f);
+        AssertThat(MathF.Abs(grayOut.Y - grayOut.Z)).IsLess(1e-5f);
+
+        // Saturated bright red light gets expanded color volume with ZERO negative channels (Godot blit.glsl safe):
+        var redLight = new Vector3(2.8f, 0.35f, 0.05f);
+        Vector3 redOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(redLight, Headroom, 1.0f);
+        float minChannel = MathF.Min(redOut.X, MathF.Min(redOut.Y, redOut.Z));
+        float maxChannel = MathF.Max(redOut.X, MathF.Max(redOut.Y, redOut.Z));
+        AssertThat(minChannel).IsGreaterEqual(0.0f);
+        AssertThat(maxChannel).IsLessEqual(Headroom);
+        AssertThat(redOut.X).IsGreater(redLight.X - 1e-4f);
+    }
+
+    [TestCase]
+    public void TestRec2020GamutLegalityAndHueAwareColorVolume()
+    {
+        const float Headroom = 5.0f;
+
+        // Round-trip accuracy of Rec.709 <-> Rec.2020 linear matrices.
+        var probe = new Vector3(1.25f, 0.65f, 0.35f);
+        Vector3 rt = Refii.Lighting.Engine_PostFxModel.Rec2020ToRec709(
+            Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(probe));
+        AssertThat(rt.DistanceTo(probe)).IsLess(1e-4f);
+
+        Vector3[] palette =
+        {
+            new(0.18f, 0.18f, 0.18f), // neutral grey
+            new(1.50f, 1.50f, 1.50f), // HDR neutral white
+            new(0.70f, 0.60f, 0.32f), // sunlit warm plaster
+            new(0.55f, 0.36f, 0.14f), // sunlit dirt path
+            new(0.65f, 0.45f, 0.18f), // golden dog fur
+            new(0.75f, 0.32f, 0.08f), // warm lantern on stone
+            new(1.25f, 0.58f, 0.16f), // bright lantern wall
+            new(2.20f, 0.72f, 0.06f), // torch flame core
+            new(1.40f, 0.62f, 0.18f), // golden sunset cloud
+            new(0.18f, 0.68f, 0.85f), // turquoise lake water
+            new(0.14f, 0.52f, 0.11f), // emerald sunlit canopy
+            new(0.04f, 0.09f, 0.22f), // moonlit stone / water
+            new(0.08f, 0.20f, 0.55f), // moonlit water glint
+            new(0.15f, 0.55f, 1.90f), // arcane blue Will magic
+            new(0.65f, 0.09f, 0.07f), // crimson banner / poppy
+        };
+
+        foreach (Vector3 sample in palette)
+        {
+            Vector3 volOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
+                sample, Headroom, 1.0f, allowNegativeScRgb: true);
+            Vector3 vol2020 = Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(volOut);
+            float minVol2020 = MathF.Min(vol2020.X, MathF.Min(vol2020.Y, vol2020.Z));
+            AssertThat(minVol2020).IsGreaterEqual(-1e-4f);
+            AssertThat(MathF.Max(volOut.X, MathF.Max(volOut.Y, volOut.Z))).IsLessEqual(Headroom);
+
+            Vector3 agxOut = Refii.Lighting.Engine_PostFxModel.AgxHdr(sample, Headroom, allowNegativeScRgb: true);
+            Vector3 agx2020 = Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(agxOut);
+            float minAgx2020 = MathF.Min(agx2020.X, MathF.Min(agx2020.Y, agx2020.Z));
+            AssertThat(minAgx2020).IsGreaterEqual(-1e-4f);
+            AssertThat(MathF.Max(agxOut.X, MathF.Max(agxOut.Y, agxOut.Z))).IsLessEqual(Headroom);
+        }
+
+        // Warm diffuse midtones (plaster, dirt, golden fur) stay strictly non-negative inside Rec.709.
+        var plaster = new Vector3(0.70f, 0.60f, 0.32f);
+        Vector3 plasterOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
+            plaster, Headroom, 1.0f, allowNegativeScRgb: true);
+        AssertThat(MathF.Min(plasterOut.X, MathF.Min(plasterOut.Y, plasterOut.Z))).IsGreaterEqual(0.0f);
+        AssertThat(plasterOut.DistanceTo(plaster)).IsLess(0.05f);
+
+        var dirt = new Vector3(0.55f, 0.36f, 0.14f);
+        Vector3 dirtOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
+            dirt, Headroom, 1.0f, allowNegativeScRgb: true);
+        AssertThat(MathF.Min(dirtOut.X, MathF.Min(dirtOut.Y, dirtOut.Z))).IsGreaterEqual(0.0f);
+        AssertThat(dirtOut.DistanceTo(dirt)).IsLess(0.01f);
+
+        var fur = new Vector3(0.65f, 0.45f, 0.18f);
+        Vector3 furOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
+            fur, Headroom, 1.0f, allowNegativeScRgb: true);
+        AssertThat(MathF.Min(furOut.X, MathF.Min(furOut.Y, furOut.Z))).IsGreaterEqual(0.0f);
+        AssertThat(furOut.DistanceTo(fur)).IsLess(0.02f);
+
+        // Luminous warm lanterns/flames/sunsets, turquoise water, emerald canopy, moonlight glints,
+        // crimson banners, and Will magic cross into Display-P3 / Rec.2020 while staying >= 0 in Rec.2020.
+        Vector3[] wideGamutSamples =
+        {
+            new(0.75f, 0.32f, 0.08f), // warm lantern on stone
+            new(1.25f, 0.58f, 0.16f), // bright lantern wall
+            new(2.20f, 0.72f, 0.06f), // torch flame core
+            new(1.40f, 0.62f, 0.18f), // golden sunset cloud
+            new(0.18f, 0.68f, 0.85f), // turquoise lake water
+            new(0.14f, 0.52f, 0.11f), // emerald sunlit canopy
+            new(0.08f, 0.20f, 0.55f), // moonlit water glint
+            new(0.15f, 0.55f, 1.90f), // arcane blue Will magic
+            new(0.65f, 0.09f, 0.07f), // crimson banner / poppy
+        };
+        foreach (Vector3 wg in wideGamutSamples)
+        {
+            Vector3 wOut = Refii.Lighting.Engine_PostFxModel.FableHdrColorVolume(
+                wg, Headroom, 1.0f, allowNegativeScRgb: true);
+            float min709 = MathF.Min(wOut.X, MathF.Min(wOut.Y, wOut.Z));
+            Vector3 w2020 = Refii.Lighting.Engine_PostFxModel.Rec709ToRec2020(wOut);
+            float min2020 = MathF.Min(w2020.X, MathF.Min(w2020.Y, w2020.Z));
+            AssertThat(min709).IsLess(0.0f);
+            AssertThat(min2020).IsGreater(0.0f);
+        }
+    }
+
+    [TestCase]
+    public void TestCelestialSunAndMoonCalibration()
+    {
+        AssertThat(Refii.Lighting.Engine_LevelLighting.ModernBaseDaylightSunBoost).IsEqualApprox(1.70f, 1e-5f);
+        AssertThat(Refii.Lighting.Engine_LevelLighting.ModernBaseMoonlightBoost).IsEqualApprox(2.55f, 1e-5f);
+        AssertThat(Refii.Lighting.Engine_LevelLighting.ModernMoonlightEnergyFloor).IsEqualApprox(0.55f, 1e-5f);
+
+        // Bower Lake weak authored moonlight (0.05) lifts cleanly to ModernMoonlightEnergyFloor (0.55).
+        float lakeMoon = Refii.Lighting.Engine_LevelLighting.ComputeModernCelestialEnergy(
+            0.05f, modernModel: true, hasSky: true, sunElevationY: -0.30f, lightElevationY: 0.40f);
+        AssertThat(lakeMoon).IsEqualApprox(Refii.Lighting.Engine_LevelLighting.ModernMoonlightEnergyFloor, 1e-4f);
+
+        // Bowerstone Market moonlight (0.313) scales by ModernBaseMoonlightBoost (2.55x -> ~0.798).
+        float marketMoon = Refii.Lighting.Engine_LevelLighting.ComputeModernCelestialEnergy(
+            0.313f, modernModel: true, hasSky: true, sunElevationY: -0.30f, lightElevationY: 0.40f);
+        AssertThat(marketMoon).IsEqualApprox(
+            0.313f * Refii.Lighting.Engine_LevelLighting.ModernBaseMoonlightBoost, 1e-4f);
+
+        // Twilight zero crossing & Classic mode stay untouched.
+        AssertThat(Refii.Lighting.Engine_LevelLighting.ComputeModernCelestialEnergy(0.0f, true, true, -0.02f, 0.02f))
+            .IsEqual(0.0f);
+        AssertThat(Refii.Lighting.Engine_LevelLighting.ComputeModernCelestialEnergy(0.05f, false, true, -0.30f, 0.40f))
+            .IsEqual(0.05f);
+
+        // High-noon warm Bower Lake sun tempers excess orange chroma; golden hour stays warm; moonlight boosts sapphire clarity.
+        var noonRaw = new Color(1.00f, 0.796f, 0.377f);
+        Color noonBalanced = Refii.Lighting.Engine_LevelLighting.ResolveModernCelestialColour(
+            noonRaw, sunElevationY: 0.60f, lightElevationY: 0.60f, modernModel: true);
+        AssertThat(noonBalanced.B).IsGreater(noonRaw.B);
+
+        var goldenRaw = new Color(1.00f, 0.65f, 0.30f);
+        Color goldenOut = Refii.Lighting.Engine_LevelLighting.ResolveModernCelestialColour(
+            goldenRaw, sunElevationY: 0.15f, lightElevationY: 0.15f, modernModel: true);
+        AssertThat(goldenOut.R - goldenOut.B).IsGreater(goldenRaw.R - goldenRaw.B);
+
+        var moonRaw = new Color(0.17f, 0.33f, 1.00f);
+        Color moonOut = Refii.Lighting.Engine_LevelLighting.ResolveModernCelestialColour(
+            moonRaw, sunElevationY: -0.30f, lightElevationY: 0.40f, modernModel: true);
+        AssertThat(moonOut.B - moonOut.R).IsGreater(moonRaw.B - moonRaw.R);
+
+        // Nocturnal sky sheen lifts blue radiance & sapphire chroma in Modern mode while Classic stays unchanged.
+        var nightTheme = new Refii.Level.SkyTheme { HasRayleigh = true, Rayleigh = 1.0f, HasMie = true, Mie = 0.85f, HasSunIntensity = true, SunIntensity = 1.0f };
+        nightTheme.SkyColour[0] = 0.08f; nightTheme.SkyColour[1] = 0.16f; nightTheme.SkyColour[2] = 0.42f;
+        nightTheme.ComplementaryColour[0] = 0.12f; nightTheme.ComplementaryColour[1] = 0.22f; nightTheme.ComplementaryColour[2] = 0.50f;
+        var nightFrame = new Refii.Level.SkyFrame();
+        Array.Copy(nightTheme.SkyColour, nightFrame.SkyTop, 3);
+        Array.Copy(nightTheme.ComplementaryColour, nightFrame.SkyBottom, 3);
+        nightFrame.SkyParams[0] = 1.0f;
+        nightFrame.SkyParams[2] = 1.0f;
+        nightFrame.SkyParams[3] = 0.85f;
+        nightFrame.SunDirection[1] = -0.35f;
+        Refii.Level.AtmosphereState nightState = Refii.Level.Engine_SkyAtmosphere.Compute(
+            Refii.Level.Engine_SkyAtmosphere.FromFrame(nightFrame, nightTheme));
+        Refii.Level.Engine_SkyAtmosphere.SampleInScatter(nightState, 0.5f, modernSky: false, out float cNr, out _, out float cNb);
+        Refii.Level.Engine_SkyAtmosphere.SampleInScatter(nightState, 0.5f, modernSky: true, out float mNr, out _, out float mNb);
+        AssertThat(mNb).IsGreater(cNb * 1.25f);
+        AssertThat(mNb - mNr).IsGreater(cNb - cNr);
     }
 }

@@ -94,6 +94,8 @@ public static class Engine_LevelShadowPrebuild
 		float interiorReach = Engine_LevelLights.BuildingInteriorReachScale;
 		bool bakeAo = Engine_LevelAmbientOcclusion.BakedAoEnabled;
 		int aoRes = Engine_LevelAmbientOcclusion.TerrainAoResolution;
+		bool bakeGi = Engine_LevelStaticLighting.Enabled;
+		BakeQualityTier giTier = Engine_BakePackResolver.BakedLightingQuality;
 
 		// Clean up any legacy manifest file if present
 		try
@@ -131,7 +133,7 @@ public static class Engine_LevelShadowPrebuild
 		int upToDate = 0;
 		int failed = 0;
 
-		report?.Invoke(new Progress(0, total, 0, 0, 0, "Checking static shadows & AO..."));
+		report?.Invoke(new Progress(0, total, 0, 0, 0, "Checking static shadows, AO & GI..."));
 
 		// Fast check: verify every scenario file exists and matches current settings directly in its header
 		bool allExistAndValid = true;
@@ -157,10 +159,9 @@ public static class Engine_LevelShadowPrebuild
 			{
 				var entry = CloneWithScenario(level, scenario);
 				Engine_LevelGdb.TryRead(entry, read, out string gdbPath);
-				string diskPath = Engine_LevelShadowMaps.GetShadowMapDiskPath(entry, gdbPath);
-				string aoDiskPath = Engine_LevelAmbientOcclusion.GetScenarioAoDiskPath(entry, gdbPath);
-				if (!Engine_LevelShadowMaps.IsFileValid(diskPath, resolution, lightsPerMap, placedReach, interiorReach) ||
-				    (bakeAo && !Engine_LevelAmbientOcclusion.IsFileValid(aoDiskPath)))
+				if (!IsShadowSatisfied(entry, gdbPath, resolution, lightsPerMap, placedReach, interiorReach, out _) ||
+				    !IsAoSatisfied(entry, gdbPath, bakeAo, out _) ||
+				    !IsGiSatisfied(entry, gdbPath, bakeGi, giTier, out _))
 				{
 					allExistAndValid = false;
 					break;
@@ -172,7 +173,7 @@ public static class Engine_LevelShadowPrebuild
 		{
 			upToDate = total;
 			done = total;
-			Progress fast = new(done, total, built, upToDate, failed, "All static shadows & AO up to date");
+			Progress fast = new(done, total, built, upToDate, failed, "All static shadows, AO & GI up to date");
 			report?.Invoke(fast);
 			return fast;
 		}
@@ -185,6 +186,10 @@ public static class Engine_LevelShadowPrebuild
 			{
 				Directory.CreateDirectory(Engine_LevelAmbientOcclusion.CacheAoDirectory);
 			}
+			if (bakeGi)
+			{
+				Directory.CreateDirectory(Engine_LevelStaticLighting.CacheLightingDirectory);
+			}
 		}
 		catch (Exception)
 		{
@@ -192,6 +197,7 @@ public static class Engine_LevelShadowPrebuild
 
 		var bakedShadowPathCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		var bakedAoPathCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		var bakedGiPathCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		string lastLevelPath = string.Empty;
 
 		try
@@ -220,24 +226,29 @@ public static class Engine_LevelShadowPrebuild
 				}
 
 				Engine_LevelGdb.TryRead(scenarioEntry, read, out string gdbPath);
-				string diskPath = Engine_LevelShadowMaps.GetShadowMapDiskPath(scenarioEntry, gdbPath);
-				string aoDiskPath = Engine_LevelAmbientOcclusion.GetScenarioAoDiskPath(scenarioEntry, gdbPath);
 				string shadowSig = $"{scenarioEntry.HeightfieldPath}|{gdbPath}|{resolution}|{lightsPerMap}";
 				string aoSig = $"{scenarioEntry.HeightfieldPath}|{gdbPath}|{aoRes}";
+				string giSig = $"{scenarioEntry.HeightfieldPath}|{gdbPath}|{giTier}";
 
-				bool shadowValid = Engine_LevelShadowMaps.IsFileValid(diskPath, resolution, lightsPerMap, placedReach, interiorReach);
-				bool aoValid = !bakeAo || Engine_LevelAmbientOcclusion.IsFileValid(aoDiskPath);
-				if (shadowValid && gdbPath.Length != 0)
+				bool shadowValid = IsShadowSatisfied(scenarioEntry, gdbPath, resolution, lightsPerMap, placedReach, interiorReach, out string diskPath);
+				bool aoValid = IsAoSatisfied(scenarioEntry, gdbPath, bakeAo, out string aoDiskPath);
+				bool giValid = IsGiSatisfied(scenarioEntry, gdbPath, bakeGi, giTier, out string giDiskPath);
+				if (shadowValid && gdbPath.Length != 0 && File.Exists(diskPath))
 				{
 					bakedShadowPathCache[shadowSig] = diskPath;
 				}
 
-				if (aoValid && bakeAo && gdbPath.Length != 0)
+				if (aoValid && bakeAo && gdbPath.Length != 0 && File.Exists(aoDiskPath))
 				{
 					bakedAoPathCache[aoSig] = aoDiskPath;
 				}
 
-				if (shadowValid && aoValid)
+				if (giValid && bakeGi && gdbPath.Length != 0 && File.Exists(giDiskPath))
+				{
+					bakedGiPathCache[giSig] = giDiskPath;
+				}
+
+				if (shadowValid && aoValid && giValid)
 				{
 					done++;
 					upToDate++;
@@ -252,20 +263,7 @@ public static class Engine_LevelShadowPrebuild
 				    !string.Equals(existingShadowPath, diskPath, StringComparison.OrdinalIgnoreCase) &&
 				    File.Exists(existingShadowPath))
 				{
-					try
-					{
-						string? dir = Path.GetDirectoryName(diskPath);
-						if (!string.IsNullOrEmpty(dir))
-						{
-							Directory.CreateDirectory(dir);
-						}
-
-						File.Copy(existingShadowPath, diskPath, overwrite: true);
-						shadowValid = true;
-					}
-					catch (Exception)
-					{
-					}
+					shadowValid = TryCopyCachedFile(existingShadowPath, diskPath);
 				}
 
 				if (!aoValid && gdbPath.Length != 0 &&
@@ -273,27 +271,23 @@ public static class Engine_LevelShadowPrebuild
 				    !string.Equals(existingAoPath, aoDiskPath, StringComparison.OrdinalIgnoreCase) &&
 				    File.Exists(existingAoPath))
 				{
-					try
-					{
-						string? dir = Path.GetDirectoryName(aoDiskPath);
-						if (!string.IsNullOrEmpty(dir))
-						{
-							Directory.CreateDirectory(dir);
-						}
+					aoValid = TryCopyCachedFile(existingAoPath, aoDiskPath);
+				}
 
-						File.Copy(existingAoPath, aoDiskPath, overwrite: true);
-						aoValid = true;
-					}
-					catch (Exception)
-					{
-					}
+				if (!giValid && gdbPath.Length != 0 &&
+				    bakedGiPathCache.TryGetValue(giSig, out string? existingGiPath) &&
+				    !string.Equals(existingGiPath, giDiskPath, StringComparison.OrdinalIgnoreCase) &&
+				    File.Exists(existingGiPath))
+				{
+					giValid = TryCopyCachedFile(existingGiPath, giDiskPath);
 				}
 
 				StaticShadowMapContainer? shadowContainer = null;
 				StaticAoContainer? aoContainer = null;
+				StaticLightingContainer? giContainer = null;
 				string resolvedGdb = gdbPath;
 
-				if (!shadowValid || !aoValid)
+				if (!shadowValid || !aoValid || !giValid)
 				{
 					if (Engine_LevelShadowMaps.TryBuildWorldGeometry(
 						scenarioEntry,
@@ -306,13 +300,19 @@ public static class Engine_LevelShadowPrebuild
 						out List<GhfHeights> terrainHeights,
 						out resolvedGdb,
 						out int _,
-						out string _) && worldBvh is not null)
+						out string _,
+						out List<Engine_LevelLights.ResolvedLightInstance> resolvedLights) && worldBvh is not null)
 					{
+						int passesNeeded = (shadowValid ? 0 : 1) + (aoValid ? 0 : 1) + (giValid ? 0 : 1);
+						using Engine_GpuBvhBaker.GpuBakeSession? gpuSession =
+							passesNeeded > 1 ? Engine_GpuBvhBaker.TryCreateSession(worldBvh) : null;
+
 						Engine_BakePolicy.BetweenSteps();
 						if (!shadowValid)
 						{
 							shadowContainer = Engine_LevelShadowMaps.BakeFromBvh(
-								worldBvh, bakeLights, resolution, lightsPerMap, placedReach, interiorReach);
+								worldBvh, bakeLights, resolution, lightsPerMap, placedReach, interiorReach,
+								() => cancel.IsCancellationRequested, liveGameplayPaced: false, gpuSession);
 						}
 
 						Engine_BakePolicy.BetweenSteps();
@@ -321,9 +321,25 @@ public static class Engine_LevelShadowPrebuild
 						{
 							GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
 							aoContainer = Engine_LevelAmbientOcclusion.BakeFromBvh(
-								worldBvh, propBlocks, lightHosts, fixtureModelPaths, primaryTerrain, read);
+								worldBvh, propBlocks, lightHosts, fixtureModelPaths, primaryTerrain, read,
+								() => cancel.IsCancellationRequested, liveGameplayPaced: false, gpuSession);
 						}
 
+						Engine_BakePolicy.BetweenSteps();
+
+						if (!giValid)
+						{
+							bool hasSky = InferLevelHasSky(scenarioEntry, read);
+							List<BakeGiLightSpec> giLights = Engine_LevelStaticLighting.CollectGiLights(
+								resolvedLights,
+								isFable3: Engine_Title.Active == Engine_Title.Fable3,
+								modernModel: true);
+							GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
+							giContainer = Engine_LevelStaticLighting.BakeFromBvh(
+								worldBvh, giLights, giTier, hasSky,
+								() => cancel.IsCancellationRequested, liveGameplayPaced: false, gpuSession,
+								primaryTerrain: primaryTerrain, shadowContainer: shadowContainer);
+						}
 					}
 				}
 
@@ -380,6 +396,36 @@ public static class Engine_LevelShadowPrebuild
 					}
 				}
 
+				if (!giValid)
+				{
+					if (giContainer is not null)
+					{
+						try
+						{
+							Engine_LevelStaticLighting.WriteToFileAtomic(giDiskPath, giContainer);
+							giContainer.IndirectionRgba8 = Array.Empty<byte>();
+							giContainer.IndoorRgb9E5 = Array.Empty<uint>();
+							giContainer.NightRgb9E5 = Array.Empty<uint>();
+							giContainer.SkyRgb9E5 = Array.Empty<uint>();
+							giContainer.DirRgba8 = Array.Empty<byte>();
+							giContainer.LightGridIndices = Array.Empty<ushort>();
+							if (resolvedGdb.Length != 0)
+							{
+								bakedGiPathCache[$"{scenarioEntry.HeightfieldPath}|{resolvedGdb}|{giTier}"] = giDiskPath;
+							}
+						}
+						catch (Exception ex)
+						{
+							GD.PrintErr($"[gi-prebuild] failed to write {giDiskPath}: {ex.Message}");
+							scenarioSucceeded = false;
+						}
+					}
+					else
+					{
+						scenarioSucceeded = false;
+					}
+				}
+
 				if (scenarioSucceeded)
 				{
 					built++;
@@ -406,9 +452,167 @@ public static class Engine_LevelShadowPrebuild
 			}
 		}
 
-		Progress result = new(done, total, built, upToDate, failed, "Static shadows & AO prebuild complete");
+		Progress result = new(done, total, built, upToDate, failed, "Static shadows, AO & GI prebuild complete");
 		report?.Invoke(result);
 		return result;
+	}
+
+	/// <summary>
+	/// Ensures all static lighting assets for <paramref name="gameDirectory"/> exist on disk and packages them
+	/// into a native compressed <c>.rfbake</c> pack for distribution under <c>prebaked/</c>.
+	/// </summary>
+	public static Progress ExportBakePack(
+		string gameDirectory,
+		string outputRfbakePath,
+		BakeQualityTier quality,
+		Action<Progress>? report = null,
+		CancellationToken cancel = default,
+		Lazy<BnkFileSystem>? mount = null)
+	{
+		Progress sweep = Run(gameDirectory, report, cancel, mount);
+		if (cancel.IsCancellationRequested)
+		{
+			return sweep;
+		}
+
+		var entries = new List<BakePackInput>();
+		CollectBakeEntriesFromDirectory(BakeAssetKind.Shadows, Engine_LevelShadowMaps.CacheShadowsDirectory, "*.shadows", entries);
+		CollectBakeEntriesFromDirectory(BakeAssetKind.AmbientOcclusion, Engine_LevelAmbientOcclusion.CacheAoDirectory, "*.ao", entries);
+		CollectBakeEntriesFromDirectory(BakeAssetKind.StaticLighting, Engine_LevelStaticLighting.CacheLightingDirectory, "*.lgi", entries);
+		CollectBakeEntriesFromDirectory(BakeAssetKind.ModelSelfAo, Engine_ModelSelfAo.CacheModelsAoDirectory, "*.selfao", entries);
+
+		if (entries.Count > 0)
+		{
+			Engine_BakePackResolver.WriteBakePack(outputRfbakePath, entries, quality);
+			Engine_BakePackResolver.ClearCache();
+		}
+
+		Progress packed = new(sweep.Done, sweep.Total, sweep.Built, sweep.UpToDate, sweep.Failed, $"Exported {entries.Count} prebaked assets");
+		report?.Invoke(packed);
+		return packed;
+	}
+
+	private static void CollectBakeEntriesFromDirectory(
+		BakeAssetKind kind,
+		string rootDir,
+		string pattern,
+		List<BakePackInput> entries)
+	{
+		if (string.IsNullOrEmpty(rootDir) || !Directory.Exists(rootDir))
+		{
+			return;
+		}
+
+		foreach (string file in Directory.EnumerateFiles(rootDir, pattern, SearchOption.AllDirectories))
+		{
+			string rel = Path.GetRelativePath(rootDir, file).Replace('\\', '/');
+			byte[] payload = File.ReadAllBytes(file);
+			entries.Add(new BakePackInput(kind, rel, payload));
+		}
+	}
+
+	private static bool TryCopyCachedFile(string sourcePath, string destPath)
+	{
+		try
+		{
+			string? dir = Path.GetDirectoryName(destPath);
+			if (!string.IsNullOrEmpty(dir))
+			{
+				Directory.CreateDirectory(dir);
+			}
+
+			File.Copy(sourcePath, destPath, overwrite: true);
+			return true;
+		}
+		catch (Exception)
+		{
+			return false;
+		}
+	}
+
+	private static bool IsShadowSatisfied(
+		LevelEntry level,
+		string gdbPath,
+		int resolution,
+		int lightsPerMap,
+		float placedReach,
+		float interiorReach,
+		out string diskPath)
+	{
+		diskPath = Engine_LevelShadowMaps.GetShadowMapDiskPath(level, gdbPath);
+		if (Engine_LevelShadowMaps.IsFileValid(diskPath, resolution, lightsPerMap, placedReach, interiorReach))
+		{
+			return true;
+		}
+
+		return Engine_BakePackResolver.PreferPrebakedPacks &&
+		       Engine_BakePackResolver.HasPrebakedEntry(
+			       BakeAssetKind.Shadows,
+			       Engine_LevelShadowMaps.GetShadowMapRelativePath(level, gdbPath));
+	}
+
+	private static bool IsAoSatisfied(
+		LevelEntry level,
+		string gdbPath,
+		bool bakeAo,
+		out string aoDiskPath)
+	{
+		aoDiskPath = Engine_LevelAmbientOcclusion.GetScenarioAoDiskPath(level, gdbPath);
+		if (!bakeAo || Engine_LevelAmbientOcclusion.IsFileValid(aoDiskPath))
+		{
+			return true;
+		}
+
+		return Engine_BakePackResolver.PreferPrebakedPacks &&
+		       Engine_BakePackResolver.HasPrebakedEntry(
+			       BakeAssetKind.AmbientOcclusion,
+			       Engine_LevelAmbientOcclusion.GetScenarioAoRelativePath(level, gdbPath));
+	}
+
+	private static bool IsGiSatisfied(
+		LevelEntry level,
+		string gdbPath,
+		bool bakeGi,
+		BakeQualityTier giTier,
+		out string giDiskPath)
+	{
+		giDiskPath = Engine_LevelStaticLighting.GetScenarioDiskPath(level, gdbPath);
+		if (!bakeGi || Engine_LevelStaticLighting.IsFileValid(giDiskPath, giTier))
+		{
+			return true;
+		}
+
+		return Engine_BakePackResolver.PreferPrebakedPacks &&
+		       Engine_BakePackResolver.HasPrebakedEntry(
+			       BakeAssetKind.StaticLighting,
+			       Engine_LevelStaticLighting.GetScenarioRelativePath(level, gdbPath));
+	}
+
+	private static bool InferLevelHasSky(LevelEntry level, Func<string, byte[]?> read)
+	{
+		try
+		{
+			List<byte[]> gdbs = Engine_SkyEnvironment.BuildGdbChain(level, read);
+			if (gdbs.Count == 0 || !Engine_ThemeTimeline.TryExtractSkyBlended(gdbs, 0.5f, out SkyTheme sky))
+			{
+				return true;
+			}
+
+			SkyFrame skyFrame = Engine_SkyFrame.Evaluate(sky, 0.5f);
+			if (!Engine_ThemeTimeline.TryExtractLightingBlended(gdbs, 0.5f, out LightingTheme lightingTheme))
+			{
+				float skySum = (skyFrame.SkyTop[0] + skyFrame.SkyTop[1] + skyFrame.SkyTop[2]) +
+				               (skyFrame.SkyBottom[0] + skyFrame.SkyBottom[1] + skyFrame.SkyBottom[2]);
+				return skySum > 1e-4f;
+			}
+
+			LightingFrame eval = Engine_LightingFrame.Evaluate(sky, lightingTheme, skyFrame);
+			return eval.HasSky;
+		}
+		catch (Exception)
+		{
+			return true;
+		}
 	}
 
 	/// <summary>
@@ -429,13 +633,13 @@ public static class Engine_LevelShadowPrebuild
 		float placedReach = Engine_LevelLights.PlacedRange;
 		float interiorReach = Engine_LevelLights.BuildingInteriorReachScale;
 		bool bakeAo = Engine_LevelAmbientOcclusion.BakedAoEnabled;
+		bool bakeGi = Engine_LevelStaticLighting.Enabled;
+		BakeQualityTier giTier = Engine_BakePackResolver.BakedLightingQuality;
 
-		string diskPath = Engine_LevelShadowMaps.GetShadowMapDiskPath(level, gdbPath);
-		string aoDiskPath = Engine_LevelAmbientOcclusion.GetScenarioAoDiskPath(level, gdbPath);
-
-		bool shadowValid = Engine_LevelShadowMaps.IsFileValid(diskPath, resolution, lightsPerMap, placedReach, interiorReach);
-		bool aoValid = !bakeAo || Engine_LevelAmbientOcclusion.IsFileValid(aoDiskPath);
-		if (shadowValid && aoValid)
+		bool shadowValid = IsShadowSatisfied(level, gdbPath, resolution, lightsPerMap, placedReach, interiorReach, out string diskPath);
+		bool aoValid = IsAoSatisfied(level, gdbPath, bakeAo, out string aoDiskPath);
+		bool giValid = IsGiSatisfied(level, gdbPath, bakeGi, giTier, out string giDiskPath);
+		if (shadowValid && aoValid && giValid)
 		{
 			return;
 		}
@@ -454,19 +658,33 @@ public static class Engine_LevelShadowPrebuild
 				out List<GhfHeights> terrainHeights,
 				out string _,
 				out int _,
-				out string _) || worldBvh is null)
+				out string _,
+				out List<Engine_LevelLights.ResolvedLightInstance> resolvedLights) || worldBvh is null)
 			{
 				return;
 			}
 
+			int passesNeeded = (shadowValid ? 0 : 1) + (aoValid ? 0 : 1) + (giValid ? 0 : 1);
+			using Engine_GpuBvhBaker.GpuBakeSession? gpuSession =
+				passesNeeded > 1 ? Engine_GpuBvhBaker.TryCreateSession(worldBvh) : null;
+
+			StaticShadowMapContainer? giShadowContainer = null;
 			if (!shadowValid)
 			{
 				StaticShadowMapContainer shadowContainer = Engine_LevelShadowMaps.BakeFromBvh(
-					worldBvh, bakeLights, resolution, lightsPerMap, placedReach, interiorReach);
+					worldBvh, bakeLights, resolution, lightsPerMap, placedReach, interiorReach,
+					isCancelled: null, liveGameplayPaced: false, gpuSession: gpuSession);
+				if (!giValid)
+				{
+					giShadowContainer = shadowContainer;
+				}
 				try
 				{
 					Engine_LevelShadowMaps.WriteToFileAtomic(diskPath, shadowContainer);
-					shadowContainer.Texels = Array.Empty<ushort>();
+					if (giShadowContainer is null)
+					{
+						shadowContainer.Texels = Array.Empty<ushort>();
+					}
 				}
 				catch (Exception ex)
 				{
@@ -474,11 +692,12 @@ public static class Engine_LevelShadowPrebuild
 				}
 			}
 
+			GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
 			if (!aoValid)
 			{
-				GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
 				StaticAoContainer aoContainer = Engine_LevelAmbientOcclusion.BakeFromBvh(
-					worldBvh, propBlocks, lightHosts, fixtureModelPaths, primaryTerrain, read);
+					worldBvh, propBlocks, lightHosts, fixtureModelPaths, primaryTerrain, read,
+					isCancelled: null, liveGameplayPaced: false, gpuSession: gpuSession);
 				try
 				{
 					Engine_LevelAmbientOcclusion.WriteToFileAtomic(aoDiskPath, aoContainer);
@@ -491,8 +710,39 @@ public static class Engine_LevelShadowPrebuild
 				}
 			}
 
+			if (!giValid)
+			{
+				bool hasSky = InferLevelHasSky(level, read);
+				List<BakeGiLightSpec> giLights = Engine_LevelStaticLighting.CollectGiLights(
+					resolvedLights,
+					isFable3: Engine_Title.Active == Engine_Title.Fable3,
+					modernModel: true);
+				StaticLightingContainer giContainer = Engine_LevelStaticLighting.BakeFromBvh(
+					worldBvh, giLights, giTier, hasSky,
+					isCancelled: null, liveGameplayPaced: false, gpuSession: gpuSession,
+					primaryTerrain: primaryTerrain, shadowContainer: giShadowContainer);
+				if (giShadowContainer is not null)
+				{
+					giShadowContainer.Texels = Array.Empty<ushort>();
+				}
+				try
+				{
+					Engine_LevelStaticLighting.WriteToFileAtomic(giDiskPath, giContainer);
+					giContainer.IndirectionRgba8 = Array.Empty<byte>();
+					giContainer.IndoorRgb9E5 = Array.Empty<uint>();
+					giContainer.NightRgb9E5 = Array.Empty<uint>();
+					giContainer.SkyRgb9E5 = Array.Empty<uint>();
+					giContainer.DirRgba8 = Array.Empty<byte>();
+					giContainer.LightGridIndices = Array.Empty<ushort>();
+				}
+				catch (Exception ex)
+				{
+					GD.PrintErr($"[gi-bake] failed to write {giDiskPath}: {ex.Message}");
+				}
+			}
+
 			sw.Stop();
-			GD.Print($"[lighting-bake] {level.Name} ({level.Scenario}): on-demand GPU bake completed in {sw.ElapsedMilliseconds} ms (shadows={!shadowValid}, ao={!aoValid})");
+			GD.Print($"[lighting-bake] {level.Name} ({level.Scenario}): on-demand GPU bake completed in {sw.ElapsedMilliseconds} ms (shadows={!shadowValid}, ao={!aoValid}, gi={!giValid})");
 		}
 		catch (Exception ex)
 		{
@@ -512,8 +762,25 @@ public static class Engine_LevelShadowPrebuild
 		bool bakeAo,
 		bool aoValid,
 		bool hasFallbackAo) =>
+		ShouldHoldLoadCoverForBake(
+			loadCoverActive, shadowValid, hasFallbackShadow,
+			bakeAo, aoValid, hasFallbackAo,
+			bakeGi: false, giValid: true, hasFallbackGi: true);
+
+	public static bool ShouldHoldLoadCoverForBake(
+		bool loadCoverActive,
+		bool shadowValid,
+		bool hasFallbackShadow,
+		bool bakeAo,
+		bool aoValid,
+		bool hasFallbackAo,
+		bool bakeGi,
+		bool giValid,
+		bool hasFallbackGi) =>
 		loadCoverActive &&
-		((!shadowValid && !hasFallbackShadow) || (bakeAo && !aoValid && !hasFallbackAo));
+		((!shadowValid && !hasFallbackShadow) ||
+		 (bakeAo && !aoValid && !hasFallbackAo) ||
+		 (bakeGi && !giValid && !hasFallbackGi));
 
 	/// <summary>
 	/// Records the active loaded scenario and launches a non-blocking background GPU bake when
@@ -549,27 +816,31 @@ public static class Engine_LevelShadowPrebuild
 		float placedReach = Engine_LevelLights.PlacedRange;
 		float interiorReach = Engine_LevelLights.BuildingInteriorReachScale;
 		bool bakeAo = Engine_LevelAmbientOcclusion.BakedAoEnabled && Engine_BakePolicy.InGameBakesAo;
+		bool bakeGi = Engine_LevelStaticLighting.Enabled;
+		BakeQualityTier giTier = Engine_BakePackResolver.BakedLightingQuality;
 
 		string safeGdbPath = gdbPath ?? string.Empty;
-		string diskPath = Engine_LevelShadowMaps.GetShadowMapDiskPath(snapshot, safeGdbPath);
-		string aoDiskPath = Engine_LevelAmbientOcclusion.GetScenarioAoDiskPath(snapshot, safeGdbPath);
-
-		bool shadowValid = Engine_LevelShadowMaps.IsFileValid(diskPath, resolution, lightsPerMap, placedReach, interiorReach);
-		bool aoValid = !bakeAo || Engine_LevelAmbientOcclusion.IsFileValid(aoDiskPath);
-		if (shadowValid && aoValid)
+		bool shadowValid = IsShadowSatisfied(snapshot, safeGdbPath, resolution, lightsPerMap, placedReach, interiorReach, out string diskPath);
+		bool aoValid = IsAoSatisfied(snapshot, safeGdbPath, bakeAo, out string aoDiskPath);
+		bool giValid = IsGiSatisfied(snapshot, safeGdbPath, bakeGi, giTier, out string giDiskPath);
+		if (shadowValid && aoValid && giValid)
 		{
 			return;
 		}
 
 		bool hasFallbackShadow = shadowValid || Engine_LevelShadowMaps.Current is not null;
 		bool hasFallbackAo = aoValid || Engine_LevelAmbientOcclusion.Current is not null;
+		bool hasFallbackGi = giValid || Engine_LevelStaticLighting.Current is not null;
 		bool holdLoadCover = ShouldHoldLoadCoverForBake(
 			Refii.Core.Engine_ServerSyncs.LoadCoverActive,
 			shadowValid,
 			hasFallbackShadow,
 			bakeAo,
 			aoValid,
-			hasFallbackAo);
+			hasFallbackAo,
+			bakeGi,
+			giValid,
+			hasFallbackGi);
 		if (holdLoadCover)
 		{
 			Volatile.Write(ref _loadBakeStatus, "assembling BVH");
@@ -593,6 +864,8 @@ public static class Engine_LevelShadowPrebuild
 
 			System.Threading.Tasks.Task? shadowDiskWriteTask = null;
 			StaticShadowMapContainer? pendingShadowBind = null;
+			IReadOnlyDictionary<ulong, BakedLightVolumetricMeta>? precomputedVolMeta = null;
+			List<BakeGiLightSpec>? preCollectedGiLights = null;
 
 			try
 			{
@@ -617,6 +890,7 @@ public static class Engine_LevelShadowPrebuild
 				HashSet<string> fixtureModelPaths;
 				List<Engine_LevelShadowMaps.BakeLightSpec> bakeLights;
 				List<GhfHeights> terrainHeights;
+				List<Engine_LevelLights.ResolvedLightInstance> resolvedLights;
 
 				bool builtOk = capturedSnapshot is not null
 					? Engine_LevelShadowMaps.TryBuildWorldGeometryFromSnapshot(
@@ -632,7 +906,8 @@ public static class Engine_LevelShadowPrebuild
 						out terrainHeights,
 						out string _,
 						out int _,
-						out string _)
+						out string _,
+						out resolvedLights)
 					: Engine_LevelShadowMaps.TryBuildWorldGeometry(
 						snapshot,
 						read,
@@ -644,7 +919,8 @@ public static class Engine_LevelShadowPrebuild
 						out terrainHeights,
 						out string _,
 						out int _,
-						out string _);
+						out string _,
+						out resolvedLights);
 				capturedSnapshot = null;
 
 				if (!builtOk || worldBvh is null || IsCancelled())
@@ -652,8 +928,9 @@ public static class Engine_LevelShadowPrebuild
 					return;
 				}
 
+				int passesNeeded = (shadowValid ? 0 : 1) + (aoValid ? 0 : 1) + (giValid ? 0 : 1);
 				using Engine_GpuBvhBaker.GpuBakeSession? gpuSession =
-					(!shadowValid && !aoValid) ? Engine_GpuBvhBaker.TryCreateSession(worldBvh) : null;
+					passesNeeded > 1 ? Engine_GpuBvhBaker.TryCreateSession(worldBvh) : null;
 
 				if (!shadowValid && !IsCancelled())
 				{
@@ -676,6 +953,15 @@ public static class Engine_LevelShadowPrebuild
 						gpuSession);
 					if (!IsCancelled())
 					{
+						if (!giValid)
+						{
+							preCollectedGiLights ??= Engine_LevelStaticLighting.CollectGiLights(
+								resolvedLights,
+								isFable3: Engine_Title.Active == Engine_Title.Fable3,
+								modernModel: Engine_LightingFrame.ModernModel);
+							precomputedVolMeta = Engine_LevelStaticLighting.BuildVolumetricMetaLookup(preCollectedGiLights, shadowContainer);
+						}
+
 						if (!aoValid)
 						{
 							// Overlap streaming .shadows to disk while Ground AO traces on the GPU.
@@ -778,10 +1064,64 @@ public static class Engine_LevelShadowPrebuild
 					}
 				}
 
+				if (!giValid && !IsCancelled())
+				{
+					if (!Refii.Core.Engine_ServerSyncs.LoadCoverActive &&
+					    Thread.CurrentThread.Priority != ThreadPriority.BelowNormal)
+					{
+						Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+					}
+
+					SetStatus($"baking static GI ({giTier})");
+					Engine_BakePolicy.Stage("in-game static GI start");
+					bool hasSky = InferLevelHasSky(snapshot, read);
+					List<BakeGiLightSpec> giLights = preCollectedGiLights ?? Engine_LevelStaticLighting.CollectGiLights(
+						resolvedLights,
+						isFable3: Engine_Title.Active == Engine_Title.Fable3,
+						modernModel: Engine_LightingFrame.ModernModel);
+					GhfHeights? primaryTerrain = Engine_LevelAmbientOcclusion.SelectPrimaryTerrain(terrainHeights);
+					StaticLightingContainer giContainer = Engine_LevelStaticLighting.BakeFromBvh(
+						worldBvh,
+						giLights,
+						giTier,
+						hasSky,
+						IsCancelled,
+						liveGameplayPaced: true,
+						gpuSession,
+						primaryTerrain: primaryTerrain,
+						shadowContainer: null,
+						precomputedVolMeta: precomputedVolMeta);
+					Engine_BakePolicy.Stage("in-game static GI done");
+
+					if (!IsCancelled())
+					{
+						try
+						{
+							Engine_LevelStaticLighting.WriteToFileAtomic(giDiskPath, giContainer);
+						}
+						catch (Exception ex)
+						{
+							GD.PrintErr($"[gi-bake] failed to write {giDiskPath}: {ex.Message}");
+						}
+
+						SetStatus("binding static GI");
+						Engine_LevelStaticLighting.HotBindIfActive(snapshot, safeGdbPath, giContainer);
+					}
+					else
+					{
+						giContainer.IndirectionRgba8 = Array.Empty<byte>();
+						giContainer.IndoorRgb9E5 = Array.Empty<uint>();
+						giContainer.NightRgb9E5 = Array.Empty<uint>();
+						giContainer.SkyRgb9E5 = Array.Empty<uint>();
+						giContainer.DirRgba8 = Array.Empty<byte>();
+						giContainer.LightGridIndices = Array.Empty<ushort>();
+					}
+				}
+
 				sw.Stop();
 				if (!IsCancelled())
 				{
-					GD.Print($"[lighting-bake] {snapshot.Name} ({snapshot.Scenario}): background GPU bake completed in {sw.ElapsedMilliseconds} ms (shadows={!shadowValid}, ao={!aoValid})");
+					GD.Print($"[lighting-bake] {snapshot.Name} ({snapshot.Scenario}): background GPU bake completed in {sw.ElapsedMilliseconds} ms (shadows={!shadowValid}, ao={!aoValid}, gi={!giValid})");
 				}
 			}
 			catch (Exception ex)
@@ -848,7 +1188,8 @@ public static class Engine_LevelShadowPrebuild
 
 		bool shadowOk = Engine_LevelShadowMaps.LoadOrClear(level, gdbPath);
 		bool aoOk = Engine_LevelAmbientOcclusion.LoadOrClear(level, gdbPath);
-		if (!shadowOk || !aoOk)
+		bool giOk = Engine_LevelStaticLighting.LoadOrClear(level, gdbPath);
+		if (!shadowOk || !aoOk || !giOk)
 		{
 			EnsureScenarioBuiltAsync(level, gdbPath);
 		}

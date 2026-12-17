@@ -639,7 +639,10 @@ public sealed class Engine_UiSceneBuilder
 
 		// A MeshInstance3D even when nothing draws, so the metadata always hangs off the same
 		// node type.
-		var node = new MeshInstance3D();
+		var node = new MeshInstance3D
+		{
+			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+		};
 		node.SetMeta("text", text.Display);
 		node.SetMeta("text_tag", text.Tag);
 		node.SetMeta("text_localised", text.Localised);
@@ -680,6 +683,7 @@ public sealed class Engine_UiSceneBuilder
 				Mesh = Engine_UiTheme.IconQuad(icon.Size),
 				Position = new Vector3(icon.TopLeft.X, icon.TopLeft.Y, 0f),
 				MaterialOverride = iconMaterial,
+				CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
 				Layers = _inheritedOpacity > 0.001f ? 1u : 0u,
 			});
 			MarkOwnedMaterial(quad, iconMaterial);
@@ -811,6 +815,7 @@ public sealed class Engine_UiSceneBuilder
 		var mesh = new MeshInstance3D
 		{
 			Mesh = SharedQuad,
+			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
 			Layers = _inheritedOpacity > 0.001f ? 1u : 0u,
 		};
 
@@ -1409,16 +1414,36 @@ public sealed class Engine_UiSceneBuilder
 	/// </summary>
 	public static float VisibleHalfWidth { get; private set; } = DesignWidth / 2f / PixelsPerUnit;
 
+	/// <summary>
+	/// Half of the menu canvas width allowed by <see cref="Engine_UiAspectLock.MenuMaxAspect"/>,
+	/// clamped to <see cref="VisibleHalfWidth"/>. Keeps physical camera projection unchanged while
+	/// constraining menu book spread and wide background scaling.
+	/// </summary>
+	public static float MenuHalfWidth
+	{
+		get
+		{
+			float maxAspect = Engine_UiAspectLock.MenuMaxAspect;
+			if (!float.IsFinite(maxAspect) || maxAspect <= 0f)
+			{
+				return VisibleHalfWidth;
+			}
+
+			float maxHalf = (CanvasHeight / PixelsPerUnit) * maxAspect * 0.5f;
+			return Mathf.Min(VisibleHalfWidth, maxHalf);
+		}
+	}
+
 	/// <summary>Half of the 16:9 canvas, in canvas units — where the books' covers end.</summary>
 	public const float DesignHalfWidth = DesignWidth / 2f / PixelsPerUnit;
 
 	/// <summary>
 	/// How far each half of a two-page book rides outward on a window wider than 16:9, in
-	/// canvas units; 0 at 16:9 and narrower. The books are authored to the 16:9 edges, so a
-	/// wider window opens the book — left half to the left edge, right half to the right —
-	/// over the backdrop, rather than leaving it centred with bare sides.
+	/// canvas units; 0 at 16:9 and narrower (or when locked to 16:9). The books are authored
+	/// to the 16:9 edges, so a wider window opens the book — left half to the left edge, right
+	/// half to the right — over the backdrop, rather than leaving it centred with bare sides.
 	/// </summary>
-	public static float WideShift => Mathf.Max(0f, VisibleHalfWidth - DesignHalfWidth);
+	public static float WideShift => Mathf.Max(0f, MenuHalfWidth - DesignHalfWidth);
 
 	/// <summary>
 	/// The narrowest canvas the game authors — 960x720, the 4:3 layout 31 of the 36 shipped

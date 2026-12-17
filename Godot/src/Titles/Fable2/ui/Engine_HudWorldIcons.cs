@@ -913,7 +913,18 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 	/// <summary>Names what is lit, when the set changes.</summary>
 	private void Report()
 	{
-		var lit = new List<string>();
+		if (Lit == 0)
+		{
+			const string noneLit = "none lit";
+			if (_reported != noneLit)
+			{
+				_reported = noneLit;
+				GD.Print($"[world-icons] {noneLit}");
+			}
+			return;
+		}
+
+		var lit = new List<string>(Lit);
 		foreach (Slot slot in _slots)
 		{
 			if (slot.Lit)
@@ -923,7 +934,7 @@ public sealed partial class Engine_HudWorldIcons : Node3D
 			}
 		}
 
-		string described = lit.Count == 0 ? "none lit" : string.Join("  ", lit);
+		string described = string.Join("  ", lit);
 		if (described == _reported)
 		{
 			return;

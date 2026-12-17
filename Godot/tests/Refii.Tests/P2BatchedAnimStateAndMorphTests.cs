@@ -44,7 +44,7 @@ public sealed class P2BatchedAnimStateAndMorphTests
         uint[] leafWords =
         [
             0xABCD1234u, Bits(1.25f), Bits(1.0f), Bits(0.75f),
-            1u | 16u | (5u << 8) | (2u << 16), 99u, Bits(0.2f), Bits(0.3f),
+            1u | 16u | (5u << 8) | (2u << 24), 99u, Bits(0.2f), Bits(0.3f),
             0x85001100u, 0xFFu, Bits(0.5f), Bits(0.8f),
         ];
         var leaves = new List<HostBridge.GuestAnimLeaf>();

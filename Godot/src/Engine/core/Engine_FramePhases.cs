@@ -25,7 +25,7 @@ public static class Engine_FramePhases
 	}
 
 	private static readonly Dictionary<string, Phase> Phases = new();
-	private static readonly Refii.Core.Engine_TracedLock Gate = new("frame phases");
+	private static readonly object Gate = new();
 
 	/// <summary>
 	/// Opens a profiler zone for a phase, or 0 when no profiler is installed.
@@ -82,7 +82,7 @@ public static class Engine_FramePhases
 
 			double ms = (Stopwatch.GetTimestamp() - _start) * 1000.0 / Stopwatch.Frequency;
 			long alloc = System.GC.GetAllocatedBytesForCurrentThread() - _allocStart;
-			using (Gate.Hold())
+			lock (Gate)
 			{
 				if (!Phases.TryGetValue(_name, out Phase? phase))
 				{
@@ -359,7 +359,7 @@ public static class Engine_FramePhases
 			Record("frame_total", totalMs);
 
 			// Before the index moves on: the phases still hold the finished frame's values.
-			using (Gate.Hold())
+			lock (Gate)
 			{
 				// The instance-update window closes with the frame, so the hitch line below can
 				// name what this frame wrote into the scene.
@@ -378,7 +378,7 @@ public static class Engine_FramePhases
 		}
 		else
 		{
-			using (Gate.Hold())
+			lock (Gate)
 			{
 				Engine_InstanceUpdates.EndFrame();
 				Engine_SpikeNotes.EndFrame();
@@ -462,7 +462,7 @@ public static class Engine_FramePhases
 	/// </summary>
 	public static void ResetMetrics()
 	{
-		using (Gate.Hold())
+		lock (Gate)
 		{
 			Phases.Clear();
 			Hitches.Clear();
@@ -501,7 +501,7 @@ public static class Engine_FramePhases
 			return;
 		}
 
-		using (Gate.Hold())
+		lock (Gate)
 		{
 			_traceStage = stage;
 			if (frames > _traceFramesRemaining)
@@ -522,7 +522,7 @@ public static class Engine_FramePhases
 
 		bool shouldTrace;
 		string stage;
-		using (Gate.Hold())
+		lock (Gate)
 		{
 			shouldTrace = !Engine_AppRoot.IsTestHost && (_traceFramesRemaining > 0 || TraceAllDraws);
 			if (_traceFramesRemaining > 0)
@@ -537,7 +537,7 @@ public static class Engine_FramePhases
 		if (shouldTrace)
 		{
 			FrameCounters pre = FrameCounters.Sample();
-			using (Gate.Hold())
+			lock (Gate)
 			{
 				_preDrawCounters = pre;
 			}
@@ -613,7 +613,7 @@ public static class Engine_FramePhases
 		bool wasTraced;
 		string stage;
 		FrameCounters pre;
-		using (Gate.Hold())
+		lock (Gate)
 		{
 			wasTraced = _activeDrawTraced;
 			stage = _activeDrawStage;
@@ -650,7 +650,7 @@ public static class Engine_FramePhases
 
 	private static void Record(string name, double ms)
 	{
-		using (Gate.Hold())
+		lock (Gate)
 		{
 			if (!Phases.TryGetValue(name, out Phase? phase))
 			{
@@ -673,7 +673,7 @@ public static class Engine_FramePhases
 	/// <summary>One phase's rolling average and decaying peak, or (0, 0) before it has run.</summary>
 	public static (double AverageMs, double PeakMs) Get(string name)
 	{
-		using (Gate.Hold())
+		lock (Gate)
 		{
 			return Phases.TryGetValue(name, out Phase? phase)
 				? (phase.AverageMs, phase.PeakMs)
@@ -684,7 +684,7 @@ public static class Engine_FramePhases
 	/// <summary>One phase's most recent duration, or 0 before it has run.</summary>
 	public static double Last(string name)
 	{
-		using (Gate.Hold())
+		lock (Gate)
 		{
 			return Phases.TryGetValue(name, out Phase? phase) ? phase.LastMs : 0.0;
 		}
@@ -694,7 +694,7 @@ public static class Engine_FramePhases
 	public static Dictionary<string, object?> Report()
 	{
 		var report = new Dictionary<string, object?>();
-		using (Gate.Hold())
+		lock (Gate)
 		{
 			foreach ((string name, Phase phase) in Phases)
 			{
@@ -832,6 +832,38 @@ public sealed partial class Engine_FrameStartNode : Godot.Node
 	}
 }
 
+/// <summary>Single manager node ticking all active <see cref="Refii.Physics.Engine_ClothBody"/> instances after GameEntities (500).</summary>
+public sealed partial class Engine_ClothTickNode : Godot.Node
+{
+	private System.Action<bool>? _onActiveBodiesChanged;
+
+	public override void _Ready()
+	{
+		ProcessPriority = 530;
+		SetProcess(Refii.Physics.Engine_ClothBody.HasActiveBodies);
+		_onActiveBodiesChanged = active =>
+		{
+			if (Godot.GodotObject.IsInstanceValid(this))
+			{
+				SetProcess(active);
+			}
+		};
+		Refii.Physics.Engine_ClothBody.ActiveBodiesChanged += _onActiveBodiesChanged;
+	}
+
+	public override void _ExitTree()
+	{
+		if (_onActiveBodiesChanged is not null)
+		{
+			Refii.Physics.Engine_ClothBody.ActiveBodiesChanged -= _onActiveBodiesChanged;
+			_onActiveBodiesChanged = null;
+		}
+		base._ExitTree();
+	}
+
+	public override void _Process(double delta) => Refii.Physics.Engine_ClothBody.TickAll(delta);
+}
+
 /// <summary>Last process callback of the frame (highest priority node).</summary>
 public sealed partial class Engine_FrameEndNode : Godot.Node
 {
@@ -850,9 +882,12 @@ public sealed partial class Engine_FrameEndNode : Godot.Node
 		{
 			Engine_ServerSyncs.PumpWorkerGpuUploads(Engine_ServerSyncs.LoadCoverActive ? 12.0 : 1.5, waitForWorkers: false);
 		}
-		using (Engine_FramePhases.Measure("cloth_land"))
+		if (!Refii.Physics.Engine_ClothLand.AtPreDraw && Refii.Physics.Engine_ClothBody.HasActiveBodies)
 		{
-			if (!Refii.Physics.Engine_ClothLand.AtPreDraw) Refii.Physics.Engine_ClothBody.LandAll();
+			using (Engine_FramePhases.Measure("cloth_land"))
+			{
+				Refii.Physics.Engine_ClothBody.LandAll();
+			}
 		}
 		Engine_FramePhases.MarkFrameEnd();
 		CallDeferred(DeferredMark);

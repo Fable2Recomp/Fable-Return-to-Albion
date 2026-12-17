@@ -122,7 +122,7 @@ public class AndroidQuickSettingsTests
             AssertThat(AndroidQuickSettings.SkipLauncher(config)).IsFalse();
             AndroidQuickSettings.SetSkipLauncher(config, true);
             AssertThat(AndroidQuickSettings.SkipLauncher(config)).IsTrue();
-            AssertThat(RuntimeConfig.ReadValues(config)["android_skip_launcher"]).IsEqual("true");
+            AssertThat(RuntimeConfig.ReadValues(config)["skip_launcher"]).IsEqual("true");
             AssertThat(RuntimeConfig.ReadValues(config)["max_fps"]).IsEqual("30");
             AndroidQuickSettings.SetSkipLauncher(config, false);
             AssertThat(AndroidQuickSettings.SkipLauncher(config)).IsFalse();
@@ -181,7 +181,7 @@ public class AndroidQuickSettingsTests
         AssertThat(AndroidGraphicsOptions.CanStep(scale, "101", 1)).IsTrue();
         AssertThat(AndroidGraphicsOptions.Label(scale, "67")).IsEqual("67%");
         // Each row's own words: All, Off, the detail names, booleans.
-        AssertThat(AndroidGraphicsOptions.Label(Row("placed_light_limit"), "0")).IsEqual("All");
+        AssertThat(AndroidGraphicsOptions.Label(Row("placed_light_limit"), "0")).IsEqual("0");
         AssertThat(AndroidGraphicsOptions.Label(Row("sun_shadow_distance"), "0")).IsEqual("Off");
         AssertThat(AndroidGraphicsOptions.Label(Row("sun_shadow_distance"), "120")).IsEqual("120 m");
         AssertThat(AndroidGraphicsOptions.Label(Row("mesh_lod_pixels"), "2")).IsEqual("High");
@@ -207,7 +207,7 @@ public class AndroidQuickSettingsTests
         AssertThat(AndroidGraphicsOptions.Writes(Row("mesh_lod_pixels"), "4"))
             .ContainsExactly(("mesh_lod_pixels", "4"), ("tree_lod_bias", "0.5"), ("terrain_lod_bias", "0.5"));
         AssertThat(AndroidGraphicsOptions.Writes(Row("mesh_lod_pixels"), "1"))
-            .ContainsExactly(("mesh_lod_pixels", "1"), ("tree_lod_bias", "1"), ("terrain_lod_bias", "1"));
+            .ContainsExactly(("mesh_lod_pixels", "1"), ("tree_lod_bias", "1"), ("terrain_lod_bias", "1.25"));
         // The sun shadow's quality and softness change nothing while the shadow distance is 0.
         AssertThat(AndroidGraphicsOptions.Applies(Row("sun_shadow_filter"), _ => "0")).IsFalse();
         AssertThat(AndroidGraphicsOptions.Applies(Row("sun_shadow_map"), _ => "80")).IsTrue();
@@ -288,7 +288,7 @@ public class AndroidQuickSettingsTests
             AndroidQuickSettings.ApplyPreset(config, GraphicsPresets.UltraLow, (_, _) => { });
             AssertThat(AndroidQuickSettings.Value(config, "render_scale_percent")).IsEqual("40");
             AssertThat(AndroidQuickSettings.Value(config, "sun_shadow_distance")).IsEqual("0");
-            AssertThat(AndroidQuickSettings.Value(config, "placed_light_limit")).IsEqual("4");
+            AssertThat(AndroidQuickSettings.Value(config, "placed_light_limit")).IsEqual("0");
             AssertThat(AndroidQuickSettings.Value(config, "bloom_scale")).IsEqual("0.5");
             AssertThat(AndroidQuickSettings.FrameCap(config)).IsEqual(30);
             AssertThat(AndroidQuickSettings.Value(config, "placed_light_shadows")).IsEqual("false");

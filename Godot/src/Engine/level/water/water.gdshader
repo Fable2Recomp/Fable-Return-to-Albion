@@ -5,6 +5,7 @@ render_mode blend_mix, cull_disabled, depth_draw_never, fog_disabled;
 #include "res://src/Engine/level/environment/fable_atmosphere.gdshaderinc"
 #include "res://src/Engine/material/fable_dither.gdshaderinc"
 #include "res://src/Engine/level/environment/dynamic/dynamic_cloud_receiver.gdshaderinc"
+#include "res://src/Engine/material/fable_baked_light_globals.gdshaderinc"
 
 // Water surface normal maps. normal_map_b cross-fades live theme slot transitions cleanly.
 uniform sampler2D normal_map : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -13,7 +14,7 @@ uniform bool has_normal_map_b = false;
 uniform float normal_map_blend = 0.0;
 
 #ifndef FABLE_WATER_LOW
-uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 #endif
 
@@ -531,19 +532,42 @@ float water_sample_static_shadow_bilinear_pcf(
 	return mix(mix(s00, s10, frac_uv.x), mix(s01, s11, frac_uv.x), frac_uv.y);
 }
 
+float water_sample_static_shadow_fast(vec3 light_to_world, float d, vec3 atlas_rect, float layer) {
+	if (atlas_rect.z <= 0.0 || d <= 1e-4) {
+		return 1.0;
+	}
+
+	vec2 atlas_size = max(fable_static_shadow_atlas_inv_size.xy, vec2(4.0));
+	ivec2 atlas_dims_xy = ivec2(atlas_size);
+	int layer_i = clamp(int(floor(layer + 0.5)), 0, int(max(fable_static_shadow_atlas_inv_size.w, 0.0)));
+
+	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
+	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
+	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
+	ivec2 tile_max = min(max(atlas_dims_xy - ivec2(1), ivec2(0)), inner_max);
+
+	float bias = max(0.006, d * 0.0022);
+	float tap_softness = max(0.008, d * 0.0022);
+	float receiver = d - bias;
+	vec3 dir = light_to_world / max(d, 1e-4);
+
+	return water_sample_static_shadow_bilinear_pcf(
+		dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+}
+
 float water_sample_static_shadow(vec3 light_to_world, float d, float atten, vec3 atlas_rect, float layer) {
 	if (atlas_rect.z <= 0.0 || d <= 1e-4) {
 		return 1.0;
 	}
 
-	ivec3 atlas_dims = textureSize(fable_static_shadow_atlas, 0);
-	vec2 atlas_size = vec2(max(atlas_dims.xy, ivec2(4)));
-	int layer_i = clamp(int(round(layer)), 0, max(atlas_dims.z - 1, 0));
+	vec2 atlas_size = max(fable_static_shadow_atlas_inv_size.xy, vec2(4.0));
+	ivec2 atlas_dims_xy = ivec2(atlas_size);
+	int layer_i = clamp(int(floor(layer + 0.5)), 0, int(max(fable_static_shadow_atlas_inv_size.w, 0.0)));
 
 	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
 	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
 	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
-	ivec2 tile_max = min(max(atlas_dims.xy - ivec2(1), ivec2(0)), inner_max);
+	ivec2 tile_max = min(max(atlas_dims_xy - ivec2(1), ivec2(0)), inner_max);
 
 	float tile_texels = max(atlas_rect.z * atlas_size.x, 16.0);
 	float texel_angle = 3.6 / tile_texels;
@@ -613,6 +637,158 @@ float water_placed_light_attenuation(float godot_atten, float specular_amount, v
 	}
 
 	return atten;
+}
+
+void water_eval_one_baked_light(
+	int slot,
+	vec3 world_pos,
+	vec3 world_normal,
+	vec3 view_world,
+	float roughness,
+	inout vec3 lit_albedo_accum,
+	inout vec3 lit_spec_accum
+) {
+	if (slot < 0 || slot >= 1000) {
+		return;
+	}
+
+	vec4 r0 = texelFetch(fable_baked_light_table, ivec2(slot, 0), 0);
+	float stated_range = r0.w;
+	vec3 to_light = r0.xyz - world_pos;
+	float dist_sq = dot(to_light, to_light);
+	if (stated_range <= 1e-3 || dist_sq >= stated_range * stated_range) {
+		return;
+	}
+
+	vec4 r1 = texelFetch(fable_baked_light_table, ivec2(slot, 1), 0);
+	if (max(r1.r, max(r1.g, r1.b)) <= 1e-5) {
+		return;
+	}
+
+	int flags = int(r1.w + 0.5);
+	if ((flags & 3) == 2) {
+		return;
+	}
+
+	float dist = sqrt(max(dist_sq, 1e-8));
+	vec3 L = to_light / dist;
+	float ndl = dot(world_normal, L);
+	float wrap_diff = clamp((ndl + 0.35) / 1.35, 0.0, 1.0);
+	if (wrap_diff <= 1e-5) {
+		return;
+	}
+
+	float cone_atten = 1.0;
+	if ((flags & 4) != 0) {
+		vec4 r3 = texelFetch(fable_baked_light_table, ivec2(slot, 3), 0);
+		if (r3.w > -1.5) {
+			float cos_a = dot(-L, r3.xyz);
+			cone_atten = clamp((cos_a - r3.w) / max(1.0 - r3.w, 1e-4), 0.0, 1.0);
+			if (cone_atten <= 1e-4) {
+				return;
+			}
+		}
+	}
+
+	float u_s = clamp(dist / max(stated_range, 1e-3), 0.0, 1.0);
+	float w_s = 1.0 - (u_s * u_s * u_s * u_s);
+	w_s *= w_s;
+	float node_range = stated_range;
+	if ((flags & 32) != 0) {
+		vec4 r4 = texelFetch(fable_baked_light_table, ivec2(slot, 4), 0);
+		node_range = max(r4.y, 1e-3);
+	}
+	float u_n = clamp(dist / node_range, 0.0, 1.0);
+	float w_n = 1.0 - (u_n * u_n * u_n * u_n);
+	w_n *= w_n;
+	float atten = clamp(w_n, 0.0, 1.0) * cone_atten;
+	if (stated_range < node_range - 1e-3) {
+		atten *= clamp(w_s / max(w_n, 1e-4), 0.0, 1.0);
+	}
+	if (atten <= 1e-4) {
+		return;
+	}
+
+	float shadow = 1.0;
+	if ((flags & 16) != 0) {
+		vec4 r2 = texelFetch(fable_baked_light_table, ivec2(slot, 2), 0);
+		float layer_f = floor(r2.w + 1e-4);
+		float shadow_fade = clamp((r2.w - layer_f) * (1.0 / 0.995), 0.0, 1.0);
+		if (r2.z > 0.0 && shadow_fade > 0.001) {
+			float raw_shadow = water_sample_static_shadow_fast(-to_light, dist, r2.xyz, layer_f);
+			shadow = mix(1.0, raw_shadow, shadow_fade);
+			if (shadow <= 1e-4) {
+				return;
+			}
+		}
+	}
+
+	vec3 radiance = r1.rgb * (atten * shadow);
+	lit_albedo_accum += radiance * wrap_diff;
+
+	if (ndl > 0.001) {
+		vec3 H = normalize(L + view_world);
+		float ndh = clamp(dot(world_normal, H), 0.0, 1.0);
+		float ndv = clamp(dot(world_normal, view_world), 0.001, 1.0);
+		float ndl_s = clamp(ndl, 0.0, 1.0);
+		float vdh = clamp(dot(view_world, H), 0.0, 1.0);
+
+		float a_sharp = clamp(roughness * 0.80, 0.042, 0.36);
+		float a2_s = a_sharp * a_sharp;
+		float denom_s = (ndh * ndh * (a2_s - 1.0)) + 1.0;
+		float D_s = a2_s / max(PI * denom_s * denom_s, 1e-5);
+		float gv_s = ndl_s * sqrt((ndv * ndv * (1.0 - a2_s)) + a2_s);
+		float gl_s = ndv * sqrt((ndl_s * ndl_s * (1.0 - a2_s)) + a2_s);
+		float Vis_s = min(0.5 / max(gv_s + gl_s, 0.18), 1.45);
+		float f_lamp = 0.16 + (0.84 * pow(1.0 - vdh, 4.0));
+		float a_lamp = clamp((roughness * 1.8) + 0.12, 0.14, 0.45);
+		float a2_l = a_lamp * a_lamp;
+		float denom_l = (ndh * ndh * (a2_l - 1.0)) + 1.0;
+		float D_l = a2_l / max(PI * denom_l * denom_l, 1e-5);
+		float spec_brdf = ((min(D_s * Vis_s, 36.0) * 0.78) + (D_l * 0.42)) * f_lamp;
+		lit_spec_accum += radiance * (spec_brdf * ndl_s);
+	}
+}
+
+void water_add_baked_direct_lights(
+	vec3 world_pos,
+	vec3 world_normal,
+	vec3 view_world,
+	float roughness,
+	float refl_open_w,
+	vec3 base_albedo,
+	inout vec3 lit_emissive
+) {
+	int zone_header = int(fable_baked_light_grid_min.w + 0.5);
+	if (zone_header >= 4 && (zone_header & 1) == 0) {
+		return;
+	}
+
+	vec4 g0;
+	vec4 g1;
+	bool has_g1;
+	if (!fable_baked_grid_fetch_cell(world_pos, g0, g1, has_g1)) {
+		return;
+	}
+
+	vec3 diff_accum = vec3(0.0);
+	vec3 spec_accum = vec3(0.0);
+	// Single DXIL-safe loop (zero OpVectorExtractDynamic) avoids 8x inlining bloat.
+	int max_count = has_g1 ? 8 : 4;
+	for (int i = 0; i < max_count; i++) {
+		float raw_slot = (i < 4)
+			? ((i < 2) ? (i == 0 ? g0.x : g0.y) : (i == 2 ? g0.z : g0.w))
+			: ((i < 6) ? (i == 4 ? g1.x : g1.y) : (i == 6 ? g1.z : g1.w));
+		if (raw_slot < 0.5) {
+			break;
+		}
+		water_eval_one_baked_light(
+			int(round(raw_slot)) - 1,
+			world_pos, world_normal, view_world, roughness,
+			diff_accum, spec_accum);
+	}
+
+	lit_emissive += max((base_albedo * diff_accum) + (spec_accum * mix(0.25, 1.0, refl_open_w)), vec3(0.0));
 }
 
 #ifndef FABLE_WATER_LOW
@@ -861,6 +1037,7 @@ void fragment() {
 
 		vec3 lit_emissive = sky_refl * F;
 		vec3 lit_albedo = volume_albedo * (1.0 - F);
+		water_add_baked_direct_lights(v_world, world_nf, -eye_dir_w, roughness, 1.0, lit_albedo, lit_emissive);
 
 		vec3 fog_t = vec3(1.0);
 		vec3 fog_c = vec3(0.0);
@@ -1187,13 +1364,15 @@ void fragment() {
 
 			// Perspective SSR with front-to-back surface crossing, 4-step binary refinement,
 			// and 3D world-Y waterline validation so underwater mud/limbs never reflect as dark islands.
-			// On Balanced, smoothly gate SSR off as planar coverage approaches 1.0 so edge fallback never snaps.
+			// On Balanced, skip SSR completely once planar reflection coverage reaches >= 0.70 (where
+			// `ssr_blend_gate` already attenuates SSR to near zero).
 			float planar_cov = planar_reflection ? smoothstep(0.15, 0.85, reproj_valid) : 0.0;
 			float ssr_planar_dist = water_quality_tier >= 3 ? 52.0 : (water_quality_tier == 2 ? 36.0 : 0.0);
 			float ssr_open_dist = water_quality_tier >= 2 ? 150.0 : 110.0;
 			float ssr_max_dist = mix(ssr_open_dist, ssr_planar_dist, planar_cov);
 			float ssr_hit_weight = 0.0;
-			if (water_quality_tier >= 1 && F > 0.038 && dist < ssr_max_dist) {
+			bool balanced_ssr_skip = (water_quality_tier == 1 && planar_cov >= 0.70);
+			if (water_quality_tier >= 1 && !balanced_ssr_skip && F > 0.038 && dist < ssr_max_dist) {
 				vec3 ro = VERTEX;
 				vec3 rd = normalize((VIEW_MATRIX * vec4(R_world, 0.0)).xyz);
 				float forward_gate = smoothstep(0.12, -0.15, rd.z);
@@ -1294,7 +1473,7 @@ void fragment() {
 							* smoothstep(ssr_max_dist, ssr_max_dist * 0.62, dist) * ssr_blend_gate;
 						if (hit_weight > 0.004) {
 							ssr_hit_weight = hit_weight;
-							vec3 ssr_col = max(textureLod(screen_tex, hit_uv, roughness * 2.0).rgb, vec3(0.0));
+							vec3 ssr_col = max(textureLod(screen_tex, hit_uv, 0.0).rgb, vec3(0.0));
 							refl_col = mix(refl_col, ssr_col, hit_weight);
 						}
 					}
@@ -1386,7 +1565,7 @@ void fragment() {
 				: 1.0;
 			float refl_open = clamp(planar_sky_open * (1.0 - ssr_hit_weight), 0.0, 1.0);
 
-			float hdr_headroom = 1.0 + (max(fable_emission_boost - 1.0, 0.0) * 2.6666667);
+			float hdr_headroom = 3.0;
 			float cel_strength = max(w_celestial.x, 0.0);
 			vec3 pre_horizon_glint_hdr = vec3(0.0);
 			if (low_horizon_fill > 0.002 && cel_strength > 0.001 && refl_open > 0.004) {
@@ -1425,9 +1604,9 @@ void fragment() {
 							vec3 refl_chroma = sky_luma > 0.04 ? (sky_refl / sky_luma) : vec3(1.0, 0.88, 0.68);
 							vec3 glint_tint = is_moon
 								? (sky_luma > 0.025
-									? mix(clamp(refl_chroma, vec3(0.55), vec3(1.45)), vec3(0.90, 0.94, 1.0), 0.72)
-									: vec3(0.90, 0.94, 1.0))
-								: mix(clamp(refl_chroma, vec3(0.25), vec3(2.4)), vec3(1.0, 0.92, 0.78), 0.45);
+									? mix(clamp(refl_chroma, vec3(0.35), vec3(1.85)), vec3(0.68, 0.84, 1.08), 0.35)
+									: vec3(0.68, 0.84, 1.08))
+								: mix(clamp(refl_chroma, vec3(0.25), vec3(2.4)), vec3(1.0, 0.90, 0.72), 0.32);
 							float hdr_glint_gain = mix(1.0, hdr_headroom, is_moon ? 0.65 : 0.82);
 							float base_peak = is_moon ? 5.2 : 14.5;
 							pre_horizon_glint_hdr = glint_tint
@@ -1437,6 +1616,8 @@ void fragment() {
 					}
 				}
 			}
+
+			water_add_baked_direct_lights(v_world, world_nf, -eye_dir_w, roughness, refl_open, lit_albedo, lit_emissive);
 
 			vec3 fog_t = vec3(1.0);
 			vec3 fog_c = vec3(0.0);
@@ -1537,7 +1718,7 @@ void light() {
 				float spec_brdf;
 				vec3 spec_fog = fog_trans;
 				if (LIGHT_IS_DIRECTIONAL) {
-					float hdr_headroom_l = 1.0 + (max(fable_emission_boost - 1.0, 0.0) * 2.6666667);
+					float hdr_headroom_l = 3.0;
 					float max_lc = max(LIGHT_COLOR.r, max(LIGHT_COLOR.g, LIGHT_COLOR.b));
 					float cel_boost = max(smoothstep(0.14, 0.95, max_lc), clamp(w_celestial.x, 0.0, 1.0) * 0.88);
 					float hdr_cel_gain = mix(1.0, hdr_headroom_l, mix(0.88, 0.72, is_moon_l) * cel_boost);
@@ -1574,12 +1755,12 @@ void light() {
 					vec3 cel_fog_floor = vec3(exp(-dist_view * 0.00065));
 					spec_fog = mix(fog_trans, max(sqrt(max(fog_trans, vec3(0.0))), cel_fog_floor), 0.78 * cel_boost);
 				} else {
-					float f_lamp = 0.12 + (0.88 * pow(1.0 - vdh, 4.0));
+					float f_lamp = 0.16 + (0.84 * pow(1.0 - vdh, 4.0));
 					float a_lamp = clamp((ROUGHNESS * 1.8) + 0.12, 0.14, 0.45);
 					float a2_l = a_lamp * a_lamp;
 					float denom_l = (ndh * ndh * (a2_l - 1.0)) + 1.0;
 					float D_l = a2_l / max(PI * denom_l * denom_l, 1e-5);
-					spec_brdf = ((min(D_s * Vis_s, 18.0) * 0.52) + (D_l * 0.28)) * f_lamp;
+					spec_brdf = ((min(D_s * Vis_s, 36.0) * 0.78) + (D_l * 0.42)) * f_lamp;
 				}
 
 				SPECULAR_LIGHT += radiance * (spec_brdf * ndl_spec * spec_weight) * spec_fog;

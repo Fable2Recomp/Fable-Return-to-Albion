@@ -13,7 +13,7 @@ public static partial class Engine_LevelLights
 	/// <summary>Puts every placed fixture at its authored reach times <see cref="RangeScale"/>.</summary>
 	public static void ApplyRangeScale()
 	{
-		LightMetaGeneration++;
+		BumpLightMetaGeneration();
 		lock (FxRegistry)
 		{
 			foreach (Light3D node in FxRegistry)
@@ -44,17 +44,57 @@ public static partial class Engine_LevelLights
 		float rawRange,
 		bool isIndoorLight,
 		out float baseEnergy,
+		out float authoredRange) =>
+		ComputeEffectiveLightValuesCore(
+			rawIntensity,
+			rawRange,
+			isIndoorLight,
+			Refii.Core.Engine_Title.Active == Refii.Core.Engine_Title.Fable3,
+			Engine_LightingFrame.ModernModel,
+			Engine_LightingFrame.ModernModel ? Engine_LeanModern.LampReach(ModernBaseReachScale) : 1.0f,
+			out baseEnergy,
+			out authoredRange);
+
+	public static void ComputeEffectiveLightValues(
+		float rawIntensity,
+		float rawRange,
+		bool isIndoorLight,
+		bool isFable3,
+		bool modernModel,
+		out float baseEnergy,
+		out float authoredRange) =>
+		ComputeEffectiveLightValuesCore(
+			rawIntensity,
+			rawRange,
+			isIndoorLight,
+			isFable3,
+			modernModel,
+			modernModel ? Engine_LeanModern.LampReach(ModernBaseReachScale) : 1.0f,
+			out baseEnergy,
+			out authoredRange);
+
+	private static void ComputeEffectiveLightValuesCore(
+		float rawIntensity,
+		float rawRange,
+		bool isIndoorLight,
+		bool isFable3,
+		bool modernModel,
+		float modernBaseReach,
+		out float baseEnergy,
 		out float authoredRange)
 	{
 		bool isCaveLevel = Engine_LightingFrame.CurrentInterior;
 		bool isBuildingInterior = !isCaveLevel && isIndoorLight;
 
-		float modernBaseEnergy = Engine_LightingFrame.ModernModel ? ModernBaseEnergyScale : 1.0f;
-		float modernBaseReach = Engine_LightingFrame.ModernModel ? Engine_LeanModern.LampReach(ModernBaseReachScale) : 1.0f;
+		float effectiveRawIntensity = NormalizeRawIntensityForTitle(rawIntensity, isFable3, modernModel);
+		float modernBaseEnergy = modernModel
+			? ModernBaseEnergyScale * ComputeTitleModernEnergyMultiplier(isFable3)
+			: 1.0f;
+		float titleReachMul = modernModel ? ComputeTitleModernReachMultiplier(isFable3) : 1.0f;
 		float energyScale = modernBaseEnergy * PlacedScale * (isBuildingInterior ? BuildingInteriorLightScale : 1.0f);
-		float reachScale = modernBaseReach * PlacedRange * (isBuildingInterior ? BuildingInteriorReachScale : 1.0f);
+		float reachScale = modernBaseReach * titleReachMul * PlacedRange * (isBuildingInterior ? BuildingInteriorReachScale : 1.0f);
 
-		baseEnergy = rawIntensity * energyScale;
+		baseEnergy = effectiveRawIntensity * energyScale;
 		authoredRange = rawRange * reachScale;
 	}
 
@@ -98,10 +138,11 @@ public static partial class Engine_LevelLights
 			return;
 		}
 
-		ComputeEffectiveLightValues(node, out float baseEnergy, out float authoredRange);
+		ComputeEffectiveLightValues(node, out float unscaledBaseEnergy, out float baseEnergy, out float authoredRange);
+		node.SetMeta(UnscaledBaseEnergyMeta, unscaledBaseEnergy);
 		node.SetMeta(BaseEnergyMeta, baseEnergy);
 		node.SetMeta(AuthoredRangeMeta, authoredRange);
-		LightMetaGeneration++;
+		MarkLightMetaDirty(node);
 
 		float fade = Engine_LightShadowBudget.VisibilityFactorOf(node);
 		node.LightEnergy = baseEnergy * fade;
@@ -169,8 +210,53 @@ public static partial class Engine_LevelLights
 		node.DistanceFadeEnabled = false;
 	}
 
+	public static bool IsHiddenByBakedGi(Light3D node) =>
+		!Engine_LevelStaticLighting.HasActiveBakedLights &&
+		Engine_LevelStaticLighting.HasActiveVolume &&
+		node.HasMeta(StaticBakedMeta) &&
+		node.GetMeta(StaticBakedMeta).AsBool();
+
+	/// <summary>
+	/// Shows or hides runtime <see cref="Light3D"/> nodes covered 100% by baked static GI (<c>.lgi</c>)
+	/// when baked GI activates or is cleared/disabled.
+	/// </summary>
+	public static void ApplyBakedGiLightVisibility(bool bakedGiActive)
+	{
+		var snapshot = new List<Light3D>();
+		SnapshotLights(snapshot);
+		bool changed = false;
+		foreach (Light3D node in snapshot)
+		{
+			if (!node.HasMeta(StaticBakedMeta) || !node.GetMeta(StaticBakedMeta).AsBool())
+			{
+				continue;
+			}
+
+			bool runtimeActive = !node.HasMeta(RuntimeActiveMeta) || node.GetMeta(RuntimeActiveMeta).AsBool();
+			bool desiredVisible = runtimeActive && !bakedGiActive;
+			if (!Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId()) &&
+			    node.Visible != desiredVisible)
+			{
+				node.Visible = desiredVisible;
+				changed = true;
+			}
+			if (bakedGiActive && node.ShadowEnabled)
+			{
+				node.ShadowEnabled = false;
+				node.ShadowOpacity = 0.0f;
+			}
+		}
+
+		if (changed)
+		{
+			BumpLightMetaGeneration();
+		}
+	}
+
 	public static void RefreshAllLightScales()
 	{
+		Engine_LightZones.RefreshMasks();
+		ApplyBakedGiLightVisibility(Engine_LevelStaticLighting.HasActiveVolume);
 		var snapshot = new List<Light3D>();
 		SnapshotLights(snapshot);
 		foreach (Light3D node in snapshot)
@@ -181,10 +267,66 @@ public static partial class Engine_LevelLights
 		lock (FxRegistry)
 		{
 			_fxLightCacheFrame = ulong.MaxValue;
+			_outdoorRatioCacheFrame = ulong.MaxValue;
 		}
 
 		Engine_LightFlicker.RefreshAllBaseValues();
 		Engine_LightTable.Refresh();
+	}
+
+	private static StringName? _syntheticFlameMetaName;
+	private static StringName? _runtimeActiveMetaName;
+	private static StringName SyntheticFlameMetaName => _syntheticFlameMetaName ??= new StringName(SyntheticFlameMeta);
+	private static StringName RuntimeActiveMetaName => _runtimeActiveMetaName ??= new StringName(RuntimeActiveMeta);
+	private static ulong _outdoorRatioCacheFrame = ulong.MaxValue;
+	private static float _cachedOutdoorRatio;
+
+	/// <summary>
+	/// Returns the fraction [0, 1] of placed outdoor non-flame fixtures that are currently active
+	/// according to the guest, so baked Night GI tracks dusk/overcast lamp activation accurately.
+	/// </summary>
+	public static float ComputeLiveOutdoorLightRatio()
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return 0f;
+		}
+
+		ulong frame = Engine.GetProcessFrames();
+		lock (FxRegistry)
+		{
+			if (_outdoorRatioCacheFrame != ulong.MaxValue && frame - _outdoorRatioCacheFrame < 8)
+			{
+				return _cachedOutdoorRatio;
+			}
+
+			int totalOutdoor = 0;
+			int activeOutdoor = 0;
+			for (int i = 0; i < FxRegistry.Count; i++)
+			{
+				Light3D node = FxRegistry[i];
+				if (!GodotObject.IsInstanceValid(node) || !Engine_LightZones.IsOutdoorLight(node))
+				{
+					continue;
+				}
+
+				if (node.HasMeta(SyntheticFlameMetaName) && node.GetMeta(SyntheticFlameMetaName).AsBool())
+				{
+					continue;
+				}
+
+				totalOutdoor++;
+				bool active = !node.HasMeta(RuntimeActiveMetaName) || node.GetMeta(RuntimeActiveMetaName).AsBool();
+				if (active)
+				{
+					activeOutdoor++;
+				}
+			}
+
+			_cachedOutdoorRatio = totalOutdoor > 0 ? (float)activeOutdoor / totalOutdoor : 0f;
+			_outdoorRatioCacheFrame = frame;
+			return _cachedOutdoorRatio;
+		}
 	}
 
 	/// <summary>Sum of nearby placed lights at a WORLD position, linear falloff, into `lit`.</summary>
@@ -207,6 +349,7 @@ public static partial class Engine_LevelLights
 					if (!GodotObject.IsInstanceValid(node))
 					{
 						FxRegistry.RemoveAt(i);
+						LightRegistryGeneration++;
 						continue;
 					}
 
@@ -215,6 +358,7 @@ public static partial class Engine_LevelLights
 						if (!node.IsInsideTree())
 						{
 							FxRegistry.RemoveAt(i);
+							LightRegistryGeneration++;
 							continue;
 						}
 
@@ -431,11 +575,12 @@ public static partial class Engine_LevelLights
 
 			if (!Refii.Core.Engine_CullingAudit.IsNodeFrozenHidden(node.GetInstanceId()))
 			{
-				if (node.Visible != effectiveActive)
+				bool desiredVisible = effectiveActive && !IsHiddenByBakedGi(node);
+				if (node.Visible != desiredVisible)
 				{
-					node.Visible = effectiveActive;
+					node.Visible = desiredVisible;
 				}
-				if (!effectiveActive && node.ShadowEnabled)
+				if (!desiredVisible && node.ShadowEnabled)
 				{
 					node.ShadowEnabled = false;
 					node.ShadowOpacity = 0.0f;
@@ -475,7 +620,10 @@ public static partial class Engine_LevelLights
 		}
 		if (metaChanged)
 		{
-			BumpLightMetaGeneration();
+			for (int i = 0; i < targets.Count; i++)
+			{
+				MarkLightMetaDirty(targets[i].Node);
+			}
 		}
 		return anyApplied;
 	}

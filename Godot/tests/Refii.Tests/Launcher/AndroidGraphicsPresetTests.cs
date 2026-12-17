@@ -53,31 +53,31 @@ public sealed class AndroidGraphicsPresetTests
             AssertThat(values["foliage_density"] is "0.75" or "1").IsTrue();
         }
 
-        AssertThat(values["android_character_far_single_pass_metres"]).IsEqual("0");
+        AssertThat(values[Refii.Entities.Engine_CharacterLevers.FarSinglePassKey]).IsEqual("0");
         AssertThat(values["tree_billboards"]).IsEqual("true");
         AssertThat(values["tree_billboard_start_scale"]).IsEqual("1.5");
         AssertThat(values["placed_light_shadows"]).IsEqual("false");
         AssertThat(values["placed_shadow_limit"]).IsEqual("2");
         AssertThat(values["water_quality"]).IsEqual("high");
         AssertThat(values["mesh_lod_pixels"]).IsEqual("0.75");
-        AssertThat(values["prop_cull_distance_scale"]).IsEqual("1");
+        AssertThat(values["prop_cull_distance_scale"]).IsEqual("1.15");
         AssertThat(values["tree_shadow_reach"]).IsEqual("stated");
         AssertThat(values["sun_shadow_map"]).IsEqual("2048");
         AssertThat(values["hdr_2d"]).IsEqual("false");
-        AssertThat(values["placed_light_limit"]).IsEqual("32");
+        AssertThat(values["placed_light_limit"]).IsEqual("2");
         AssertThat(values["sun_shadow_distance"]).IsEqual("100");
         AssertThat(values["sun_shadow_reach_scale"]).IsEqual("0.75");
         AssertThat(values["tree_trunk_lod"]).IsEqual("true");
         AssertThat(values["tree_cluster_lod"]).IsEqual("true");
-        AssertThat(values["android_lean_modern"]).IsEqual("true");
-        AssertThat(values["entity_draw_distance_scale"]).IsEqual("1");
+        AssertThat(values[Refii.Lighting.Engine_LeanModern.Key]).IsEqual("true");
+        AssertThat(values["entity_draw_distance_scale"]).IsEqual("1.5");
         AssertThat(GraphicsPresets.Summary(GraphicsPresets.Ultra, Phone)).Contains("100 m");
         GraphicsPresets.Apply(GraphicsPresets.UltraLow, values, Phone);
-        AssertThat(values["android_character_far_single_pass_metres"]).IsEqual("15");
+        AssertThat(values[Refii.Entities.Engine_CharacterLevers.FarSinglePassKey]).IsEqual("15");
         AssertThat(values["placed_light_shadows"]).IsEqual("false");
         AssertThat(values["tree_billboards"]).IsEqual("true");
         AssertThat(values["corpse_lifetime_seconds"]).IsEqual("10");
-        values["android_character_far_single_pass_metres"] = "0";
+        values[Refii.Entities.Engine_CharacterLevers.FarSinglePassKey] = "0";
         AssertThat(GraphicsPresets.Current(values, Phone)).IsEqual(GraphicsPresets.Custom);
     }
 
@@ -90,7 +90,7 @@ public sealed class AndroidGraphicsPresetTests
             var values = new Dictionary<string, string> { ["max_fps"] = "40", ["texture_upscaling_enabled"] = "false" };
             GraphicsPresets.Apply(tier, values, OtherTouch);
             var custom = new Dictionary<string, string>(values) { ["render_scale_percent"] = "55" };
-            var edited = new Dictionary<string, string>(values) { ["android_character_lod_bias"] = "1.8" };
+            var edited = new Dictionary<string, string>(values) { [Refii.Entities.Engine_CharacterLevers.LodBiasKey] = "1.8" };
             AssertThat(GraphicsPresets.Upgrade(custom, Phone)).IsFalse();
             AssertThat(GraphicsPresets.Upgrade(edited, Phone)).IsFalse();
             AssertThat(GraphicsPresets.Upgrade(values, MobileDesktop)).IsFalse();

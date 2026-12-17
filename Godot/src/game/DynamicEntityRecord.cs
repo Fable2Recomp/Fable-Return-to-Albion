@@ -93,6 +93,8 @@ public sealed class DynamicEntityRecord
 	public ulong UidOnNode;
 	public bool HasDrawn;
 	public Transform3D DrawnTransform = Transform3D.Identity;
+	public Vector3 LastLiveBoundsLocalCenter;
+	public bool HasLiveBoundsCenter;
 	public ulong MeshlessDrawnFrame = ulong.MaxValue;
 	public uint MeshlessObservedSeq;
 	public Aabb CachedLocalAabb;
@@ -116,6 +118,9 @@ public sealed class DynamicEntityRecord
 	public long LastLitGen = -1;
 	public string? ModelKey;
 	public uint CollectedKeyMask;
+	public int DeferredStaticHiddenGen = -1;
+	public int EmptyAnimLeafStreak;
+	public int DormantAnimPollCountdown;
 
 	// Generation-gated P4.3 appearance state
 	public HostBridge.AppearanceDirtyMask DirtyMask = HostBridge.AppearanceDirtyMask.All;

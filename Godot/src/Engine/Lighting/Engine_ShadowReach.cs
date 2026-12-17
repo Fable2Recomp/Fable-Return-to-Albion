@@ -86,13 +86,50 @@ public partial class Engine_ShadowReach : Node
 
 	/// <summary>
 	/// Computes the CVar-scaled shadow range for skinned entity proxies (NPCs/creatures) from
-	/// <c>sun_shadow_reach_scale</c> and <c>sun_shadow_distance</c>. Pure.
+	/// <c>sun_shadow_reach_scale</c>, <c>sun_shadow_distance</c>, and optional entity height
+	/// (keeping large creatures/bosses casting across longer ranges while tightening humanoid clutter). Pure.
 	/// </summary>
-	public static float ComputeSkinnedShadowRange(float reachScale, float sunFarDepth)
+	public static float ComputeSkinnedShadowRange(float reachScale, float sunFarDepth, float entityHeight = 0f)
 	{
 		float scale = System.Math.Clamp(float.IsFinite(reachScale) ? reachScale : 1.0f, 0.1f, 5.0f);
-		float scaled = 75.0f * scale;
+		float heightScale = entityHeight > 2.5f && float.IsFinite(entityHeight)
+			? System.Math.Clamp(entityHeight / 2.2f, 1.0f, 2.0f)
+			: 1.0f;
+		float scaled = 55.0f * scale * heightScale;
 		return sunFarDepth > 0f ? System.MathF.Min(sunFarDepth, scaled) : scaled;
+	}
+
+	/// <summary>
+	/// Combines an entity body's draw cutoff with its skinned shadow range so proxies never ignore
+	/// <see cref="ComputeSkinnedShadowRange"/> when <paramref name="bodyVisibilityRangeEnd"/> is larger. Pure.
+	/// </summary>
+	public static float ResolveSkinnedShadowRangeEnd(float bodyVisibilityRangeEnd, float skinnedRange)
+	{
+		if (bodyVisibilityRangeEnd > 0f && skinnedRange > 0f)
+		{
+			return System.MathF.Min(bodyVisibilityRangeEnd, skinnedRange);
+		}
+
+		return bodyVisibilityRangeEnd > 0f ? bodyVisibilityRangeEnd : skinnedRange;
+	}
+
+	/// <summary>
+	/// Computes the <c>LodBias</c> applied strictly to <c>ShadowsOnly</c> caster proxies so PCF-blurred
+	/// shadow maps transition to coarser LODs earlier without altering main-camera visual detail. Pure.
+	/// </summary>
+	public static float ComputeShadowLodBias(float reachScale)
+	{
+		if (!float.IsFinite(reachScale) || reachScale <= 0f)
+		{
+			return 1.0f;
+		}
+
+		if (reachScale >= 1.4f)
+		{
+			return 1.0f;
+		}
+
+		return reachScale >= 1.15f ? 0.75f : 0.55f;
 	}
 
 	/// <summary>

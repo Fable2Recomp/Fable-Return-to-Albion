@@ -55,6 +55,11 @@ public abstract class Engine_UiHostOptionsPage
 	{
 	}
 
+	/// <summary>Called when leaving the page without committing so any live preview can revert.</summary>
+	public virtual void Closed()
+	{
+	}
+
 	/// <summary>A on the page; false keeps the page open. <paramref name="index"/> is each row's pending index.</summary>
 	public virtual bool Commit(Func<int, int> index) => true;
 

@@ -17,9 +17,11 @@
 // FABLE_LITE (the mobile lite variant, Engine_ShaderVariant) compiles out the dynamic sky's cloud
 // shadow on the sun, in either lighting model: the variant is refused while cloud shadows or
 // surface weather are on.
-#ifndef FABLE_LITE
+#if !defined(FABLE_LITE) && !defined(FABLE_SPEC_NO_CLOUD_SHADOW)
 #include "res://src/Engine/level/environment/dynamic/dynamic_cloud_receiver.gdshaderinc"
 #endif
+#include "res://src/Engine/core/fable_hdr_emissive.gdshaderinc"
+#include "res://src/Engine/material/fable_baked_light_globals.gdshaderinc"
 
 // Compile-time lighting switches (previously split between fable_lighting and fable_lite_switches).
 #if defined(FABLE_LITE) && defined(FABLE_LITE_MEDIUMP)
@@ -56,11 +58,11 @@
 
 #if defined(FABLE_LITE) && defined(FABLE_LITE_VERTEX_GROUND_AO) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO)
 #define FABLE_VERTEX_GROUND_AO
-#elif defined(FABLE_LITE) && defined(FABLE_LITE_NEAR_GROUND_AO) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO)
+#elif (defined(FABLE_LITE_NEAR_GROUND_AO) || defined(FABLE_SPEC_NEAR_GROUND_AO)) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO)
 #define FABLE_NEAR_GROUND_AO
 #define FABLE_NEAR_GROUND_REACH 1.0
 #endif
-#if defined(FABLE_LITE) && defined(FABLE_LITE_VERTEX_TERRAIN_AO) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_TERRAIN_GROUND_AO)
+#if (defined(FABLE_LITE_VERTEX_TERRAIN_AO) || defined(FABLE_SPEC_VERTEX_TERRAIN_AO)) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_TERRAIN_GROUND_AO)
 #define FABLE_VERTEX_TERRAIN_AO
 #endif
 #if defined(FABLE_LITE) && (defined(FABLE_LITE_NO_BAKED_AO) || defined(FABLE_LITE_NO_TERRAIN_GROUND_AO))
@@ -507,6 +509,30 @@ void fable_gather_ground_taps(vec2 base_f, out vec4 g, out vec4 h) {
 	h = fable_terrain_ao_height.x + (lo * 255.0 + hi * 65280.0) * (fable_terrain_ao_height.y * (1.0 / 65535.0));
 }
 
+bool fable_gather_ground_taps_if_near(
+		vec2 base_f, float min_h, float span_h, float world_y, float below_margin, float above_margin,
+		out vec4 g, out vec4 h) {
+	vec2 uv = (base_f + 1.0) / fable_terrain_ao_height.zw;
+	// Stage 1: fetch only the high height byte (channel A). If every texel in the 2x2 footprint
+	// cannot possibly reach world_y within [-below_margin, +above_margin], hw is identically 0.
+	vec4 hi = textureGather(fable_terrain_contact_ao, uv, 3);
+	float min_hi = min(min(hi.x, hi.y), min(hi.z, hi.w));
+	float max_hi = max(max(hi.x, hi.y), max(hi.z, hi.w));
+	float min_h_coarse = min_h + min_hi * (span_h * (65280.0 / 65535.0));
+	float max_h_coarse = min_h + (255.0 + max_hi * 65280.0) * (span_h * (1.0 / 65535.0));
+	if (world_y > max_h_coarse + above_margin || world_y < min_h_coarse - below_margin) {
+		return false;
+	}
+	// Stage 2: fetch occlusion (channel G). Open ground with zero contact AO skips the lo gather.
+	g = textureGather(fable_terrain_contact_ao, uv, 1);
+	if (min(min(g.x, g.y), min(g.z, g.w)) >= 0.999) {
+		return false;
+	}
+	vec4 lo = textureGather(fable_terrain_contact_ao, uv, 2);
+	h = min_h + (lo * 255.0 + hi * 65280.0) * (span_h * (1.0 / 65535.0));
+	return true;
+}
+
 float fable_evaluate_prop_baked_ao(float color_alpha, vec3 world_pos) {
 #if defined(FABLE_LITE) && defined(FABLE_LITE_NO_BAKED_AO)
 	return 1.0;
@@ -540,7 +566,9 @@ float fable_evaluate_prop_baked_ao(float color_alpha, vec3 world_pos) {
 	vec2 f = st - base_f;
 	vec4 g;
 	vec4 h;
-	fable_gather_ground_taps(base_f, g, h);
+	if (!fable_gather_ground_taps_if_near(base_f, min_h, span_h, world_pos.y, 0.42, 0.42, g, h)) {
+		return vertex_ao * inst_ao;
+	}
 
 	vec4 hw = vec4(1.0) - smoothstep(vec4(0.06), vec4(0.42), abs(vec4(world_pos.y) - h));
 	vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
@@ -602,17 +630,19 @@ float fable_evaluate_prop_baked_ao_normal(float color_alpha, vec3 world_pos, vec
 		return vertex_ao * inst_ao;
 	}
 
+	float inner_h = mix(0.03, 0.05, horiz_share);
+	float outer_h = mix(0.42, 0.32, horiz_share);
 	vec2 st = grid_uv * (fable_terrain_ao_height.zw - vec2(1.0));
 	vec2 base_f = floor(st);
 	vec2 f = st - base_f;
 	vec4 g;
 	vec4 h;
-	fable_gather_ground_taps(base_f, g, h);
+	if (!fable_gather_ground_taps_if_near(base_f, min_h, span_h, world_pos.y, 0.26, outer_h, g, h)) {
+		return vertex_ao * inst_ao;
+	}
 
 	// Signed elevation above support floor: reject taps that jumped onto a ledge >26 cm above this fragment,
 	// and blend per-tap occlusion strictly bilinearly (C0 continuous across height steps, zero texel stamps).
-	float inner_h = mix(0.03, 0.05, horiz_share);
-	float outer_h = mix(0.42, 0.32, horiz_share);
 	vec4 dy = vec4(world_pos.y) - h;
 	vec4 hw = (vec4(1.0) - smoothstep(vec4(0.05), vec4(0.26), max(-dy, vec4(0.0))))
 		* (vec4(1.0) - smoothstep(vec4(inner_h), vec4(outer_h), max(dy, vec4(0.0))));
@@ -814,6 +844,85 @@ vec3 fable_ambient_occluded(vec3 bake, float modern_ao, vec3 modern_darken) {
 /// flickering radius (`row1.x`) without moving the node's spatial AABB when shrinking.
 /// Unregistered lights (FX lights, spell lights, mod lights) use `clamp(godot_attenuation, 0.0, 1.0)`
 /// directly.
+global uniform sampler3D fable_baked_gi_indirection : filter_nearest, repeat_disable;
+global uniform sampler3D fable_baked_gi_indoor : filter_linear, repeat_disable;
+global uniform sampler3D fable_baked_gi_night : filter_linear, repeat_disable;
+global uniform sampler3D fable_baked_gi_sky : filter_linear, repeat_disable;
+global uniform sampler3D fable_baked_gi_dir : filter_linear, repeat_disable;
+global uniform vec4 fable_baked_gi_bounds_min = vec4(0.0, 0.0, 0.0, 4.0);
+global uniform vec4 fable_baked_gi_bounds_inv = vec4(0.0, 0.0, 0.0, 0.0);
+global uniform vec4 fable_baked_gi_grid = vec4(1.0, 1.0, 1.0, 1.0);
+global uniform vec4 fable_baked_gi_weights = vec4(1.0, 1.0, 1.0, 0.0);
+global uniform vec4 fable_baked_gi_sky_tint = vec4(1.0, 1.0, 1.0, 1.0);
+
+vec3 fable_sample_baked_gi_ao(vec3 world_pos, vec3 world_normal, float combined_ao) {
+	if (FABLE_UNIFIED <= 0.5 || fable_baked_gi_weights.w <= 0.001) {
+		return vec3(0.0);
+	}
+
+	vec3 grid_dims = max(fable_baked_gi_grid.xyz, vec3(1.0));
+	vec3 cell_size = 1.0 / max(fable_baked_gi_bounds_inv.xyz * grid_dims, vec3(1e-4));
+	float probe_step = (cell_size.x + cell_size.y + cell_size.z) * (1.0 / 9.0);
+	vec3 biased_pos = world_pos + (world_normal * clamp(probe_step * 0.35, 0.12, 0.55));
+
+	vec3 uvw = (biased_pos - fable_baked_gi_bounds_min.xyz) * fable_baked_gi_bounds_inv.xyz;
+	if (any(lessThan(uvw, vec3(0.0))) || any(greaterThanEqual(uvw, vec3(1.0)))) {
+		return vec3(0.0);
+	}
+
+	vec3 margin = min(uvw, vec3(1.0) - uvw) * grid_dims;
+	float edge_fade = clamp(min(margin.x, min(margin.y, margin.z)) * 2.0, 0.0, 1.0);
+	vec3 cell_f = uvw * grid_dims;
+	ivec3 cell = clamp(ivec3(floor(cell_f)), ivec3(0), ivec3(grid_dims) - ivec3(1));
+	vec4 ind = texelFetch(fable_baked_gi_indirection, cell, 0);
+	if (ind.a < 0.5) {
+		return vec3(0.0);
+	}
+
+	vec3 brick_coord = floor(ind.rgb * 255.0 + 0.5);
+	float inv_pool_size = (fable_baked_gi_bounds_inv.w > 0.0 && fable_baked_gi_bounds_inv.w < 0.5)
+		? fable_baked_gi_bounds_inv.w
+		: (1.0 / max(float(textureSize(fable_baked_gi_indoor, 0).x), 4.0));
+	vec3 local_frac = fract(cell_f);
+	vec3 brick_texel = (brick_coord * 4.0) + vec3(0.5) + (local_frac * 3.0);
+	vec3 pool_uv = brick_texel * inv_pool_size;
+
+	// Uniform-gated reads skip night emission during midday and sky fill indoors across the whole wavefront.
+	vec3 indoor = fable_baked_gi_weights.x > 0.005
+		? textureLod(fable_baked_gi_indoor, pool_uv, 0.0).rgb * fable_baked_gi_weights.x
+		: vec3(0.0);
+	vec3 night = fable_baked_gi_weights.y > 0.005
+		? textureLod(fable_baked_gi_night, pool_uv, 0.0).rgb * fable_baked_gi_weights.y
+		: vec3(0.0);
+	vec3 sky = fable_baked_gi_weights.z > 0.005
+		? textureLod(fable_baked_gi_sky, pool_uv, 0.0).rgb * fable_baked_gi_sky_tint.rgb * fable_baked_gi_weights.z
+		: vec3(0.0);
+
+	float lamp_ao = fable_direct_ao_for_light(combined_ao, false);
+	float sky_ao = max(combined_ao, 0.15);
+	vec3 total = ((indoor + night) * lamp_ao + (sky * sky_ao)) * (fable_baked_gi_weights.w * edge_fade);
+
+#ifndef FABLE_LITE
+	if (max(total.r, max(total.g, total.b)) > 1e-4) {
+		vec4 dir_info = textureLod(fable_baked_gi_dir, pool_uv, 0.0);
+		vec3 dom_dir = (dir_info.xyz * 2.0) - vec3(1.0);
+		float dir_len2 = dot(dom_dir, dom_dir);
+		if (dir_len2 > 1e-4) {
+			vec3 d = dom_dir * inversesqrt(dir_len2);
+			float ndotl = dot(world_normal, d);
+			float half_lambert = clamp(0.5 + (0.5 * ndotl), 0.15, 1.35);
+			total *= mix(1.0, half_lambert, clamp(dir_info.w, 0.0, 0.85));
+		}
+	}
+#endif
+
+	return max(total, vec3(0.0));
+}
+
+vec3 fable_sample_baked_gi(vec3 world_pos, vec3 world_normal) {
+	return fable_sample_baked_gi_ao(world_pos, world_normal, 1.0);
+}
+
 vec2 fable_octahedral_uv(vec3 dir) {
 	vec3 n = dir / max(abs(dir.x) + abs(dir.y) + abs(dir.z), 1e-6);
 	vec2 oct = n.z >= 0.0
@@ -853,20 +962,43 @@ float fable_sample_static_shadow_bilinear_pcf(
 	return dot(s4, w4);
 }
 
+float fable_sample_static_shadow_fast(vec3 light_to_world, float d, vec3 atlas_rect, float layer) {
+	if (atlas_rect.z <= 0.0 || d <= 1e-4) {
+		return 1.0;
+	}
+
+	vec2 atlas_size = max(fable_static_shadow_atlas_inv_size.xy, vec2(4.0));
+	ivec2 atlas_dims_xy = ivec2(atlas_size);
+	int layer_i = clamp(int(floor(layer + 0.5)), 0, int(max(fable_static_shadow_atlas_inv_size.w, 0.0)));
+
+	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
+	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
+	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
+	ivec2 tile_max = min(max(atlas_dims_xy - ivec2(1), ivec2(0)), inner_max);
+
+	float bias = max(0.006, d * 0.0022);
+	float tap_softness = max(0.008, d * 0.0022);
+	float receiver = d - bias;
+	vec3 dir = light_to_world / max(d, 1e-4);
+
+	return fable_sample_static_shadow_bilinear_pcf(
+		dir, atlas_rect, atlas_size, tile_min, tile_max, layer_i, receiver, tap_softness);
+}
+
 float fable_sample_static_shadow_tiered(vec3 light_to_world, float d, float atten, vec3 atlas_rect, float layer) {
 	if (atlas_rect.z <= 0.0 || d <= 1e-4) {
 		return 1.0;
 	}
 
-	ivec3 atlas_dims = textureSize(fable_static_shadow_atlas, 0);
-	vec2 atlas_size = vec2(max(atlas_dims.xy, ivec2(4)));
-	int layer_i = clamp(int(round(layer)), 0, max(atlas_dims.z - 1, 0));
+	vec2 atlas_size = max(fable_static_shadow_atlas_inv_size.xy, vec2(4.0));
+	ivec2 atlas_dims_xy = ivec2(atlas_size);
+	int layer_i = clamp(int(floor(layer + 0.5)), 0, int(max(fable_static_shadow_atlas_inv_size.w, 0.0)));
 
 	// Exact integer bounds including the 1-texel octahedral wrapped gutter owned by this light tile.
 	ivec2 inner_min = ivec2(round(atlas_rect.xy * atlas_size));
 	ivec2 inner_max = ivec2(round((atlas_rect.xy + vec2(atlas_rect.z)) * atlas_size));
 	ivec2 tile_min = max(ivec2(0), inner_min - ivec2(1));
-	ivec2 tile_max = min(max(atlas_dims.xy - ivec2(1), ivec2(0)), inner_max);
+	ivec2 tile_max = min(max(atlas_dims_xy - ivec2(1), ivec2(0)), inner_max);
 
 	float tile_texels = max(atlas_rect.z * atlas_size.x, 16.0);
 	float texel_angle = 3.6 / tile_texels;
@@ -914,6 +1046,196 @@ float fable_sample_static_shadow(vec3 light_to_world, float d, vec3 atlas_rect, 
 	return fable_sample_static_shadow_tiered(light_to_world, d, 1.0, atlas_rect, layer);
 }
 
+/// How much the guest's NdotL gate opens per unit of NdotL: `g_NormalMapLightAngleConstants.w`.
+///
+/// The writer is `sub_821B16F8`'s tail via `sub_821B1B08`, descriptor
+/// `unk_8331AD90` (register 23). It uploads { -mainLightDirection.xyz, w = 4.0f } — the w is the
+/// literal `flt_8209B46C`. So the guest's gate is `saturate(4.0 * NdotL)`: fully open by
+/// NdotL = 0.25, a soft-but-quick shutter at the terminator rather than a slope. The constant
+/// bypasses the binding table and is stored straight into the device's PS shadow at
+/// device+0x1780+16*23.
+const float FABLE_SPEC_ANGLE_GATE = 4.0;
+
+void fable_eval_one_baked_light(
+	int slot,
+	vec3 world_pos,
+	vec3 world_normal,
+	vec3 view_world,
+	vec3 spec_colour,
+	float spec_power,
+	float direct_ao,
+	float spec_ao,
+	float surface_indoor,
+	inout vec3 out_diffuse,
+	inout vec3 out_specular
+) {
+	if (slot < 0 || slot >= 1000) {
+		return;
+	}
+
+	vec4 r0 = texelFetch(fable_baked_light_table, ivec2(slot, 0), 0);
+	float stated_range = r0.w;
+	vec3 to_light = r0.xyz - world_pos;
+	float dist_sq = dot(to_light, to_light);
+	if (stated_range <= 1e-3 || dist_sq >= stated_range * stated_range) {
+		return;
+	}
+
+	vec4 r1 = texelFetch(fable_baked_light_table, ivec2(slot, 1), 0);
+	if (max(r1.r, max(r1.g, r1.b)) <= 1e-5) {
+		return;
+	}
+
+	int flags = int(r1.w + 0.5);
+	int zone_id = flags & 3;
+	if ((zone_id == 1 && surface_indoor > 0.5) ||
+	    (zone_id == 2 && surface_indoor < 0.5)) {
+		return;
+	}
+
+	float dist = sqrt(max(dist_sq, 1e-8));
+	vec3 L = to_light / dist;
+	float ndotl = clamp(dot(world_normal, L), 0.0, 1.0);
+	if (ndotl <= 1e-5) {
+		return;
+	}
+
+	float cone_atten = 1.0;
+	if ((flags & 4) != 0) {
+		vec4 r3 = texelFetch(fable_baked_light_table, ivec2(slot, 3), 0);
+		if (r3.w > -1.5) {
+			float cos_a = dot(-L, r3.xyz);
+			cone_atten = clamp((cos_a - r3.w) / max(1.0 - r3.w, 1e-4), 0.0, 1.0);
+			if (cone_atten <= 1e-4) {
+				return;
+			}
+		}
+	}
+
+	float u_s = clamp(dist / max(stated_range, 1e-3), 0.0, 1.0);
+	float w_s = 1.0 - (u_s * u_s * u_s * u_s);
+	w_s *= w_s;
+
+	float raw_atten = (w_s * cone_atten) / max(dist, 0.25);
+	float diff_atten;
+	float spec_atten;
+	if ((flags & 8) != 0) {
+		vec4 r4 = texelFetch(fable_baked_light_table, ivec2(slot, 4), 0);
+		float soft_r = max(r4.x, 1e-4);
+		float node_range = max(r4.y, 1e-3);
+		float soft_d2 = dist_sq + soft_r * soft_r;
+		float inv_soft_d = inversesqrt(soft_d2);
+		float u_n = clamp(dist / node_range, 0.0, 1.0);
+		float w_n = 1.0 - (u_n * u_n * u_n * u_n);
+		w_n *= w_n;
+		float soft_gain = (w_n * 1.35 * cone_atten) * inv_soft_d;
+		if (stated_range < node_range - 1e-3) {
+			soft_gain *= clamp(w_s / max(w_n, 1e-4), 0.0, 1.0);
+		}
+		diff_atten = soft_gain;
+		spec_atten = diff_atten * (dist_sq / max(soft_d2, 1e-4));
+	} else {
+		diff_atten = raw_atten <= 1.0 ? raw_atten : 1.0 + (0.65 * (1.0 - exp(-(raw_atten - 1.0) * 0.65)));
+		spec_atten = raw_atten <= 1.0 ? raw_atten : 1.0 + (4.0 * (1.0 - exp(-(raw_atten - 1.0) * 0.35)));
+	}
+
+	if (diff_atten <= 1e-4) {
+		return;
+	}
+
+	float shadow = 1.0;
+#ifndef FABLE_LITE_NO_STATIC_SHADOW
+	if ((flags & 16) != 0 && (diff_atten * ndotl) > 0.004) {
+		vec4 r2 = texelFetch(fable_baked_light_table, ivec2(slot, 2), 0);
+		float layer_f = floor(r2.w + 1e-4);
+		float shadow_fade = clamp((r2.w - layer_f) * (1.0 / 0.995), 0.0, 1.0);
+		if (r2.z > 0.0 && shadow_fade > 0.001) {
+			float raw_shadow = fable_sample_static_shadow_fast(
+				-to_light, dist, r2.xyz, layer_f);
+			shadow = mix(1.0, raw_shadow, shadow_fade);
+			if (shadow <= 1e-4) {
+				return;
+			}
+		}
+	}
+#endif
+
+	// Unbounded linear HDR radiance (no [0, 1] clamp, no emission_boost).
+	out_diffuse += ndotl * diff_atten * shadow * r1.rgb * direct_ao;
+
+#ifndef FABLE_NO_SPEC_PATH
+	if (any(greaterThan(spec_colour, vec3(0.0)))) {
+		vec3 R = reflect(-L, world_normal);
+		float cosine = clamp(dot(view_world, R), 0.0, 1.0);
+		if (cosine > 0.0) {
+			float c2 = cosine * cosine;
+			float lobe = abs(spec_power - 4.0) < 1e-3 ? (c2 * c2) : pow(cosine, max(spec_power, 1.0));
+			float gate = clamp(FABLE_SPEC_ANGLE_GATE * ndotl, 0.0, 1.0);
+			float focus = clamp((max(spec_power, 1.0) + 2.0) * 0.065, 1.0, 5.0);
+			float ndotv = clamp(dot(world_normal, view_world), 0.0, 1.0);
+			float omv = 1.0 - ndotv;
+			float omv2 = omv * omv;
+			float fresnel = 1.0 + (omv2 * omv2 * omv);
+			out_specular += lobe * gate * (spec_atten * shadow * spec_ao) * (focus * fresnel) * r1.rgb * spec_colour;
+		}
+	}
+#endif
+}
+
+void fable_sample_baked_direct_lights(
+	vec3 world_pos,
+	vec3 world_normal,
+	vec3 view_world,
+	vec3 spec_colour,
+	float spec_power,
+	float combined_ao,
+	float surface_indoor,
+	out vec3 out_diffuse,
+	out vec3 out_specular
+) {
+	out_diffuse = vec3(0.0);
+	out_specular = vec3(0.0);
+	if (FABLE_UNIFIED <= 0.5 || fable_baked_light_grid_dims.w <= 0.5) {
+		return;
+	}
+
+	int zone_header = int(fable_baked_light_grid_min.w + 0.5);
+	if (zone_header >= 4) {
+		bool zone_on = (surface_indoor < 0.5)
+			? ((zone_header & 1) != 0)
+			: ((zone_header & 2) != 0);
+		if (!zone_on) {
+			return;
+		}
+	}
+
+	vec4 g0;
+	vec4 g1;
+	bool has_g1;
+	if (!fable_baked_grid_fetch_cell(world_pos, g0, g1, has_g1)) {
+		return;
+	}
+
+	float direct_ao = fable_direct_ao_for_light(combined_ao, false);
+	float spec_ao = fable_specular_ao(combined_ao);
+
+	// Single DXIL-safe loop (zero OpVectorExtractDynamic) avoids 8x shader inlining bloat.
+	int max_count = has_g1 ? 8 : 4;
+	for (int i = 0; i < max_count; i++) {
+		float raw_slot = (i < 4)
+			? ((i < 2) ? (i == 0 ? g0.x : g0.y) : (i == 2 ? g0.z : g0.w))
+			: ((i < 6) ? (i == 4 ? g1.x : g1.y) : (i == 6 ? g1.z : g1.w));
+		if (raw_slot < 0.5) {
+			break;
+		}
+		fable_eval_one_baked_light(
+			int(round(raw_slot)) - 1,
+			world_pos, world_normal, view_world,
+			spec_colour, spec_power, direct_ao, spec_ao, surface_indoor,
+			out_diffuse, out_specular);
+	}
+}
+
 float fable_attenuation_weighted_spec(
 	float godot_attenuation,
 	bool directional,
@@ -927,20 +1249,28 @@ float fable_attenuation_weighted_spec(
 		if (godot_attenuation <= 1e-4) {
 			return 0.0;
 		}
-#ifdef FABLE_LITE
+		spec_amb = FABLE_UNIFIED > 0.5 ? 1.55 : 1.0;
+#if defined(FABLE_LITE) || defined(FABLE_SPEC_NO_CLOUD_SHADOW)
 		return godot_attenuation;
 #else
 		return godot_attenuation * surface_cloud_transmission(world);
 #endif
 	}
 
-	// Clamp Godot's native attenuation (`OmniAttenuation = 1.0` / `SpotAttenuation = 1.0`) to 1.0
-	// so surfaces closer than 1m (`1/d > 1`) never blow out, while distances >= 1m follow Godot's
-	// native `((1 - (d/R)^4)^2) / d` falloff and dynamic entity shadow map.
-	FABLE_LITE_MP float atten = clamp(godot_attenuation, 0.0, 1.0);
+	// Preserve exact 1.0 clamp in legacy Fable mode. In Modern Mode, decouple the near-field diffuse
+	// source-radius ceiling (1.65x for d < 1m so walls behind sconces keep rich amber tone instead of
+	// blowing out to flat white) from the full 5.0x HDR specular highlight peak passed via `spec_amb`.
+	float raw_atten = max(godot_attenuation, 0.0);
+	FABLE_LITE_MP float atten = FABLE_UNIFIED > 0.5
+		? (raw_atten <= 1.0 ? raw_atten : 1.0 + (0.65 * (1.0 - exp(-(raw_atten - 1.0) * 0.65))))
+		: clamp(raw_atten, 0.0, 1.0);
+	float spec_atten = FABLE_UNIFIED > 0.5
+		? (raw_atten <= 1.0 ? raw_atten : 1.0 + (4.0 * (1.0 - exp(-(raw_atten - 1.0) * 0.35))))
+		: atten;
 	if (atten <= 1e-4 || atten * surface_weight <= 1e-4) {
 		return 0.0;
 	}
+	spec_amb = atten > 1e-4 ? (spec_atten / atten) : 1.0;
 
 	int slot = int(specular_amount * 0.5 + 0.5) - 2;
 	if (slot >= 0 && slot < 1000) {
@@ -957,6 +1287,9 @@ float fable_attenuation_weighted_spec(
 #else
 		vec4 record = texelFetch(fable_light_table, ivec2(slot, 0), 0);
 		float d = distance(world, record.xyz);
+		if (d >= record.w) {
+			return 0.0;
+		}
 		vec4 row1 = texelFetch(fable_light_table, ivec2(slot, 1), 0);
 		float stated = row1.x;
 		if (d >= stated) {
@@ -999,9 +1332,10 @@ float fable_attenuation_weighted_spec(
 #ifdef FABLE_LITE_NO_STATIC_SHADOW
 		return atten;
 #else
-		if (row1.w > 0.0) {
+		float weighted_atten = atten * surface_weight;
+		if (row1.w > 0.0 && weighted_atten > 0.004) {
 			float static_shadow = fable_sample_static_shadow_tiered(
-				world - record.xyz, d, atten * surface_weight, row1.yzw, row2.x);
+				world - record.xyz, d, weighted_atten, row1.yzw, row2.x);
 			return atten * static_shadow;
 		}
 		return atten;
@@ -1061,16 +1395,6 @@ vec3 fable_direct(vec3 normal, vec3 light, float attenuation, vec3 light_colour)
 	FABLE_LITE_MP float a = attenuation;
 	return clamp(dot(n, l), 0.0, 1.0) * a * (c / PI);
 }
-
-/// How much the guest's NdotL gate opens per unit of NdotL: `g_NormalMapLightAngleConstants.w`.
-///
-/// The writer is `sub_821B16F8`'s tail via `sub_821B1B08`, descriptor
-/// `unk_8331AD90` (register 23). It uploads { -mainLightDirection.xyz, w = 4.0f } — the w is the
-/// literal `flt_8209B46C`. So the guest's gate is `saturate(4.0 * NdotL)`: fully open by
-/// NdotL = 0.25, a soft-but-quick shutter at the terminator rather than a slope. The constant
-/// bypasses the binding table and is stored straight into the device's PS shadow at
-/// device+0x1780+16*23.
-const float FABLE_SPEC_ANGLE_GATE = 4.0;
 
 /// The material's own specular highlight — the guest's `_sp1` and `_sp2` permutations.
 ///
@@ -1134,7 +1458,16 @@ vec3 fable_specular(
 	FABLE_LITE_MP vec3 n = normal, l = light, c = light_colour, s = specular_colour;
 	FABLE_LITE_MP float a = attenuation;
 	FABLE_LITE_MP float gate = clamp(FABLE_SPEC_ANGLE_GATE * dot(n, l), 0.0, 1.0);
-	return lobe * gate * a * (c / PI) * s;
+	FABLE_LITE_MP float spec_boost = 1.0;
+	if (FABLE_UNIFIED > 0.5) {
+		FABLE_LITE_MP float focus = clamp((max(specular_power, 1.0) + 2.0) * 0.065, 1.0, 5.0);
+		FABLE_LITE_MP float ndotv = clamp(dot(n, view), 0.0, 1.0);
+		FABLE_LITE_MP float omv = 1.0 - ndotv;
+		FABLE_LITE_MP float omv2 = omv * omv;
+		FABLE_LITE_MP float fresnel = 1.0 + (omv2 * omv2 * omv);
+		spec_boost = focus * fresnel;
+	}
+	return lobe * gate * a * spec_boost * (c / PI) * s;
 }
 
 #if defined(FABLE_VERTEX_GROUND_AO) || defined(FABLE_NEAR_GROUND_AO)
@@ -1144,6 +1477,12 @@ vec3 fable_specular(
 #if defined(FABLE_LITE) || defined(FABLE_LITE_TRIM_VARYINGS) || defined(FABLE_LITE_FRAGMENT_WORLD) || defined(FABLE_LITE_PROP_FRAGMENT_WORLD) || defined(FABLE_LITE_TERRAIN_VIEW_FRAME) || defined(FABLE_LITE_MEDIUMP_VARYINGS)
 #include "res://src/Engine/material/fable_varyings_lite.gdshaderinc"
 #else
+#if defined(FABLE_NEAR_GROUND_AO)
+#define FABLE_GROUND_HEIGHT_VARYING
+#endif
+#if defined(FABLE_VERTEX_GROUND_AO)
+#define FABLE_GROUND_AO_VARYING
+#endif
 #define FABLE_VARY_MP
 #define FABLE_WORLD_VARYING
 #define FABLE_TREE_FADE_VARYING

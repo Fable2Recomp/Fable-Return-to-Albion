@@ -170,12 +170,16 @@ public sealed class LiteTerrainLayerCutTests
         AssertThat(body.Contains("#define FABLE_LITE_TERRAIN_MIN_WEIGHT_VALUE 0.08", StringComparison.Ordinal)).IsTrue();
         AssertThat(body.Contains("src/android/", StringComparison.Ordinal)).IsFalse();
 
-        // A full (non-lite) build never takes the MAX_LAYERS / MIN_WEIGHT cuts, even if defined.
-        string full = Engine_ShaderCeilingSource.Preprocess(
+        // A full build honours MAX_LAYERS / MIN_WEIGHT cuts when explicitly specialised, and leaves them out when undefined (Ultra).
+        string fullPruned = Engine_ShaderCeilingSource.Preprocess(
             "#define " + MaxLayers + "\n#define " + MinWeight + "\n" + File(Engine_ShaderVariant.TerrainFullPath),
             Engine_ShaderVariant.TerrainFullPath, ReadInclude);
-        AssertThat(full.Contains("float w0 = 0.0", StringComparison.Ordinal)).IsFalse();
-        AssertThat(full.Contains("tl_low_w", StringComparison.Ordinal)).IsFalse();
+        AssertThat(fullPruned.Contains("float w0 = 0.0", StringComparison.Ordinal)).IsTrue();
+        string fullUnpruned = Engine_ShaderCeilingSource.Preprocess(
+            File(Engine_ShaderVariant.TerrainFullPath),
+            Engine_ShaderVariant.TerrainFullPath, ReadInclude);
+        AssertThat(fullUnpruned.Contains("float w0 = 0.0", StringComparison.Ordinal)).IsFalse();
+        AssertThat(fullUnpruned.Contains("tl_low_w", StringComparison.Ordinal)).IsFalse();
     }
 
     /// <summary>The cliff sharpening: the band narrowed and each plane fetched only where it weighs anything.</summary>

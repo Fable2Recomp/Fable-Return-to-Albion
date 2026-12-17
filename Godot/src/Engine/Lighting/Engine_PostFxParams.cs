@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using Godot;
 using Refii.Level;
 
@@ -84,6 +86,17 @@ public static class Engine_PostFxParams
     public const float SunShaftsDefault = 0.0f;
     public const float SunShaftsMax = 4.0f;
     private static bool? _haloDistanceFade;
+    private static bool? _hdrWideGamut;
+    private static string? _hdrWcgScRgbMode;
+    private static bool? _hdrWcgScRgb;
+    private static readonly Lazy<bool> DetectedPatchedScRgbBlit = new(
+        () => ProbeBinaryForScRgbWcgPatch(System.Environment.ProcessPath));
+    private static readonly byte[] PatchedScRgbBlitBytes = Encoding.ASCII.GetBytes(
+        "float _rf=data.output_max_value;color.rgb=clamp(color.rgb,-_rf,_rf);");
+    private static readonly byte[] SourcePatchedScRgbBlitBytes = Encoding.ASCII.GetBytes(
+        "clamp(color.rgb, vec3(-data.output_max_value), vec3(data.output_max_value))");
+    private static readonly byte[] StockScRgbBlitBytes = Encoding.ASCII.GetBytes(
+        "color.rgb = clamp(color.rgb, vec3(0.0), vec3(data.output_max_value));");
     private static float? _interiorVolumetricShaftScale;
     private static float? _outdoorVolumetricShaftScale;
 
@@ -100,6 +113,9 @@ public static class Engine_PostFxParams
             _bloomGain = null;
             _sunShafts = null;
             _haloDistanceFade = null;
+            _hdrWideGamut = null;
+            _hdrWcgScRgbMode = null;
+            _hdrWcgScRgb = null;
             _interiorVolumetricShaftScale = null;
             _outdoorVolumetricShaftScale = null;
         }
@@ -123,36 +139,47 @@ public static class Engine_PostFxParams
     }
 
     /// <summary>
-    /// Whether the modern model's filmic curve replaces the original's Reinhard for THIS frame.
-    /// `modern_tone_curve`: "fable" (the default) uses the Extended Reinhard + smoothed CDF local
-    /// contrast + HDR/SDR shoulder + shadow toe curve everywhere; "filmic" applies the ACES curve
-    /// where there is no sky (caves and rooms); "all" applies the ACES curve outdoors too.
+    /// Active modern tone curve selector:
+    /// <c>0</c> = Fable (Extended Reinhard + CDF local contrast + HDR/SDR shoulder),
+    /// <c>1</c> = Filmic (ACES + shared HDR/SDR shoulder),
+    /// <c>2</c> = AgX (AgX inset/outset + AllenWP HDR curve).
     /// </summary>
-    public static bool FilmicCurve
+    public static int ToneCurveMode
     {
         get
         {
             if (!Engine_LightingFrame.ModernModel || Refii.Core.Engine_RendererMode.ClassicFallbackToModernFable)
             {
-                return false;
+                return 0;
             }
 
             CheckGeneration();
             _toneCurve ??= ReadString("modern_tone_curve", "fable").ToLowerInvariant();
             return _toneCurve switch
             {
-                "all" => true,
-                "filmic" => Engine_LightZones.IsViewerIndoors,
-                _ => false,
+                "agx" => 2,
+                "all" => 1,
+                "filmic" => Engine_LightZones.IsViewerIndoors ? 1 : 0,
+                _ => 0,
             };
         }
     }
 
     /// <summary>
+    /// Whether the modern model's filmic curve replaces the original's Reinhard for THIS frame.
+    /// `modern_tone_curve`: "fable" (the default), "filmic" (caves and rooms), "all" (filmic everywhere),
+    /// or "agx" (modern AgX + AllenWP).
+    /// </summary>
+    public static bool FilmicCurve => ToneCurveMode == 1;
+
+    /// <summary>True when the modern scene-referred pipeline uses the AgX HDR tonemapper.</summary>
+    public static bool AgxCurve => ToneCurveMode == 2;
+
+    /// <summary>
     /// True when the modern scene-referred pipeline uses the Fable tonemapper
     /// (Extended Reinhard + smoothed CDF local contrast + HDR/SDR shoulder + shadow black toe).
     /// </summary>
-    public static bool FableStyleTonemap => Engine_LightingFrame.ModernModel && !FilmicCurve;
+    public static bool FableStyleTonemap => Engine_LightingFrame.ModernModel && ToneCurveMode == 0;
 
     private static bool ReadBool(string name, bool fallback)
     {
@@ -395,6 +422,162 @@ public static class Engine_PostFxParams
             CheckGeneration();
             _haloDistanceFade = value;
         }
+    }
+
+    /// <summary>
+    /// Whether high-luminance chromatic lighting and legacy HDR-boosted emissives expand outward
+    /// toward Rec.2020 wide color gamut when HDR output is active (<c>hdr_wide_gamut</c>, default true).
+    /// </summary>
+    public static bool HdrWideGamut
+    {
+        get
+        {
+            CheckGeneration();
+            _hdrWideGamut ??= ReadBool("hdr_wide_gamut", true);
+            return _hdrWideGamut.Value;
+        }
+        set
+        {
+            CheckGeneration();
+            _hdrWideGamut = value;
+        }
+    }
+
+    /// <summary>
+    /// True once per process when the running Godot executable contains a patched <c>blit.glsl</c>
+    /// that preserves negative linear scRGB channels (either via build-time binary patch or source patch <c>0018</c>).
+    /// </summary>
+    public static bool IsBinaryPatchedForScRgbWcg => DetectedPatchedScRgbBlit.Value;
+
+    /// <summary>
+    /// Normalized configured mode for <c>hdr_wcg_scrgb</c>: <c>"auto"</c>, <c>"true"</c>, or <c>"false"</c>.
+    /// </summary>
+    public static string HdrWcgScRgbMode
+    {
+        get
+        {
+            CheckGeneration();
+            _hdrWcgScRgbMode ??= NormalizeScRgbMode(ReadString("hdr_wcg_scrgb", "auto"));
+            return _hdrWcgScRgbMode;
+        }
+    }
+
+    /// <summary>
+    /// Whether linear scRGB output may emit negative channel values for Display-P3 / Rec.2020 wide gamut
+    /// (<c>hdr_wcg_scrgb</c>, default <c>"auto"</c>: automatically enabled on patched exported builds and
+    /// <c>0018</c>-patched builds, and safely disabled on unpatched stock Godot binaries).
+    /// </summary>
+    public static bool HdrWcgScRgb
+    {
+        get
+        {
+            CheckGeneration();
+            _hdrWcgScRgb ??= HdrWcgScRgbMode switch
+            {
+                "true" => true,
+                "false" => false,
+                _ => IsBinaryPatchedForScRgbWcg,
+            };
+            return _hdrWcgScRgb.Value;
+        }
+        set
+        {
+            CheckGeneration();
+            _hdrWcgScRgb = value;
+        }
+    }
+
+    /// <summary>
+    /// Scans an executable in streaming 1 MB chunks to determine whether its embedded <c>blit.glsl</c>
+    /// preserves negative linear scRGB wide-gamut channels without the stock <c>vec3(0.0)</c> clamp.
+    /// </summary>
+    public static bool ProbeBinaryForScRgbWcgPatch(string? executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
+        {
+            return false;
+        }
+
+        string fileName = Path.GetFileName(executablePath);
+        if (fileName.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("testhost", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("testhost.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        const int chunkSize = 1024 * 1024;
+        const int overlap = 128;
+        byte[] buffer = new byte[chunkSize + overlap];
+        int carry = 0;
+        bool sawPatched = false;
+        bool sawSourcePatched = false;
+
+        try
+        {
+            using var stream = new FileStream(
+                executablePath,
+                FileMode.Open,
+                System.IO.FileAccess.Read,
+                FileShare.ReadWrite,
+                65536);
+            while (true)
+            {
+                int read = stream.Read(buffer, carry, chunkSize);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                int total = carry + read;
+                ReadOnlySpan<byte> window = buffer.AsSpan(0, total);
+
+                if (!sawPatched && window.IndexOf(PatchedScRgbBlitBytes) >= 0)
+                {
+                    sawPatched = true;
+                }
+
+                if (!sawSourcePatched && window.IndexOf(SourcePatchedScRgbBlitBytes) >= 0)
+                {
+                    sawSourcePatched = true;
+                }
+
+                if (window.IndexOf(StockScRgbBlitBytes) >= 0)
+                {
+                    return false;
+                }
+
+                if (read < chunkSize)
+                {
+                    break;
+                }
+
+                carry = Math.Min(overlap, total);
+                Buffer.BlockCopy(buffer, total - carry, buffer, 0, carry);
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        return sawPatched || sawSourcePatched;
+    }
+
+    private static string NormalizeScRgbMode(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return "auto";
+        }
+
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "true" or "1" or "on" or "yes" => "true",
+            "false" or "0" or "off" or "no" => "false",
+            _ => "auto",
+        };
     }
 
     /// <summary>

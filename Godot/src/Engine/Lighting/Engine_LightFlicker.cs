@@ -58,6 +58,7 @@ public partial class Engine_LightFlicker : Node
 	public static float RadiusEpsilon;
 
 	private static readonly List<Engine_LightFlicker> ActiveInstances = new();
+	private static readonly Dictionary<Light3D, float> FlickerFactors = new();
 
 	private readonly List<Flickering> _lights = new();
 
@@ -74,7 +75,15 @@ public partial class Engine_LightFlicker : Node
 	public override void _ExitTree()
 	{
 		ActiveInstances.Remove(this);
+		for (int i = 0; i < _lights.Count; i++)
+		{
+			FlickerFactors.Remove(_lights[i].Node);
+		}
 	}
+
+	/// <summary>Returns the latest flicker brightness multiplier for <paramref name="light"/> (1.0 if steady or untracked).</summary>
+	public static float GetFlickerFactor(Light3D light) =>
+		FlickerFactors.TryGetValue(light, out float factor) ? factor : 1.0f;
 
 	/// <summary>
 	/// Re-reads <see cref="Flickering.BaseEnergy"/> and <see cref="Flickering.BaseRange"/> from
@@ -242,13 +251,19 @@ public partial class Engine_LightFlicker : Node
 		bool stepped = steps > 0;
 		foreach (Flickering light in _lights)
 		{
-			if (!IsInstanceValid(light.Node) || !light.Node.Visible)
+			if (!IsInstanceValid(light.Node))
+			{
+				continue;
+			}
+
+			bool bakedVisible = Engine_LightShadowBudget.IsBakedFixtureVisible(light.Node);
+			if (!light.Node.Visible && !bakedVisible)
 			{
 				continue;
 			}
 
 			float fade = Engine_LightShadowBudget.VisibilityFactorOf(light.Node);
-			if (fade <= 0.0f && light.BaseEnergy > 0.0f)
+			if (fade <= 0.0f && !bakedVisible && light.BaseEnergy > 0.0f)
 			{
 				continue;
 			}
@@ -286,7 +301,12 @@ public partial class Engine_LightFlicker : Node
 	{
 		foreach (Flickering light in _lights)
 		{
-			if (!IsInstanceValid(light.Node) || !light.Node.Visible)
+			if (!IsInstanceValid(light.Node))
+			{
+				continue;
+			}
+
+			if (!light.Node.Visible && !Engine_LightShadowBudget.IsBakedFixtureVisible(light.Node))
 			{
 				continue;
 			}
@@ -316,11 +336,15 @@ public partial class Engine_LightFlicker : Node
 		// this point, and with the shipped ranges (0.05 to 0.23) it cannot go negative anyway,
 		// but a modded value past 1.0 would otherwise drive the energy through zero.
 		float fade = Engine_LightShadowBudget.VisibilityFactorOf(light.Node);
-		float newEnergy =
-			light.BaseEnergy * fade * MathF.Max(1.0f + (phase * light.BrightnessRange), 0.0f);
-		if (MathF.Abs(light.Node.LightEnergy - newEnergy) > 1e-3f)
+		float flickerFactor = MathF.Max(1.0f + (phase * light.BrightnessRange), 0.0f);
+		FlickerFactors[light.Node] = flickerFactor;
+		if (light.Node.Visible)
 		{
-			light.Node.LightEnergy = newEnergy;
+			float newEnergy = light.BaseEnergy * fade * flickerFactor;
+			if (MathF.Abs(light.Node.LightEnergy - newEnergy) > 1e-3f)
+			{
+				light.Node.LightEnergy = newEnergy;
+			}
 		}
 
 		if (!light.FlickersRadius || !updateTableRadius)
@@ -353,7 +377,6 @@ public partial class Engine_LightFlicker : Node
 		{
 			omniNode.OmniRange = reach;
 			RadiusWrites++;
-			Refii.Lighting.Engine_LevelLights.BumpLightMetaGeneration();
 		}
 
 		Engine_LightTable.SetStatedRange(omniNode, reach * scale);

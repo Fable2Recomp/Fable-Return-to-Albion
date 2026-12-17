@@ -73,9 +73,9 @@ public partial class Engine_LightShadowBudget : Node
 	/// <summary>Max dynamic entity shadow lights at once; <c>placed_shadow_limit</c>.</summary>
 	public static int MaxDynamicEntityShadowLights = ConfiguredShadowLimit();
 
-	/// <summary>Parses and clamps <c>placed_shadow_limit</c> from a config dictionary.</summary>
+	/// <summary>Parses and clamps <c>placed_shadow_limit</c> from a config dictionary (0 disables placed cube shadow maps).</summary>
 	public static int ParseShadowLimit(IReadOnlyDictionary<string, string> values) =>
-		Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(values, "placed_shadow_limit", DefaultShadowLimit), 1, 16);
+		Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(values, "placed_shadow_limit", DefaultShadowLimit), 0, 16);
 
 	private static int ConfiguredShadowLimit() =>
 		ParseShadowLimit(Refii.Core.Engine_RefiiConfig.Read(out _));
@@ -86,13 +86,32 @@ public partial class Engine_LightShadowBudget : Node
 	/// <summary>Metres from the eye to a light beyond which it is not kept visible; <c>placed_light_range</c>.</summary>
 	public static float MaxLightDistance = Engine_LevelLights.PlacedLightRange();
 
+	/// <summary>Max metres from eye for visible baked static lights; <c>baked_light_range</c>.</summary>
+	public static float MaxBakedLightDistance = Engine_LevelLights.BakedLightRange();
+
+	/// <summary>Max metres from eye for sampling <c>fable_static_shadow_atlas</c> on baked lights; <c>baked_shadow_range</c>.</summary>
+	public static float MaxBakedShadowDistance = Engine_LevelLights.BakedShadowRange();
+
+	/// <summary>Max Tier-2 quarter-res distant static volumetric shafts; <c>volumetric_far_shaft_limit</c>.</summary>
+	public static int VolumetricFarShaftLimit = ConfiguredVolumetricFarShaftLimit();
+
+	/// <summary>Parses and clamps <c>volumetric_far_shaft_limit</c> from a config dictionary (0..64).</summary>
+	public static int ParseVolumetricFarShaftLimit(IReadOnlyDictionary<string, string> values) =>
+		Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(values, "volumetric_far_shaft_limit", 24), 0, Engine_VolumetricLightShafts.MaxFarLights);
+
+	private static int ConfiguredVolumetricFarShaftLimit() =>
+		ParseVolumetricFarShaftLimit(Refii.Core.Engine_RefiiConfig.Read(out _));
+
 	/// <summary>Reloads lighting and shadow distance parameters from current config.</summary>
 	public static void ReloadConfig()
 	{
 		MaxShadowDistance = Engine_LevelLights.PlacedShadowRange();
 		MaxLightDistance = Engine_LevelLights.PlacedLightRange();
+		MaxBakedLightDistance = Engine_LevelLights.BakedLightRange();
+		MaxBakedShadowDistance = Engine_LevelLights.BakedShadowRange();
 		LightBudget = ConfiguredLightBudget();
 		MaxDynamicEntityShadowLights = ConfiguredShadowLimit();
+		VolumetricFarShaftLimit = ConfiguredVolumetricFarShaftLimit();
 	}
 
 	/// <summary>Debug lever: false hides every placed light regardless of the budget.</summary>
@@ -109,6 +128,15 @@ public partial class Engine_LightShadowBudget : Node
 
 	/// <summary>How long a shadow map takes to arrive or leave, and a budget-evicted on-screen light to fade out.</summary>
 	private const float FadeSeconds = 0.25f;
+
+	/// <summary>Smooth perceptual transition durations when coupled dynamic shadows promote/demote.</summary>
+	public const float CoupledFadeInSeconds = 0.75f;
+	public const float CoupledFadeOutSeconds = 0.45f;
+
+	/// <summary>Smooth volumetric shaft fade-in/out and brief Hi-Z occlusion grace durations.</summary>
+	public const float ShaftFadeInSeconds = 0.25f;
+	public const float ShaftFadeOutSeconds = 0.35f;
+	public const float VolumetricOcclusionGraceSeconds = 0.20f;
 
 	/// <summary>How long an on-screen light takes to ramp up when entering the camera frustum or light budget.</summary>
 	private const float FadeInSeconds = 0.08f;
@@ -164,10 +192,16 @@ public partial class Engine_LightShadowBudget : Node
 		/// <summary>The energy the light is lit at when fully visible (the base_energy meta).</summary>
 		public float BaseEnergy;
 
+		/// <summary>The unscaled (1.0x) Modern base energy before baked-GI dynamic scaling, for volumetric light shafts.</summary>
+		public float UnscaledBaseEnergy;
+
 		/// <summary>Whether the data states CastShadows.</summary>
 		public bool Authored;
 
-		/// <summary>Whether the light is currently enabled by initial/runtime state (<c>refii_runtime_active</c>).</summary>
+		/// <summary>Whether the guest considers the light active (<c>refii_runtime_active</c>), independent of baked-GI hiding.</summary>
+		public bool GuestActive;
+
+		/// <summary>Whether the light is eligible for runtime dynamic lighting (<c>GuestActive</c> and not hidden by baked GI).</summary>
 		public bool RuntimeActive;
 
 		/// <summary>The light zone the fixture was resolved into, 0 unresolved.</summary>
@@ -206,6 +240,33 @@ public partial class Engine_LightShadowBudget : Node
 		/// <summary>Visibility oracle slot tracking this light's volumetric fog envelope under <c>VisibilityCategory.Volumetric</c>.</summary>
 		public int VolumetricSlot;
 
+		/// <summary>Deterministic 64-bit light key and its matching slot in <see cref="Engine_BakedLightTable"/> (-1 if FullyDynamic).</summary>
+		public ulong LightKey;
+		public int BakedSlot;
+		public int TableSlot;
+		public float LastBakedEnergy;
+		public float LastBakedShadowFade;
+		public Vector4 LastAtlasRect;
+		public float LastStatedRange;
+		public float LastGodotEnergy;
+		public float LastGodotShadowOpacity;
+
+		/// <summary>Energy-conserving crossfade share in [0, 1] between baked direct (0.0) and live Godot Light3D (1.0).</summary>
+		public float DynamicProgress;
+		public float DynamicShare;
+		public float DynamicTarget;
+		public bool BakedVisible;
+		public float EyeDist;
+		public float SoftCoreRadius;
+		public float ZoneMaskFloat;
+		public float LastLightOracleFar;
+		public bool MidShaftActive;
+		public bool FarShaftActive;
+		public float NearShaftFade;
+		public float MidShaftFade;
+		public float FarShaftFade;
+		public float VolumetricOccludedTime;
+
 		// This pass.
 		public bool InTree;
 		public Vector3 At;
@@ -222,6 +283,17 @@ public partial class Engine_LightShadowBudget : Node
 		// Per view: when the fixture was last inside the frustum, 0 never.
 		public ulong LightSeen0, LightSeen1, ShadowSeen0, ShadowSeen1;
 	}
+
+	private static StaticLightingContainer? _lastBakedContainer;
+	private static int _lastBakedTableCount = -1;
+
+	/// <summary>Live lighting telemetry counters exposed to diagnostics.</summary>
+	public static int ActiveBakedLightCount { get; private set; }
+	public static int ShadowSkippedBakedLightCount { get; private set; }
+	public static int CoupledDynamicLightCount { get; private set; }
+	public static int ActiveNearShaftCount { get; private set; }
+	public static int ActiveMidShaftCount { get; private set; }
+	public static int ActiveFarShaftCount { get; private set; }
 
 	private struct Candidate
 	{
@@ -250,14 +322,30 @@ public partial class Engine_LightShadowBudget : Node
 
 	private static readonly Candidate[] _shaftCandidates = new Candidate[256];
 
+	private static readonly Candidate[] _midShaftCandidates = new Candidate[256];
+
+	private static readonly Candidate[] _farShaftCandidates = new Candidate[256];
+
 	private static readonly Engine_VolumetricLightShafts.ShaftLightInput[] _shaftInputs =
 		new Engine_VolumetricLightShafts.ShaftLightInput[Engine_VolumetricLightShafts.MaxShaftLights];
+
+	private static readonly Engine_VolumetricLightShafts.ShaftLightInput[] _midShaftInputs =
+		new Engine_VolumetricLightShafts.ShaftLightInput[Engine_VolumetricLightShafts.MaxMidLights];
+
+	private static readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _farShaftInputs =
+		new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxFarLights];
+
+	private static readonly Engine_VolumetricLightShafts.FarVolumetricLightGpu[] _combinedFarShaftInputs =
+		new Engine_VolumetricLightShafts.FarVolumetricLightGpu[Engine_VolumetricLightShafts.MaxFarLights];
 
 	private static readonly Engine_VolumetricLightShafts.MistVolumeSnapshot[] _mistInputs =
 		new Engine_VolumetricLightShafts.MistVolumeSnapshot[Engine_VolumetricLightShafts.MaxMistVolumes];
 
 	private static readonly Engine_VolumetricLightShafts.VolumetricCapsule[] _capsuleInputs =
 		new Engine_VolumetricLightShafts.VolumetricCapsule[Engine_VolumetricLightShafts.MaxCapsules];
+
+	private static int _registryGeneration = -1;
+	private static int _lastSnapshotRegistryGen = -1;
 
 	private static int _metaGeneration = -1;
 
@@ -271,9 +359,27 @@ public partial class Engine_LightShadowBudget : Node
 
 	private static int _cachedShaftCount;
 
+	private static readonly int[] _cachedMidShaftFixtures = new int[Engine_VolumetricLightShafts.MaxMidLights];
+
+	private static int _cachedMidShaftCount;
+
+	private static readonly int[] _cachedFarShaftFixtures = new int[Engine_VolumetricLightShafts.MaxFarLights];
+
+	private static int _cachedFarShaftCount;
+
+	private static int _cachedFullHiZCulledVolumetricShafts;
+
 	private static bool _cachedShaftValid;
 
 	private static int _cachedShaftMax = -1;
+
+	private static float _cachedCloseRange = -1.0f;
+
+	private static float _cachedMidRange = -1.0f;
+
+	private static float _cachedFarRange = -1.0f;
+
+	private static bool _cachedUltraMidHalfRes;
 
 	private static int _cachedShaftFixtureCount = -1;
 
@@ -314,8 +420,6 @@ public partial class Engine_LightShadowBudget : Node
 
 	private static ulong _passFrame = ulong.MaxValue;
 
-	// Strings, not StringNames: a StringName is a native object, and this type's initializer runs
-	// in the test host (ReloadConfig). The metas are read only when the fixture set is rebuilt.
 	private const string AuthoredShadowName = Engine_LevelLights.AuthoredShadowMeta;
 
 	private const string BaseEnergyName = Engine_LevelLights.BaseEnergyMeta;
@@ -324,9 +428,50 @@ public partial class Engine_LightShadowBudget : Node
 
 	private const string RuntimeActiveName = Engine_LevelLights.RuntimeActiveMeta;
 
+	private static StringName? _authoredShadowSn;
+	private static StringName? _baseEnergySn;
+	private static StringName? _volumetricFogScaleSn;
+	private static StringName? _runtimeActiveSn;
+
+	private static bool HasMetaCached(Node node, string name, ref StringName? cache)
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return node.HasMeta(name);
+		}
+		cache ??= new StringName(name);
+		return node.HasMeta(cache);
+	}
+
+	private static Variant GetMetaCached(Node node, string name, ref StringName? cache)
+	{
+		if (Refii.Core.Engine_AppRoot.IsTestHost)
+		{
+			return node.GetMeta(name);
+		}
+		cache ??= new StringName(name);
+		return node.GetMeta(cache);
+	}
+
 	/// <summary>Current smooth visibility fade factor in [0, 1] for <paramref name="light"/>.</summary>
-	public static float VisibilityFactorOf(Light3D light) =>
-		VisibilityLevel.TryGetValue(light, out float level) ? level : (light.Visible ? 1.0f : 0.0f);
+	public static float VisibilityFactorOf(Light3D light)
+	{
+		if (Engine_LevelStaticLighting.HasActiveBakedLights &&
+		    _index.TryGetValue(light, out int i) && (uint)i < (uint)_count && _fixtures[i].BakedSlot >= 0)
+		{
+			return _fixtures[i].DynamicShare;
+		}
+
+		return VisibilityLevel.TryGetValue(light, out float level) ? level : (light.Visible ? 1.0f : 0.0f);
+	}
+
+	/// <summary>Returns true when <paramref name="light"/> is currently illuminated via <see cref="Engine_BakedLightTable"/>.</summary>
+	public static bool IsBakedFixtureVisible(Light3D light) =>
+		Engine_LevelStaticLighting.HasActiveBakedLights &&
+		_index.TryGetValue(light, out int i) &&
+		(uint)i < (uint)_count &&
+		_fixtures[i].BakedSlot >= 0 &&
+		_fixtures[i].BakedVisible;
 
 	private static float BaseEnergyOf(Light3D light)
 	{
@@ -339,8 +484,8 @@ public partial class Engine_LightShadowBudget : Node
 	}
 
 	private static float ReadBaseEnergy(Light3D light) =>
-		light.HasMeta(BaseEnergyName)
-			? (float)light.GetMeta(BaseEnergyName).AsDouble()
+		HasMetaCached(light, BaseEnergyName, ref _baseEnergySn)
+			? (float)GetMetaCached(light, BaseEnergyName, ref _baseEnergySn).AsDouble()
 			: light.LightEnergy;
 
 	public override void _Ready() => ProcessPriority = 550;
@@ -411,13 +556,17 @@ public partial class Engine_LightShadowBudget : Node
 	}
 
 	/// <summary>
-	/// Computes tight volumetric shaft Hi-Z probe half-extents and surface near-guard for a volumetric
-	/// light fixture under <see cref="Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Volumetric"/>. Pure.
+	/// Computes the Hi-Z bounding-box probe half-extent and near-camera bypass guard for a
+	/// volumetric light shaft source under <see cref="Refii.Core.Engine_VisibilityOracle.VisibilityCategory.Volumetric"/>.
+	/// Intentionally inflated relative to surface point probes with a generous near guard so
+	/// scattering spheres cannot flicker when walking past doorframes, pillars, or corners. Pure.
 	/// </summary>
 	public static (float ProbeHalfExtent, float NearGuardMetres) ComputeVolumetricHiZProbe(float range)
 	{
-		float probeHalf = Math.Clamp(MathF.Max(0.5f, range) * 0.45f, 1.0f, 4.0f);
-		return (probeHalf, 1.0f);
+		float safeRange = MathF.Max(1.0f, range);
+		float probeHalf = Math.Clamp(safeRange * 0.70f, 2.0f, 7.0f);
+		float nearGuard = Math.Clamp(safeRange * 0.40f, 2.5f, 6.0f);
+		return (probeHalf, nearGuard);
 	}
 
 	/// <summary>Returns true when a fixture's light core probe is confirmed behind solid walls by the Hi-Z oracle.</summary>
@@ -425,6 +574,14 @@ public partial class Engine_LightShadowBudget : Node
 		visibilitySlot >= 0 &&
 		Refii.Core.Engine_VisibilityOracle.Query(visibilitySlot) ==
 		Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded;
+
+	/// <summary>
+	/// Prevents self-occlusion when the camera stands inside or adjacent to a fixture's active
+	/// illumination sphere (<c>distance &lt;= range * 0.90</c>), while preserving full GPU Hi-Z occlusion
+	/// for lights beyond that radius. Pure helper for headless tests.
+	/// </summary>
+	public static bool ShouldCullLightByHiZ(float distance, float range, bool oracleOccluded) =>
+		oracleOccluded && distance > range * 0.90f;
 
 	private static int SaturatingAdd(int a, int b) => a > int.MaxValue - b ? int.MaxValue : a + b;
 
@@ -467,6 +624,7 @@ public partial class Engine_LightShadowBudget : Node
 		_viewsLast = 0;
 		_wantedCount = 0;
 		_cachedShaftCount = 0;
+		_cachedFarShaftCount = 0;
 		_cachedShaftValid = false;
 	}
 

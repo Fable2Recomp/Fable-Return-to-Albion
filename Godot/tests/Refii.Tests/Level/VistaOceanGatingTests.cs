@@ -80,4 +80,53 @@ public class VistaOceanGatingTests
         AssertThat(Engine_LevelScene.AllowsVistaOcean(entry)).IsEqual(expectedVistaOcean);
         AssertThat(Engine_LevelScene.AllowsCoastalSurf(entry)).IsEqual(expectedCoastalSurf);
     }
+
+    [TestCase("albion/bowerstonecastle", "albion", true)]
+    [TestCase("albion/bowerstoneindustrial", "albion", true)]
+    [TestCase("albion/brightwallvillage", "albion", true)]
+    [TestCase("optional/driftwood", "optional", true)]
+    [TestCase("maps/bowerstonecastlemap", "maps", false)]
+    [TestCase("maps/worldmap", "maps", false)]
+    public void TestFable3AllowsVistaOceanAndDisablesCoastalSurf(string levelPath, string world, bool expectedVista)
+    {
+        Refii.Core.Engine_Title prev = Refii.Core.Engine_Title.Active;
+        Refii.Core.Engine_Title.Active = Refii.Core.Engine_Title.Fable3;
+        try
+        {
+            var entry = new LevelEntry
+            {
+                World = world,
+                LevelPath = levelPath,
+                Name = levelPath,
+                Group = world,
+            };
+
+            AssertThat(Engine_LevelScene.AllowsVistaOcean(entry)).IsEqual(expectedVista);
+            AssertThat(Engine_LevelScene.AllowsCoastalSurf(entry)).IsFalse();
+        }
+        finally
+        {
+            Refii.Core.Engine_Title.Active = prev;
+        }
+    }
+
+    [TestCase]
+    public void TestComputeVistaOceanLocalYAppliesOffsetAndElevationDrop()
+    {
+        // Near water (|76.21 - 77.0| = 0.79 -> drop clamped at -0.1, delta from baked -0.1 = 0).
+        AssertThat(Engine_LevelScene.ComputeVistaOceanLocalY(76.21f, 0f, 77f)).IsEqualApprox(0f, 1e-4f);
+
+        // Positive OceanWaterHeightOffset near water (e.g. Bowerstone Industrial +2.6).
+        AssertThat(Engine_LevelScene.ComputeVistaOceanLocalY(53.50f, 2.60f, 56f)).IsEqualApprox(2.60f, 1e-4f);
+
+        // Elevated view (e.g. Bowerstone Castle hero floor 126.57 vs ocean 76.21 -> dY = 50.36 -> drop = -50.36/30).
+        float expectedElevated = (-50.36f / 30f) + 0.1f;
+        AssertThat(Engine_LevelScene.ComputeVistaOceanLocalY(76.21f, 0f, 126.57f)).IsEqualApprox(expectedElevated, 1e-3f);
+
+        // Extreme elevation clamps drop to -3.0 (-2.9 relative to baked -0.1).
+        AssertThat(Engine_LevelScene.ComputeVistaOceanLocalY(76.21f, 0f, 500f)).IsEqualApprox(-2.9f, 1e-4f);
+
+        // Null camera returns pure height offset.
+        AssertThat(Engine_LevelScene.ComputeVistaOceanLocalY(53.50f, 2.60f, null)).IsEqualApprox(2.60f, 1e-4f);
+    }
 }

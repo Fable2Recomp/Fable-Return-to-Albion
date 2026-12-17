@@ -1515,6 +1515,16 @@ public static class Engine_ModelSelfAo
 		selfAo = Array.Empty<float>();
 		try
 		{
+			string fileName = Path.GetFileName(path);
+			if (!string.IsNullOrEmpty(fileName) &&
+			    Refii.Lighting.Engine_BakePackResolver.TryReadPrebakedBytes(
+				    Refii.Lighting.BakeAssetKind.ModelSelfAo, fileName, out byte[]? packBytes, out _, out _) &&
+			    packBytes is not null &&
+			    TryDeserialize(packBytes, expectedVertexCount, out selfAo))
+			{
+				return true;
+			}
+
 			if (!File.Exists(path))
 			{
 				return false;

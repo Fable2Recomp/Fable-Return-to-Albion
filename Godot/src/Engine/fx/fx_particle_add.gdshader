@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode blend_add, cull_disabled, depth_draw_never, unshaded, shadows_disabled, fog_disabled;
 
 #include "res://src/Engine/fx/fx_billboard.gdshaderinc"
+#include "res://src/Engine/core/fable_hdr_emissive.gdshaderinc"
 
 uniform sampler2D fx_tex : hint_default_white, filter_linear, repeat_disable;
 uniform float fx_alpha_ref = 1.0;
@@ -53,7 +54,8 @@ void fragment() {
 			dist_fade = mix(1.0, 0.35, t * t * (3.0 - 2.0 * t));
 		}
 
-		vec3 tex_rgb = is_pbr ? texel.rgb : (texel.rgb * texel.rgb * mix(1.0, max(fable_emission_boost, 1.0), dist_fade));
+		float eff_boost = mix(1.0, max(fable_emission_boost, 1.0), dist_fade);
+		vec3 tex_rgb = is_pbr ? texel.rgb : fable_legacy_emissive_hdr(texel.rgb * texel.rgb, eff_boost);
 		vec3 rgb = max(COLOR.a * COLOR.rgb * tex_rgb * dist_fade, vec3(0.0));
 		ALBEDO = rgb * fade;
 		ALPHA = mix(1.0, texel.a * COLOR.a * fade, fx_src_alpha);

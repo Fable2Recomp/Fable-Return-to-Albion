@@ -243,6 +243,34 @@ public static class Engine_SkyEnvironment
     /// <summary>The most recently published <see cref="AtmosphereState"/> for the standing region.</summary>
     public static AtmosphereState? LastAtmosphereState => _lastAtmosphereState;
 
+    /// <summary>
+    /// Computes the Modern outdoor aerial-perspective strength packed into <c>atmos_range.w</c>
+    /// (<c>0</c> in Classic/Fable or sky-less interiors; <c>1.0</c> in clear outdoor levels;
+    /// smoothly reduced to <c>0.25</c> in heavy swamp fog so dense fog still envelops far hills).
+    /// Pure.
+    /// </summary>
+    public static float ComputeAerialPerspectiveStrength(AtmosphereState state, bool modernModel, bool hasSky)
+    {
+        if (!modernModel || !hasSky || !state.HasFog || state.ScatteringMisc[0] >= 500000f)
+        {
+            return 0f;
+        }
+
+        float past = 150f - state.ScatteringMisc[0];
+        float fogAt150 = 0f;
+        if (past > 0f && state.FogOpticalDepthAtFar > 0f && state.FogRecipFarRange > 0f)
+        {
+            float t = MathF.Min(past, Engine_SkyAtmosphere.MaxFogDistance) * state.FogRecipFarRange;
+            float depth = state.FogOpticalDepthAtFar * MathF.Pow(t, state.FogExponent);
+            float betaG = state.BetaRayleigh[1] + state.BetaMie[1];
+            fogAt150 = 1f - MathF.Exp(-betaG * depth);
+        }
+
+        float u = Math.Clamp((fogAt150 - 0.55f) / (0.90f - 0.55f), 0f, 1f);
+        float heavyFog = u * u * (3f - (2f * u));
+        return Math.Clamp(0.25f + (0.75f * (1f - heavyFog)), 0.25f, 1f);
+    }
+
     /// <summary>Publishes one atmosphere update, including guarded immutable near-fog endpoints.</summary>
     /// <param name="frame">The evaluated sky orientation used by the dome and fog.</param>
     /// <param name="theme">The resolved region theme; the supplied state already contains its fog curve.</param>
@@ -250,7 +278,14 @@ public static class Engine_SkyEnvironment
     /// <param name="lut">The in-scatter texture shared with the dome.</param>
     /// <param name="report">False for the continuous tick, which would print every change.</param>
     public static void ApplyAtmosphereGlobals(
-        SkyFrame frame, SkyTheme theme, AtmosphereState state, ImageTexture lut, bool report)
+        SkyFrame frame, SkyTheme theme, AtmosphereState state, ImageTexture lut, bool report) =>
+        ApplyAtmosphereGlobals(
+            frame, theme, state, lut, report,
+            hasSky: !Refii.Lighting.Engine_LightingFrame.CurrentInterior);
+
+    /// <inheritdoc cref="ApplyAtmosphereGlobals(SkyFrame, SkyTheme, AtmosphereState, ImageTexture, bool)"/>
+    public static void ApplyAtmosphereGlobals(
+        SkyFrame frame, SkyTheme theme, AtmosphereState state, ImageTexture lut, bool report, bool hasSky)
     {
         _lastAtmosphereState = state;
 
@@ -262,7 +297,13 @@ public static class Engine_SkyEnvironment
             state.BetaRayleigh[1] + state.BetaMie[1],
             state.BetaRayleigh[2] + state.BetaMie[2]);
         var curve = new Vector3(state.FogOpticalDepthAtFar, state.FogRecipFarRange, state.FogExponent);
-        var range = new Vector4(state.ScatteringMisc[0], Engine_SkyAtmosphere.MaxFogDistance, state.ScatteringMisc[2], 0f);
+        float aerialStrength = ComputeAerialPerspectiveStrength(
+            state, Refii.Lighting.Engine_LightingFrame.ModernModel, hasSky);
+        var range = new Vector4(
+            state.ScatteringMisc[0],
+            Engine_SkyAtmosphere.MaxFogDistance,
+            state.ScatteringMisc[2],
+            aerialStrength);
         bool hasFog = state.HasFog;
         NearFogSnapshot nearFog = Engine_NearFogKnots.Create(hasFog, beta.X, beta.Y, beta.Z,
             curve.X, curve.Y, curve.Z, range.Y);
@@ -294,11 +335,14 @@ public static class Engine_SkyEnvironment
         RenderingServer.GlobalShaderParameterSet(AtmosCloseFogName, new Vector3(
             state.FogCloseColour[0], state.FogCloseColour[1], state.FogCloseColour[2]));
 
-        RenderingServer.GlobalShaderParameterSet(AtmosRangeName, new Vector4(
-            state.ScatteringMisc[0],
-            Engine_SkyAtmosphere.MaxFogDistance,
-            state.ScatteringMisc[2],
-            0f));
+        RenderingServer.GlobalShaderParameterSet(AtmosRangeName, range);
+
+        // Publish sky Rayleigh and Mie betas unconditionally so fable_atmosphere.gdshaderinc always
+        // has live sky extinction coefficients even under dynamic_sky_and_weather or sky_dome_globals = false.
+        RenderingServer.GlobalShaderParameterSet(SkyBetaRayleighName, new Vector3(
+            state.BetaRayleigh[0], state.BetaRayleigh[1], state.BetaRayleigh[2]));
+        RenderingServer.GlobalShaderParameterSet(SkyBetaMieName, new Vector3(
+            state.BetaMie[0], state.BetaMie[1], state.BetaMie[2]));
 
         RenderingServer.GlobalShaderParameterSet(AtmosCurveName, new Vector3(
             state.FogOpticalDepthAtFar, state.FogRecipFarRange, state.FogExponent));
@@ -598,4 +642,6 @@ public static class Engine_SkyEnvironment
     private static readonly StringName AtmosCurveName = "atmos_curve";
     private static readonly StringName AtmosFactorsName = "atmos_factors";
     private static readonly StringName AtmosFogOnName = "atmos_fog_on";
+    private static readonly StringName SkyBetaRayleighName = Engine_SkyGlobals.BetaRayleighGlobal;
+    private static readonly StringName SkyBetaMieName = Engine_SkyGlobals.BetaMieGlobal;
 }

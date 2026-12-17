@@ -70,4 +70,57 @@ public class PaintedEnvThemeTests
 		AssertFloat(folded.MainLightColour[0]).IsEqualApprox(0.75f, 1e-5f);
 		AssertFloat(folded.AmbientColour[2]).IsEqualApprox(0.3f, 1e-5f);
 	}
+
+	private static string FloatParam(string name, float v) =>
+		$"<ThemeParam Name=\"{name}\" param_type=\"float\"><TimelineItem><Time type=\"float\">0.000000 0</Time>" +
+		$"<Value type=\"float\">{v.ToString(System.Globalization.CultureInfo.InvariantCulture)}</Value>" +
+		"</TimelineItem></ThemeParam>";
+
+	private static string TexParam(string name, string texPath) =>
+		$"<ThemeParam Name=\"{name}\" param_type=\"texture\"><TimelineItem><Time type=\"float\">0.000000 0</Time>" +
+		$"<TexturePath>{texPath}</TexturePath></TimelineItem></ThemeParam>";
+
+	[TestCase]
+	public void EnvThemeWaterExtractsAndFoldsOnlyStatedFields()
+	{
+		var files = new Dictionary<string, byte[]>
+		{
+			[Engine_EnvThemeFile.MapPath] = Encoding.ASCII.GetBytes(
+				"Version=1\r\n576DCF9A\r\nEnvThemeBase\r\nnewenvironmentthemes\\EnvThemeBase.envtheme\r\nTrue\r\n" +
+				"9EC122A5\r\nVistaVariant\r\nnewenvironmentthemes\\region_final\\VistaVariant.envtheme\r\nFalse\r\n"),
+			["newenvironmentthemes/envthemebase.envtheme"] = Theme(5f,
+				FloatParam("Disable Vista Water", 0f) +
+				FloatParam("Ocean Water Height Offset", 2.6f) +
+				FloatParam("Water Reflection Strength", 0.95f) +
+				FloatParam("Water Glittering Scatter Factor", 0.16f) +
+				FloatParam("Water Glittering Strength", 1.5f) +
+				FloatParam("Water Glittering Shininess", 440f) +
+				FloatParam("Water Colour Extinction Depth Red", 2f) +
+				FloatParam("Water Colour Extinction Depth Green", 8f) +
+				FloatParam("Water Colour Extinction Depth Blue", 16f) +
+				TexParam("Water Normal Map", @"globals\engine\textures\test\WaterNormalmap01.tex")),
+			["newenvironmentthemes/region_final/vistavariant.envtheme"] = Theme(2f,
+				FloatParam("Ocean Water Height Offset", -2.6f)),
+		};
+
+		List<byte[]> chain = Chain(files);
+		AssertBool(Engine_ThemeTimeline.TryExtractWaterBlended(chain, 0.5f, out WaterTheme level)).IsTrue();
+		AssertFloat(level[WaterThemeParam.DisableVistaWater]).IsEqualApprox(0f, 1e-5f);
+		AssertFloat(level[WaterThemeParam.OceanWaterHeightOffset]).IsEqualApprox(2.6f, 1e-5f);
+		AssertFloat(level[WaterThemeParam.ReflectionStrength]).IsEqualApprox(0.95f, 1e-5f);
+		AssertFloat(level[WaterThemeParam.GlitterPower]).IsEqualApprox(440f, 1e-4f);
+		AssertBool(level.HasNormalMap).IsTrue();
+		AssertInt((int)level.NormalMapHash).IsNotEqual(0);
+		AssertBool(level[WaterThemeParam.ShallowB] > level[WaterThemeParam.ShallowR]).IsTrue();
+
+		AssertBool(Engine_ThemeTimeline.TryExtractWaterBlended(chain, 0.5f, NoLightId, out WaterTheme painted)).IsTrue();
+		AssertBool(painted.Stated[WaterThemeParam.OceanWaterHeightOffset]).IsTrue();
+		AssertBool(painted.Stated[WaterThemeParam.DisableVistaWater]).IsFalse();
+		AssertBool(painted.Stated[WaterThemeParam.ShallowR]).IsFalse();
+		AssertFloat(painted[WaterThemeParam.OceanWaterHeightOffset]).IsEqualApprox(-2.6f, 1e-5f);
+
+		WaterTheme folded = Engine_WaterTheme.FoldPainted(level, painted, 0.5f);
+		AssertFloat(folded[WaterThemeParam.OceanWaterHeightOffset]).IsEqualApprox(0f, 1e-5f);
+		AssertFloat(folded[WaterThemeParam.ReflectionStrength]).IsEqualApprox(0.95f, 1e-5f);
+	}
 }

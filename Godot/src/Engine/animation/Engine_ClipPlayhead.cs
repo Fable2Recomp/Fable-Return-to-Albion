@@ -85,7 +85,7 @@ public sealed class Engine_ClipPlayhead
 	/// step ahead of its frame, and a clip that paused re-anchors on the frame's tick.
 	/// </remarks>
 	public void Observe(double previous, double current, uint tick, double length, bool loop, bool cut,
-		double drawTick)
+		double drawTick, bool network = false)
 	{
 		if (Started && previous == _statedPrevious && current == _current)
 		{
@@ -97,6 +97,7 @@ public sealed class Engine_ClipPlayhead
 		double rawPrevious = previous;
 		double stamp = tick;
 		double span = 1.0;
+		bool setTimeCut = false;
 		if (Started && cut && previous == current && (tick > _stamp || current != _current))
 		{
 			if (System.Math.Abs(Rate) > 1e-3)
@@ -122,9 +123,23 @@ public sealed class Engine_ClipPlayhead
 				stamp = System.Math.Clamp(_stamp + 1.0, tick, tick + 1.0);
 			}
 		}
+		else if (Started && !cut && !network && tick <= _stamp + 1.0 &&
+			!(rawPrevious == 0.0 && current > 1.5 / TicksPerSecond) &&
+			(Refii.Camera.Engine_CutsceneShot.Holds(true) ||
+			 (!_loop && System.Math.Abs(Gap(previous - _current)) > 0.5 / TicksPerSecond)) &&
+			System.Math.Abs(Gap(previous - _current)) > 1e-3)
+		{
+			// On a consecutive tick (no missed tick), a local clip's `previous` always equals the
+			// prior tick's `current` unless the guest explicitly called `SetTime` (e.g. Fable 3's
+			// `Refii_ActionAnim_UpdateClipTimeWithCuts` 0x82235A68 calls `SetTime(t - 1/30); SetTime(t)`
+			// across a cinematic camera cut). Snap across genuine cuts/cutscenes, never on
+			// normal 15 Hz looping locomotion micro-deltas.
+			cut = true;
+			setTimeCut = true;
+		}
 
 		double step;
-		if ((!Started || System.Math.Abs(_current) > 1e-4) && !cut && rawPrevious == 0.0 && current > 1.5 / TicksPerSecond)
+		if ((!Started || (!_loop && System.Math.Abs(_current) > 1e-4)) && !cut && rawPrevious == 0.0 && current > 1.5 / TicksPerSecond)
 		{
 			// A newly spawned locomotion footstep leaf (`WalkFootstep` / `WalkFootstepMirror`) or
 			// phase-offset clip enters mid-stride (`current = 0.177 .. 0.256s` or higher) while its
@@ -143,6 +158,10 @@ public sealed class Engine_ClipPlayhead
 			{
 				step = 0.0;
 				cut = true;
+			}
+			else if (setTimeCut && step > 0.0 && step < 0.75 / TicksPerSecond && Rate > 0.1)
+			{
+				step = Rate / TicksPerSecond;
 			}
 		}
 

@@ -1,5 +1,6 @@
 const float FABLE_SKY_TZENITH_RAYLEIGH = 150.0;
 const float FABLE_SKY_TZENITH_MIE = 100.0;
+global uniform float fable_unified;
 
 vec3 fable_sky_inscatter(
 		vec3 ray_engine,
@@ -24,7 +25,13 @@ vec3 fable_sky_inscatter(
 
 	vec3 tau = (beta_rayleigh * depth_rayleigh) + (beta_mie * depth_mie);
 	vec3 extinction = exp2(-tau * 1.442695);
-	return (vec3(1.0) - extinction) * scatter;
+	vec3 result = (vec3(1.0) - extinction) * scatter;
+	if (fable_unified > 0.5) {
+		float zenith_t = smoothstep(0.05, 0.75, clamp(ray_n.z, 0.0, 1.0));
+		float lum = dot(result, vec3(0.2125, 0.7154, 0.0721));
+		result = max(vec3(lum) + (result - vec3(lum)) * mix(1.0, 1.22, zenith_t), vec3(0.0));
+	}
+	return result;
 }
 
 // THE THEME'S SKY OVERLAYS (Engine_SkyOverlay): two painted skies cross-faded by the theme blend,
@@ -52,5 +59,9 @@ vec3 fable_sky_overlaid(vec3 godot_dir, vec3 scattering) {
 	vec4 first = textureLod(fable_sky_overlay0, uv, 0.0);
 	vec4 second = textureLod(fable_sky_overlay1, uv, 0.0);
 	vec3 painted = mix(first.rgb * first.rgb, second.rgb * second.rgb, fable_sky_overlay.x);
+	if (fable_unified > 0.5) {
+		float painted_luma = dot(painted, vec3(0.2125, 0.7154, 0.0721));
+		painted = max(vec3(painted_luma) + (painted - vec3(painted_luma)) * 1.28, vec3(0.0)) * 1.75;
+	}
 	return mix(scattering, painted, mix(first.a, second.a, fable_sky_overlay.x));
 }

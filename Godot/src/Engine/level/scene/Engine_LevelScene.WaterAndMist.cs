@@ -580,7 +580,8 @@ public static partial class Engine_LevelScene
                 $"[baked] {level}: {Engine_LevelBakedLighting.Describe(bakedLightmaps, probeField)}");
             bool shadowsReady = Engine_LevelShadowMaps.LoadOrClear(level, bakedGdbPath);
             bool aoReady = Engine_LevelAmbientOcclusion.LoadOrClear(level, bakedGdbPath);
-            needLightingBake = !shadowsReady || !aoReady;
+            bool giReady = Engine_LevelStaticLighting.LoadOrClear(level, bakedGdbPath);
+            needLightingBake = !shadowsReady || !aoReady || !giReady;
             if (!needLightingBake)
             {
                 // Up-to-date cache hit: record the active scenario immediately.
@@ -588,7 +589,7 @@ public static partial class Engine_LevelScene
             }
             else
             {
-                GD.Print($"[level] {level}: static lighting cache miss (shadowsReady={shadowsReady}, aoReady={aoReady}) -> baking asynchronously during load");
+                GD.Print($"[level] {level}: static lighting cache miss (shadowsReady={shadowsReady}, aoReady={aoReady}, giReady={giReady}) -> baking asynchronously during load");
             }
         }
         else
@@ -596,6 +597,7 @@ public static partial class Engine_LevelScene
             Engine_LevelShadowPrebuild.ClearActiveScenario();
             Engine_LevelShadowMaps.LoadOrClear(level, string.Empty);
             Engine_LevelAmbientOcclusion.LoadOrClear(level, string.Empty);
+            Engine_LevelStaticLighting.LoadOrClear(level, string.Empty);
         }
 
         Mark("baked-lighting");
@@ -1214,11 +1216,11 @@ public static partial class Engine_LevelScene
                     1f / ((heights.Height - 1) * heights.Spacing));
             }
             if (owned is { Width: > 1, Height: > 1 } oceanGridCandidate &&
-                (oceanGrid is null || waterPath == oceanFile))
+                oceanGrid is null)
             {
                 oceanGrid = oceanGridCandidate;
             }
-            if (terrainTexture is not null && (oceanTerrainTexture is null || waterPath == oceanFile))
+            if (terrainTexture is not null && oceanTerrainTexture is null)
             {
                 oceanTerrainTexture = terrainTexture;
                 oceanTerrainBounds = terrainBounds;
@@ -1230,9 +1232,9 @@ public static partial class Engine_LevelScene
             {
                 WaterBody body = scene.Bodies[i];
 
-                // The first file with bodies states the ocean, at the LOWEST of ALL its bodies
-                // (the guest's min over every body's box) — buried ones included.
-                if ((oceanFile.Length == 0 || oceanFile == waterPath) && float.IsFinite(body.BaseHeight) &&
+                // Pick the strictly lowest body across ALL stated .water files (matching Fable 3
+                // 0x82189B08; verified to match every Fable 2 coastal level as well) — buried ones included.
+                if (float.IsFinite(body.BaseHeight) &&
                     (oceanBody is null || body.BaseHeight < oceanBody.BaseHeight))
                 {
                     oceanBody = body;
@@ -1503,6 +1505,7 @@ public static partial class Engine_LevelScene
             if (classic is not null)
             {
                 classic.Name = VistaOceanNodeName;
+                classic.SetMeta(VistaOceanBaseHeightMeta, body.BaseHeight);
                 container.AddChild(classic);
                 GD.Print($"[water] {level}: vista ocean on SKY_OCEANWATER at {guestHeight:0.###} from {waterPath}");
                 return;
@@ -1561,6 +1564,7 @@ public static partial class Engine_LevelScene
             MaterialOverride = material,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
+        node.SetMeta(VistaOceanBaseHeightMeta, body.BaseHeight);
         container.AddChild(node);
         GD.Print($"[water] {level}: vista ocean at {height:0.###} from {waterPath}, ±{VistaOceanHalfExtent} around ({centre.X:0.#}, {centre.Z:0.#})");
     }

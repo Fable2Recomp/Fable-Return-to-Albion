@@ -32,7 +32,7 @@ public partial class GameStartup : Node
 	private const int VideoLayer = 146;
 
 	/// <summary>The launcher's Skip intro videos setting. Off unless the player turns it on.</summary>
-	public const string SkipVideosKey = "android_skip_intro_videos";
+	public const string SkipVideosKey = "skip_intro_videos";
 
 	private bool _skip;
 

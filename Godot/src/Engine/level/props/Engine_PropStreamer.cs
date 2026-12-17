@@ -64,11 +64,10 @@ public partial class Engine_PropStreamer : Node3D
     {
         Refii.Core.Engine_RefiiConfig.OnConfigChanged += (name, _) =>
         {
-            if (name.Equals("prop_cull_distance_scale", StringComparison.OrdinalIgnoreCase))
-            {
-                UpdateAllVisibilityRanges();
-            }
-            else if (Engine_TreeReach.RefreshLive(name))
+            if (name.Equals("prop_cull_distance_scale", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("prop_cull_min_pixels", StringComparison.OrdinalIgnoreCase) ||
+                Engine_PropDrawRange.RefreshLive(name) ||
+                Engine_TreeReach.RefreshLive(name))
             {
                 UpdateAllVisibilityRanges();
             }
@@ -257,8 +256,8 @@ public partial class Engine_PropStreamer : Node3D
         public static readonly PrefetchJob Empty = new(0);
     }
 
-    /// <summary>`prop_cull_min_pixels`: a prop's on-screen height below which it stops drawing; 0 never culls.</summary>
-    private static readonly float CullMinPixels = ReadCullMinPixels();
+    /// <summary>`prop_cull_min_pixels`: a prop's on-screen height below which it stops drawing; 0 never culls. Live.</summary>
+    private static float CullMinPixels => ReadCullMinPixels();
 
     /// <summary>Pixels per metre at one metre on a 1080-line display with a 75° vertical fov.</summary>
     private const float PixelsPerMetreAtOneMetre = 1080f / (2f * 0.76733f);
@@ -269,20 +268,35 @@ public partial class Engine_PropStreamer : Node3D
     /// <summary>A batch whose bounds span more than this keeps drawing: the range is measured to the bounds' centre.</summary>
     private const float CompactBatchMetres = 30f;
 
-    private static float ReadCullMinPixels()
+    private static int _cullMinPixelsGen = -1;
+    private static float _cullMinPixels = 4f;
+
+    public static float ReadCullMinPixels()
     {
+        int gen = Refii.Core.Engine_Switches.Generation;
+        if (_cullMinPixelsGen == gen)
+        {
+            return _cullMinPixels;
+        }
+
+        float resolved = 4f;
         try
         {
-            return Refii.Core.Engine_RefiiConfig.Read(out _).TryGetValue("prop_cull_min_pixels", out string? v) &&
+            if (Refii.Core.Engine_RefiiConfig.Read(out _).TryGetValue("prop_cull_min_pixels", out string? v) &&
                 float.TryParse(v.Trim(), System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out float pixels)
-                ? MathF.Max(0f, pixels)
-                : 4f;
+                    System.Globalization.CultureInfo.InvariantCulture, out float pixels) && float.IsFinite(pixels))
+            {
+                resolved = MathF.Max(0f, pixels);
+            }
         }
         catch (Exception)
         {
-            return 4f;
+            resolved = 4f;
         }
+
+        _cullMinPixels = resolved;
+        _cullMinPixelsGen = gen;
+        return resolved;
     }
 
     private static int _cullScaleGen = -1;
@@ -624,6 +638,13 @@ public partial class Engine_PropStreamer : Node3D
 
     private static readonly Dictionary<string, object> InFlight = new();
 
+    /// <summary>
+    /// Returns true when a cached negative failure should short-circuit <see cref="Resolve"/>.
+    /// Header-only streaming stubs are excluded so models retry once streaming banks mount.
+    /// </summary>
+    internal static bool ShouldReturnCachedFailure(bool hasFailure, bool isHeaderOnly) =>
+        hasFailure && !isHeaderOnly;
+
     private static (bool Present, string Reason) FailureOf(string path)
     {
         lock (Cache)
@@ -664,8 +685,8 @@ public partial class Engine_PropStreamer : Node3D
                 return cached;
             }
 
-            if (Failed.ContainsKey(virtualPath) && !HeaderOnly.Contains(virtualPath) &&
-                Failed.TryGetValue(virtualPath, out (bool Present, string Reason) failure))
+            if (Failed.TryGetValue(virtualPath, out (bool Present, string Reason) failure) &&
+                ShouldReturnCachedFailure(true, HeaderOnly.Contains(virtualPath)))
             {
                 present = failure.Present;
                 reason = failure.Reason;
@@ -698,7 +719,8 @@ public partial class Engine_PropStreamer : Node3D
                     return cached;
                 }
 
-                if (Failed.TryGetValue(virtualPath, out (bool Present, string Reason) failure))
+                if (Failed.TryGetValue(virtualPath, out (bool Present, string Reason) failure) &&
+                    ShouldReturnCachedFailure(true, HeaderOnly.Contains(virtualPath)))
                 {
                     present = failure.Present;
                     reason = failure.Reason;

@@ -33,7 +33,7 @@ layout(set = 0, binding = 3) uniform sampler2DArray sprite_tex;
 layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	int count;
-	float pad0;
+	float hdr_boost;
 	vec4 depth;
 	vec4 water_plane;
 } push;
@@ -97,5 +97,6 @@ void main() {
 		}
 	}
 
-	imageStore(dst_image, coord, vec4(max(sum, vec3(0.0)), 0.0));
+	float halo_boost = max(push.hdr_boost, 1.0);
+	imageStore(dst_image, coord, vec4(max(sum * halo_boost, vec3(0.0)), 0.0));
 }

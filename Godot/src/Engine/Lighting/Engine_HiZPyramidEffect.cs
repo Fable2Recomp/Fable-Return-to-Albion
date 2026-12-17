@@ -31,6 +31,12 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
     /// </summary>
     public static Action<RenderingDevice, Rid, Vector2I, int, Projection>? OnHiZPyramidReady;
 
+    private static readonly Rid[] LatestPyramids = new Rid[2];
+
+    /// <summary>Returns the latest built Hi-Z pyramid texture RID for <paramref name="view"/> on the render thread.</summary>
+    public static Rid GetLatestPyramidRdRid(int view) =>
+        (uint)view < (uint)LatestPyramids.Length ? LatestPyramids[view] : default;
+
     /// <summary>View index: 0 for primary camera, 1 for split-screen second camera.</summary>
     public int View { get; set; }
 
@@ -309,6 +315,10 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
 
     private void RetirePyramidTargets()
     {
+        if ((uint)View < (uint)LatestPyramids.Length && LatestPyramids[View] == _hizTex)
+        {
+            LatestPyramids[View] = default;
+        }
         for (int i = 0; i < _mipViews.Length; i++)
         {
             if (_mipViews[i].IsValid)
@@ -500,7 +510,11 @@ public partial class Engine_HiZPyramidEffect : CompositorEffect
             }
         }
 
-        // Notify R4 GPU indirect foliage subscriber for primary view.
+        // Notify R4 GPU indirect foliage subscriber for primary view and publish latest Hi-Z texture RID.
+        if ((uint)View < (uint)LatestPyramids.Length)
+        {
+            LatestPyramids[View] = _hizTex;
+        }
         if (View == 0)
         {
             OnHiZPyramidReady?.Invoke(_rd, _hizTex, _hizSize, _mipCount, viewProj);

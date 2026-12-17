@@ -244,13 +244,13 @@ public static class Engine_GroundShading
     public static IEnumerable<string> ProcessDefines() => Chosen.Value;
 }
 
-/// <summary>Skinned-character lite specialisations (<c>android_character_*</c>).</summary>
+/// <summary>Skinned-character lite specialisations (<c>lite_character_*</c>).</summary>
 public static class Engine_CharacterShading
 {
-    public const string LiteKey = "android_character_lite";
-    public const string NormalMapsKey = "android_character_normal_maps";
-    public const string FragmentWorldKey = "android_character_fragment_world";
-    public const string GroundAoKey = "android_character_ground_ao";
+    public const string LiteKey = "lite_character_shaders";
+    public const string NormalMapsKey = "lite_character_normal_maps";
+    public const string FragmentWorldKey = "lite_character_fragment_world";
+    public const string GroundAoKey = "lite_character_ground_ao";
 
     public const string Define = "FABLE_SPEC_CHARACTER";
     public const string GroundFromOriginDefine = "FABLE_SPEC_GROUND_FROM_ORIGIN";
@@ -358,10 +358,10 @@ public static class Engine_CharacterShading
     }
 }
 
-/// <summary><c>android_character_cull_back</c>: skinned character cutout/translucent back-face culling.</summary>
+/// <summary><c>lite_character_cull_back</c>: skinned character cutout/translucent back-face culling.</summary>
 public static class Engine_CharacterCull
 {
-    public const string Key = "android_character_cull_back";
+    public const string Key = "lite_character_cull_back";
     public const string Define = "FABLE_SPEC_CULL_BACK";
 
     private static readonly Regex RenderMode = new(@"(?m)^(\s*render_mode\s+[^;]*);", RegexOptions.CultureInvariant);
@@ -687,12 +687,12 @@ public static class Engine_VertexLitProps
 }
 
 /// <summary>
-/// <c>android_translucent_single_pass</c>: a character's translucent surface (diffuse header flag 0x80:
+/// <c>character_translucent_single_pass</c>: a character's translucent surface (diffuse header flag 0x80:
 /// hair cards, lace, veils) drawn in one alpha-tested pass instead of the title's two.
 /// </summary>
 public static class Engine_TranslucentPass
 {
-    public const string Key = "android_translucent_single_pass";
+    public const string Key = "character_translucent_single_pass";
 
     public static bool Wanted(IReadOnlyDictionary<string, string> values) => Engine_RefiiConfig.Bool(values, Key, false);
 

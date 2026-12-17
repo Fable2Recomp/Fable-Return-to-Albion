@@ -272,7 +272,7 @@ public sealed partial class Engine_ClipAnimator
 			return;
 		}
 		bool cut = !leaf.Network && leaf.PreviousTime == leaf.Time;
-		c.Playhead.Observe(leaf.PreviousTime, leaf.Time, tick, c.Built.Length, leaf.Loop, cut, drawTick);
+		c.Playhead.Observe(leaf.PreviousTime, leaf.Time, tick, c.Built.Length, leaf.Loop, cut, drawTick, leaf.Network);
 	}
 
 	/// <summary>Leaf sets of a replica rig, newest last, with the frame instant each was read.</summary>

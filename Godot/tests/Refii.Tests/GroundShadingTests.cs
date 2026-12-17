@@ -151,7 +151,8 @@ public sealed class GroundShadingTests
         AssertThat(Stage(terrain, "vertex").Contains("v_terrain_contact_ao = fable_sample_terrain_ao(world_at)", StringComparison.Ordinal)).IsTrue();
         AssertThat(Stage(terrain, "vertex").Contains("textureLod(" + ContactMap, StringComparison.Ordinal)).IsTrue();
         AssertThat(Stage(terrain, "fragment").Contains(ContactMap, StringComparison.Ordinal)).IsFalse();
-        AssertThat(Stage(terrain, "fragment").Contains("mix(1.0, v_terrain_contact_ao, step(0.5, ", StringComparison.Ordinal)).IsTrue();
+        AssertThat(Stage(terrain, "fragment").Contains("v_terrain_contact_ao", StringComparison.Ordinal)).IsTrue();
+        AssertThat(Stage(terrain, "fragment").Contains("fable_screen_ao_union(terrain_contact_ao", StringComparison.Ordinal)).IsTrue();
 
         string before = Lite(TerrainModern);
         AssertThat(Stage(before, "fragment").Contains("textureLod(" + ContactMap, StringComparison.Ordinal)).IsTrue();

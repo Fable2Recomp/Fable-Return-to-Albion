@@ -546,6 +546,8 @@ public sealed partial class Fable3HudDocument
 		View.LiveTextures = _textures;
 		View.LiveColours = _colours;
 		View.ElementActive = _active;
+		ulong nextFeedGen = unchecked(View.LiveFeedGeneration + 1ul);
+		View.LiveFeedGeneration = nextFeedGen == 0ul ? 1ul : nextFeedGen;
 		ShareFeed();
 	}
 

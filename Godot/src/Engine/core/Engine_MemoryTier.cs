@@ -29,7 +29,7 @@ public enum MemoryTier
 public static class Engine_MemoryTier
 {
     /// <summary>The setting that turns load-time memory release off.</summary>
-    public const string Key = "android_memory_release";
+    public const string Key = "load_memory_release";
 
     /// <summary>The managed growth during a level build that asks for a collection.</summary>
     public const long LoadStepBytes = 200L << 20;
@@ -47,10 +47,10 @@ public static class Engine_MemoryTier
     public const string BigCoreThreadKey = "android_gc_big_core_thread";
 
     /// <summary>The setting that makes a level build's forced collection a background one.</summary>
-    public const string NonBlockingKey = "android_gc_nonblocking";
+    public const string NonBlockingKey = "gc_load_nonblocking";
 
     /// <summary>The setting that holds a level build's forced collection back until the memory asks for it, in MB; 0 is off.</summary>
-    public const string CeilingKey = "android_gc_load_ceiling_mb";
+    public const string CeilingKey = "gc_load_ceiling_mb";
 
     /// <summary>Under this much headroom (MemAvailable + SwapFree, or available GC memory), <see cref="NearLimit"/> collects regardless of heap size.</summary>
     public const long LoadHeadroomFloorBytes = 1200L << 20;

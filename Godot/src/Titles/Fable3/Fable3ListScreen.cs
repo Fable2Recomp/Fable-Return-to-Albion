@@ -161,6 +161,20 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		return open;
 	}
 
+	/// <summary>Zero-allocation check for whether any full-screen Fable 3 list/menu screen is open.</summary>
+	public static bool AnyOpen()
+	{
+		for (int i = 0; i < Built.Count; ++i)
+		{
+			if (Built[i].TryGetTarget(out Fable3ListScreen? screen) && screen._open && screen.IsInsideTree())
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	/// <summary>The page this screen last composed (<see cref="Fable3ScreenPage.Closed"/> while shut).</summary>
 	public Fable3ScreenPage ShownPage => _page;
 
@@ -233,8 +247,7 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 		_shown = string.Empty;
 	}
 
-	private Vector2I _lastViewportSize;
-	private int _warmFrames;
+	private readonly Engine_UiViewportController _viewportController = new();
 	private readonly System.Text.StringBuilder _signatureBuf = new(256);
 	private readonly System.Text.StringBuilder _namesBuf = new(128);
 	private readonly System.Text.StringBuilder _marksBuf = new(128);
@@ -268,12 +281,12 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 			_view.Visible = open;
 			if (open)
 			{
-				_warmFrames = 2;
+				_viewportController.ResetWarmFrames(2);
 				viewportDirty = true;
 			}
-			else if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+			else
 			{
-				CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+				_viewportController.Apply(CanvasViewport, UiViewportDemand.Concealed);
 			}
 			_shown = string.Empty;
 			QueueRedraw();
@@ -469,25 +482,10 @@ public abstract partial class Fable3ListScreen : Fable3Canvas
 			viewportDirty = true;
 		}
 
-		Vector2I vpSize = CanvasViewport.Size;
-		if (vpSize != _lastViewportSize)
-		{
-			_lastViewportSize = vpSize;
-			_warmFrames = 2;
-		}
-
-		if (viewportDirty || _warmFrames > 0)
-		{
-			if (_warmFrames > 0)
-			{
-				--_warmFrames;
-			}
-			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
-		}
-		else if (CanvasViewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
-		{
-			CanvasViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
-		}
+		_viewportController.Apply(
+			CanvasViewport,
+			open ? UiViewportDemand.DirtyTracked : UiViewportDemand.Concealed,
+			extraDirty: viewportDirty);
 
 		if (rebuilt)
 		{

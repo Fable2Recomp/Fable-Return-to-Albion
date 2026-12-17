@@ -488,6 +488,36 @@ public partial class GameEntities
         return count;
     }
 
+    /// <summary>
+    /// Skips idle <see cref="HostBridge.GetDirtyAnimStates"/> polling on dormant non-character rigProps
+    /// (zero active leaves across 3+ reads and unchanged guest state) until an entity delta/wake
+    /// arrives or the slow reconcile cadence elapses. Pure.
+    /// </summary>
+    public static bool ShouldPollRigPropAnimState(
+        bool isCharacterRig,
+        int emptyLeafStreak,
+        bool guestStateChanged,
+        bool wakeRefresh,
+        bool needsBatchRefresh,
+        ref int dormantCountdown,
+        int reconcileCadence = 15)
+    {
+        if (isCharacterRig || guestStateChanged || wakeRefresh || needsBatchRefresh || emptyLeafStreak < 3)
+        {
+            dormantCountdown = 0;
+            return true;
+        }
+
+        if (dormantCountdown > 0)
+        {
+            --dormantCountdown;
+            return false;
+        }
+
+        dormantCountdown = System.Math.Max(0, reconcileCadence - 1);
+        return true;
+    }
+
     private void PrepareGuestFrameAnimBatches(in Transform3D toWorld)
     {
         if (_rigged.Count == 0)
@@ -503,6 +533,7 @@ public partial class GameEntities
         _batchAnimators.Clear();
         _batchAnimRecords.Clear();
         ulong nowMs = Time.GetTicksMsec();
+        bool cutsceneActive = Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame);
 
         for (int i = 0; i < _rigged.Count; ++i)
         {
@@ -529,43 +560,63 @@ public partial class GameEntities
                 rec.ReblendingIndex < 0 &&
                 _attachments.ParentOf(addr) == 0u)
             {
-                if (rec.OracleSlot >= 0)
-                {
-                    Refii.Core.Engine_VisibilityOracle.VisibilityTier visTier =
-                        Refii.Core.Engine_VisibilityOracle.Query(rec.OracleSlot);
-                    if (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled ||
-                        (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded &&
-                         rec.HasFlag(EntityStateFlags.OracleShadowCulled)))
-                    {
-                        continue;
-                    }
-
-                    if (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded &&
-                        rec.BoneWriteAskedMs != 0ul &&
-                        nowMs - rec.BoneWriteAskedMs < 125ul)
-                    {
-                        continue;
-                    }
-                }
-
                 Transform3D rigWorld = toWorld * rec.DrawnTransform;
-                float reach = DrawnReach(addr) + ReachSlackMetres;
-                if (ViewsReaching(rec, rigWorld.Origin, reach) == 0)
+                float minEyeDistSq = MinRigEyeDistanceSq(rec, rigWorld);
+                if (!IsCutsceneStageRig(cutsceneActive, minEyeDistSq, true))
                 {
-                    continue;
-                }
+                    if (rec.OracleSlot >= 0)
+                    {
+                        Refii.Core.Engine_VisibilityOracle.VisibilityTier visTier =
+                            Refii.Core.Engine_VisibilityOracle.Query(rec.OracleSlot);
+                        if (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.FrustumCulled ||
+                            (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded &&
+                             rec.HasFlag(EntityStateFlags.OracleShadowCulled)))
+                        {
+                            continue;
+                        }
 
-                if (rec.BoneWriteAskedMs != 0ul &&
-                    NearestEyeDistanceSq(rigWorld.Origin) > PoseFullRateRadius * PoseFullRateRadius &&
-                    !FarRigPosesThisStep(addr, nowMs - rec.BoneWriteAskedMs))
-                {
-                    continue;
+                        if (visTier == Refii.Core.Engine_VisibilityOracle.VisibilityTier.Occluded &&
+                            rec.BoneWriteAskedMs != 0ul &&
+                            nowMs - rec.BoneWriteAskedMs < 125ul)
+                        {
+                            continue;
+                        }
+                    }
+
+                    float reach = DrawnReach(addr) + ReachSlackMetres;
+                    bool reaching = ViewsReaching(rec, rigWorld.Origin, reach) != 0 ||
+                        (rec.HasLiveBoundsCenter && ViewsReaching(rec, ResolveRigBoundsCenter(rec, rigWorld), reach) != 0);
+                    if (!reaching)
+                    {
+                        continue;
+                    }
+
+                    if (rec.BoneWriteAskedMs != 0ul &&
+                        minEyeDistSq > PoseFullRateRadius * PoseFullRateRadius &&
+                        !FarRigPosesThisStep(addr, nowMs - rec.BoneWriteAskedMs))
+                    {
+                        continue;
+                    }
                 }
+            }
+
+            bool needsBatchRefresh = animator is null || animator.NeedsBatchAnimRefresh(addr);
+            bool guestDeltaThisWalk = rec.LastDeltaSeq == _deltaWalkSeq && rec.LastDeltaChanged;
+            bool isCharRig = isPrincipal || animator is null || animator.IsCharacterRig;
+            if (!ShouldPollRigPropAnimState(
+                    isCharRig,
+                    rec.EmptyAnimLeafStreak,
+                    guestDeltaThisWalk || rec.DirtyMask != HostBridge.AppearanceDirtyMask.None,
+                    wakeRefresh,
+                    needsBatchRefresh,
+                    ref rec.DormantAnimPollCountdown))
+            {
+                continue;
             }
 
             bool wantPostOps = wantPostOpsCap && (animator is null || animator.IsCharacterRig);
             uint reqFlags = (wantPostOps ? HostBridge.AnimBatchHeader.RequestWantPostOps : 0u) |
-                ((wakeRefresh || animator is null || animator.NeedsBatchAnimRefresh(addr))
+                ((wakeRefresh || needsBatchRefresh)
                     ? HostBridge.AnimBatchHeader.RequestForceRefresh
                     : 0u);
             _batchAnimEntities.Add(addr);
@@ -645,6 +696,18 @@ public partial class GameEntities
                 }
 
                 int leafWords = (int)hdr.LeafCount * 12;
+                if (hdr.LeafCount == 0u && !animator.IsCharacterRig)
+                {
+                    if (rec.EmptyAnimLeafStreak < int.MaxValue)
+                    {
+                        ++rec.EmptyAnimLeafStreak;
+                    }
+                }
+                else
+                {
+                    rec.EmptyAnimLeafStreak = 0;
+                    rec.DormantAnimPollCountdown = 0;
+                }
                 System.ReadOnlySpan<uint> leafSlice = leafWords > 0 && (int)hdr.LeafOffset + leafWords <= _batchLeafWords.Length
                     ? new System.ReadOnlySpan<uint>(_batchLeafWords, (int)hdr.LeafOffset, leafWords)
                     : System.ReadOnlySpan<uint>.Empty;
@@ -774,7 +837,9 @@ public partial class GameEntities
         }
     }
 
-    private void SetOracleCullState(DynamicEntityRecord rec, MeshInstance3D node, bool cullMesh, bool cullShadow)
+    private readonly System.Collections.Generic.List<uint> _shadowChildScratch = new();
+
+    private void SetOracleCullState(DynamicEntityRecord rec, MeshInstance3D node, bool cullMesh, bool cullShadow, bool propagateToChildren = true)
     {
         bool noShadowFlag = rec.CasterFlags != 0xFFFFFFFFu && (rec.CasterFlags & 0x40u) != 0u;
         MeshInstance3D? proxy = Refii.Entities.Engine_ShadowProxy.ProxyOf(node);
@@ -897,6 +962,23 @@ public partial class GameEntities
                 node.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
             }
         }
+
+        if (propagateToChildren && rec.Address != 0u && !IsPrincipal(rec.Address))
+        {
+            _attachments.ChildrenOfParent(rec.Address, _shadowChildScratch);
+            for (int c = 0; c < _shadowChildScratch.Count; ++c)
+            {
+                uint childAddr = _shadowChildScratch[c];
+                if (childAddr == 0u || IsPrincipal(childAddr) ||
+                    !_entities.TryGetValue(childAddr, out DynamicEntityRecord? childRec) ||
+                    childRec.Node is not { } childNode || !GodotObject.IsInstanceValid(childNode))
+                {
+                    continue;
+                }
+
+                SetOracleCullState(childRec, childNode, cullMesh: cullMesh, cullShadow: cullShadow, propagateToChildren: false);
+            }
+        }
     }
 
     private void ApplyDrawn(bool fromWalk = false)
@@ -936,6 +1018,7 @@ public partial class GameEntities
 
         _arrivedRecords.Clear();
         double drawTick = Refii.Entities.Engine_DrawnFrame.DrawTick;
+        bool cutsceneActive = Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame);
         for (int i = 0; i < _movers.Count; ++i)
         {
             DynamicEntityRecord rec = _movers[i];
@@ -948,7 +1031,10 @@ public partial class GameEntities
                 continue;
             }
 
-            Transform3D advanced = body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec, drawTick);
+            double? sharedHeroDelay = rec.Address == _principals.Hero ? GameWorld.CameraDelayUsec : null;
+            Transform3D advanced = cutsceneActive
+                ? body.AdvanceTickLocked(drawTick)
+                : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec, drawTick, sharedHeroDelay);
             if (InViewForRepose(rec, toWorld))
             {
                 advanced = Refii.Entities.Engine_EntityAppearance.Scaled(advanced, rec.LastLook);
@@ -987,10 +1073,14 @@ public partial class GameEntities
             return stated;
         }
 
+        bool cutsceneActive = Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame);
+        double? sharedHeroDelay = rec.Address == _principals.Hero ? GameWorld.CameraDelayUsec : null;
         if (_walkTornThisFrame && !body.Empty)
         {
-            Transform3D carried = body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
-                Refii.Entities.Engine_DrawnFrame.DrawTick);
+            Transform3D carried = cutsceneActive
+                ? body.AdvanceTickLocked(Refii.Entities.Engine_DrawnFrame.DrawTick)
+                : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
+                    Refii.Entities.Engine_DrawnFrame.DrawTick, sharedHeroDelay);
             if (body.Settled)
             {
                 DynamicEntityRecord.RemoveMover(_movers, rec);
@@ -1005,9 +1095,11 @@ public partial class GameEntities
 
         bool moved = !stated.Origin.IsEqualApprox(body.Newest.Origin) ||
             !stated.Basis.IsEqualApprox(body.Newest.Basis);
+        bool cutsceneCutSnap = cutsceneActive &&
+            Refii.Camera.Engine_CutsceneShot.CutsceneCameraCutTick == tick;
 
-        if (moved && body.Newest.Origin.DistanceSquaredTo(stated.Origin) >
-            Refii.Core.Engine_TickTimeline.TeleportMetres * Refii.Core.Engine_TickTimeline.TeleportMetres)
+        if (moved && (cutsceneCutSnap || body.Newest.Origin.DistanceSquaredTo(stated.Origin) >
+            Refii.Core.Engine_TickTimeline.TeleportMetres * Refii.Core.Engine_TickTimeline.TeleportMetres))
         {
             body.Reset(tick, stated);
             DynamicEntityRecord.RemoveMover(_movers, rec);
@@ -1021,8 +1113,16 @@ public partial class GameEntities
             DynamicEntityRecord.HotAdd(_movers, rec, ref rec.MoverIndex);
             Refii.Entities.Engine_DrawnFrame.NoteRestated();
         }
+        else if (!body.Settled)
+        {
+            // Explicitly observe unchanged positions while an active mover slows down so
+            // Engine_ArrivalFit collapses at StillUsec (125 ms) instead of AutoStillUsec (210 ms).
+            body.Observe(tick, stated);
+        }
 
-        Transform3D drawn = body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+        Transform3D drawn = cutsceneActive
+            ? body.AdvanceTickLocked(Refii.Entities.Engine_DrawnFrame.DrawTick)
+            : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec, double.NaN, sharedHeroDelay);
         if (body.Settled)
         {
             DynamicEntityRecord.RemoveMover(_movers, rec);

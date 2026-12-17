@@ -105,12 +105,14 @@ public partial class Engine_FxDisplacement : Node
     {
         _enabled = on;
         _lastActive = null;
-        if (_viewport is not null) _viewport.RenderTargetUpdateMode = on ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+        if (_viewport is not null && !on) _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
         if (_layer is not null) _layer.Visible = on;
         if (_second is not null && GodotObject.IsInstanceValid(_second)) _second.SetEnabled(on);
     }
 
     private static ulong _activeFrame;
+    private ulong _lastHandledActiveFrame;
+    private ulong _lastHandledStaticFrame;
 
     public static void NotifyActive() => _activeFrame = Engine.GetProcessFrames();
 
@@ -155,10 +157,20 @@ public partial class Engine_FxDisplacement : Node
     private void SetViewActive(bool active)
     {
         if ((uint)_view < 2u) System.Threading.Volatile.Write(ref _viewActive[_view], active);
+        if (_viewport is not null && GodotObject.IsInstanceValid(_viewport))
+        {
+            if (active)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+            }
+            else if (_viewport.RenderTargetUpdateMode != SubViewport.UpdateMode.Disabled)
+            {
+                _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+            }
+        }
         if (_lastActive == active) return;
         _lastActive = active;
         _rect.Visible = active;
-        _viewport.RenderTargetUpdateMode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
     }
 
     public Image? CaptureMap() => _viewport?.GetTexture()?.GetImage();
@@ -368,6 +380,33 @@ public partial class Engine_FxDisplacement : Node
         _apply?.SetShaderParameter("disp_pixel_scale", _dispPixelScale);
     }
 
+    /// <summary>True when a new active or static wake arrived since the last handled frame. Pure.</summary>
+    internal static bool ResolveWakeState(
+        bool enabled,
+        ulong activeFrame,
+        ulong staticFrame,
+        ref ulong lastHandledActiveFrame,
+        ref ulong lastHandledStaticFrame,
+        out bool stated,
+        out bool staticOnly)
+    {
+        stated = enabled && activeFrame > lastHandledActiveFrame;
+        if (stated)
+        {
+            lastHandledActiveFrame = activeFrame;
+        }
+
+        bool staticWake = enabled && staticFrame > lastHandledStaticFrame;
+        if (staticWake)
+        {
+            lastHandledStaticFrame = staticFrame;
+        }
+
+        bool active = stated || staticWake;
+        staticOnly = active && !stated;
+        return active;
+    }
+
     public override void _Process(double delta)
     {
     	using var _framePhase = Refii.Core.Engine_FramePhases.Measure("fxdisplacement");
@@ -383,11 +422,17 @@ public partial class Engine_FxDisplacement : Node
         if ((main.CullMask & LayerMask) != 0) main.CullMask &= ~LayerMask;
 
         ulong frame = Engine.GetProcessFrames();
-        bool stated = frame - _activeFrame <= 1;
-        bool active = _enabled && (stated || frame - _staticFrame <= 1);
+        bool active = ResolveWakeState(
+            _enabled,
+            _activeFrame,
+            _staticFrame,
+            ref _lastHandledActiveFrame,
+            ref _lastHandledStaticFrame,
+            out _,
+            out bool staticOnly);
         // Awake for a static displacement mesh alone: the mesh pump tests it against the camera
         // copied below, in this frame, and may put the view back to sleep (SleepUnseen).
-        _staticOnlyFrame = active && !stated ? frame : ulong.MaxValue;
+        _staticOnlyFrame = staticOnly ? frame : ulong.MaxValue;
         SetViewActive(active);
         if (!active) return;
         _copiedOrigin = main.GlobalPosition;

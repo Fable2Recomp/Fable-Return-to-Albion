@@ -27,19 +27,37 @@ public static partial class Engine_VisibilityOracle
     public const int AuditBitWordCount = MaxAuditSlots / 32; // 32 uints = 128 bytes
     public const int SleepAfterFrames = 5;
 
-    public const float RapidTurnDegrees = 12.0f;
+    public const float RapidTurnSnapDegrees = 35.0f;
+
+    public const float RapidTurnDegrees = RapidTurnSnapDegrees;
+
+    public const float RapidTurnAngularDegPerSec = 720.0f;
 
     public const float TeleportMetres = 3.0f;
 
     public const int RapidTurnBypassFrames = 3;
 
-    public const float SwingPreWakeDegPerSec = 220.0f;
+    public const float SwingPreWakeDegPerSec = 420.0f;
 
-    public const float SwingPreWakeLagDegrees = 10.0f;
+    public const float SwingPreWakeLagDegrees = 18.0f;
 
     public const float SwingPreWakeLagMetres = 1.25f;
 
-    public const float ExtremeLagTurnDegrees = 28.0f;
+    public const float ExtremeLagTurnDegrees = 40.0f;
+
+    /// <summary>
+    /// Returns true only for true camera snaps/teleports or extreme spin rates so normal
+    /// running and smooth turning at 25–45 FPS never continuously disarm GPU Hi-Z sleeping. Pure.
+    /// </summary>
+    public static bool ShouldTriggerRapidTurnBypass(
+        float distSq,
+        float turnDeg,
+        float angularSpeedDegPerSec,
+        float readbackLagDeg) =>
+        distSq > TeleportMetres * TeleportMetres ||
+        turnDeg > RapidTurnSnapDegrees ||
+        angularSpeedDegPerSec >= RapidTurnAngularDegPerSec ||
+        readbackLagDeg >= ExtremeLagTurnDegrees;
 
     public const float SwingLargeRadiusMetres = 3.0f;
 
@@ -223,6 +241,12 @@ public static partial class Engine_VisibilityOracle
 
     private static ulong _lastReadbackFrame;
 
+    private static ulong _readbackContentGeneration;
+
+    private static bool _hasPendingContentDelta;
+
+    private static bool _lastEvalBypassHiZ;
+
     private static int _hiZBypassFrames;
 
     private static double _currentTimeSec;
@@ -265,6 +289,20 @@ public static partial class Engine_VisibilityOracle
     public static uint BoundsGeneration => _boundsGeneration;
 
     public static ulong LastReadbackFrame => _lastReadbackFrame;
+
+    /// <summary>
+    /// Increments only when incoming GPU Hi-Z readback bitmasks change, hysteresis crosses a sleep/wake
+    /// threshold, or bypass state toggles so downstream cullers skip identical idle readbacks.
+    /// </summary>
+    public static ulong ReadbackContentGeneration => System.Threading.Volatile.Read(ref _readbackContentGeneration);
+
+    /// <summary>Pure decision helper for bumping <see cref="ReadbackContentGeneration"/>. Pure.</summary>
+    public static bool ShouldBumpReadbackContentGeneration(
+        bool bitsChanged,
+        bool shadowBitsChanged,
+        bool hysteresisFlipped,
+        bool bypassStateChanged) =>
+        bitsChanged || shadowBitsChanged || hysteresisFlipped || bypassStateChanged;
 
     public static bool IsReadbackFresh
     {
@@ -514,9 +552,10 @@ public static partial class Engine_VisibilityOracle
                 ? Mathf.Lerp(view.LinearSpeedMetresPerSec, instLin, 0.55f)
                 : view.LinearSpeedMetresPerSec * 0.70f;
 
-            bool extremeLagTurn = view.HasReadbackPose &&
-                Mathf.RadToDeg(forward.AngleTo(view.LastReadbackForward)) >= ExtremeLagTurnDegrees;
-            if (distSq > TeleportMetres * TeleportMetres || turnDeg > RapidTurnDegrees || extremeLagTurn)
+            float readbackLagDeg = view.HasReadbackPose
+                ? Mathf.RadToDeg(forward.AngleTo(view.LastReadbackForward))
+                : 0.0f;
+            if (ShouldTriggerRapidTurnBypass(distSq, turnDeg, view.AngularSpeedDegPerSec, readbackLagDeg))
             {
                 _hiZBypassFrames = RapidTurnBypassFrames;
             }
@@ -687,9 +726,10 @@ public static partial class Engine_VisibilityOracle
                 ? Mathf.Lerp(view.LinearSpeedMetresPerSec, instLin, 0.55f)
                 : view.LinearSpeedMetresPerSec * 0.70f;
 
-            bool extremeLagTurn = view.HasReadbackPose &&
-                Mathf.RadToDeg(normFwd.AngleTo(view.LastReadbackForward)) >= ExtremeLagTurnDegrees;
-            if (distSq > TeleportMetres * TeleportMetres || turnDeg > RapidTurnDegrees || extremeLagTurn)
+            float readbackLagDeg = view.HasReadbackPose
+                ? Mathf.RadToDeg(normFwd.AngleTo(view.LastReadbackForward))
+                : 0.0f;
+            if (ShouldTriggerRapidTurnBypass(distSq, turnDeg, view.AngularSpeedDegPerSec, readbackLagDeg))
             {
                 _hiZBypassFrames = RapidTurnBypassFrames;
             }
@@ -1023,16 +1063,25 @@ public static partial class Engine_VisibilityOracle
         lock (Sync)
         {
             int words = Math.Min(BitWordCount, visibleBits.Length);
-            visibleBits.Slice(0, words).CopyTo(GpuReadbackBits[viewIndex]);
+            ReadOnlySpan<uint> visSlice = visibleBits.Slice(0, words);
+            bool bitsChanged = !HasReadbackForView[viewIndex] ||
+                !visSlice.SequenceEqual(GpuReadbackBits[viewIndex].AsSpan(0, words));
+            visSlice.CopyTo(GpuReadbackBits[viewIndex]);
             HasReadbackForView[viewIndex] = true;
 
             bool suppliedShadow = shadowVisibleBits.Length > 0;
+            bool shadowBitsChanged = false;
             if (suppliedShadow)
             {
                 int shadWords = Math.Min(BitWordCount, shadowVisibleBits.Length);
-                shadowVisibleBits.Slice(0, shadWords).CopyTo(GpuShadowReadbackBits[viewIndex]);
+                ReadOnlySpan<uint> shadSlice = shadowVisibleBits.Slice(0, shadWords);
+                shadowBitsChanged = !HasShadowReadbackForView[viewIndex] ||
+                    !shadSlice.SequenceEqual(GpuShadowReadbackBits[viewIndex].AsSpan(0, shadWords));
+                shadSlice.CopyTo(GpuShadowReadbackBits[viewIndex]);
                 HasShadowReadbackForView[viewIndex] = true;
             }
+
+            _hasPendingContentDelta |= bitsChanged || shadowBitsChanged;
 
             if (hasDispatchPose)
             {
@@ -1065,6 +1114,11 @@ public static partial class Engine_VisibilityOracle
             bool hasShadowBits = HasShadowReadbackForView[0] || (splitView && HasShadowReadbackForView[1]);
             bool splitShadow = splitView && HasShadowReadbackForView[1];
             bool bypassHiZ = IsHiZBypassed;
+            bool bypassChanged = bypassHiZ != _lastEvalBypassHiZ;
+            _lastEvalBypassHiZ = bypassHiZ;
+            bool pendingDelta = _hasPendingContentDelta;
+            _hasPendingContentDelta = false;
+            bool hysteresisFlipped = false;
 
             for (int i = 0; i < _highWater; i++)
             {
@@ -1082,6 +1136,7 @@ public static partial class Engine_VisibilityOracle
 
                 bool gpuVisible = (wordBits & (1u << (i & 31))) != 0u;
                 bool nearGuard = IsWithinNearGuard(s.Center, s.HalfExtents, s.NearGuardMetres);
+                bool wasOccluded = s.OccludedFrames >= SleepAfterFrames;
 
                 if (s.WasOutsideFrustum)
                 {
@@ -1093,6 +1148,11 @@ public static partial class Engine_VisibilityOracle
                         s.OccludedFrames, gpuVisible, nearGuard, bypassHiZ, SleepAfterFrames);
                 }
 
+                if ((s.OccludedFrames >= SleepAfterFrames) != wasOccluded)
+                {
+                    hysteresisFlipped = true;
+                }
+
                 if (hasShadowBits)
                 {
                     uint shadBits = GpuShadowReadbackBits[0][i >> 5];
@@ -1102,6 +1162,7 @@ public static partial class Engine_VisibilityOracle
                     }
 
                     bool gpuShadowVisible = (shadBits & (1u << (i & 31))) != 0u;
+                    bool wasShadowOccluded = s.ShadowOccludedFrames >= SleepAfterFrames;
                     if (s.WasOutsideShadowHull)
                     {
                         s.ShadowOccludedFrames = 0;
@@ -1111,7 +1172,17 @@ public static partial class Engine_VisibilityOracle
                         (s.ShadowOccludedFrames, _) = EvaluateHysteresisStep(
                             s.ShadowOccludedFrames, gpuShadowVisible, nearGuard, bypassHiZ, SleepAfterFrames);
                     }
+
+                    if ((s.ShadowOccludedFrames >= SleepAfterFrames) != wasShadowOccluded)
+                    {
+                        hysteresisFlipped = true;
+                    }
                 }
+            }
+
+            if (ShouldBumpReadbackContentGeneration(pendingDelta, false, hysteresisFlipped, bypassChanged))
+            {
+                _readbackContentGeneration++;
             }
         }
     }
@@ -1445,6 +1516,9 @@ public static partial class Engine_VisibilityOracle
             _lastBeginProcessFrame = ulong.MaxValue;
             _lastEvalFrame = ulong.MaxValue;
             _lastReadbackFrame = 0;
+            _hasPendingContentDelta = false;
+            _lastEvalBypassHiZ = false;
+            _readbackContentGeneration++;
             _lastDeltaSec = 1.0 / 60.0;
             Views[0].Active = false;
             Views[0].HasPrevious = false;

@@ -48,7 +48,8 @@ public static class Engine_ShadowProxy
 	/// </remarks>
 	public static bool Enabled
 	{
-		get => _enabled ?? Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f;
+		get => _enabled ?? (Refii.Lighting.Engine_LevelLighting.SunFarDepth > 0f ||
+			Refii.Lighting.Engine_LightShadowBudget.MaxDynamicEntityShadowLights > 0);
 		set => _enabled = value;
 	}
 
@@ -100,7 +101,7 @@ public static class Engine_ShadowProxy
 		}
 		int surfaces = source.GetSurfaceCount();
 		int minSurfaces = (always || allowSingleOpaque) ? MinSkinnedSurfaces : MinRigidSurfaces;
-		if (surfaces < minSurfaces || surfaces > 64 ||
+		if (surfaces < minSurfaces || surfaces > MaxSurfaces ||
 			(source.SurfaceGetFormat(0) & Mesh.ArrayFormat.FormatBones) != 0)
 		{
 			return null;
@@ -174,6 +175,12 @@ public static class Engine_ShadowProxy
 		if (proxy.VisibilityRangeFadeMode != fadeMode)
 		{
 			proxy.VisibilityRangeFadeMode = fadeMode;
+		}
+
+		float shadowLodBias = Refii.Lighting.Engine_ShadowReach.ComputeShadowLodBias(reachScale);
+		if (proxy.LodBias != shadowLodBias)
+		{
+			proxy.LodBias = shadowLodBias;
 		}
 	}
 
@@ -590,23 +597,33 @@ public static class Engine_ShadowProxy
 			proxy.Layers = targetLayers;
 		}
 
-		// The body's screen-size cull is the caster's too: a range is per instance, not inherited.
-		// For skinned proxies (NPCs, doors, chests, tables) whose body has no explicit draw cutoff,
-		// scale the shadow proxy range from sun_shadow_reach_scale and sun_shadow_distance CVars.
+		// The body's screen-size cull caps the caster, while ComputeSkinnedShadowRange clamps
+		// humanoid NPCs to sub-texel cascade distance (scaled up for tall bosses/creatures).
+		float reachScale = Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale();
+		float bodyHeight = body.CustomAabb.Size.Y > 0.1f ? body.CustomAabb.Size.Y : merged.GetAabb().Size.Y;
 		float skinnedRange = skinned
 			? Refii.Lighting.Engine_ShadowReach.ComputeSkinnedShadowRange(
-				Refii.Lighting.Engine_ShadowReach.ReadShadowReachScale(),
-				Refii.Lighting.Engine_LevelLighting.SunFarDepth)
+				reachScale,
+				Refii.Lighting.Engine_LevelLighting.SunFarDepth,
+				bodyHeight)
 			: 0f;
-		proxy.VisibilityRangeEnd = body.VisibilityRangeEnd > 0f
-			? body.VisibilityRangeEnd
-			: skinnedRange;
-		proxy.VisibilityRangeEndMargin = body.VisibilityRangeEnd > 0f
-			? body.VisibilityRangeEndMargin
-			: (skinned && skinnedRange > 0f ? MathF.Min(8f, skinnedRange * 0.1f) : 0f);
-		proxy.VisibilityRangeFadeMode = body.VisibilityRangeEnd > 0f
-			? body.VisibilityRangeFadeMode
-			: GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+		float effectiveRange = skinned
+			? Refii.Lighting.Engine_ShadowReach.ResolveSkinnedShadowRangeEnd(body.VisibilityRangeEnd, skinnedRange)
+			: body.VisibilityRangeEnd;
+		bool clampedBySkinnedRange = skinned && effectiveRange > 0f &&
+			(body.VisibilityRangeEnd <= 0f || effectiveRange < body.VisibilityRangeEnd);
+		proxy.VisibilityRangeEnd = effectiveRange;
+		proxy.VisibilityRangeEndMargin = clampedBySkinnedRange
+			? MathF.Min(8f, effectiveRange * 0.1f)
+			: (body.VisibilityRangeEnd > 0f ? body.VisibilityRangeEndMargin : 0f);
+		proxy.VisibilityRangeFadeMode = clampedBySkinnedRange || body.VisibilityRangeEnd <= 0f
+			? GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled
+			: body.VisibilityRangeFadeMode;
+		float shadowLodBias = Refii.Lighting.Engine_ShadowReach.ComputeShadowLodBias(reachScale);
+		if (proxy.LodBias != shadowLodBias)
+		{
+			proxy.LodBias = shadowLodBias;
+		}
 		// And its dither band, where a tier-culled prop has one: the shadow fades with the body.
 		Refii.Level.Engine_PropFade.Copy(body, proxy);
 

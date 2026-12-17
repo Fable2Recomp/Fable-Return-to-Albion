@@ -568,11 +568,34 @@ public static partial class Engine_LevelScene
 
     public const string VistaWaterBodyMeta = "water_vista_body";
 
+    public const string VistaOceanBaseHeightMeta = "vista_ocean_base_height";
+
     /// <summary>Half the ocean's side: extends past Camera.Far so elevated horizon views never uncover sky.</summary>
     private const float VistaOceanHalfExtent = 8000f;
 
-    /// <summary>The theme's DisableVistaWater: the ocean shows only while it reads exactly 0.</summary>
-    public static void ApplyVistaOceanGate(Node3D water, WaterTheme theme)
+    /// <summary>
+    /// Computes the node-local Y offset for <c>VistaOcean</c> (whose mesh vertices are baked at
+    /// <c>baseHeight - 0.1</c>) from <see cref="WaterThemeParam.OceanWaterHeightOffset"/> and
+    /// Fable 3's elevation-based anti-z-fight drop (<c>sub_821A9F30</c>:
+    /// <c>clamp(-|oceanY - camY| / 30, -3.0, -0.1)</c>).
+    /// </summary>
+    public static float ComputeVistaOceanLocalY(float baseHeight, float heightOffset, float? cameraWorldY)
+    {
+        float offset = float.IsFinite(heightOffset) ? heightOffset : 0f;
+        if (!float.IsFinite(baseHeight) || cameraWorldY is not { } camY || !float.IsFinite(camY))
+        {
+            return offset;
+        }
+
+        float oceanWorldY = baseHeight + offset;
+        float drop = Math.Clamp(-MathF.Abs(oceanWorldY - camY) / 30f, -3.0f, -0.1f);
+        // Mesh vertices already sit at (baseHeight - 0.1f), so convert drop to delta from -0.1f.
+        return offset + (drop + 0.1f);
+    }
+
+    /// <summary>The theme's DisableVistaWater: the ocean shows only while it reads exactly 0, with
+    /// <see cref="WaterThemeParam.OceanWaterHeightOffset"/> and elevation anti-z-fight drop applied.</summary>
+    public static void ApplyVistaOceanGate(Node3D water, WaterTheme theme, Camera3D? camera = null)
     {
         if (water.GetNodeOrNull<MeshInstance3D>(VistaOceanNodeName) is { } ocean)
         {
@@ -580,7 +603,36 @@ public static partial class Engine_LevelScene
             float disabled = Refii.Models.Engine_ClassicMaterial.Active && Refii.Models.Engine_ClassicTheme.Live
                 ? Refii.Models.Engine_ClassicTheme.Param(102)
                 : theme[WaterThemeParam.DisableVistaWater];
-            ocean.Visible = disabled == 0f;
+            bool visible = disabled == 0f;
+            if (ocean.Visible != visible)
+            {
+                ocean.Visible = visible;
+            }
+
+            float heightOffset = theme[WaterThemeParam.OceanWaterHeightOffset];
+            float baseHeight = float.NaN;
+            if (ocean.HasMeta(VistaOceanBaseHeightMeta))
+            {
+                baseHeight = ocean.GetMeta(VistaOceanBaseHeightMeta).AsSingle();
+            }
+            else if (ocean.Mesh is { } mesh)
+            {
+                baseHeight = mesh.GetAabb().Position.Y + 0.1f;
+            }
+
+            float? camWorldY = null;
+            if (camera is not null && GodotObject.IsInstanceValid(camera) && camera.IsInsideTree())
+            {
+                float waterOriginY = water.IsInsideTree() ? water.GlobalPosition.Y : 0f;
+                camWorldY = camera.GlobalPosition.Y - waterOriginY;
+            }
+
+            float targetY = ComputeVistaOceanLocalY(baseHeight, heightOffset, camWorldY);
+            if (float.IsFinite(targetY) && MathF.Abs(ocean.Position.Y - targetY) > 1e-3f)
+            {
+                Vector3 pos = ocean.Position;
+                ocean.Position = new Vector3(pos.X, targetY, pos.Z);
+            }
         }
     }
 

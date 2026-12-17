@@ -423,6 +423,10 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
         Refii.Entities.Engine_EntityHighlightLayer.IsViewActive(view) ||
         Refii.Ui.Engine_HudWorldSprites.HasActiveSprites(view);
 
+    /// <summary>Computes half-resolution capture dimensions matching half-res FX/highlight viewports. Pure.</summary>
+    public static Vector2I ComputeHalfResTargetSize(Vector2I internalSize) =>
+        new(Math.Max(1, (internalSize.X + 1) / 2), Math.Max(1, (internalSize.Y + 1) / 2));
+
     public override void _RenderCallback(int effectCallbackType, RenderData renderData)
     {
         if (_rd is not null) Refii.Core.Engine_RdRetire.Pump(_rd);
@@ -440,10 +444,11 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
         // until the finalizer thread destroys them, where RenderingDevice.free_rid is refused.
         using RenderSceneBuffers? sceneBuffers = renderData.GetRenderSceneBuffers();
         if (sceneBuffers is not RenderSceneBuffersRD buffers) return;
-        Vector2I size = buffers.GetInternalSize();
-        if (size.X <= 0 || size.Y <= 0) return;
+        Vector2I srcSize = buffers.GetInternalSize();
+        if (srcSize.X <= 0 || srcSize.Y <= 0) return;
         if (!HasActiveDepthConsumer(View)) return;
-        EnsureTarget(size);
+        Vector2I dstSize = ComputeHalfResTargetSize(srcSize);
+        EnsureTarget(dstSize);
         Rid depth = buffers.GetDepthLayer(0, false);
         if (Refii.Core.Engine_RdHealth.IsDeviceLost || !_target.IsValid || !depth.IsValid) return;
         if (!ReferenceEquals(System.Threading.Volatile.Read(ref _publishers[View]), this))
@@ -463,13 +468,15 @@ public partial class Engine_FxDepthCaptureEffect : CompositorEffect
             set = _set.Hold(Engine_RdCalls.CachedUniformSet(_shader, 0, depthUniform, outUniform));
         }
         if (!set.IsValid || !_pipeline.IsValid) return;
-        BitConverter.TryWriteBytes(_push.AsSpan(0), size.X);
-        BitConverter.TryWriteBytes(_push.AsSpan(4), size.Y);
+        BitConverter.TryWriteBytes(_push.AsSpan(0), dstSize.X);
+        BitConverter.TryWriteBytes(_push.AsSpan(4), dstSize.Y);
+        BitConverter.TryWriteBytes(_push.AsSpan(8), srcSize.X);
+        BitConverter.TryWriteBytes(_push.AsSpan(12), srcSize.Y);
         long list = _rd.ComputeListBegin();
         _rd.ComputeListBindComputePipeline(list, _pipeline);
         _rd.ComputeListBindUniformSet(list, set, 0);
         _rd.ComputeListSetPushConstant(list, (ReadOnlySpan<byte>)_push, (uint)_push.Length);
-        _rd.ComputeListDispatch(list, (uint)((size.X + 7) / 8), (uint)((size.Y + 7) / 8), 1);
+        _rd.ComputeListDispatch(list, (uint)((dstSize.X + 7) / 8), (uint)((dstSize.Y + 7) / 8), 1);
         _rd.ComputeListEnd();
     }
 }

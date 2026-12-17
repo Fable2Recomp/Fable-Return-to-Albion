@@ -94,11 +94,11 @@ public sealed class RepeatWriteSkipTests
         // The view wakes on the same frames as before; a static-only wake is marked with its own
         // frame, kept when anything else stated the layer active this frame, and tested against
         // the view's own camera, the copy it draws with.
-        AssertThat(layer).Contains("bool active = _enabled && (stated || frame - _staticFrame <= 1);");
-        AssertThat(layer).Contains("_staticOnlyFrame = active && !stated ? frame : ulong.MaxValue;");
+        AssertThat(layer).Contains("bool active = ResolveWakeState(");
+        AssertThat(layer).Contains("_staticOnlyFrame = staticOnly ? frame : ulong.MaxValue;");
         AssertThat(layer).Contains("if (_activeFrame == frame) return;");
         AssertThat(layer).Contains("if (_staticOnlyFrame != frame || _rect is null || _camera is null || seen(_camera)) return;");
-        AssertThat(layer.IndexOf("_staticOnlyFrame = active", StringComparison.Ordinal))
+        AssertThat(layer.IndexOf("_staticOnlyFrame = staticOnly", StringComparison.Ordinal))
             .IsLess(layer.IndexOf("_camera.GlobalTransform = main.GlobalTransform;", StringComparison.Ordinal));
 
         // The same frame: the layer processes before the session that pumps.

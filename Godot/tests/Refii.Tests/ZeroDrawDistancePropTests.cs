@@ -241,19 +241,22 @@ public sealed class ZeroDrawDistancePropTests
             AssertThat(s2).IsEqual(0f);
             AssertThat(v2).IsEqual(0f);
 
-            // Archetype 3: invisible non-shadow spotlight -> Spot + floating ambient soft-core.
+            // Archetype 3: invisible non-shadow spotlight -> Spotlights never downgrade to floating ambient
+            // soft-core (keeps full beam energy & speculars while still having no visible mesh host).
             var r3 = resolved.Find(r => r.Entity == arch3SpotSoft);
             AssertThat(r3.Light.Type).IsEqual(Engine_LevelLights.LightTypeSpot);
-            AssertThat(r3.Light.IsFloatingAmbient).IsTrue();
+            AssertThat(r3.Light.IsFloatingAmbient).IsFalse();
             AssertThat(r3.Light.CastShadows).IsFalse();
             AssertThat(hosts.Contains(arch3SpotSoft)).IsFalse();
             Engine_LevelLights.ComputeSoftCoreRadii(r3.Light.Range, isSpot: true, r3.Light.IsFloatingAmbient, 1.0f, out float s3, out float v3);
-            AssertThat(s3 > 0f && v3 > 0f).IsTrue();
+            AssertThat(s3).IsEqual(0f);
+            AssertThat(v3).IsEqual(0f);
 
-            // Archetype 4: invisible shadow-casting spotlight -> Spot + floating soft-core AND dynamic entity shadow mask preserved.
+            // Archetype 4: invisible shadow-casting spotlight -> Spotlights never downgrade to floating ambient
+            // AND dynamic entity shadow mask is preserved.
             var r4 = resolved.Find(r => r.Entity == arch4SpotShadow);
             AssertThat(r4.Light.Type).IsEqual(Engine_LevelLights.LightTypeSpot);
-            AssertThat(r4.Light.IsFloatingAmbient).IsTrue();
+            AssertThat(r4.Light.IsFloatingAmbient).IsFalse();
             AssertThat(r4.Light.CastShadows).IsTrue();
             AssertThat(hosts.Contains(arch4SpotShadow)).IsFalse();
             uint mask4 = Engine_LevelLights.CasterMaskOf(includeDynamicEntities: !r4.Light.IsFloatingAmbient || r4.Light.CastShadows);

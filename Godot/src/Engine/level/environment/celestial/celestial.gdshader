@@ -11,8 +11,10 @@ uniform float element_depth_bias = 0.000001;
 uniform int element_mode = 0;
 uniform bool is_pbr = false;
 uniform vec4 element_phase = vec4(0.0, 0.0, 1.0, 0.0);
+uniform float sun_radiance_scale = 1.0;
 
 global uniform vec2 fable_vista_ocean;
+#include "res://src/Engine/core/fable_hdr_emissive.gdshaderinc"
 
 varying vec4 v_colour;
 varying vec3 v_world_offset;
@@ -99,7 +101,8 @@ void fragment() {
 			? hdr_boost
 			: (element_mode == 2 ? mix(1.0, hdr_boost, 0.45) : 1.0));
 	if (element_mode == 0) {
-		ALBEDO = max(texel.rgb * v_colour.rgb * boost, vec3(0.0));
+		vec3 raw_col = max(texel.rgb * v_colour.rgb, vec3(0.0));
+		ALBEDO = (is_pbr ? raw_col * boost : fable_legacy_emissive_hdr(raw_col, boost)) * sun_radiance_scale;
 		ALPHA = texel.a * v_colour.a * ocean_vis;
 	} else if (element_mode == 2) {
 		// Modern Moon disc: sample the Full-Moon crater map with a pole-to-pole elliptical
@@ -129,12 +132,19 @@ void fragment() {
 		vec3 tex_lin = is_pbr ? texel.rgb : (texel.rgb * texel.rgb);
 		float edge_alpha = clamp(texel.a * (1.0 / 0.502), 0.0, 1.0) * disc_mask * term_mask;
 
+		vec3 moon_raw = max(tex_lin * v_colour.rgb * (0.64 * lommel), vec3(0.0));
 		ALBEDO = edge_alpha > 1e-5
-			? max(tex_lin * v_colour.rgb * (0.64 * lommel * boost), vec3(0.0))
+			? (is_pbr ? moon_raw * boost : fable_legacy_emissive_hdr(moon_raw, boost))
 			: vec3(0.0);
 		ALPHA = (0.55 * edge_alpha) * v_colour.a * ocean_vis;
 	} else {
-		ALBEDO = max(texel.rgb * v_colour.rgb * texel.a * boost * ocean_vis, vec3(0.0));
-		ALPHA = texel.a * ocean_vis;
+		float r_sun = length(v_quad_pos);
+		float limb_feather = 1.0 - smoothstep(0.70, 0.98, r_sun);
+		float core_t = 1.0 - smoothstep(0.0, 0.62, r_sun);
+		vec3 raw_col = max(texel.rgb * v_colour.rgb * texel.a, vec3(0.0));
+		float peak_c = max(raw_col.r, max(raw_col.g, raw_col.b));
+		vec3 core_col = mix(raw_col, vec3(peak_c), core_t * 0.55);
+		ALBEDO = (is_pbr ? core_col * boost : fable_legacy_emissive_hdr(core_col, boost)) * (sun_radiance_scale * limb_feather * ocean_vis);
+		ALPHA = texel.a * limb_feather * ocean_vis;
 	}
 }

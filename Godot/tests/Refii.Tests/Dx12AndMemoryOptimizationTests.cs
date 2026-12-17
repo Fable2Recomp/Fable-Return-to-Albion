@@ -1115,6 +1115,17 @@ public sealed class Dx12AndMemoryOptimizationTests
 			string codeOnly = System.Text.RegularExpressions.Regex.Replace(noBlock, @"//[^\r\n]*", string.Empty);
 			bool hasSetData = codeOnly.Contains(".SetData(", StringComparison.Ordinal);
 			bool hasUpdate = codeOnly.Contains(".Update(", StringComparison.Ordinal);
+			if (Path.GetFileName(csPath).Equals("Engine_TextureUpload.cs", StringComparison.Ordinal))
+			{
+				// Engine_TextureUpload pools pooled images only behind an explicit frame + render-barrier gate.
+				AssertThat(hasSetData && hasUpdate &&
+					(!codeOnly.Contains("IsBarrierMatured(", StringComparison.Ordinal) ||
+					 !codeOnly.Contains("AdvanceRenderBarrierLocked(", StringComparison.Ordinal)))
+					.OverrideFailureMessage($"Unbarriered Image.SetData + ImageTexture.Update in {csPath}")
+					.IsFalse();
+				continue;
+			}
+
 			AssertThat(hasSetData && hasUpdate)
 				.OverrideFailureMessage($"In-place Image.SetData + ImageTexture.Update race candidate in {csPath}")
 				.IsFalse();

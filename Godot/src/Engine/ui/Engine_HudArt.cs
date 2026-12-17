@@ -106,6 +106,7 @@ public sealed class Engine_HudArt
             {
                 Name = piece.Id.Replace('.', '_'),
                 Mesh = new QuadMesh { Size = size },
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
                 MaterialOverride = new StandardMaterial3D
                 {
                     Transparency = BaseMaterial3D.TransparencyEnum.Alpha,

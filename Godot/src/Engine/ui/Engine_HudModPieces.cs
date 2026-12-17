@@ -614,7 +614,7 @@ public sealed partial class Engine_HudModPieces : Node3D
 
 	public override void _Process(double delta)
 	{
-		Vector2 extent = Engine_HudLayout.CanvasExtent(Window);
+		Vector2 extent = Engine_HudLayout.HudExtent(Window);
 		float scale = Engine_HudLayout.Scale(extent);
 		_groupsNow.Clear();
 		foreach (Built built in _built)

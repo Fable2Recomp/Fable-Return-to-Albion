@@ -74,6 +74,7 @@ public static class Engine_LevelCaches
 		Refii.Lighting.Engine_LevelBakedLighting.ClearContainerCache();
 		Refii.Lighting.Engine_LevelShadowMaps.Clear();
 		Refii.Lighting.Engine_LevelAmbientOcclusion.Clear();
+		Refii.Lighting.Engine_LevelStaticLighting.Clear();
 		Refii.Models.Engine_ModelSelfAo.ClearMemoryCache();
 		Refii.Fx.FableFx.ClearRegionCaches();
 		Refii.Fx.Engine_FxMeshTwins.ClearRegionCaches();

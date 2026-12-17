@@ -41,7 +41,10 @@ public static class WaterThemeParam
     /// exactly 0 (`sub_821D5068`, theme+1648).</summary>
     public const int DisableVistaWater = 29;
 
-    public const int Count = 30;
+    /// <summary>Fable 3 `.envtheme` `Ocean Water Height Offset` (+716): vertical offset applied to VistaOcean (`sub_82250EC8`).</summary>
+    public const int OceanWaterHeightOffset = 30;
+
+    public const int Count = 31;
 }
 
 public sealed class WaterTheme
@@ -97,6 +100,7 @@ public sealed class WaterTheme
         0.052f, 0.011f, -0.019f, 0.019f,
         0.047f, 0.055f,
         0.0f, 0.0f, 0.0f,
+        0.0f,
         0.0f,
     };
 
@@ -154,6 +158,23 @@ public static class Engine_WaterTheme
         IReadOnlyList<byte[]> gdbs, float targetTime, out WaterTheme theme)
     {
         theme = new WaterTheme();
+        float time = float.IsFinite(targetTime) && targetTime >= 0f ? targetTime : 0.5f;
+
+        List<Engine_EnvThemeFile>? envThemes = null;
+        foreach (byte[] bytes in gdbs)
+        {
+            if (bytes is not null && Engine_EnvThemeFile.TryGet(bytes, out Engine_EnvThemeFile envTheme))
+            {
+                envThemes ??= new List<Engine_EnvThemeFile>();
+                envThemes.Add(envTheme);
+            }
+        }
+
+        if (envThemes is not null)
+        {
+            Engine_EnvThemeFile.Block block = Engine_EnvThemeFile.Evaluate(envThemes, time);
+            return ApplyEnvThemeWater(block, time, theme);
+        }
 
         Chain? chain = Chain.Create(gdbs);
         if (chain is null)
@@ -161,7 +182,6 @@ public static class Engine_WaterTheme
             return false;
         }
 
-        float time = float.IsFinite(targetTime) && targetTime >= 0f ? targetTime : 0.5f;
         if (!chain.SelectThemeFromDaySet(time, out RecordRef dayTheme, out float dayTime))
         {
             return false;
@@ -169,6 +189,132 @@ public static class Engine_WaterTheme
 
         RecordRef water = chain.ResolveRecordField(dayTheme, WaterRecord);
         return ApplyWaterRecord(chain, water, dayTime, theme, overridesOnly: false);
+    }
+
+    /// <summary>Extracts a single Fable 3 <c>.envtheme</c> water block at <paramref name="time"/>.</summary>
+    public static bool TryExtractEnvTheme(Engine_EnvThemeFile file, float time, WaterTheme theme)
+    {
+        float at = float.IsFinite(time) && time >= 0f ? time : 0.5f;
+        return ApplyEnvThemeWater(Engine_EnvThemeFile.Evaluate(new[] { file }, at), at, theme);
+    }
+
+    /// <summary>Extracts water overrides from one painted day set or named theme record.</summary>
+    public static bool TryExtract(
+        IReadOnlyList<byte[]> gdbs, float targetTime, uint daySetHash, out WaterTheme theme)
+    {
+        theme = new WaterTheme();
+        float time = float.IsFinite(targetTime) && targetTime >= 0f ? targetTime : 0.5f;
+        if (Engine_EnvironmentTheme.CarriesEnvThemes(gdbs))
+        {
+            return Engine_EnvThemeFile.TryMapTheme(daySetHash, out Engine_EnvThemeFile painted, out _) &&
+                TryExtractEnvTheme(painted, time, theme);
+        }
+
+        return TryExtractRecord(gdbs, daySetHash, out theme, overridesOnly: true);
+    }
+
+    /// <summary>Folds a stated/painted <see cref="WaterTheme"/> layer into <paramref name="into"/> in place.</summary>
+    public static void FoldLayerInto(WaterTheme into, WaterTheme layer, float weight)
+    {
+        float w = Math.Clamp(weight, 0f, 1f);
+        if (w <= 0f || !layer.HasAny)
+        {
+            return;
+        }
+
+        for (int f = 0; f < WaterThemeParam.Count; f++)
+        {
+            if (!layer.Stated[f])
+            {
+                continue;
+            }
+
+            into.Values[f] = Mathf.Lerp(into.Values[f], layer.Values[f], w);
+            into.Stated[f] = true;
+        }
+
+        if (layer.HasNormalMap)
+        {
+            Engine_ThemeTimeline.ResolveTexturePair(
+                into.NormalMapHash, into.HasNormalMap,
+                layer.NormalMapHash, true,
+                w, out uint n0, out uint n1, out float nb);
+            into.HasNormalMap = n0 != 0u;
+            into.NormalMapHash = n0;
+            into.NormalMapHash1 = n1;
+            into.NormalMapBlend = nb;
+        }
+
+        into.HasAny = true;
+    }
+
+    /// <summary>Folds a painted <see cref="WaterTheme"/> layer over <paramref name="into"/> at <paramref name="weight"/>.</summary>
+    public static WaterTheme FoldPainted(WaterTheme into, WaterTheme painted, float weight)
+    {
+        if (weight <= 0f || !painted.HasAny)
+        {
+            return into;
+        }
+
+        var result = new WaterTheme();
+        result.CopyFrom(into);
+        FoldLayerInto(result, painted, weight);
+        return result;
+    }
+
+    private static void EnvFloat(Engine_EnvThemeFile.Block block, string name, int index, WaterTheme theme)
+    {
+        if (block.IsStated(name))
+        {
+            Set(theme, index, block.Float(name));
+        }
+    }
+
+    internal static bool ApplyEnvThemeWater(Engine_EnvThemeFile.Block block, float time, WaterTheme theme)
+    {
+        Array.Copy(WaterTheme.Defaults, theme.Values, WaterThemeParam.Count);
+        Array.Clear(theme.Stated, 0, WaterThemeParam.Count);
+        theme.HasAny = false;
+        theme.HasNormalMap = false;
+        theme.NormalMapHash = 0u;
+        theme.NormalMapHash1 = 0u;
+        theme.NormalMapBlend = 0f;
+        theme.SourceTimeOfDay = time - MathF.Floor(time);
+
+        EnvFloat(block, "Disable Vista Water", WaterThemeParam.DisableVistaWater, theme);
+        EnvFloat(block, "Ocean Water Height Offset", WaterThemeParam.OceanWaterHeightOffset, theme);
+        EnvFloat(block, "Water Reflection Strength", WaterThemeParam.ReflectionStrength, theme);
+        EnvFloat(block, "Water Glittering Scatter Factor", WaterThemeParam.GlitterBend, theme);
+        EnvFloat(block, "Water Glittering Strength", WaterThemeParam.GlitterStrength, theme);
+        EnvFloat(block, "Water Glittering Shininess", WaterThemeParam.GlitterPower, theme);
+
+        if (block.IsStated("Water Normal Map"))
+        {
+            uint normalHash = block.TextureHash("Water Normal Map");
+            if (normalHash != 0u)
+            {
+                theme.NormalMapHash = normalHash;
+                theme.HasNormalMap = true;
+                theme.HasAny = true;
+            }
+        }
+
+        if (block.IsStated("Water Colour Extinction Depth Red") ||
+            block.IsStated("Water Colour Extinction Depth Green") ||
+            block.IsStated("Water Colour Extinction Depth Blue"))
+        {
+            float exR = MathF.Max(block.Float("Water Colour Extinction Depth Red"), 0.05f);
+            float exG = MathF.Max(block.Float("Water Colour Extinction Depth Green"), 0.05f);
+            float exB = MathF.Max(block.Float("Water Colour Extinction Depth Blue"), 0.05f);
+            Set(theme, WaterThemeParam.ShallowR, MathF.Exp(-1.5f / exR));
+            Set(theme, WaterThemeParam.ShallowG, MathF.Exp(-1.5f / exG));
+            Set(theme, WaterThemeParam.ShallowB, MathF.Exp(-1.5f / exB));
+            Set(theme, WaterThemeParam.DeepR, MathF.Exp(-6.0f / exR) * 0.35f);
+            Set(theme, WaterThemeParam.DeepG, MathF.Exp(-6.0f / exG) * 0.35f);
+            Set(theme, WaterThemeParam.DeepB, MathF.Exp(-6.0f / exB) * 0.35f);
+        }
+
+        return theme.HasAny;
     }
 
     /// <summary>Extracts water overrides from a single named theme record (Fable 2 pushed/scripted override).</summary>

@@ -179,16 +179,42 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
         if (string.Equals(key, "lighting_debug_view", StringComparison.Ordinal))
         {
             ApplyLightingDebugView(Refii.Core.Engine_RefiiConfig.Read(out _));
+            return;
+        }
+
+        if (IsFogConfigKey(key))
+        {
+            RefreshFogStateFromConfig();
+        }
+    }
+
+    internal static bool IsFogConfigKey(string? key) =>
+        string.IsNullOrEmpty(key) ||
+        string.Equals(key, "volumetric_fog", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(key, "outdoor_fog_scale", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(key, "interior_fog_scale", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(key, "outdoor_volumetric_shaft_scale", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(key, "interior_volumetric_shaft_scale", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(key, "volumetric_fog_quality", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(key, "graphics_preset", StringComparison.OrdinalIgnoreCase);
+
+    private static void RefreshFogStateFromConfig()
+    {
+        void Apply() => Current?.RefreshFogState();
+        if (Refii.Core.Engine_ServerSyncs.OnMainThread)
+        {
+            Apply();
+        }
+        else
+        {
+            Callable.From(Apply).CallDeferred();
         }
     }
 
     private static void ApplyLightingDebugView(System.Collections.Generic.IReadOnlyDictionary<string, string> config)
     {
         int mode = Math.Clamp(Refii.Core.Engine_RefiiConfig.Int(config, "lighting_debug_view", 0), 0, 11);
-        if (mode != 0 && Refii.Models.Engine_ShaderVariant.Lite)
-        {
-            Refii.Models.Engine_ShaderSpecialisation.EnableDebugViews();
-        }
+        Refii.Models.Engine_ShaderSpecialisation.ApplyDebugViewMode(mode);
 
         void Publish() => RenderingServer.GlobalShaderParameterSet("fable_light_debug", mode);
         if (Refii.Core.Engine_ServerSyncs.OnMainThread)
@@ -400,9 +426,13 @@ public partial class Engine_SkyEnvironmentNode : WorldEnvironment
 
     private CloudTheme? _cloudStepEnd;
 
+    private readonly CloudTheme _cloudBlended = new();
+
     private ToneMapTheme? _toneMapStepStart;
 
     private ToneMapTheme? _toneMapStepEnd;
+
+    private readonly ToneMapTheme _toneMapBlended = new();
 
     private float _stepStart = float.NaN;
 

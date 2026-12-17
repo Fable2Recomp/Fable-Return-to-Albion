@@ -62,6 +62,7 @@ public static class Engine_StaticHiZCuller
         public bool LastHiZHidden;
         public GeometryInstance3D? ShadowProxyNode;
         public ulong ShadowProxyId;
+        public bool HasShadowProxy;
         public bool ProxyLookedUp;
         public bool HasOriginalCastShadow;
         public GeometryInstance3D.ShadowCastingSetting OriginalCastShadow;
@@ -119,7 +120,7 @@ public static class Engine_StaticHiZCuller
     private static bool _forceReapplyAll;
     private static bool _lastTickDisabled;
     private static bool _lastTickMeshBypass;
-    private static ulong _lastTickReadback;
+    private static ulong _lastTickReadbackContentGen;
     private static bool _lastTickReadbackFresh;
     private static ulong _lastTickCamGen;
     private static int _lastTickEntriesVer;
@@ -129,6 +130,34 @@ public static class Engine_StaticHiZCuller
     private static Vector3 _lastTickLightTravel;
     private static bool _lastTickOutdoorsSun;
     private static bool _lastTickFollowGuest;
+    private static int _pruneCountdown;
+
+    private const int PruneIntervalTicks = 60;
+
+    /// <summary>Cosine threshold corresponding to ~0.25 degree directional deadband for sun travel jitter.</summary>
+    public const float LightTravelCosDeadband = 0.99999f;
+
+    /// <summary>
+    /// Returns true when the directional light vector changed meaningfully for static shadow culling:
+    /// ignored while not in outdoor sunlight, and gated by a 0.25 degree cosine deadband when sunlit. Pure.
+    /// </summary>
+    public static bool HasMeaningfulLightTravelChange(
+        bool outdoorsInSunlight,
+        Vector3 lightTravel,
+        Vector3 lastLightTravel)
+    {
+        if (!outdoorsInSunlight)
+        {
+            return false;
+        }
+
+        if (lastLightTravel.LengthSquared() < 1e-6f || lightTravel.LengthSquared() < 1e-6f)
+        {
+            return lightTravel != lastLightTravel;
+        }
+
+        return lightTravel.Dot(lastLightTravel) < LightTravelCosDeadband;
+    }
 
     /// <summary>Live count of static entries whose shadows are suppressed because their sun-swept volume is outside view or distance.</summary>
     public static int ShadowSuppressedCount => _shadowSuppressedCount;
@@ -619,7 +648,7 @@ public static class Engine_StaticHiZCuller
         Vector3 lightTravel = Refii.Lighting.Engine_LevelLighting.ActiveDirectionalLightTravelWorld;
         bool outdoorsInSunlight = sunFarDepth > 0f && !Refii.Lighting.Engine_LightingFrame.CurrentInterior;
 
-        ulong readbackFrame = Engine_VisibilityOracle.LastReadbackFrame;
+        ulong readbackContentGen = Engine_VisibilityOracle.ReadbackContentGeneration;
         bool readbackFresh = Engine_VisibilityOracle.IsReadbackFresh;
         ulong camViewGen = Engine_VisibilityOracle.CameraViewGeneration;
         int hiddenGen = Engine_StaticWorldRegistry.HiddenGeneration;
@@ -638,17 +667,19 @@ public static class Engine_StaticHiZCuller
             bool cullerDisabled = !Enabled || Engine_VisibilityOracle.DebugDisableHiZ;
             bool hiZMeshBypass = Engine_VisibilityOracle.IsHiZBypassed;
             bool followGuest = Engine_ReflectionLayer.FollowGuest;
+            bool lightChanged = HasMeaningfulLightTravelChange(outdoorsInSunlight, lightTravel, _lastTickLightTravel);
             if (_hasLastTick &&
+                !_forceReapplyAll &&
                 cullerDisabled == _lastTickDisabled &&
                 hiZMeshBypass == _lastTickMeshBypass &&
-                readbackFrame == _lastTickReadback &&
+                readbackContentGen == _lastTickReadbackContentGen &&
                 readbackFresh == _lastTickReadbackFresh &&
                 camViewGen == _lastTickCamGen &&
                 _entriesStructureVersion == _lastTickEntriesVer &&
                 hiddenGen == _lastTickHiddenGen &&
                 sunFarDepth == _lastTickSunFar &&
                 reachScale == _lastTickReachScale &&
-                lightTravel == _lastTickLightTravel &&
+                !lightChanged &&
                 outdoorsInSunlight == _lastTickOutdoorsSun &&
                 followGuest == _lastTickFollowGuest)
             {
@@ -660,42 +691,49 @@ public static class Engine_StaticHiZCuller
             _forceReapplyAll = false;
             _lastTickDisabled = cullerDisabled;
             _lastTickMeshBypass = hiZMeshBypass;
-            _lastTickReadback = readbackFrame;
+            _lastTickReadbackContentGen = readbackContentGen;
             _lastTickReadbackFresh = readbackFresh;
             _lastTickCamGen = camViewGen;
             _lastTickEntriesVer = _entriesStructureVersion;
             _lastTickHiddenGen = hiddenGen;
             _lastTickSunFar = sunFarDepth;
             _lastTickReachScale = reachScale;
-            _lastTickLightTravel = lightTravel;
+            if (lightChanged || !_lastTickOutdoorsSun && outdoorsInSunlight)
+            {
+                _lastTickLightTravel = lightTravel;
+            }
             _lastTickOutdoorsSun = outdoorsInSunlight;
             _lastTickFollowGuest = followGuest;
 
-            // 1. Prune invalid nodes first so surviving indices stay 1:1 with the single-lock oracle batch.
-            int pruneIdx = 0;
-            while (pruneIdx < Entries.Count)
+            // 1. Prune invalid nodes on a 60-tick cadence instead of crossing 3,000+ native wrappers every changed tick.
+            if (--_pruneCountdown <= 0)
             {
-                Entry dead = Entries[pruneIdx];
-                if (GodotObject.IsInstanceValid(dead.Node))
+                _pruneCountdown = PruneIntervalTicks;
+                int pruneIdx = 0;
+                while (pruneIdx < Entries.Count)
                 {
-                    pruneIdx++;
-                    continue;
-                }
+                    Entry dead = Entries[pruneIdx];
+                    if (GodotObject.IsInstanceValid(dead.Node))
+                    {
+                        pruneIdx++;
+                        continue;
+                    }
 
-                Engine_VisibilityOracle.Unregister(dead.OracleSlot);
-                RegisteredInstanceIds.Remove(dead.InstanceId);
-                HiddenInstanceIds.Remove(dead.InstanceId);
-                ShadowSuppressedIds.Remove(dead.InstanceId);
-                if (dead.ShadowProxyId != 0ul)
-                {
-                    ShadowSuppressedIds.Remove(dead.ShadowProxyId);
+                    Engine_VisibilityOracle.Unregister(dead.OracleSlot);
+                    RegisteredInstanceIds.Remove(dead.InstanceId);
+                    HiddenInstanceIds.Remove(dead.InstanceId);
+                    ShadowSuppressedIds.Remove(dead.InstanceId);
+                    if (dead.ShadowProxyId != 0ul)
+                    {
+                        ShadowSuppressedIds.Remove(dead.ShadowProxyId);
+                    }
+                    DecrementCategoryCount(in dead);
+                    int last = Entries.Count - 1;
+                    Entries[pruneIdx] = Entries[last];
+                    Entries.RemoveAt(last);
+                    _entriesStructureVersion++;
+                    _lastTickEntriesVer = _entriesStructureVersion;
                 }
-                DecrementCategoryCount(in dead);
-                int last = Entries.Count - 1;
-                Entries[pruneIdx] = Entries[last];
-                Entries.RemoveAt(last);
-                _entriesStructureVersion++;
-                _lastTickEntriesVer = _entriesStructureVersion;
             }
 
             int entryCount = Entries.Count;
@@ -769,7 +807,7 @@ public static class Engine_StaticHiZCuller
                     bool shouldHideProxy = !cullerDisabled && outdoorsInSunlight && !_batchSunVisible[i];
                     if (shouldHideProxy != e.LastHiZHidden)
                     {
-                        if (e.Node.Visible == shouldHideProxy)
+                        if (GodotObject.IsInstanceValid(e.Node) && e.Node.Visible == shouldHideProxy)
                         {
                             e.Node.Visible = !shouldHideProxy;
                         }
@@ -807,7 +845,7 @@ public static class Engine_StaticHiZCuller
 
                 bool shouldHideMesh = mode is StaticCullMode.ShadowOnly or StaticCullMode.FullyCulled;
                 bool shouldSuppressShadow = mode is StaticCullMode.VisibleNoShadow or StaticCullMode.FullyCulled;
-                bool hasProxy = e.ShadowProxyNode is { } pNode && GodotObject.IsInstanceValid(pNode);
+                bool hasProxy = e.HasShadowProxy;
                 bool wantLayerMask = !cullerDisabled &&
                     e.NodeRid.IsValid &&
                     e.HasOriginalLayers &&
@@ -817,6 +855,11 @@ public static class Engine_StaticHiZCuller
                         mode, e.LastCullMode, wantLayerMask, e.LayerMaskedForReflection,
                         e.NeedsReapply, forceReapplyAll))
                 {
+                    if (!GodotObject.IsInstanceValid(e.Node))
+                    {
+                        _pruneCountdown = 0;
+                        continue;
+                    }
                     ApplyStaticCullMode(ref e, mode, followGuest);
                     if (shouldHideMesh)
                     {
@@ -867,6 +910,7 @@ public static class Engine_StaticHiZCuller
             {
                 e.ShadowProxyNode = rigidProxy;
                 e.ShadowProxyId = rigidProxy.GetInstanceId();
+                e.HasShadowProxy = true;
             }
             else if (e.Node is MultiMeshInstance3D mmi &&
                 mmi.GetNodeOrNull<GeometryInstance3D>(Engine_PropShadow.NodeName) is { } batchTwin &&
@@ -874,6 +918,7 @@ public static class Engine_StaticHiZCuller
             {
                 e.ShadowProxyNode = batchTwin;
                 e.ShadowProxyId = batchTwin.GetInstanceId();
+                e.HasShadowProxy = true;
             }
         }
 

@@ -33,9 +33,6 @@ public partial class LightingSettingsDialog : Control
 	private readonly List<Action> _rebindControls = new();
 
 	private Label _metricsLabel = null!;
-	private Button _perfPresetBtn = null!;
-	private Button _balancedPresetBtn = null!;
-	private Button _qualityPresetBtn = null!;
 
 	private bool _updating;
 
@@ -125,39 +122,12 @@ public partial class LightingSettingsDialog : Control
 
 		var subtitle = MakeLabel(
 			"Configure fixture light and dynamic shadow draw distances in metres, " +
-			"and atmospheric illumination. Presets adjust core distance ranges together or you can tune each dial individually.");
+			"and atmospheric illumination. Defaults scale with your active Graphics Preset and can be tuned individually.");
 		subtitle.AutowrapMode = TextServer.AutowrapMode.WordSmart;
 		subtitle.AddThemeColorOverride("font_color", _style.TextDisabled);
 		headerCol.AddChild(subtitle);
 
 		rootCol.AddChild(headerCol);
-
-		// Presets Quick-Select Row
-		var presetRow = new HBoxContainer();
-		presetRow.AddThemeConstantOverride("separation", LauncherTokens.Sp2);
-		var presetLabel = MakeLabel("Presets:");
-		presetLabel.AddThemeColorOverride("font_color", _style.TextDisabled);
-		presetRow.AddChild(presetLabel);
-
-		_perfPresetBtn = new Button { Text = "Performance" };
-		StyleButton(_perfPresetBtn);
-		_perfPresetBtn.TooltipText = "Focused distance ranges: 45m light range, 30m shadow range.";
-		_perfPresetBtn.Pressed += () => ApplyNamedPreset("performance");
-		presetRow.AddChild(_perfPresetBtn);
-
-		_balancedPresetBtn = new Button { Text = "Balanced" };
-		StyleButton(_balancedPresetBtn);
-		_balancedPresetBtn.TooltipText = "Default balance: 65m light range, 50m shadow range.";
-		_balancedPresetBtn.Pressed += () => ApplyNamedPreset("balanced");
-		presetRow.AddChild(_balancedPresetBtn);
-
-		_qualityPresetBtn = new Button { Text = "Quality" };
-		StyleButton(_qualityPresetBtn);
-		_qualityPresetBtn.TooltipText = "Extended fidelity: 85m light range, 70m shadow range.";
-		_qualityPresetBtn.Pressed += () => ApplyNamedPreset("quality");
-		presetRow.AddChild(_qualityPresetBtn);
-
-		rootCol.AddChild(presetRow);
 		rootCol.AddChild(new HSeparator());
 
 		// 2. SCROLLABLE SETTINGS BODY
@@ -205,11 +175,11 @@ public partial class LightingSettingsDialog : Control
 		contentCol.AddChild(lightRangeCtrl);
 
 		// A2. Shadow Range (Metres)
-		string defShadowRange = GetCVarDefault("placed_shadow_range", "30.0");
+		string defShadowRange = GetCVarDefault("placed_shadow_range", "50.0");
 		double currentShadowRange = RuntimeSettingsModel.ParseDouble(_model.GetValueOrDefault("placed_shadow_range", defShadowRange), defShadowRange);
 		var shadowRangeCtrl = BuildSliderSpinRow(
 			"Shadow Range (metres)",
-			"Maximum distance from the camera in metres beyond which placed light shadows fade and cull (Performance: 10m, Balanced: 30m, Quality: 70m).",
+			"Maximum distance from the camera in metres beyond which placed light shadows fade and cull (scales with Graphics Preset: 30m Ultra Low/Low, 50m Balanced, 60m High, 70m Ultra).",
 			2.0, 100.0, 5.0, currentShadowRange,
 			out _shadowRangeSlider, out _shadowRangeSpin,
 			val =>
@@ -242,7 +212,7 @@ public partial class LightingSettingsDialog : Control
 		contentCol.AddChild(BuildOptionRow(
 			"sun_shadow_splits",
 			"Sun Shadow Cascades",
-			"Number of shadow cascade splits used by directional sunlight (default: 2 cascades).",
+			"Number of shadow cascade splits used by directional sunlight (default: 4 cascades; 2 on Ultra Low/Low).",
 			new[] { "2", "4" },
 			new[] { "2 Cascades (Lower GPU load)", "4 Cascades (Crisper near shadows)" }));
 
@@ -252,12 +222,6 @@ public partial class LightingSettingsDialog : Control
 			"Resolution of the directional shadow map atlas (default: 4096).",
 			new[] { "1024", "2048", "4096", "8192" },
 			new[] { "1024 x 1024 (Mobile)", "2048 x 2048 (Performance)", "4096 x 4096 (Standard)", "8192 x 8192 (Ultra)" }));
-
-		contentCol.AddChild(BuildSliderSpinRow(
-			"sun_light_scale",
-			"Sun Energy Multiplier",
-			"Multiplier on directional sun and moon light intensity (default: 1.35x).",
-			0.2, 3.0, 0.05));
 
 		contentCol.AddChild(BuildOptionRow(
 			"tree_shadow_reach",
@@ -389,7 +353,7 @@ public partial class LightingSettingsDialog : Control
 		contentCol.AddChild(BuildSliderSpinRow(
 			"bloom_scale",
 			"Bloom Intensity Scale",
-			"Multiplier on the scene's bloom in the modern compositor (default: 1.0x; 0.0 turns scene bloom off). The sun, moon and lamp halos glow regardless.",
+			"Multiplier on the scene's bloom in the modern compositor (default: 0.25; 0.0 turns scene bloom off). The sun, moon and lamp halos glow regardless.",
 			0.0, 2.0, 0.05));
 
 		contentCol.AddChild(BuildSliderSpinRow(
@@ -806,7 +770,6 @@ public partial class LightingSettingsDialog : Control
 	{
 		_model.Values["placed_light_range"] = _lightRangeSpin.Value.ToString("0.0", CultureInfo.InvariantCulture);
 		_model.Values["placed_shadow_range"] = _shadowRangeSpin.Value.ToString("0.0", CultureInfo.InvariantCulture);
-		_model.Values["lighting_preset"] = _model.CurrentLightingPreset();
 		_model.RefreshGraphicsPreset();
 
 		_model.Save();
@@ -814,41 +777,21 @@ public partial class LightingSettingsDialog : Control
 		_onSave();
 	}
 
-	private void ApplyNamedPreset(string presetName)
-	{
-		_model.ApplyLightingPreset(presetName);
-
-		_updating = true;
-		string defLightRange = GetCVarDefault("placed_light_range", "65.0");
-		string defShadowRange = GetCVarDefault("placed_shadow_range", "50.0");
-
-		double lr = RuntimeSettingsModel.ParseDouble(_model.GetValueOrDefault("placed_light_range", defLightRange), defLightRange);
-		double sr = RuntimeSettingsModel.ParseDouble(_model.GetValueOrDefault("placed_shadow_range", defShadowRange), defShadowRange);
-
-		_lightRangeSpin.Value = lr;
-		_lightRangeSlider.Value = Math.Clamp(lr, 20.0, 150.0);
-		_shadowRangeSpin.Value = sr;
-		_shadowRangeSlider.Value = Math.Clamp(sr, 10.0, 100.0);
-
-		_updating = false;
-		UpdateMetrics();
-		_onSave();
-	}
-
 	private void ResetAllDefaults()
 	{
-		// 1. Reset core settings to Balanced preset
-		_model.ApplyLightingPreset("balanced");
+		string activePreset = _model.CurrentGraphicsPreset();
+		IReadOnlyDictionary<string, string>? presetDefaults =
+			GraphicsPresets.Values(activePreset) ?? GraphicsPresets.Values(GraphicsPresets.DefaultPreset);
 
-		// 2. Reset all advanced lighting cvars to their canonical defaults from RuntimeCVarSet
-		string[] advancedLightingCVars = new[]
+		string[] allLightingCVars = new[]
 		{
+			"placed_light_range",
+			"placed_shadow_range",
 			"sun_shadows",
 			"sun_shadow_distance",
 			"sun_shadow_reach_scale",
 			"sun_shadow_splits",
 			"sun_shadow_map",
-			"sun_light_scale",
 			"tree_shadow_reach",
 			"placed_light_shadows",
 			"placed_shadow_limit",
@@ -886,9 +829,11 @@ public partial class LightingSettingsDialog : Control
 			"interior_volumetric_shaft_scale",
 		};
 
-		foreach (string cvar in advancedLightingCVars)
+		foreach (string cvar in allLightingCVars)
 		{
-			string defVal = Refii.AndroidRuntime.AndroidPhoneLauncher.InstallDefault(cvar) ?? GetCVarDefault(cvar);
+			string? defVal = presetDefaults is not null && presetDefaults.TryGetValue(cvar, out string? presetValue)
+				? presetValue
+				: Refii.AndroidRuntime.AndroidPhoneLauncher.InstallDefault(cvar) ?? GetCVarDefault(cvar);
 			if (!string.IsNullOrEmpty(defVal))
 			{
 				_model.Values[cvar] = defVal;
@@ -898,7 +843,6 @@ public partial class LightingSettingsDialog : Control
 		_model.RefreshGraphicsPreset();
 		_model.Save();
 
-		// 3. Re-sync all UI widgets
 		_updating = true;
 		string defLightRange = GetCVarDefault("placed_light_range", "65.0");
 		string defShadowRange = GetCVarDefault("placed_shadow_range", "50.0");
@@ -923,13 +867,12 @@ public partial class LightingSettingsDialog : Control
 
 	private void UpdateMetrics()
 	{
-		string preset = _model.CurrentLightingPreset();
-		string presetDisplay = preset.Length > 0 ? char.ToUpperInvariant(preset[0]) + preset[1..] : "Custom";
+		string presetDisplay = GraphicsPresets.Label(_model.CurrentGraphicsPreset());
 		double shadowRange = _shadowRangeSpin.Value;
 		double lightRange = _lightRangeSpin.Value;
 
 		_metricsLabel.Text =
-			$"Preset: {presetDisplay}  |  Light Range: {lightRange:0}m  |  Shadow Range: {shadowRange:0}m\n" +
+			$"Graphics Preset: {presetDisplay}  |  Light Range: {lightRange:0}m  |  Shadow Range: {shadowRange:0}m\n" +
 			$"Range-Governed: All visible lights in view cast dynamic shadows within {shadowRange:0}m with smooth distance fade.";
 	}
 

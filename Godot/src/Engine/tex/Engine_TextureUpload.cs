@@ -153,19 +153,26 @@ public static class Engine_TextureUpload
         return false;
     }
 
+    private static bool IsValidUploadImage(Image? image) =>
+        image is not null &&
+        GodotObject.IsInstanceValid(image) &&
+        !image.IsEmpty() &&
+        image.GetWidth() > 0 &&
+        image.GetHeight() > 0 &&
+        image.GetDataSize() > 0;
+
     /// <summary>
     /// Creates an <see cref="ImageTexture"/> from a non-empty <paramref name="image"/> and pins it
     /// against premature GC disposal while <c>CommandQueueMT</c> drains on the render thread.
     /// </summary>
     public static ImageTexture CreateFromImageSafe(Image? image)
     {
-        if (Refii.Core.Engine_RdHealth.IsDeviceLost ||
-            image is null || !GodotObject.IsInstanceValid(image) || image.IsEmpty())
+        if (Refii.Core.Engine_RdHealth.IsDeviceLost || !IsValidUploadImage(image))
         {
             return new ImageTexture();
         }
 
-        ImageTexture created = ImageTexture.CreateFromImage(image);
+        ImageTexture created = ImageTexture.CreateFromImage(image!);
         PinUploadedImage(image);
         return created;
     }
@@ -177,7 +184,7 @@ public static class Engine_TextureUpload
     /// down; nothing that reads its own size to place itself may set this.</param>
     public static ImageTexture CreateTexture(Image image, bool world = false)
     {
-        if (Refii.Core.Engine_RdHealth.IsDeviceLost || image is null || image.IsEmpty())
+        if (Refii.Core.Engine_RdHealth.IsDeviceLost || !IsValidUploadImage(image))
         {
             return new ImageTexture();
         }
@@ -193,7 +200,7 @@ public static class Engine_TextureUpload
     /// </summary>
     internal static ImageTexture CreateTextureOnMainThread(Image image, bool world = false)
     {
-        if (Refii.Core.Engine_RdHealth.IsDeviceLost || image is null || image.IsEmpty())
+        if (Refii.Core.Engine_RdHealth.IsDeviceLost || !IsValidUploadImage(image))
         {
             return new ImageTexture();
         }
@@ -217,7 +224,7 @@ public static class Engine_TextureUpload
                 prepared = image;
             }
 
-            if (prepared.IsEmpty())
+            if (!IsValidUploadImage(prepared))
             {
                 return new ImageTexture();
             }
@@ -263,16 +270,20 @@ public static class Engine_TextureUpload
 
     private static int _emptyWriteWarnings;
 
-    private static void NoteEmptyWriteWarning(ImageTexture texture, Image? prepared)
+    private static void NoteEmptyWriteWarning(ImageTexture? texture, Image? prepared)
     {
         if (System.Threading.Interlocked.Increment(ref _emptyWriteWarnings) > 8)
         {
             return;
         }
 
-        string name = string.IsNullOrEmpty(texture.ResourcePath) ? texture.ResourceName : texture.ResourcePath;
+        string name = texture is null || !GodotObject.IsInstanceValid(texture)
+            ? "<invalid texture>"
+            : (string.IsNullOrEmpty(texture.ResourcePath) ? texture.ResourceName : texture.ResourcePath);
         string state = prepared is null ? "null" : !GodotObject.IsInstanceValid(prepared) ? "disposed" : "empty";
-        GD.PushWarning($"[tex] skipped {state} image write on '{name}' ({texture.GetWidth()}x{texture.GetHeight()})");
+        int w = texture is not null && GodotObject.IsInstanceValid(texture) ? texture.GetWidth() : 0;
+        int h = texture is not null && GodotObject.IsInstanceValid(texture) ? texture.GetHeight() : 0;
+        GD.PushWarning($"[tex] skipped {state} image write on '{name}' ({w}x{h})");
     }
 
     /// <summary>
@@ -283,7 +294,7 @@ public static class Engine_TextureUpload
     internal static bool WriteImage(ImageTexture texture, Image prepared, bool unconverted, bool allowD3D12Replace = true)
     {
         _ = unconverted;
-        if (prepared is null || !GodotObject.IsInstanceValid(prepared) || prepared.IsEmpty())
+        if (texture is null || !GodotObject.IsInstanceValid(texture) || !IsValidUploadImage(prepared))
         {
             NoteEmptyWriteWarning(texture, prepared);
             return false;
@@ -325,7 +336,7 @@ public static class Engine_TextureUpload
     {
         if (Refii.Core.Engine_RdHealth.IsDeviceLost ||
             texture is null || !GodotObject.IsInstanceValid(texture) ||
-            image is null || image.IsEmpty())
+            !IsValidUploadImage(image))
         {
             return;
         }
@@ -334,7 +345,7 @@ public static class Engine_TextureUpload
         {
             if (Refii.Core.Engine_RdHealth.IsDeviceLost ||
                 !GodotObject.IsInstanceValid(texture) ||
-                image.IsEmpty())
+                !IsValidUploadImage(image))
             {
                 return;
             }
@@ -394,25 +405,72 @@ public static class Engine_TextureUpload
     private static readonly System.Collections.Generic.Queue<(Image Image, ulong After, ulong Epoch)> PinnedUploadedImages = new();
     private static ulong _retireSubmitEpoch;
     private static long _renderAckEpoch;
-    private static ulong _lastBarrierFrame = ulong.MaxValue;
+    private static bool _barrierPending;
 
-    private static void AdvanceRenderBarrierLocked(ulong now)
+    /// <summary>True when a render-thread barrier completed with newer queued uploads and must re-arm via main-thread deferred dispatch. Pure.</summary>
+    public static bool ShouldDeferBarrierRearmToMainThread(ulong retireSubmitEpoch, ulong completedEpoch) =>
+        retireSubmitEpoch > completedEpoch;
+
+    private static ulong AdvanceRenderBarrierLocked()
     {
-        if (!IsSeparateRenderThread || now == _lastBarrierFrame)
+        ulong epoch = ++_retireSubmitEpoch;
+        if (!IsSeparateRenderThread || _barrierPending)
         {
-            return;
+            return epoch;
         }
 
-        _lastBarrierFrame = now;
-        ulong epoch = ++_retireSubmitEpoch;
-        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        _barrierPending = true;
+        ulong capturedEpoch = epoch;
+        RenderingServer.CallOnRenderThread(Callable.From(() => CompleteRenderBarrier(capturedEpoch)));
+        return epoch;
+    }
+
+    private static void RearmRenderBarrierFromMainThread()
+    {
+        ulong nextEpoch = 0;
+        lock (RetiredTransientImagesLock)
+        {
+            if (_barrierPending)
+            {
+                return;
+            }
+
+            long ack = System.Threading.Interlocked.Read(ref _renderAckEpoch);
+            if ((long)_retireSubmitEpoch > ack)
+            {
+                _barrierPending = true;
+                nextEpoch = _retireSubmitEpoch;
+            }
+        }
+
+        if (nextEpoch != 0)
+        {
+            RenderingServer.CallOnRenderThread(Callable.From(() => CompleteRenderBarrier(nextEpoch)));
+        }
+    }
+
+    private static void CompleteRenderBarrier(ulong completedEpoch)
+    {
+        bool rearm;
+        lock (RetiredTransientImagesLock)
         {
             long cur = System.Threading.Interlocked.Read(ref _renderAckEpoch);
-            if ((long)epoch > cur)
+            if ((long)completedEpoch > cur)
             {
-                System.Threading.Interlocked.Exchange(ref _renderAckEpoch, (long)epoch);
+                System.Threading.Interlocked.Exchange(ref _renderAckEpoch, (long)completedEpoch);
             }
-        }));
+
+            // Never call CallOnRenderThread directly from the render thread: RenderingServerWrapMT
+            // executes same-thread calls synchronously without queueing behind pending CommandQueueMT
+            // main-thread uploads. Bounce the re-arm onto the main thread instead.
+            rearm = ShouldDeferBarrierRearmToMainThread(_retireSubmitEpoch, completedEpoch);
+            _barrierPending = false;
+        }
+
+        if (rearm)
+        {
+            Callable.From(RearmRenderBarrierFromMainThread).CallDeferred();
+        }
     }
 
     /// <summary>
@@ -443,11 +501,7 @@ public static class Engine_TextureUpload
                 PinnedUploadedImages.Dequeue();
             }
 
-            if (separate)
-            {
-                AdvanceRenderBarrierLocked(now);
-            }
-            ulong submitEpoch = _retireSubmitEpoch;
+            ulong submitEpoch = separate ? AdvanceRenderBarrierLocked() : 0UL;
             PinnedUploadedImages.Enqueue((image, now + TransientImageHoldFrames, submitEpoch));
         }
     }
@@ -482,11 +536,7 @@ public static class Engine_TextureUpload
                 matured.Add(RetiredTransientImages.Dequeue().Image);
             }
 
-            if (separate)
-            {
-                AdvanceRenderBarrierLocked(now);
-            }
-            ulong submitEpoch = _retireSubmitEpoch;
+            ulong submitEpoch = separate ? AdvanceRenderBarrierLocked() : 0UL;
             RetiredTransientImages.Enqueue((image, now + TransientImageHoldFrames, submitEpoch));
         }
 
@@ -499,15 +549,118 @@ public static class Engine_TextureUpload
         }
     }
 
+    private const int MaxPooledImagesPerLayout = 8;
+
+    private readonly record struct PooledImageKey(int Width, int Height, bool UseMipmaps, Image.Format Format);
+
+    private static readonly System.Collections.Generic.Queue<(PooledImageKey Key, Image Image, ulong After, ulong Epoch)> PendingPoolImages = new();
+    private static readonly System.Collections.Generic.Dictionary<PooledImageKey, System.Collections.Generic.Stack<Image>> FreePoolImages = new();
+
     /// <summary>
-    /// Updates an existing <see cref="ImageTexture"/> from a freshly allocated <see cref="Image"/> snapshot.
+    /// True once both <see cref="TransientImageHoldFrames"/> and any separate-render-thread barrier
+    /// epoch have passed so a previously uploaded pooled <see cref="Image"/> can be safely mutated. Pure.
+    /// </summary>
+    public static bool IsBarrierMatured(
+        ulong afterFrame,
+        ulong nowFrame,
+        bool isSeparateRenderThread,
+        ulong submitEpoch,
+        long ackEpoch) =>
+        afterFrame <= nowFrame && (!isSeparateRenderThread || (long)submitEpoch <= ackEpoch);
+
+    private static Image AcquirePooledImage(int width, int height, bool useMipmaps, Image.Format format, byte[] data)
+    {
+        if (Refii.Core.Engine_RdHealth.IsTestHost)
+        {
+            return Image.CreateFromData(width, height, useMipmaps, format, data);
+        }
+
+        ulong now = (ulong)System.Math.Max(0, Engine.GetFramesDrawn());
+        bool separate = IsSeparateRenderThread;
+        long ack = separate ? System.Threading.Interlocked.Read(ref _renderAckEpoch) : long.MaxValue;
+        var key = new PooledImageKey(width, height, useMipmaps, format);
+        System.Collections.Generic.List<Image>? overflow = null;
+        Image? reused = null;
+
+        lock (RetiredTransientImagesLock)
+        {
+            while (PendingPoolImages.Count > 0)
+            {
+                (PooledImageKey pKey, Image pImg, ulong after, ulong epoch) = PendingPoolImages.Peek();
+                if (!IsBarrierMatured(after, now, separate, epoch, ack))
+                {
+                    break;
+                }
+
+                PendingPoolImages.Dequeue();
+                if (!FreePoolImages.TryGetValue(pKey, out var stack))
+                {
+                    stack = new System.Collections.Generic.Stack<Image>(MaxPooledImagesPerLayout);
+                    FreePoolImages[pKey] = stack;
+                }
+
+                if (stack.Count < MaxPooledImagesPerLayout)
+                {
+                    stack.Push(pImg);
+                }
+                else
+                {
+                    overflow ??= new System.Collections.Generic.List<Image>();
+                    overflow.Add(pImg);
+                }
+            }
+
+            if (FreePoolImages.TryGetValue(key, out var free) && free.Count > 0)
+            {
+                reused = free.Pop();
+            }
+        }
+
+        if (overflow is not null)
+        {
+            foreach (Image extra in overflow)
+            {
+                extra.Dispose();
+            }
+        }
+
+        if (reused is not null && GodotObject.IsInstanceValid(reused))
+        {
+            reused.SetData(width, height, useMipmaps, format, data);
+            if (IsValidUploadImage(reused))
+            {
+                return reused;
+            }
+            reused.Dispose();
+        }
+
+        return Image.CreateFromData(width, height, useMipmaps, format, data);
+    }
+
+    private static void ReturnPooledImage(int width, int height, bool useMipmaps, Image.Format format, Image image)
+    {
+        if (Refii.Core.Engine_RdHealth.IsTestHost)
+        {
+            return;
+        }
+
+        ulong now = (ulong)System.Math.Max(0, Engine.GetFramesDrawn());
+        bool separate = IsSeparateRenderThread;
+        var key = new PooledImageKey(width, height, useMipmaps, format);
+        lock (RetiredTransientImagesLock)
+        {
+            ulong submitEpoch = separate ? AdvanceRenderBarrierLocked() : 0UL;
+            PendingPoolImages.Enqueue((key, image, now + TransientImageHoldFrames, submitEpoch));
+        }
+    }
+
+    /// <summary>
+    /// Updates an existing <see cref="ImageTexture"/> using a render-barrier-safe pooled <see cref="Image"/>.
     /// </summary>
     /// <remarks>
-    /// `--render-thread separate` / D3D12 warning: NEVER mutate a shared <see cref="Image"/> in place with
-    /// <c>image.SetData(...)</c> before or after <c>texture.Update(image)</c>, and NEVER call
-    /// <c>image.Dispose()</c> immediately after <c>texture.Update(image)</c>. Under <c>--render-thread separate</c>,
-    /// <c>RS::texture_2d_update</c> queues a native <c>Ref&lt;Image&gt;</c> into <c>CommandQueueMT</c>; mutating or
-    /// freeing that image while the render thread reads it triggers <c>_texture_2d_update: p_image-&gt;is_empty()</c>.
+    /// `--render-thread separate` / D3D12 safety: pooled images are NEVER popped and mutated via
+    /// <c>image.SetData(...)</c> until both <see cref="TransientImageHoldFrames"/> and the render-thread
+    /// barrier epoch confirm <c>CommandQueueMT</c> has finished reading the prior upload.
     /// </remarks>
     public static void UpdateFromData(
         ImageTexture? texture, int width, int height, bool useMipmaps, Image.Format format, byte[] data)
@@ -519,14 +672,14 @@ public static class Engine_TextureUpload
             return;
         }
 
-        Image image = Image.CreateFromData(width, height, useMipmaps, format, data);
+        Image image = AcquirePooledImage(width, height, useMipmaps, format, data);
         if (image is null || image.IsEmpty())
         {
             return;
         }
 
         SetImage(texture, image, allowD3D12Replace: false);
-        RetireTransientImage(image);
+        ReturnPooledImage(width, height, useMipmaps, format, image);
     }
 
     /// <summary>Uploads cube/array layers, leaving the source images intact.</summary>

@@ -889,6 +889,10 @@ public static class Engine_LevelAmbientOcclusion
 
 	private static readonly object ActiveScenarioGate = new();
 	private static string _activeScenarioKey = string.Empty;
+	private static string _loadedScenarioKey = string.Empty;
+	private static int _loadedAoResolution;
+	private static bool _loadedFromPrebaked;
+	private static bool _loadedUpToDate;
 
 	/// <summary>
 	/// Loads the pre-baked <c>.ao</c> container for <paramref name="level"/> and <paramref name="gdbPath"/>
@@ -899,16 +903,57 @@ public static class Engine_LevelAmbientOcclusion
 	{
 		if (!BakedAoEnabled || !Engine_LightingFrame.ModernModel)
 		{
-			Clear();
+			if (Current is not null)
+			{
+				Clear();
+			}
+			else
+			{
+				lock (ActiveScenarioGate)
+				{
+					_activeScenarioKey = string.Empty;
+					_loadedScenarioKey = string.Empty;
+				}
+			}
 			return true;
 		}
 
+		string relPath = GetScenarioAoRelativePath(level, gdbPath);
 		string diskPath = GetScenarioAoDiskPath(level, gdbPath);
-		bool upToDate = IsFileValid(diskPath);
+		int reqAoRes = TerrainAoResolution;
 		lock (ActiveScenarioGate)
 		{
 			_activeScenarioKey = diskPath;
+			if (Current is not null &&
+			    string.Equals(_loadedScenarioKey, diskPath, StringComparison.OrdinalIgnoreCase) &&
+			    (_loadedFromPrebaked || _loadedAoResolution == reqAoRes))
+			{
+				return _loadedFromPrebaked || _loadedUpToDate;
+			}
 		}
+
+		if (Engine_BakePackResolver.TryReadPrebakedBytes(
+			    BakeAssetKind.AmbientOcclusion, relPath, out byte[]? packBytes, out string packLoc, out _) &&
+		    packBytes is not null &&
+		    TryDeserialize(packBytes, out StaticAoContainer? packContainer) &&
+		    packContainer is not null &&
+		    !(packContainer.PlacementOffsets.Count > 16 && packContainer.PropAoBytes.Length > 0))
+		{
+			lock (ActiveScenarioGate)
+			{
+				_loadedScenarioKey = diskPath;
+				_loadedAoResolution = reqAoRes;
+				_loadedFromPrebaked = true;
+				_loadedUpToDate = true;
+			}
+			UploadAndBind(packContainer);
+			GD.Print(
+				$"[ao] {level}: loaded prebaked static AO ({packContainer.PlacementOffsets.Count} placements, " +
+				$"{packContainer.PropAoBytes.Length:N0} prop verts, terrain {packContainer.TerrainWidth}x{packContainer.TerrainHeight}) from {packLoc}");
+			return true;
+		}
+
+		bool upToDate = IsFileValid(diskPath);
 
 		if (!File.Exists(diskPath))
 		{
@@ -932,6 +977,13 @@ public static class Engine_LevelAmbientOcclusion
 			}
 
 			int propBytes = container.PropAoBytes.Length;
+			lock (ActiveScenarioGate)
+			{
+				_loadedScenarioKey = diskPath;
+				_loadedAoResolution = reqAoRes;
+				_loadedFromPrebaked = false;
+				_loadedUpToDate = upToDate;
+			}
 			UploadAndBind(container);
 			GD.Print(
 				$"[ao] {level}: loaded static AO ({container.PlacementOffsets.Count} placements, " +
@@ -970,6 +1022,13 @@ public static class Engine_LevelAmbientOcclusion
 
 		int w = container.TerrainWidth;
 		int h = container.TerrainHeight;
+		lock (ActiveScenarioGate)
+		{
+			_loadedScenarioKey = expectedKey;
+			_loadedAoResolution = w;
+			_loadedFromPrebaked = false;
+			_loadedUpToDate = true;
+		}
 		UploadAndBind(container);
 		if (!Refii.Core.Engine_AppRoot.IsTestHost)
 		{
@@ -1084,9 +1143,10 @@ public static class Engine_LevelAmbientOcclusion
 
 	private static void Clear(bool preserveActiveScenario)
 	{
-		if (!preserveActiveScenario)
+		lock (ActiveScenarioGate)
 		{
-			lock (ActiveScenarioGate)
+			_loadedScenarioKey = string.Empty;
+			if (!preserveActiveScenario)
 			{
 				_activeScenarioKey = string.Empty;
 			}

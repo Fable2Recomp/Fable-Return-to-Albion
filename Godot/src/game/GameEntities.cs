@@ -673,6 +673,12 @@ public partial class GameEntities : Node3D
 
                         rec.LastDeltaChanged = isNew || d.Kind == (byte)HostBridge.EntityDeltaKind.Spawn || d.ChangeMask != 0;
                         rec.LastDeltaSeq = _deltaWalkSeq;
+                        if (rec.LastDeltaChanged)
+                        {
+                            rec.DeferredStaticHiddenGen = -1;
+                            rec.EmptyAnimLeafStreak = 0;
+                            rec.DormantAnimPollCountdown = 0;
+                        }
                         break;
                 }
             }
@@ -714,6 +720,9 @@ public partial class GameEntities : Node3D
                 {
                     rec.DirtyMask |= mask;
                     rec.SetFlag(EntityStateFlags.NothingToDraw, false);
+                    rec.DeferredStaticHiddenGen = -1;
+                    rec.EmptyAnimLeafStreak = 0;
+                    rec.DormantAnimPollCountdown = 0;
                     if (rec.Animator is not null)
                     {
                         rec.Animator.InvalidateMorph();
@@ -961,12 +970,34 @@ public partial class GameEntities : Node3D
         float shadowBleedRadiusGlobal = Refii.Core.Engine_VisibilityOracle.ComputeEffectiveShadowBleedRadius(
             reachScaleGlobal, sunFarDepthGlobal);
         bool placedShadowsEnabledGlobal = Refii.Lighting.Engine_LevelLights.PlacedShadowsEnabled;
+        int staticHiddenGen = Refii.Entities.Engine_StaticWorldRegistry.HiddenGeneration;
         BeginRowTiming();
         Refii.Core.Engine_FramePhases.Lap("ent.setup", ref setupFrom);
         foreach (DynamicEntityRecord rec in _entities.Values)
         {
             CloseRow();
             bool rowChangedThisWalk = rec.LastDeltaSeq == _deltaWalkSeq && rec.LastDeltaChanged;
+            bool recIsPrincipal = rec.Address == heroAddress || rec.Address == playerTwo || IsPrincipal(rec.Address);
+            if (ShouldFastSkipSettledNodelessRecord(
+                    rowChangedThisWalk,
+                    rec.DirtyMask,
+                    recIsPrincipal,
+                    hasNode: rec.Node is not null,
+                    hasAnimator: rec.Animator is not null,
+                    hasDisarticulated: rec.Disarticulated is not null,
+                    hasPendingCrumble: rec.PendingCrumble is not null,
+                    hasCorpse: rec.Corpse is not null,
+                    rec.DeferredStaticHiddenGen,
+                    staticHiddenGen,
+                    nothingToDraw: rec.HasFlag(EntityStateFlags.NothingToDraw),
+                    rec.ModelHash,
+                    dueForNothingToDrawReconcile: rec.ModelHash == 0u && Due(rec.Address, ReconcileTicks * 8),
+                    titleRestatesEntities: restated))
+            {
+                ++_prologueSkipped;
+                continue;
+            }
+
             HostBridge.GuestEntity rawEntity = rec.ToGuestEntity(changedOverride: rowChangedThisWalk);
             HostBridge.GuestEntity entity = restated ? title.Appearance(rawEntity) : rawEntity;
 
@@ -991,14 +1022,22 @@ public partial class GameEntities : Node3D
             // Host-ownership contract: static `.save` records mounted in Engine_StaticWorldRegistry
             // stay host-owned until C++ emits StaticWorldEventKind.EntityBecameDynamic. Pre-arm
             // snapshots drained during LoadHold must never build duplicate dynamic nodes or hide static props.
-            bool isPrincipal = entity.Address == heroAddress || entity.Address == playerTwo || IsPrincipal(entity.Address);
+            bool isPrincipal = recIsPrincipal;
             if (Refii.Entities.Engine_StaticWorldRegistry.ShouldDeferDynamicCreation(entity.RecordHash, isPrincipal))
             {
                 RetireStaticOwnedDuplicateNode(rec);
+                if (!isPrincipal &&
+                    rec.Node is null && rec.Animator is null && rec.Disarticulated is null &&
+                    rec.PendingCrumble is null && rec.Corpse is null)
+                {
+                    rec.DirtyMask = HostBridge.AppearanceDirtyMask.None;
+                    rec.DeferredStaticHiddenGen = staticHiddenGen;
+                }
                 ++_prologueSkipped;
                 skipTicks += SectionClock() - prologueFrom;
                 continue;
             }
+            rec.DeferredStaticHiddenGen = -1;
 
             if (IsZeroDrawDistanceHidden(isPrincipal, rec.HasFlag(EntityStateFlags.HasDrawRange), rec.DrawDistance))
             {
@@ -1064,6 +1103,21 @@ public partial class GameEntities : Node3D
             }
             else
             {
+            bool hasPreExistingNode = rec.Node is { } preNode && GodotObject.IsInstanceValid(preNode);
+            if (!hasPreExistingNode && !LoadHold &&
+                Refii.Entities.Engine_EntityCreateBudget.Defer(
+                    _createdThisFrame,
+                    MaxGameplayCreationsPerFrame,
+                    _createTicksThisFrame * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
+                    DefaultEntityCreateBudgetMs))
+            {
+                ++_creationsDeferred;
+                ++_awaitingCreate;
+                prologueTicks += SectionClock() - prologueFrom;
+                continue;
+            }
+
+            long resolveFrom = !hasPreExistingNode ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
             Mesh? resolvedMesh;
             if (entity.RecordHash != 0)
             {
@@ -1167,7 +1221,12 @@ public partial class GameEntities : Node3D
                 }
                 else
                 {
-                    rec.SetFlag(EntityStateFlags.NothingToDraw, !hasCompositeParts && !hasMultiParts);
+                    bool nothingToDraw = !hasCompositeParts && !hasMultiParts;
+                    rec.SetFlag(EntityStateFlags.NothingToDraw, nothingToDraw);
+                    if (nothingToDraw)
+                    {
+                        rec.DirtyMask = HostBridge.AppearanceDirtyMask.None;
+                    }
                     prologueTicks += SectionClock() - prologueFrom;
                     continue;
                 }
@@ -1288,6 +1347,10 @@ public partial class GameEntities : Node3D
                 continue;
             }
             mesh = resolvedMesh;
+            if (!hasPreExistingNode && resolveFrom != 0L)
+            {
+                _createTicksThisFrame += System.Diagnostics.Stopwatch.GetTimestamp() - resolveFrom;
+            }
             DueLap(DueResolve);
 
             created = false;
@@ -1295,7 +1358,7 @@ public partial class GameEntities : Node3D
             bool hasExistingNode = existingNode is not null && GodotObject.IsInstanceValid(existingNode);
             if (!hasExistingNode)
             {
-                int maxCreations = LoadHold ? MaxCreationsPerLoadFrame : MaxCreationsPerFrame;
+                int maxCreations = LoadHold ? MaxCreationsPerLoadFrame : MaxGameplayCreationsPerFrame;
                 double budgetMs = LoadHold ? CreateMillisecondsPerLoadFrame : DefaultEntityCreateBudgetMs;
                 double createSpentMs = _createTicksThisFrame * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (Refii.Entities.Engine_EntityCreateBudget.Defer(
@@ -1393,9 +1456,13 @@ public partial class GameEntities : Node3D
                     TryStartPendingCrumble(rec, node, mesh, toWorld, entity.ModelHash, entity.UniqueId);
                 }
 
-                if (Refii.Physics.Engine_ClothBody.Attach(node, mesh, PartPathsOf(mesh)) is { } cloth)
+                bool deferPostCreate = !LoadHold && !IsPrincipal(entity.Address);
+                if (!deferPostCreate)
                 {
-                    LightEntity(cloth);
+                    if (Refii.Physics.Engine_ClothBody.Attach(node, mesh, PartPathsOf(mesh)) is { } cloth)
+                    {
+                        LightEntity(cloth);
+                    }
                 }
 
                 AttachDisplacementParts(rec, node, mesh);
@@ -1409,7 +1476,14 @@ public partial class GameEntities : Node3D
                 {
                     Refii.Fx.Engine_DisplacementMeshes.Adopt(entity.RecordHash, node, mesh);
                 }
-                Refii.Entities.Engine_ShadowProxy.Sync(node);
+                if (deferPostCreate)
+                {
+                    _postCreateQueue.Enqueue((rec, node, mesh));
+                }
+                else
+                {
+                    Refii.Entities.Engine_ShadowProxy.Sync(node);
+                }
                 SyncInteriorMesh(rec, in entity, node);
                 long createTicks = System.Diagnostics.Stopwatch.GetTimestamp() - createFrom;
                 _createTicksThisFrame += createTicks;
@@ -1618,6 +1692,15 @@ public partial class GameEntities : Node3D
 
             DueLap(DueLook);
 
+            if (rec.DirtyMask != HostBridge.AppearanceDirtyMask.None &&
+                rec.Skeleton is null &&
+                rec.Composite is null &&
+                rec.MultiMesh is null &&
+                !rec.HasFlag(EntityStateFlags.AwaitingComposite))
+            {
+                rec.DirtyMask = HostBridge.AppearanceDirtyMask.None;
+            }
+
             prologueTicks += SectionClock() - prologueFrom;
 
             if (!rec.HasFlag(EntityStateFlags.JustDetached) &&
@@ -1821,7 +1904,23 @@ public partial class GameEntities : Node3D
                         rigWorld = toWorld * (wasWritten ? rec.DrawnTransform : node.Transform);
                     }
                     Vector3 rigAt = measurable ? rigWorld.Origin : Vector3.Zero;
-                    float eyeDistanceSq = measurable ? NearestEyeDistanceSq(rigAt) : 0f;
+                    Aabb nodeCustomAabb = node.CustomAabb;
+                    bool hasLiveExtent = nodeCustomAabb.Size.LengthSquared() > 1e-4f;
+                    rec.LastLiveBoundsLocalCenter = hasLiveExtent ? nodeCustomAabb.GetCenter() : Vector3.Zero;
+                    rec.HasLiveBoundsCenter = hasLiveExtent;
+                    float eyeDistanceSq = 0f;
+                    if (measurable)
+                    {
+                        eyeDistanceSq = NearestEyeDistanceSq(rigAt);
+                        if (hasLiveExtent)
+                        {
+                            float boundsDistanceSq = NearestEyeDistanceSq(ResolveRigBoundsCenter(rec, rigWorld));
+                            if (boundsDistanceSq < eyeDistanceSq)
+                            {
+                                eyeDistanceSq = boundsDistanceSq;
+                            }
+                        }
+                    }
 
                     bool principal = IsPrincipal(entity.Address) || IsPrincipal(parentAddress);
                     if (principal && !node.IgnoreOcclusionCulling)
@@ -1858,7 +1957,7 @@ public partial class GameEntities : Node3D
                     bool entityIndoors = !principal && IsEntityIndoors(rec);
                     bool disarticulated = rec.Disarticulated is not null;
                     bool neverPosed = rec.BoneWriteAskedMs == 0ul;
-                    bool cutsceneStageRig = cutsceneActive && (!measurable || eyeDistanceSq <= PoseFullRateRadius * PoseFullRateRadius);
+                    bool cutsceneStageRig = IsCutsceneStageRig(cutsceneActive, eyeDistanceSq, measurable);
                     bool settledStaticProp = !principal && !cutsceneStageRig && !disarticulated && !entity.Changed && !created && !Due(entity.Address, 6) &&
                         rec.MoverIndex < 0 &&
                         rec.AnimatingIndex < 0 &&
@@ -1872,9 +1971,8 @@ public partial class GameEntities : Node3D
                     {
                         bool isCharacterRig = rec.Animator is { IsCharacterRig: true } ||
                             (rec.Animator is null && rig.BoneCount >= 40);
-                        bool hasLiveExtent = node.CustomAabb.Size.LengthSquared() > 1e-4f;
                         Aabb? localBounds = hasLiveExtent
-                            ? node.CustomAabb
+                            ? nodeCustomAabb
                             : (node.Mesh is { } m ? GetCachedMeshAabb(m) : (Aabb?)null);
                         (Vector3 boundsCenter, Vector3 computedHalf) =
                             Refii.Core.Engine_VisibilityOracle.ComputeSkinnedEntityWorldBounds(
@@ -1904,9 +2002,18 @@ public partial class GameEntities : Node3D
                         {
                             float itemExtent = System.MathF.Max(boundsHalf.X, System.MathF.Max(boundsHalf.Y, boundsHalf.Z)) * 2.0f;
                             bool canCastShadow = rec.CasterFlags == 0xFFFFFFFFu || (rec.CasterFlags & 0x40u) == 0u;
-                            float baseReach = (!entityIndoors && canCastShadow)
-                                ? (itemExtent >= 8.0f ? 1000.0f : Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(itemExtent, 1.0f))
-                                : 0f;
+                            float reach = itemExtent >= 8.0f
+                                ? 1000.0f
+                                : Refii.Lighting.Engine_ShadowReach.CalculateShadowReach(itemExtent, 1.0f);
+                            if (rec.Skeleton is not null && itemExtent < 8.0f)
+                            {
+                                float skinnedCap = Refii.Lighting.Engine_ShadowReach.ComputeSkinnedShadowRange(1.0f, 0f);
+                                if (skinnedCap > 0f)
+                                {
+                                    reach = System.MathF.Min(reach, skinnedCap);
+                                }
+                            }
+                            float baseReach = (!entityIndoors && canCastShadow) ? reach : 0f;
                             Refii.Core.Engine_VisibilityOracle.SetShadowMetadata(visSlot, baseReach, entityIndoors);
                             visTier = Refii.Core.Engine_VisibilityOracle.UpdateAndQueryRig(
                                 visSlot,
@@ -2144,6 +2251,7 @@ public partial class GameEntities : Node3D
 
         CloseRow();
         ApplyNonSkeletonOracleVisibility();
+        DrainPostCreateWork();
 
         long batchFrom = System.Diagnostics.Stopwatch.GetTimestamp();
         _poseBatch.Finish();
@@ -2872,6 +2980,50 @@ public partial class GameEntities : Node3D
     /// address. Every entity still reconciles once a period, but not all on the SAME walk, so the
     /// part reads, relights and full passes are spread across the period.
     /// </summary>
+    /// <summary>
+    /// Fast-path gate skipping unchanged, nodeless, non-principal <c>StaticDeferred</c> or
+    /// <c>NothingToDraw</c> entity records before marshaling <see cref="HostBridge.GuestEntity"/>
+    /// or opening per-row timing scopes. Pure.
+    /// </summary>
+    public static bool ShouldFastSkipSettledNodelessRecord(
+        bool rowChangedThisWalk,
+        HostBridge.AppearanceDirtyMask dirtyMask,
+        bool isPrincipal,
+        bool hasNode,
+        bool hasAnimator,
+        bool hasDisarticulated,
+        bool hasPendingCrumble,
+        bool hasCorpse,
+        int deferredStaticHiddenGen,
+        int currentStaticHiddenGen,
+        bool nothingToDraw,
+        uint modelHash,
+        bool dueForNothingToDrawReconcile,
+        bool titleRestatesEntities)
+    {
+        if (rowChangedThisWalk ||
+            dirtyMask != HostBridge.AppearanceDirtyMask.None ||
+            isPrincipal ||
+            hasNode ||
+            hasAnimator ||
+            hasDisarticulated ||
+            hasPendingCrumble ||
+            hasCorpse)
+        {
+            return false;
+        }
+
+        if (currentStaticHiddenGen >= 0 && deferredStaticHiddenGen == currentStaticHiddenGen)
+        {
+            return true;
+        }
+
+        return nothingToDraw &&
+               modelHash == 0u &&
+               !dueForNothingToDrawReconcile &&
+               !titleRestatesEntities;
+    }
+
     private bool Due(uint address, int period) =>
         (_watched.Count != 0 && _watched.Contains(address)) ||
         (uint)(_ticks + (int)((address * 2654435761u) >> 20)) % (uint)period == 0u;
@@ -3146,8 +3298,8 @@ public partial class GameEntities : Node3D
 
     private static long _unchangedSkippedTotal;
 
-    /// <summary>And never more, however cheap: a crowd arriving together is still a crowd.</summary>
-    private const int MaxCreationsPerFrame = 128;
+    /// <summary>Hard ceiling on new entity node builds per gameplay frame so sudden combat waves spread smoothly.</summary>
+    private const int MaxGameplayCreationsPerFrame = 6;
 
     /// <summary>The same limit while the world holds the guest behind its loading screen.</summary>
     private const int MaxCreationsPerLoadFrame = 2048;
@@ -3158,15 +3310,40 @@ public partial class GameEntities : Node3D
     /// <summary>Set by the world while it holds the guest for the region build.</summary>
     public bool LoadHold { get; set; }
 
-    /// <summary>Re-evaluates visibility ranges across unrigged dressing entity nodes.</summary>
+    /// <summary>Re-evaluates visibility ranges across unrigged dressing props and rigged characters.</summary>
     public void UpdateAllVisibilityRanges()
     {
         foreach (DynamicEntityRecord rec in _entities.Values)
         {
-            if (rec.HasFlag(EntityStateFlags.Unrigged) &&
-                rec.Node is { } node && GodotObject.IsInstanceValid(node) && node.Mesh is not null)
+            if (rec.Node is not { } node || !GodotObject.IsInstanceValid(node) || node.Mesh is null)
+            {
+                continue;
+            }
+
+            if (!rec.HasFlag(EntityStateFlags.Principal) && rec.HasFlag(EntityStateFlags.HasDrawRange))
+            {
+                rec.DrawRange = Refii.Level.Engine_PropDrawRange.EntityRange(rec.DrawDistance, rec.DrawFadeFactor);
+                if (rec.DrawRange is { } range)
+                {
+                    Refii.Level.Engine_PropDrawRange.StampEntity(node, range);
+                }
+                else
+                {
+                    node.RemoveMeta(Refii.Level.Engine_PropDrawRange.Meta);
+                }
+            }
+
+            if (rec.HasFlag(EntityStateFlags.Unrigged))
             {
                 Refii.Entities.Engine_EntityPropLevers.ApplyVisibilityRange(node, node.Mesh);
+            }
+            else if (rec.DrawRange is not null)
+            {
+                Refii.Level.Engine_PropDrawRange.Apply(node);
+            }
+            else if (node.VisibilityRangeEnd != 0f)
+            {
+                node.VisibilityRangeEnd = 0f;
             }
         }
     }
@@ -3205,6 +3382,12 @@ public partial class GameEntities : Node3D
 
     /// <summary>Assembled composite meshes, keyed by their part list — a crowd shares parts.</summary>
     private readonly Dictionary<string, Mesh?> _composed = new();
+
+    private readonly Dictionary<string, Mesh?> _composedProvisional = new(System.StringComparer.Ordinal);
+
+    private readonly Dictionary<string, int> _compositeStubReturns = new(System.StringComparer.Ordinal);
+
+    private int _compositeIndexVersion = -1;
 
     private int _composites;
 
@@ -3398,8 +3581,39 @@ public partial class GameEntities : Node3D
         return false;
     }
 
+    private static Vector3 ResolveRigBoundsCenter(DynamicEntityRecord rec, Transform3D rigWorld) =>
+        rec.HasLiveBoundsCenter ? rigWorld * rec.LastLiveBoundsLocalCenter : rigWorld.Origin;
+
+    private static bool IsCutsceneStageRig(bool cutsceneActive, float minEyeDistanceSq, bool measurable) =>
+        cutsceneActive && (!measurable || minEyeDistanceSq <= PoseFullRateRadius * PoseFullRateRadius);
+
+    private float MinRigEyeDistanceSq(DynamicEntityRecord rec, Transform3D rigWorld)
+    {
+        float distSq = NearestEyeDistanceSq(rigWorld.Origin);
+        if (rec.HasLiveBoundsCenter)
+        {
+            float boundsDistSq = NearestEyeDistanceSq(ResolveRigBoundsCenter(rec, rigWorld));
+            if (boundsDistSq < distSq)
+            {
+                distSq = boundsDistSq;
+            }
+        }
+        return distSq;
+    }
+
     private bool InViewForRepose(DynamicEntityRecord rec, Transform3D toWorld)
     {
+        bool cutsceneActive = Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame);
+        if (cutsceneActive && rec.HasDrawn)
+        {
+            Transform3D cutRigWorld = toWorld * rec.DrawnTransform;
+            float cutDistSq = _poseViewCount > 0 ? MinRigEyeDistanceSq(rec, cutRigWorld) : 0f;
+            if (IsCutsceneStageRig(true, cutDistSq, _poseViewCount > 0))
+            {
+                return true;
+            }
+        }
+
         if (!IsPrincipal(rec.Address) && rec.OracleSlot >= 0)
         {
             Refii.Core.Engine_VisibilityOracle.VisibilityTier tier =
@@ -3417,8 +3631,7 @@ public partial class GameEntities : Node3D
         }
 
         Transform3D rigWorld = toWorld * rec.DrawnTransform;
-        Vector3 rigAt = rigWorld.Origin;
-        if (NearestEyeDistanceSq(rigAt) > PoseFullRateRadius * PoseFullRateRadius)
+        if (MinRigEyeDistanceSq(rec, rigWorld) > PoseFullRateRadius * PoseFullRateRadius)
         {
             return false;
         }
@@ -3441,7 +3654,13 @@ public partial class GameEntities : Node3D
 
         Vector3 rigAt = rigWorld.Origin;
         float reach = DrawnReach(rec.Address) + ReachSlackMetres;
-        return ViewsReaching(rec, rigAt, reach) != 0;
+        if (ViewsReaching(rec, rigAt, reach) != 0)
+        {
+            return true;
+        }
+
+        return rec.HasLiveBoundsCenter &&
+            ViewsReaching(rec, ResolveRigBoundsCenter(rec, rigWorld), reach) != 0;
     }
 
     private int ViewsReaching(DynamicEntityRecord rec, Vector3 rigAt, float reach)
@@ -3502,6 +3721,52 @@ public partial class GameEntities : Node3D
             ? _tickCompletedThisWalk
             : Refii.Entities.Engine_FarRigPoseRate.Due(_tickCompletedThisWalk, _farRigFromSeconds,
                 _farRigToSeconds, _farRigHz, FarRigPoseSpread, address, sinceWriteMs);
+
+    private const double PostCreateBudgetMs = 2.0;
+    private readonly Queue<(DynamicEntityRecord Rec, MeshInstance3D Node, Mesh Mesh)> _postCreateQueue = new();
+
+    private void DrainPostCreateWork()
+    {
+        if (_postCreateQueue.Count == 0)
+        {
+            return;
+        }
+
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        long budgetTicks = (long)(PostCreateBudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+        int processed = 0;
+        while (_postCreateQueue.Count > 0)
+        {
+            if (!LoadHold && processed > 0 && (System.Diagnostics.Stopwatch.GetTimestamp() - start) >= budgetTicks)
+            {
+                break;
+            }
+
+            (DynamicEntityRecord rec, MeshInstance3D node, Mesh mesh) = _postCreateQueue.Dequeue();
+            if (!GodotObject.IsInstanceValid(node) || !_entities.ContainsKey(rec.Address))
+            {
+                continue;
+            }
+
+            Mesh activeMesh = node.Mesh ?? mesh;
+            if (Refii.Physics.Engine_ClothBody.Attach(node, activeMesh, PartPathsOf(activeMesh)) is { } cloth)
+            {
+                LightEntity(cloth);
+            }
+
+            Refii.Entities.Engine_ShadowProxy.Sync(node);
+            if (!IsPrincipal(rec.Address))
+            {
+                bool meshCulled = rec.HasFlag(EntityStateFlags.OracleMeshCulled);
+                bool shadowCulled = rec.HasFlag(EntityStateFlags.OracleShadowCulled);
+                if (meshCulled || shadowCulled)
+                {
+                    SetOracleCullState(rec, node, meshCulled, shadowCulled);
+                }
+            }
+            ++processed;
+        }
+    }
 
     /// <summary>Fixed gameplay entity-creation frame budget in ms (first creation always allowed).</summary>
     public const float DefaultEntityCreateBudgetMs = 2.5f;
@@ -3642,7 +3907,7 @@ public partial class GameEntities : Node3D
     public static float PoseFullRateRadius = 55f;
 
     /// <summary>Runtime config key controlling <see cref="PoseFullRateRadius"/>; 0 keeps the default 55 m.</summary>
-    public const string PoseFullRateRadiusKey = "android_pose_full_rate_m";
+    public const string PoseFullRateRadiusKey = "pose_full_rate_metres";
 
     /// <summary>Default full-rate skeleton pose radius in metres.</summary>
     public const float DefaultPoseFullRateRadius = 55f;

@@ -22,7 +22,7 @@ namespace Refii.Models;
 /// </remarks>
 public static class Engine_MdlIndexOrder
 {
-	public const string Key = "android_optimize_index_order";
+	public const string Key = "mesh_optimize_index_order";
 
 	private static readonly Lazy<bool> _enabled = new(ReadEnabled, LazyThreadSafetyMode.ExecutionAndPublication);
 	private static int _surfaces;

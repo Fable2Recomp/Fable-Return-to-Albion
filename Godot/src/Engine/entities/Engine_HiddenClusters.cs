@@ -39,6 +39,13 @@ public static class Engine_HiddenClusters
 	/// </summary>
 	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MeshInstance3D, System.Runtime.CompilerServices.StrongBox<(UInt128 Mask, bool CastsShadow)>> _clothSurfaces = new();
 
+	/// <summary>
+	/// Returns true when a cached <see cref="SurfaceState"/> belongs to a previous mesh instance
+	/// and must be reset before writing cloth/displacement masks onto <paramref name="sourceMeshId"/>.
+	/// </summary>
+	internal static bool ShouldResetStateForMeshSwap(ulong recordedMeshId, ulong sourceMeshId) =>
+		recordedMeshId != 0ul && recordedMeshId != sourceMeshId;
+
 	/// <summary>Sets, or with zero clears, the cloth-drawn surfaces of <paramref name="node"/> and re-presents it.</summary>
 	public static void SetClothSurfaces(MeshInstance3D node, UInt128 mask, bool castsShadow = false)
 	{
@@ -52,24 +59,29 @@ public static class Engine_HiddenClusters
 		}
 
 		bool hadState = _collapsedSurfaces.TryGetValue(node, out SurfaceState? state);
-		if (hadState)
-		{
-			state!.Cloth = mask;
-			state.ClothCastsShadow = mask != UInt128.Zero && castsShadow;
-		}
-
 		if (Engine_BodyVariants.SourceMesh(node) is not ArrayMesh source)
 		{
+			if (hadState)
+			{
+				state!.Cloth = mask;
+				state.ClothCastsShadow = mask != UInt128.Zero && castsShadow;
+			}
 			return;
 		}
 
-		if (!hadState)
+		ulong sourceId = source.GetInstanceId();
+		if (!hadState || ShouldResetStateForMeshSwap(state!.MeshId, sourceId))
 		{
-			state = NewState(node, 0ul);
-			_collapsedSurfaces.Add(node, state);
+			state = NewState(node, sourceId);
+			_collapsedSurfaces.AddOrUpdate(node, state);
+		}
+		else
+		{
+			state.Cloth = mask;
+			state.ClothCastsShadow = mask != UInt128.Zero && castsShadow;
 		}
 
-		Present(node, source, state!);
+		Present(node, source, state);
 	}
 
 	/// <summary>
@@ -90,10 +102,53 @@ public static class Engine_HiddenClusters
 		{
 			_displacedSurfaces.AddOrUpdate(node, new System.Runtime.CompilerServices.StrongBox<UInt128>(mask));
 		}
+
+		bool hadState = _collapsedSurfaces.TryGetValue(node, out SurfaceState? state);
+		if (Engine_BodyVariants.SourceMesh(node) is not ArrayMesh source)
+		{
+			if (hadState)
+			{
+				state!.Displaced = mask;
+			}
+			return;
+		}
+
+		ulong sourceId = source.GetInstanceId();
+		if (!hadState || ShouldResetStateForMeshSwap(state!.MeshId, sourceId))
+		{
+			state = NewState(node, sourceId);
+			_collapsedSurfaces.AddOrUpdate(node, state);
+		}
+		else
+		{
+			state.Displaced = mask;
+		}
+
+		Present(node, source, state);
+	}
+
+	/// <summary>
+	/// Per node, the secondary fur-card surfaces drawn instead by Modern volumetric fur shells
+	/// (<see cref="Engine_ModernFur"/>): removed by <see cref="Engine_BodyVariants"/> or collapsed
+	/// alongside cloth/displacement so legacy 2-pass cutout cards never clash with Modern fur.
+	/// </summary>
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MeshInstance3D, System.Runtime.CompilerServices.StrongBox<UInt128>> _furCardSurfaces = new();
+
+	/// <summary>Sets, or with zero clears, the Modern fur-card surfaces replaced on <paramref name="node"/> and re-presents it.</summary>
+	public static void SetFurCardSurfaces(MeshInstance3D node, UInt128 mask)
+	{
+		if (mask == UInt128.Zero)
+		{
+			_furCardSurfaces.Remove(node);
+		}
+		else
+		{
+			_furCardSurfaces.AddOrUpdate(node, new System.Runtime.CompilerServices.StrongBox<UInt128>(mask));
+		}
 		bool hadState = _collapsedSurfaces.TryGetValue(node, out SurfaceState? state);
 		if (hadState)
 		{
-			state!.Displaced = mask;
+			state!.FurCards = mask;
 		}
 		if (Engine_BodyVariants.SourceMesh(node) is not ArrayMesh source)
 		{
@@ -107,9 +162,15 @@ public static class Engine_HiddenClusters
 		Present(node, source, state!);
 	}
 
-	/// <summary>Surfaces another node draws for this one: the cloth body's and the displacement parts'.</summary>
+	/// <summary>Surfaces another node draws for this one: cloth bodies, displacement parts, and Modern fur cards.</summary>
 	private static UInt128 ElsewhereMask(MeshInstance3D node) =>
-		ClothMask(node) | DisplacedMask(node);
+		ClothMask(node) | DisplacedMask(node) | FurCardMask(node);
+
+	/// <summary>The secondary fur-card surfaces drawn by <see cref="Engine_ModernFur"/> for <paramref name="node"/>; zero when none.</summary>
+	private static UInt128 FurCardMask(MeshInstance3D node) =>
+		_furCardSurfaces.TryGetValue(node, out System.Runtime.CompilerServices.StrongBox<UInt128>? furCards)
+			? furCards.Value
+			: UInt128.Zero;
 
 	/// <summary>The surfaces the displacement parts draw for <paramref name="node"/>; zero when none.</summary>
 	private static UInt128 DisplacedMask(MeshInstance3D node) =>
@@ -124,7 +185,7 @@ public static class Engine_HiddenClusters
 	/// </summary>
 	private static SurfaceState NewState(MeshInstance3D node, ulong meshId)
 	{
-		var state = new SurfaceState { MeshId = meshId, Displaced = DisplacedMask(node) };
+		var state = new SurfaceState { MeshId = meshId, Displaced = DisplacedMask(node), FurCards = FurCardMask(node) };
 		if (_clothSurfaces.TryGetValue(node, out System.Runtime.CompilerServices.StrongBox<(UInt128 Mask, bool CastsShadow)>? cloth))
 		{
 			state.Cloth = cloth.Value.Mask;
@@ -250,6 +311,9 @@ public static class Engine_HiddenClusters
 		/// <summary>The node's entry in the displacement table (zero when it has none), kept by its writer.</summary>
 		public UInt128 Displaced;
 
+		/// <summary>The node's entry in the fur-card table (zero when it has none), kept by its writer.</summary>
+		public UInt128 FurCards;
+
 		/// <summary>
 		/// The node's entry in <see cref="Engine_BodyVariants"/>' shown table (both null when it has
 		/// none): <see cref="Present"/>, that entry's only writer, keeps the copy.
@@ -330,8 +394,8 @@ public static class Engine_HiddenClusters
 			? MaskOf(state) | Elsewhere(state)
 			: ElsewhereMask(node);
 
-	/// <summary><see cref="ElsewhereMask"/> from the node's record (its copies of both tables).</summary>
-	private static UInt128 Elsewhere(SurfaceState state) => state.Cloth | state.Displaced;
+	/// <summary><see cref="ElsewhereMask"/> from the node's record (its copies of all external surface tables).</summary>
+	private static UInt128 Elsewhere(SurfaceState state) => state.Cloth | state.Displaced | state.FurCards;
 
 	/// <summary>
 	/// Pure managed mask composition for <see cref="ShadowCollapsedMask"/>: folds covered body clusters

@@ -487,52 +487,20 @@ public static class Engine_SkyAtmosphere
 
     public const int LutWidth = 64;
 
-    public static float[] BuildInScatterLut(AtmosphereState state)
+    public static float[] BuildInScatterLut(AtmosphereState state) =>
+        BuildInScatterLut(state, Refii.Lighting.Engine_LightingFrame.ModernModel);
+
+    public static float[] BuildInScatterLut(AtmosphereState state, bool modernSky)
     {
         var outRgba = new float[LutWidth * 4];
-
-        var recip = new float[3];
-        for (int channel = 0; channel < 3; channel++)
-        {
-            recip[channel] = 1f / (state.BetaRayleigh[channel] + state.BetaMie[channel]);
-        }
-
-        var colourDelta = new float[3];
-        for (int channel = 0; channel < 3; channel++)
-        {
-            colourDelta[channel] = state.LutColourA[channel] - state.LutColourB[channel];
-        }
-
-        float[] rampDelta = { 0f, 0.3f - 1f, 0.1f - 1f };
 
         for (int i = 0; i < LutWidth; i++)
         {
             float t = i / (float)LutWidth;
-            float onePlusT2 = (t * t) + 1f;
-            float hgDenominator = MathF.Pow(
-                state.LutHg[1] - (state.LutHg[2] * t), 1.5f);
-            float tCos = t * state.LutCosSunElevation;
-            float hgRatio = state.LutHg[0] / hgDenominator;
-
-            // A linear ramp, not a gate. `sub_821F7258` computes f7 = t*0.5 + (Bias+0.5) at
-            // 0x821F7408, clamps it with two fsels against 0.0 and 1.0 (0x821F74A0, 0x821F74F8), and
-            // stores the result into the stack slot that held hgRatio (0x821F74FC); that slot's
-            // first value is not the factor.
-            float colourFactor = Math.Clamp((t * 0.5f) + state.LutBiasPlusHalf, 0f, 1f);
-
-            for (int channel = 0; channel < 3; channel++)
-            {
-                float phase =
-                    (state.LutBetaMiePhase[channel] * hgRatio) +
-                    (state.LutBetaRayleighPhase[channel] * onePlusT2);
-                float ramp = (rampDelta[channel] * tCos) + 1f;
-                float colour =
-                    (colourDelta[channel] * colourFactor) + state.LutColourB[channel];
-                float scaled = ramp * state.LutScale[channel] * state.LutScale[3];
-                outRgba[(i * 4) + channel] =
-                    scaled * (phase * recip[channel]) * colour;
-            }
-
+            EvaluateInScatterRgb(state, t, modernSky, out float r, out float g, out float b);
+            outRgba[(i * 4) + 0] = r;
+            outRgba[(i * 4) + 1] = g;
+            outRgba[(i * 4) + 2] = b;
             outRgba[(i * 4) + 3] = 0f;
         }
 
@@ -543,13 +511,31 @@ public static class Engine_SkyAtmosphere
     /// Evaluates the solved in-scatter LUT at normalized sun-angle parameter <paramref name="t"/> in [0, 1]
     /// without allocating a table array. Output values are unclamped linear scene-referred radiance.
     /// </summary>
-    public static void SampleInScatter(AtmosphereState state, float t, out float r, out float g, out float b)
+    public static void SampleInScatter(AtmosphereState state, float t, out float r, out float g, out float b) =>
+        SampleInScatter(state, t, Refii.Lighting.Engine_LightingFrame.ModernModel, out r, out g, out b);
+
+    public static void SampleInScatter(AtmosphereState state, float t, bool modernSky, out float r, out float g, out float b)
     {
         t = Math.Clamp(t, 0f, 1f);
+        EvaluateInScatterRgb(state, t, modernSky, out r, out g, out b);
+    }
+
+    private static void EvaluateInScatterRgb(AtmosphereState state, float t, bool modernSky, out float r, out float g, out float b)
+    {
         float onePlusT2 = (t * t) + 1f;
         float hgDenominator = MathF.Pow(MathF.Max(state.LutHg[1] - (state.LutHg[2] * t), 1e-4f), 1.5f);
-        float tCos = t * state.LutCosSunElevation;
         float hgRatio = state.LutHg[0] / hgDenominator;
+
+        // In Modern mode, atmospheric solar reddening follows optical air mass pow(1 - sin(elev), 3.2)
+        // instead of cos(elev) linearly (which stripped 60% of blue from the sky even at high Noon).
+        float sinElev = Math.Clamp(state.SunDirection[2], 0f, 1f);
+        float airMassRed = modernSky ? MathF.Pow(1f - sinElev, 3.2f) : state.LutCosSunElevation;
+        float tCos = t * airMassRed;
+
+        // A linear ramp, not a gate. `sub_821F7258` computes f7 = t*0.5 + (Bias+0.5) at
+        // 0x821F7408, clamps it with two fsels against 0.0 and 1.0 (0x821F74A0, 0x821F74F8), and
+        // stores the result into the stack slot that held hgRatio (0x821F74FC); that slot's
+        // first value is not the factor.
         float colourFactor = Math.Clamp((t * 0.5f) + state.LutBiasPlusHalf, 0f, 1f);
 
         float EvalChannel(int c, float rampCoeff)
@@ -570,6 +556,28 @@ public static class Engine_SkyAtmosphere
         r = EvalChannel(0, 0f);
         g = EvalChannel(1, 0.3f - 1f);
         b = EvalChannel(2, 0.1f - 1f);
+
+        if (!modernSky)
+        {
+            return;
+        }
+
+        // Fable-faithful stylized fantasy HDR sky: preserve region palette hue while restoring vivid
+        // cerulean daytime blues / rich sunset chroma, luminous sapphire night sheen, and HDR daytime sky luminance.
+        float dayFactor = Math.Clamp((sinElev + 0.06f) / 0.24f, 0f, 1f);
+        float vibrance = 1.22f + (0.33f * dayFactor);
+        float lum = (0.2125f * r) + (0.7154f * g) + (0.0721f * b);
+        r = MathF.Max(lum + ((r - lum) * vibrance), 0f);
+        g = MathF.Max(lum + ((g - lum) * vibrance), 0f);
+        b = MathF.Max(lum + ((b - lum) * vibrance), 0f);
+
+        float sunHigh = Math.Clamp(sinElev / 0.30f, 0f, 1f);
+        float sunsetGlow = airMassRed * Math.Clamp((sinElev + 0.08f) / 0.18f, 0f, 1f);
+        float nightSkyLift = 0.32f * (1.0f - dayFactor);
+        float skyRadianceScale = 1.0f + (1.25f * sunHigh) + (0.75f * sunsetGlow) + nightSkyLift;
+        r *= skyRadianceScale;
+        g *= skyRadianceScale;
+        b *= skyRadianceScale;
     }
 
     public static float SunElevationAngle(float[] sunDirection)

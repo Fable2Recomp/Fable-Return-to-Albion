@@ -92,7 +92,7 @@ vec3 fable_glass_live_sky_env(
     // Upper sky vs horizon glow vs darker warm street bounce so antique wave ripples have
     // crisp dark-to-bright horizon ribbons as the camera moves.
     float elev = reflected.y;
-    float sky_depth = mix(0.90, 0.48, smoothstep(0.0, 0.85, max(elev, 0.0)));
+    float sky_depth = mix(1.08, 0.72, smoothstep(0.0, 0.85, max(elev, 0.0)));
     vec3 sky_upper = sky_scatter * sky_depth;
 
     float horizon_band = exp(-abs(elev - 0.05) * 4.2);
@@ -103,12 +103,24 @@ vec3 fable_glass_live_sky_env(
         mix(vec3(0.28, 0.22, 0.18), vec3(0.55, 0.44, 0.34), azimuth);
     vec3 env = mix(street_bounce, sky_upper + horizon_glow, smoothstep(-0.18, 0.16, elev));
 
-    // Live sun corona + specular disc reflection (attenuates cleanly when sun is below horizon).
+    // Live sun corona + specular disc reflection (attenuates cleanly when sun is below horizon),
+    // handing over smoothly to a cool silver-sapphire moon reflection at night.
+    float horiz_mask = smoothstep(-0.22, 0.04, elev);
     float sun_up = smoothstep(-0.06, 0.14, safe_sun.y);
     float sun_align = max(sun_dot, 0.0);
-    float corona = pow(sun_align, mix(5.0, 14.0, smoothness)) * 0.28;
-    float disc = pow(sun_align, mix(24.0, 96.0, smoothness)) * mix(0.35, 0.90, smoothness);
-    env += sun_colour * ((corona + disc) * sun_up * smoothstep(-0.22, 0.04, elev));
+    float corona = pow(sun_align, mix(5.0, 14.0, smoothness)) * 0.34;
+    float disc = pow(sun_align, mix(24.0, 96.0, smoothness)) * mix(0.45, 1.10, smoothness);
+    env += sun_colour * ((corona + disc) * sun_up * horiz_mask);
+
+    float moon_up = 1.0 - sun_up;
+    vec3 moon_raw = vec3(-safe_sun.x, max(-safe_sun.y, 0.22), -safe_sun.z);
+    float moon_len2 = dot(moon_raw, moon_raw);
+    vec3 safe_moon = moon_len2 > 1e-6 ? (moon_raw * inversesqrt(moon_len2)) : vec3(0.0, 1.0, 0.0);
+    float moon_align = max(dot(reflected, safe_moon), 0.0);
+    float moon_corona = pow(moon_align, mix(6.0, 16.0, smoothness)) * 0.32;
+    float moon_disc = pow(moon_align, mix(28.0, 110.0, smoothness)) * mix(0.40, 0.95, smoothness);
+    vec3 moon_col = max(sun_colour, vec3(0.10, 0.22, 0.52));
+    env += moon_col * ((moon_corona + moon_disc) * moon_up * horiz_mask);
 
     return env;
 }

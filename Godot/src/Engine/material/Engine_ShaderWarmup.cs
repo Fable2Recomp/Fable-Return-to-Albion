@@ -71,6 +71,7 @@ public partial class Engine_ShaderWarmup : Node
 	private ArrayMesh _uiIconQuadMesh = null!;
 	private ArrayMesh _uiTextMesh = null!;
 	private ArrayMesh _uiTextUv2Mesh = null!;
+	private ArrayMesh _fxBillboardMesh = null!;
 
 	/// <summary>Fable's gold — the loading screen's lettering and seal tone.</summary>
 	private static readonly Color Gold = new(0.78f, 0.63f, 0.35f);
@@ -136,10 +137,25 @@ public partial class Engine_ShaderWarmup : Node
 		_startedMs = Time.GetTicksMsec();
 		if (ReadyStartupScreen()) return;
 		Collect(ShaderRoot);
-		// The mobile lite builds are made in code, not files the scan finds.
+		// The mobile lite builds are made in code, not files the scan finds; on Desktop Full we also
+		// warm core specialised FullDefines / TerrainFullDefines variants so combat spawns and level
+		// transitions do not compile unwarmed D3D12 PSOs on the gameplay thread.
 		if (Engine_ShaderVariant.Lite)
 		{
 			_paths.AddRange(Engine_ShaderVariant.ActiveVariantPaths);
+		}
+		else if (!Refii.Core.Engine_RendererMode.ClassicActive)
+		{
+			(bool surfaceWeather, bool cloudShadows) = Engine_ShaderSpecialisation.ReadDynamicWeatherFlags();
+			bool modernOnly = Refii.Lighting.Engine_LightingFrame.ModernModel;
+			(int maxLayers, double minWeight) = Engine_ShaderSpecialisation.ReadFullTerrainSplatLevers();
+			foreach (string entry in BuildDesktopFullVariantEntries(surfaceWeather, cloudShadows, modernOnly, maxLayers, minWeight))
+			{
+				if (!_paths.Contains(entry))
+				{
+					_paths.Add(entry);
+				}
+			}
 		}
 
 		_paths.Sort();
@@ -442,6 +458,7 @@ public partial class Engine_ShaderWarmup : Node
 		_uiIconQuadMesh = null!;
 		_uiTextMesh = null!;
 		_uiTextUv2Mesh = null!;
+		_fxBillboardMesh = null!;
 		_label.Text = "Preparing Albion...";
 		Done = true;
 	}
@@ -452,11 +469,15 @@ public partial class Engine_ShaderWarmup : Node
 	/// the same pipelines the real materials use. Instance-uniform branches (foliage, the
 	/// debug views) are runtime branches inside one pipeline, not variants.
 	/// </summary>
-	private void Warm(string path)
+	private void Warm(string entry)
 	{
-		if (Engine_ShaderSpecialisation.LoadFile(path) is not { } shader)
+		string path = SplitWarmupEntry(entry, out string[] defines);
+		Shader? shader = defines.Length > 0
+			? Engine_ShaderSpecialisation.Load(path, defines)
+			: Engine_ShaderSpecialisation.LoadFile(path);
+		if (shader is null)
 		{
-			GD.PrintErr($"[shader-warmup] could not load {path}");
+			GD.PrintErr($"[shader-warmup] could not load {entry}");
 			return;
 		}
 
@@ -540,6 +561,19 @@ public partial class Engine_ShaderWarmup : Node
 				_batchNodes.Add(uiText);
 				_batchNodes.Add(uiTextUv2);
 			}
+			else if (path.Contains("/fx/fx_particle", System.StringComparison.Ordinal))
+			{
+				// Billboard/ribbon FX emit (Vertex, TexUV, TexUV2, Custom0=RgbaFloat, Custom1=RgbaFloat)
+				// without Normal or Color arrays; warm that exact vertex layout to prevent first-combat PSO hitches.
+				var fxBillboard = new MeshInstance3D
+				{
+					Mesh = _fxBillboardMesh,
+					MaterialOverride = material,
+					CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+				};
+				_spatialRoot.AddChild(fxBillboard);
+				_batchNodes.Add(fxBillboard);
+			}
 		}
 	}
 
@@ -582,10 +616,93 @@ public partial class Engine_ShaderWarmup : Node
 		return $"{Clean(adapter)}|{Clean(driverInfo)}";
 	}
 
+	private static string SplitWarmupEntry(string entry, out string[] defines)
+	{
+		int sep = entry.IndexOf('|');
+		if (sep < 0)
+		{
+			defines = Array.Empty<string>();
+			return entry;
+		}
+
+		string path = entry.Substring(0, sep);
+		string tail = entry.Substring(sep + 1);
+		defines = tail.Length == 0 ? Array.Empty<string>() : tail.Split(',', StringSplitOptions.RemoveEmptyEntries);
+		return path;
+	}
+
+	/// <summary>
+	/// Returns virtual warmup entries (<c>path|DEF1,DEF2</c>) for the 4 collapsed Desktop Full
+	/// <see cref="Engine_ShaderSpecialisation.FullDefines"/> structural archetypes and
+	/// <see cref="Engine_ShaderSpecialisation.TerrainFullDefines"/> variants across real on-disk
+	/// shaders exercised during combat spawns and level loads. Pure.
+	/// </summary>
+	public static IReadOnlyList<string> BuildDesktopFullVariantEntries(
+		bool surfaceWeather,
+		bool cloudShadows,
+		bool modernOnly,
+		int terrainMaxLayers = 3,
+		double terrainMinWeight = 0.04)
+	{
+		const string StdPath = "res://src/Engine/material/standard_material.gdshader";
+		const string StdCulledPath = "res://src/Engine/material/standard_material_culled.gdshader";
+		const string CutoutCulledPath = "res://src/Engine/material/standard_material_cutout_culled.gdshader";
+		const string TranslucentPath = "res://src/Engine/material/standard_material_translucent.gdshader";
+		const string TranslucentCulledPath = "res://src/Engine/material/standard_material_translucent_culled.gdshader";
+		const string TerrainPath = "res://src/Engine/level/terrain/terrain_splat.gdshader";
+
+		static Engine_ShaderSpecialisation.FullMaterialFacts Facts(
+			bool normalMap = true,
+			bool specular = true,
+			bool glass = false,
+			bool foliage = false,
+			bool grass = false,
+			bool tree = false) =>
+			new(
+				Pbr: false, Orm: false, Emission: false, Premultiplied: false,
+				NormalMap: normalMap, GrassBend: grass, Specular: specular,
+				Envmap: glass, Glass: glass, Foliage: foliage, Grass: grass,
+				FoliageNormals: foliage, Tree: tree);
+
+		static string FormatEntry(string path, string[] defs) =>
+			defs.Length == 0 ? path : $"{path}|{string.Join(',', defs)}";
+
+		string[] standardDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: true, specular: true), surfaceWeather, cloudShadows, modernOnly);
+		string[] standardMatteDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: true, specular: false), surfaceWeather, cloudShadows, modernOnly);
+		string[] standardNoNormalDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: false, specular: true), surfaceWeather, cloudShadows, modernOnly);
+		string[] standardNoNormalMatteDefs = Engine_ShaderSpecialisation.FullDefines(Facts(normalMap: false, specular: false), surfaceWeather, cloudShadows, modernOnly);
+		string[] foliageDefs = Engine_ShaderSpecialisation.FullDefines(Facts(foliage: true, tree: true), surfaceWeather, cloudShadows, modernOnly);
+		string[] grassDefs = Engine_ShaderSpecialisation.FullDefines(Facts(foliage: true, grass: true), surfaceWeather, cloudShadows, modernOnly);
+		string[] glassDefs = Engine_ShaderSpecialisation.FullDefines(Facts(glass: true), surfaceWeather, cloudShadows, modernOnly);
+
+		return new[]
+		{
+			FormatEntry(StdPath, standardDefs),
+			FormatEntry(StdPath, standardMatteDefs),
+			FormatEntry(StdPath, standardNoNormalDefs),
+			FormatEntry(StdPath, standardNoNormalMatteDefs),
+			FormatEntry(StdPath, foliageDefs),
+			FormatEntry(StdPath, grassDefs),
+			FormatEntry(StdPath, glassDefs),
+			FormatEntry(StdCulledPath, standardDefs),
+			FormatEntry(StdCulledPath, standardMatteDefs),
+			FormatEntry(StdCulledPath, standardNoNormalDefs),
+			FormatEntry(StdCulledPath, standardNoNormalMatteDefs),
+			FormatEntry(CutoutCulledPath, standardDefs),
+			FormatEntry(CutoutCulledPath, foliageDefs),
+			FormatEntry(TranslucentPath, glassDefs),
+			FormatEntry(TranslucentCulledPath, glassDefs),
+			FormatEntry(TerrainPath, Engine_ShaderSpecialisation.TerrainFullDefines(
+				surfaceWeather, cloudShadows, noCliff: false, terrainMaxLayers, terrainMinWeight, modernOnly, notPage: true)),
+			FormatEntry(TerrainPath, Engine_ShaderSpecialisation.TerrainFullDefines(
+				surfaceWeather, cloudShadows, noCliff: true, terrainMaxLayers, terrainMinWeight, modernOnly, notPage: true)),
+		};
+	}
+
 	/// <summary>True for heavyweight shaders that should compile alone (1 per batch) during warmup.</summary>
 	public static bool IsHeavyShader(string path)
 	{
-		string p = path.Replace('\\', '/');
+		string p = SplitWarmupEntry(path, out _).Replace('\\', '/');
 		return p.EndsWith("/terrain/terrain_splat.gdshader", StringComparison.Ordinal) ||
 			p.EndsWith("/water/water.gdshader", StringComparison.Ordinal) ||
 			p.Contains("/material/standard_material", StringComparison.Ordinal) ||
@@ -1031,6 +1148,8 @@ public partial class Engine_ShaderWarmup : Node
 		Refii.Renderer.Mobile.MobileStableLightCounts.Mount(_viewport);
 		Refii.Lighting.Engine_LevelAmbientOcclusion.EnsureFallbackTextureBound();
 		Refii.Lighting.Engine_LevelShadowMaps.EnsureFallbackAtlasBound();
+		Refii.Lighting.Engine_LevelStaticLighting.EnsureFallbackTexturesBound();
+		Refii.Lighting.Engine_BakedLightTable.EnsureFallbackBound();
 		Refii.Lighting.Engine_LightTable.EnsureFallbackBound();
 		Refii.Ui.Engine_UiParticles.WarmQuadShader();
 
@@ -1039,6 +1158,48 @@ public partial class Engine_ShaderWarmup : Node
 		_uiIconQuadMesh = UiIconQuadAttributeMesh();
 		_uiTextMesh = UiTextAttributeMesh(includeUv2: false);
 		_uiTextUv2Mesh = UiTextAttributeMesh(includeUv2: true);
+		_fxBillboardMesh = FxBillboardAttributeMesh();
+	}
+
+	/// <summary>
+	/// Matches the exact billboard/ribbon vertex layout emitted by <see cref="Refii.Fx.Engine_FxSystem"/>:
+	/// Vertex, TexUV, TexUV2, Custom0 (RgbaFloat motion), and Custom1 (RgbaFloat HDR colour), with no Normal or Color stream.
+	/// </summary>
+	private static ArrayMesh FxBillboardAttributeMesh()
+	{
+		var arrays = new Godot.Collections.Array();
+		arrays.Resize((int)Mesh.ArrayType.Max);
+		arrays[(int)Mesh.ArrayType.Vertex] = new Vector3[]
+		{
+			new(-1, -1, 0), new(1, -1, 0), new(0, 1, 0),
+		};
+		arrays[(int)Mesh.ArrayType.TexUV] = new Vector2[]
+		{
+			new(0, 0), new(1, 0), new(0.5f, 1),
+		};
+		arrays[(int)Mesh.ArrayType.TexUV2] = new Vector2[]
+		{
+			Vector2.Zero, Vector2.Zero, Vector2.Zero,
+		};
+		arrays[(int)Mesh.ArrayType.Custom0] = new float[]
+		{
+			0, 0, 0, 0,
+			0, 0, 0, 0,
+			0, 0, 0, 0,
+		};
+		arrays[(int)Mesh.ArrayType.Custom1] = new float[]
+		{
+			1, 1, 1, 1,
+			1, 1, 1, 1,
+			1, 1, 1, 1,
+		};
+
+		var customFormat = (Mesh.ArrayFormat)(
+			((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift) |
+			((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom1Shift));
+		var mesh = new ArrayMesh();
+		Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, arrays, null, null, customFormat);
+		return mesh;
 	}
 
 	/// <summary>

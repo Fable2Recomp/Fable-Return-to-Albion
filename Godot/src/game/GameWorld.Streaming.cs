@@ -13,6 +13,9 @@ public partial class GameWorld
 	private bool _hasStatedGuestCamera;
 	private ulong _mouseLookSampleGuestFrame = ulong.MaxValue;
 
+	/// <summary>Follow camera's current arrival-fit delay in microseconds so hero movement stays phase-locked to the camera.</summary>
+	public static double? CameraDelayUsec { get; private set; }
+
 	private void world_processBody(double delta)
 	{
 		if (HostBridge.TryGetAbiVersion() is null)
@@ -75,7 +78,9 @@ public partial class GameWorld
 		Refii.Level.Engine_StaticHiZCuller.Tick();
 		if (Refii.Core.Engine_CullingAudit.AnyActive)
 		{
-			Refii.Core.Engine_CullingAudit.Tick(delta, _camera, _region, _entities);
+			Refii.Core.Engine_CullingAudit.Tick(
+				delta, _camera, _region, _entities,
+				inputPaused: GameDevMenu.BlocksInput || !GameInput.DevicesLive);
 		}
 	}
 
@@ -104,7 +109,7 @@ public partial class GameWorld
 			}
 
 			_camera.GlobalTransform = Refii.Core.Engine_FreeCamera.DevController.StepFromKeyboardAndMouse(
-				(float)delta, _camera, inputPaused: GameDevMenu.BlocksInput);
+				(float)delta, _camera, inputPaused: GameDevMenu.BlocksInput || !GameInput.DevicesLive);
 			_cameraDirty = true;
 			EndHostAim(forwardResidualDelta: false);
 			return;
@@ -122,6 +127,7 @@ public partial class GameWorld
 
 			_lineDrawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
 				Refii.Entities.Engine_DrawnFrame.DrawTick);
+			CameraDelayUsec = _cameraLine.CurrentDelayUsec;
 			Transform3D drawnMid = DrawMouseLook(_lineDrawn);
 			ApplyCameraToGodot(drawnMid, _cameraLine.DrawnScalar);
 			SampleCameraTrace(drawnMid.Origin, CameraCarried, Refii.Core.Engine_TickClock.GuestGameTick);
@@ -171,6 +177,7 @@ public partial class GameWorld
 			if (!_cameraLine.Empty)
 			{
 				_lineDrawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+				CameraDelayUsec = _cameraLine.CurrentDelayUsec;
 				Transform3D drawnTorn = DrawMouseLook(_lineDrawn);
 				ApplyCameraToGodot(drawnTorn, _cameraLine.DrawnScalar);
 				SampleCameraTrace(drawnTorn.Origin, CameraCarried, cameraTick);
@@ -274,6 +281,7 @@ public partial class GameWorld
 		if ((!stepComplete || !cameraPushed) && !snap && !_cameraLine.Empty)
 		{
 			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+			CameraDelayUsec = _cameraLine.CurrentDelayUsec;
 			drawnFov = _cameraLine.DrawnScalar;
 			++CarriedCameras;
 			how = CameraCarried;
@@ -284,7 +292,12 @@ public partial class GameWorld
 		{
 			// A stated snap (`live+0x34`) restarts the smoother rather than gliding across it, and
 			// so does a jump the bodies treat as a teleport — the two restart together.
+			bool wasNonEmpty = !_cameraLine.Empty;
 			_cameraLine.Reset(cameraTick, stated, fov);
+			if ((snap || wasNonEmpty) && Refii.Camera.Engine_CutsceneShot.Holds(HostBridge.IsInGame))
+			{
+				Refii.Camera.Engine_CutsceneShot.NoteCameraCut(cameraTick);
+			}
 			RecordObservedCameraPush(drawnManager!);
 			++LiveOnlyCameras;
 			drawn = stated;
@@ -295,6 +308,7 @@ public partial class GameWorld
 			_cameraLine.Observe(cameraTick, stated, fov);
 			RecordObservedCameraPush(drawnManager!);
 			drawn = _cameraLine.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec);
+			CameraDelayUsec = _cameraLine.CurrentDelayUsec;
 			drawnFov = _cameraLine.DrawnScalar;
 			++BlendedCameras;
 			how = CameraObserved;
@@ -816,6 +830,7 @@ public partial class GameWorld
 			long buildFrom = System.Diagnostics.Stopwatch.GetTimestamp();
 			try
 			{
+				Refii.Fx.Engine_PostFxHalos.WarmSpriteIndex();
 				_builtRegion = assets.BuildLevelNode(world, level, scenario, out string error, includeStaticEntities: false);
 				_buildError = error;
 				Refii.Core.Engine_LoadTimeline.Add(Refii.Core.Engine_LoadTimeline.Category.RegionBuild,
@@ -1149,6 +1164,16 @@ public partial class GameWorld
 			}
 
 			string buildDestination = $"{start.World}/{start.Level}";
+			string buildKey = $"{buildDestination}|{targetScenario}";
+			if (_latchedFailedTarget.Length != 0)
+			{
+				if (string.Equals(_latchedFailedTarget, buildKey, System.StringComparison.Ordinal))
+				{
+					return;
+				}
+				_latchedFailedTarget = string.Empty;
+			}
+
 			_regionPark.DiscardSlot(GameRegionPark.SlotFor(buildDestination), DisposeParkedRegion);
 
 			StartBuild(assets, start, targetScenario);
@@ -1260,6 +1285,10 @@ public partial class GameWorld
 			if (failed)
 			{
 				string destination = $"{start.World}/{start.Level}";
+				if (_hasMountedAnyRegion)
+				{
+					_latchedFailedTarget = $"{destination}|{currentScenario}";
+				}
 				if (destination != _reportedFailure)
 				{
 					_reportedFailure = destination;
@@ -1401,6 +1430,7 @@ public partial class GameWorld
 	/// </summary>
 	private void TearDownRegion()
 	{
+		Refii.Lighting.Engine_LevelShadowPrebuild.ClearActiveScenario();
 		Refii.Core.Engine_FreeCamera.DevFreeCamActive = false;
 		GameDevTabLua.ReleaseWorldPause();
 		Refii.Level.Engine_PropStreamer.StopAll();

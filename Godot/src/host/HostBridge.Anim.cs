@@ -293,7 +293,7 @@ public static partial class HostBridge
 				System.BitConverter.Int32BitsToSingle((int)words[at + 1]),
 				System.BitConverter.Int32BitsToSingle((int)words[at + 2]),
 				System.BitConverter.Int32BitsToSingle((int)words[at + 3]),
-				(f & 1) != 0, (f & 2) != 0, (int)((f >> 8) & 0xFF), (int)((f >> 16) & 0xFF),
+				(f & 1) != 0, (f & 2) != 0, (int)((f >> 8) & 0xFFFFu), (int)((f >> 24) & 0xFFu),
 				words[at + 5],
 				System.BitConverter.Int32BitsToSingle((int)words[at + 6]),
 				System.BitConverter.Int32BitsToSingle((int)words[at + 7]),

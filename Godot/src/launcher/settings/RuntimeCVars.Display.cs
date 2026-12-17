@@ -13,10 +13,26 @@ public static partial class RuntimeCVarsGodot
             "16:9,16:10,4:3,21:9,32:9",
             Capabilities: SettingCapabilities.DesktopWindow),
 
+        new("hud_aspect_lock", DisplayCategory, RuntimeCVarType.String, "16:9",
+            "Maximum aspect ratio the HUD anchors to on ultrawide displays (16:9, 21:9, or 32:9). "
+            + "Keeps corner HUD elements centered without cropping the 3D world.",
+            "16:9,21:9,32:9",
+            Capabilities: SettingCapabilities.DesktopWindow),
+
+        new("menu_aspect_lock", DisplayCategory, RuntimeCVarType.String, "16:9",
+            "Maximum aspect ratio for full-screen menus, books, backgrounds, and loading screens on "
+            + "ultrawide displays (16:9, 21:9, or 32:9). Narrower locks frame the sides with themed smoke.",
+            "16:9,21:9,32:9",
+            Capabilities: SettingCapabilities.DesktopWindow),
+
         new("display_resolution", DisplayCategory, RuntimeCVarType.String, "1280x720",
             "The window size, chosen from the sizes that fit the aspect ratio above. This "
             + "replaces typing a width and a height by hand.",
             Capabilities: SettingCapabilities.DesktopWindow),
+
+        new("camera_fov_offset", DisplayCategory, RuntimeCVarType.Int, "0",
+            "Gameplay camera vertical field-of-view offset in degrees (-15 to +35; 0 keeps each game's "
+            + "original FOV). Updates live and saves back when changed in the in-game Display options."),
 
         new(GraphicsPresets.Key, DisplayCategory, RuntimeCVarType.String, GraphicsPresets.DefaultPreset,
             "Overall graphics preset: Ultra Low, Low, Balanced, High, Ultra, or Custom. "
@@ -95,8 +111,10 @@ public static partial class RuntimeCVarsGodot
         new("perf_overlay", DisplayCategory, RuntimeCVarType.Bool, "false",
             "Show the live performance overlay from the start: frame rate, frame time, the "
             + "main thread, the render thread's CPU and GPU time, draw calls, video memory, "
-            + "and Godot's per-pass GPU split when gpu_profile is on. F3 toggles it in game "
-            + "either way. Costs nothing measurable; it redraws its text four times a second."),
+            + "and Godot's per-pass GPU split when gpu_profile is on. F5 toggles it in game "
+            + "either way. Costs nothing measurable; it redraws its text four times a second. "
+            + "Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("renderdoc", DisplayCategory, RuntimeCVarType.Bool, "false",
             "Arm RenderDoc's Vulkan capture layer for the game: F12 or the debug channel's "
@@ -109,7 +127,9 @@ public static partial class RuntimeCVarsGodot
 
         new("renderdoc_path", DisplayCategory, RuntimeCVarType.String, "",
             "The unpacked RenderDoc directory (the one holding bin/ and lib/), when it is "
-            + "not on PATH or under ~/.local/share/refii/renderdoc. Empty searches those."),
+            + "not on PATH or under ~/.local/share/refii/renderdoc. Empty searches those. "
+            + "Takes effect at the next launch.",
+            ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("render_scale_percent", DisplayCategory, RuntimeCVarType.Int, "100",
             "Renders the 3D world at this percentage of the window and scales it up, "
@@ -183,6 +203,9 @@ public static partial class RuntimeCVarsGodot
             "World and 2D colour in half floats (on) or 10 bits (off). Off halves the "
             + "colour bandwidth for highlights that clip a little sooner; a change pauses the game "
             + "a few seconds while the GPU's pipelines are rebuilt."),
+
+        new(Refii.Game.GameIdlePower.ScreenMinutesKey, DisplayCategory, RuntimeCVarType.Int, "10",
+            "Minutes with no input until play pauses and the screen may turn off (0 keeps the screen awake)."),
 
         new(Refii.Game.GameCanvasResolution.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Touch devices: the window's 2D, and the world's finished image under it, drawn at the game's "

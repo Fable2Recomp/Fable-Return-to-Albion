@@ -48,17 +48,14 @@ public partial class Engine_SkyEnvironmentNode
         // OUTSIDE the sky-material guard. The world is fogged whether or not this region drew a
         // dome, and a level whose sky material failed to build would otherwise lose its fog too —
         // which is the harder of the two failures to spot.
-        Engine_SkyEnvironment.ApplyAtmosphereGlobals(frame, Theme, domeState, domeLut, report);
+        Engine_SkyEnvironment.ApplyAtmosphereGlobals(
+            frame, Theme, domeState, domeLut, report,
+            hasSky: Lighting?.HasSky ?? !Refii.Lighting.Engine_LightingFrame.CurrentInterior);
 
         Node3D? water = ResolveWaterNode();
         if (water is not null)
         {
-            WaterTheme baseWater = _waterStepStart is { } waterStart
-                ? (_waterStepEnd is { } waterEnd && w > 0f
-                    ? Engine_ThemeTimeline.BlendWaterInto(waterStart, waterEnd, w, _waterBlended)
-                    : waterStart)
-                : WaterTheme.Default;
-            WaterTheme waterTheme = WithGuestWater(baseWater);
+            WaterTheme waterTheme = WaterNow(w);
 
             ReadOnlySpan<ShaderMaterial> uniqueWaterMats = Engine_WaterMaterial.GetUniqueMaterials(water);
             for (int i = 0; i < uniqueWaterMats.Length; i++)
@@ -69,13 +66,13 @@ public partial class Engine_SkyEnvironmentNode
                 Engine_WaterMaterial.Apply(waterMaterial, waterTheme);
             }
 
-            Engine_LevelScene.ApplyVistaOceanGate(water, waterTheme);
+            Engine_LevelScene.ApplyVistaOceanGate(water, waterTheme, ResolveCamera());
         }
 
         if (_cloudStepStart is { } cloudStart)
         {
             CloudTheme baseCloud = _cloudStepEnd is { } cloudEnd && w > 0f
-                ? Engine_ThemeTimeline.BlendClouds(cloudStart, cloudEnd, w)
+                ? Engine_ThemeTimeline.BlendCloudsInto(cloudStart, cloudEnd, w, _cloudBlended)
                 : cloudStart;
             CloudTheme cloudTheme = WithGuestClouds(baseCloud);
             if (ResolveCloudsNode() is { } clouds)
@@ -89,7 +86,7 @@ public partial class Engine_SkyEnvironmentNode
         if (_toneMapStepStart is { } toneStart)
         {
             _toneMapTheme = _toneMapStepEnd is { } toneEnd && w > 0f
-                ? Engine_ThemeTimeline.BlendToneMap(toneStart, toneEnd, w)
+                ? Engine_ThemeTimeline.BlendToneMapInto(toneStart, toneEnd, w, _toneMapBlended)
                 : toneStart;
         }
     }

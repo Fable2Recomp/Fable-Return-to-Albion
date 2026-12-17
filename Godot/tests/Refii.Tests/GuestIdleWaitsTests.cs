@@ -21,7 +21,7 @@ public sealed class GuestIdleWaitsTests
         AssertThat(Engine_GuestIdleWaits.Environment(Values()).Count).IsEqual(0);
         AssertThat(Engine_GuestIdleWaits.Environment(Values(
             (Engine_GuestIdleWaits.ShortSleepsKey, "false"), (Engine_GuestIdleWaits.TickWaitKey, "500"),
-            (Engine_GuestIdleWaits.CompletionKey, "1"), (Engine_GuestIdleWaits.RexNetIdleKey, "16"),
+            (Engine_GuestIdleWaits.RexNetIdleKey, "16"),
             (Engine_GuestIdleWaits.WaitCheckKey, "1"), (Engine_GuestIdleWaits.YieldBackoffKey, "true"))).Count).IsEqual(0);
     }
 
@@ -31,12 +31,11 @@ public sealed class GuestIdleWaitsTests
     {
         var variables = Engine_GuestIdleWaits.Environment(Values(
             (Engine_GuestIdleWaits.ShortSleepsKey, "true"), (Engine_GuestIdleWaits.TickWaitKey, "2000"),
-            (Engine_GuestIdleWaits.CompletionKey, "\"4\""), (Engine_GuestIdleWaits.RexNetIdleKey, "250"),
+            (Engine_GuestIdleWaits.RexNetIdleKey, "250"),
             (Engine_GuestIdleWaits.WaitCheckKey, "20"), (Engine_GuestIdleWaits.YieldBackoffKey, "false")))
             .ToDictionary(pair => pair.Name, pair => pair.Value);
         AssertThat(variables["REFII_GUEST_SHORT_SLEEPS"]).IsEqual("1");
         AssertThat(variables["REFII_TICK_WAIT_SLEEP_US"]).IsEqual("2000");
-        AssertThat(variables["REFII_COMPLETION_PERIOD_MS"]).IsEqual("4");
         AssertThat(variables["REFII_REXNET_IDLE_WAIT_MS"]).IsEqual("250");
         AssertThat(variables["REFII_GUEST_WAIT_CHECK_MS"]).IsEqual("20");
         AssertThat(variables["REFII_YIELD_BACKOFF"]).IsEqual("0");
@@ -47,21 +46,20 @@ public sealed class GuestIdleWaitsTests
     public void ValuesAreClampedToTheNativeRanges()
     {
         var high = Engine_GuestIdleWaits.Environment(Values(
-            (Engine_GuestIdleWaits.TickWaitKey, "100000"), (Engine_GuestIdleWaits.CompletionKey, "50"),
+            (Engine_GuestIdleWaits.TickWaitKey, "100000"),
             (Engine_GuestIdleWaits.RexNetIdleKey, "5000"), (Engine_GuestIdleWaits.WaitCheckKey, "1000")))
             .ToDictionary(pair => pair.Name, pair => pair.Value);
         AssertThat(high["REFII_TICK_WAIT_SLEEP_US"]).IsEqual("8000");
-        AssertThat(high["REFII_COMPLETION_PERIOD_MS"]).IsEqual("8");
         AssertThat(high["REFII_REXNET_IDLE_WAIT_MS"]).IsEqual("1000");
         AssertThat(high["REFII_GUEST_WAIT_CHECK_MS"]).IsEqual("100");
 
         AssertThat(Engine_GuestIdleWaits.Environment(Values(
-            (Engine_GuestIdleWaits.TickWaitKey, "10"), (Engine_GuestIdleWaits.CompletionKey, "0"),
+            (Engine_GuestIdleWaits.TickWaitKey, "10"),
             (Engine_GuestIdleWaits.RexNetIdleKey, "fast"), (Engine_GuestIdleWaits.WaitCheckKey, "0"))).Count).IsEqual(0);
         AssertThat(Engine_GuestIdleWaits.Environment(Values((Engine_GuestIdleWaits.WaitCheckKey, "-5"))).Count).IsEqual(0);
     }
 
-    /// <summary>Every setting here is in the Android list with its default, named for a player, and waits for the next start.</summary>
+    /// <summary>Every setting here is listed cleanly with its default, named for a player, and waits for the next start.</summary>
     [TestCase]
     public void SettingsAreListedNamedAndWaitForTheNextStart()
     {
@@ -69,7 +67,6 @@ public sealed class GuestIdleWaitsTests
         {
             [Engine_GuestIdleWaits.ShortSleepsKey] = "false",
             [Engine_GuestIdleWaits.TickWaitKey] = Engine_GuestIdleWaits.TickWaitDefault.ToString(),
-            [Engine_GuestIdleWaits.CompletionKey] = Engine_GuestIdleWaits.CompletionDefault.ToString(),
             [Engine_GuestIdleWaits.RexNetIdleKey] = Engine_GuestIdleWaits.RexNetIdleDefault.ToString(),
             [Engine_GuestIdleWaits.WaitCheckKey] = Engine_GuestIdleWaits.WaitCheckDefault.ToString(),
             [Engine_GuestIdleWaits.YieldBackoffKey] = "true",
@@ -95,7 +92,7 @@ public sealed class GuestIdleWaitsTests
             {
                 var values = GraphicsPresets.Values(preset, profile)!;
                 foreach (string key in new[] { Engine_GuestIdleWaits.ShortSleepsKey, Engine_GuestIdleWaits.TickWaitKey,
-                    Engine_GuestIdleWaits.CompletionKey, Engine_GuestIdleWaits.RexNetIdleKey, Engine_GuestIdleWaits.WaitCheckKey,
+                    Engine_GuestIdleWaits.RexNetIdleKey, Engine_GuestIdleWaits.WaitCheckKey,
                     Refii.Physics.Engine_ClothLand.Key })
                     AssertThat(values.ContainsKey(key)).OverrideFailureMessage(preset + " " + key).IsFalse();
             }

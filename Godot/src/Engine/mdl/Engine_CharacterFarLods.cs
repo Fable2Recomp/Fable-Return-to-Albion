@@ -35,7 +35,7 @@ namespace Refii.Models;
 public static class Engine_CharacterFarLods
 {
     /// <summary>The refii.toml key: the first cell in centimetres; 0 (off) unless set.</summary>
-    public const string Key = "android_character_far_lod_cm";
+    public const string Key = "character_far_lod_cm";
 
     /// <summary>The second level's cell against the first's.</summary>
     public const float SecondCellRatio = 2.5f;

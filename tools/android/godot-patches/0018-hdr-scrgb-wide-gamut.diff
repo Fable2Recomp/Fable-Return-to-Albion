@@ -1,0 +1,15 @@
+diff --git a/servers/rendering/renderer_rd/shaders/blit.glsl b/servers/rendering/renderer_rd/shaders/blit.glsl
+--- a/servers/rendering/renderer_rd/shaders/blit.glsl
++++ b/servers/rendering/renderer_rd/shaders/blit.glsl
+@@ -106,7 +106,10 @@ void main() {
+ 		// The following 2 lines effectively do the following in linear Rec.709 / sRGB:
+ 		// color.rgb = color.rgb * (reference_luminance / 80.0);
+ 		// color.rgb = clamp(color.rgb, vec3(0.0), vec3(max_luminance / 80.0));
+-		color.rgb = clamp(color.rgb, vec3(0.0), vec3(data.output_max_value));
++		// Allow negative linear scRGB components down to -output_max_value so Display-P3
++		// and Rec.2020 chromaticities pass cleanly to DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
++		// instead of being clipped inside the SDR Rec.709 triangle.
++		color.rgb = clamp(color.rgb, vec3(-data.output_max_value), vec3(data.output_max_value));
+ 
+ 		// Reference multiplier converts normalized [0, 1] SDR white to multiples of 80 nits (sRGB white).
+ 		color.rgb *= data.reference_multiplier;

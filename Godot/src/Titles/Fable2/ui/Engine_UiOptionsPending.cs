@@ -202,6 +202,7 @@ public static class Engine_UiOptionsPending
 
 	public static void Leave()
 	{
+		Engine_UiHostOptionsPage.Current?.Closed();
 		Page = string.Empty;
 		_row = 0;
 		_rows = 0;

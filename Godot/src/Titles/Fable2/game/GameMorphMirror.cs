@@ -681,6 +681,8 @@ public partial class GameMorphMirror : Node
         EndDrag();
     }
 
+    internal void OnLeaveGame() => Close();
+
     private void Close()
     {
         if (_settings is null) return;

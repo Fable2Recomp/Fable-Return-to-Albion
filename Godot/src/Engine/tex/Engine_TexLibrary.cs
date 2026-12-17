@@ -895,6 +895,7 @@ public static class Engine_TexLibrary
 
 			Engine_TextureUpload.SetImage(texture, image, world: true, allowD3D12Replace: false);
 			long refreshedBytes = Math.Max(256L, image.GetDataSize());
+			Engine_TextureUpload.RetireTransientImage(image);
 			lock (Gate)
 			{
 				entry.HasAlpha = hasAlpha;

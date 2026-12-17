@@ -24,9 +24,11 @@ public static class Engine_GpuBvhBaker
 	private static byte[]? _cachedShadowSpirv;
 	private static byte[]? _cachedGroundAoSpirv;
 	private static byte[]? _cachedGroundAoFilterSpirv;
+	private static byte[]? _cachedStaticGiSpirv;
 
 	private static int _gpuShadowBakeCount;
 	private static int _gpuAoBakeCount;
+	private static int _gpuGiBakeCount;
 	private static int _cpuFallbackCount;
 
 	/// <summary>Total number of shadow-atlas bakes completed on the GPU in this process.</summary>
@@ -34,6 +36,9 @@ public static class Engine_GpuBvhBaker
 
 	/// <summary>Total number of ground-AO bakes completed on the GPU in this process.</summary>
 	public static int GpuAoBakeCount => Volatile.Read(ref _gpuAoBakeCount);
+
+	/// <summary>Total number of static GI brickmap bakes completed on the GPU in this process.</summary>
+	public static int GpuGiBakeCount => Volatile.Read(ref _gpuGiBakeCount);
 
 	/// <summary>Total number of GPU bakes that fell back to CPU ray-tracing.</summary>
 	public static int CpuFallbackCount => Volatile.Read(ref _cpuFallbackCount);
@@ -55,6 +60,15 @@ public static class Engine_GpuBvhBaker
 
 	/// <summary>Target GPU dispatch duration (ms) when baking live during gameplay (e.g. CVar reload).</summary>
 	public const double LiveGameplayTargetSliceMs = 6.0;
+
+	/// <summary>Tighter GPU dispatch duration (ms) for live-gameplay static GI slices so iGPUs hold 60 FPS.</summary>
+	public const double LiveGameplayGiTargetSliceMs = 3.5;
+
+	/// <summary>Maximum initial probe batch for live-gameplay GPU static GI baking before adaptive scaling.</summary>
+	public const int InitialLiveGiBatchProbes = 128;
+
+	/// <summary>Maximum initial probe batch for load-cover GPU static GI baking before adaptive scaling.</summary>
+	public const int InitialLoadGiBatchProbes = 4096;
 
 	/// <summary>Resolution of the 2D XZ local-subtree root lookup grid uploaded for GPU ground AO bakes.</summary>
 	public const int XzGridResolution = 256;
@@ -234,6 +248,22 @@ public static class Engine_GpuBvhBaker
 	}
 
 	/// <summary>
+	/// Computes the next probe batch size for GPU static GI baking based on the last slice duration,
+	/// scaling quickly up under load cover and keeping slices small during live gameplay. Pure.
+	/// </summary>
+	public static int ComputeNextGiBatchSize(int currentBatch, double sliceMs, double targetMs, int hardCapBatch) =>
+		ComputeNextSliceUnits(currentBatch, sliceMs, targetMs, 128, Math.Max(128, hardCapBatch));
+
+	/// <summary>
+	/// Computes a conservative initial static GI probe batch size depending on whether live gameplay pacing is active. Pure.
+	/// </summary>
+	public static int ComputeInitialGiBatchProbes(int probeCount, bool paceLive)
+	{
+		int cap = Math.Min(Math.Max(1, probeCount), paceLive ? InitialLiveGiBatchProbes : InitialLoadGiBatchProbes);
+		return paceLive ? cap : Math.Max(64, cap);
+	}
+
+	/// <summary>
 	/// Returns true when even minimal strip heights exceed twice the slice budget and whole-strip dispatches
 	/// should dynamically switch to column-piece chunking via <see cref="Engine_BakePolicy.TraceAoInPieces"/>.
 	/// </summary>
@@ -374,6 +404,11 @@ public static class Engine_GpuBvhBaker
 
 	/// <summary>Loaded from embedded <c>shaders/bvh_ground_ao_filter.glsl</c>.</summary>
 	public static string GroundAoFilterShaderSource => _GroundAoFilterShaderSource.Value;
+
+	private static readonly Lazy<string> _StaticGiShaderSource = new(() => LoadComputeShader("bvh_static_gi.glsl"));
+
+	/// <summary>Loaded from embedded <c>shaders/bvh_static_gi.glsl</c>.</summary>
+	public static string StaticGiShaderSource => _StaticGiShaderSource.Value;
 
 	/// <summary>
 	/// Ray-traces static shadow tiles on a worker-owned local <see cref="RenderingDevice"/> without stalling the main thread.
@@ -1132,6 +1167,251 @@ public static class Engine_GpuBvhBaker
 					}
 					if (ownsDevice)
 					{
+						try { rd.Free(); } catch { }
+					}
+				}
+			}
+		}
+	}
+
+	/// <summary>
+	/// Ray-traces multi-bounce Directional L1-SH static lighting probes across sparse brick pools
+	/// on a worker-owned local <see cref="RenderingDevice"/>, optionally sharing <paramref name="gpuSession"/>.
+	/// </summary>
+	internal static bool BakeStaticLighting(
+		Engine_LevelShadowMaps.BvhTree worldBvh,
+		IReadOnlyList<BakeGiLightSpec> lights,
+		Vector3[] probePositions,
+		int rayCount,
+		int bounces,
+		bool hasSky,
+		bool liveGameplayPaced,
+		Func<bool>? isCancelled,
+		float[] outProbeResults,
+		GpuBakeSession? gpuSession)
+	{
+		if (probePositions.Length == 0 ||
+		    worldBvh.TriangleCount == 0 ||
+		    outProbeResults.Length < probePositions.Length * 16 ||
+		    Engine_AppRoot.IsTestHost ||
+		    Engine_RdHealth.IsDeviceLost)
+		{
+			return false;
+		}
+
+		lock (SyncRoot)
+		{
+			if (isCancelled?.Invoke() == true || Engine_RdHealth.IsDeviceLost)
+			{
+				return false;
+			}
+
+			int probeCount = probePositions.Length;
+			int lightCount = lights.Count;
+			// 48 bytes per light (3 x vec4: pos_range, col_flags, spot_dir_cos).
+			int lightBytesLen = Math.Max(48, lightCount * 48);
+			byte[] lightBytes = new byte[lightBytesLen];
+			Span<float> lightFloats = MemoryMarshal.Cast<byte, float>(lightBytes.AsSpan());
+			Span<uint> lightUints = MemoryMarshal.Cast<byte, uint>(lightBytes.AsSpan());
+			for (int i = 0; i < lightCount; i++)
+			{
+				BakeGiLightSpec l = lights[i];
+				int o = i * 12;
+				lightFloats[o + 0] = l.WorldOrigin.X;
+				lightFloats[o + 1] = l.WorldOrigin.Y;
+				lightFloats[o + 2] = l.WorldOrigin.Z;
+				lightFloats[o + 3] = l.MaxRange;
+
+				lightFloats[o + 4] = l.LinearColor.X * l.EffectiveEnergy;
+				lightFloats[o + 5] = l.LinearColor.Y * l.EffectiveEnergy;
+				lightFloats[o + 6] = l.LinearColor.Z * l.EffectiveEnergy;
+				uint flags = 0u;
+				if (l.Role == Engine_LevelLights.LightBakeRole.StaticBaked) flags |= 1u;
+				else if (l.Role == Engine_LevelLights.LightBakeRole.StationaryHero) flags |= 2u;
+				if (l.IsIndoor) flags |= 4u;
+				if (l.IsSpot) flags |= 8u;
+				lightUints[o + 7] = flags;
+
+				lightFloats[o + 8] = l.SpotForward.X;
+				lightFloats[o + 9] = l.SpotForward.Y;
+				lightFloats[o + 10] = l.SpotForward.Z;
+				lightFloats[o + 11] = l.SpotCosLimit;
+			}
+
+			byte[] probeBytes = new byte[probeCount * 16];
+			Span<float> probeFloats = MemoryMarshal.Cast<byte, float>(probeBytes.AsSpan());
+			for (int i = 0; i < probeCount; i++)
+			{
+				int o = i * 4;
+				probeFloats[o + 0] = probePositions[i].X;
+				probeFloats[o + 1] = probePositions[i].Y;
+				probeFloats[o + 2] = probePositions[i].Z;
+				probeFloats[o + 3] = 1.0f;
+			}
+
+			bool paceLive = liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive;
+			int hardCapBatch = Math.Min(probeCount, paceLive ? 1024 : InitialLoadGiBatchProbes);
+			int currentBatch = ComputeInitialGiBatchProbes(probeCount, paceLive);
+			int outBufBytes = Math.Min(probeCount, InitialLoadGiBatchProbes) * 64; // 4 vec4s (64 bytes) per probe
+			byte[] push = new byte[32];
+
+			bool ownsDevice = gpuSession is null;
+			RenderingDevice? rd = gpuSession?.Device;
+			Rid shader = default;
+			Rid pipeline = default;
+			Rid nodeBuf = gpuSession?.NodeBuffer ?? default;
+			Rid triBuf = gpuSession?.TriangleBuffer ?? default;
+			Rid lightBuf = default;
+			Rid probeBuf = default;
+			Rid outBuf = default;
+			Rid uniformSet = default;
+			bool pendingSubmission = false;
+
+			try
+			{
+				if (ownsDevice)
+				{
+					rd = RenderingServer.CreateLocalRenderingDevice();
+				}
+
+				if (rd is null)
+				{
+					Interlocked.Increment(ref _cpuFallbackCount);
+					return false;
+				}
+
+				shader = CreateComputeShaderCached(
+					rd,
+					StaticGiShaderSource,
+					"gpu_static_gi_baker",
+					ref _cachedStaticGiSpirv,
+					out string? compileErr);
+				if (!shader.IsValid)
+				{
+					if (!string.IsNullOrEmpty(compileErr) && !Engine_AppRoot.IsTestHost)
+					{
+						GD.PushWarning($"[gpu-bake] static GI compute shader compile error: {compileErr}");
+					}
+					Interlocked.Increment(ref _cpuFallbackCount);
+					return false;
+				}
+
+				pipeline = rd.ComputePipeline(shader);
+				if (!pipeline.IsValid)
+				{
+					Interlocked.Increment(ref _cpuFallbackCount);
+					return false;
+				}
+
+				if (ownsDevice)
+				{
+					UploadBvh(rd, worldBvh, out nodeBuf, out triBuf);
+				}
+
+				lightBuf = rd.StorageBufferCreate((uint)lightBytes.Length, lightBytes);
+				probeBuf = rd.StorageBufferCreate((uint)probeBytes.Length, probeBytes);
+				outBuf = rd.StorageBufferCreate((uint)outBufBytes);
+				uniformSet = rd.UniformSet(new RDUniform[]
+				{
+					CreateStorageUniform(nodeBuf, 0),
+					CreateStorageUniform(triBuf, 1),
+					CreateStorageUniform(lightBuf, 2),
+					CreateStorageUniform(probeBuf, 3),
+					CreateStorageUniform(outBuf, 4),
+				}, shader, 0);
+
+				if (!uniformSet.IsValid)
+				{
+					Interlocked.Increment(ref _cpuFallbackCount);
+					return false;
+				}
+
+				int probeOffset = 0;
+				while (probeOffset < probeCount)
+				{
+					if (isCancelled?.Invoke() == true || Engine_RdHealth.IsDeviceLost)
+					{
+						return false;
+					}
+
+					int batchCount = Math.Min(currentBatch, probeCount - probeOffset);
+					BitConverter.TryWriteBytes(push.AsSpan(0), probeOffset);
+					BitConverter.TryWriteBytes(push.AsSpan(4), batchCount);
+					BitConverter.TryWriteBytes(push.AsSpan(8), lightCount);
+					BitConverter.TryWriteBytes(push.AsSpan(12), Math.Max(8, rayCount));
+					BitConverter.TryWriteBytes(push.AsSpan(16), Math.Max(1, bounces));
+					BitConverter.TryWriteBytes(push.AsSpan(20), hasSky ? 1 : 0);
+					BitConverter.TryWriteBytes(push.AsSpan(24), 0.72f);
+					BitConverter.TryWriteBytes(push.AsSpan(28), 0.55f);
+
+					long sliceStart = Stopwatch.GetTimestamp();
+					long list = rd.ComputeListBegin();
+					rd.ComputeListBindComputePipeline(list, pipeline);
+					rd.ComputeListBindUniformSet(list, uniformSet, 0);
+					rd.ComputeListSetPushConstant(list, push, (uint)push.Length);
+					rd.ComputeListDispatch(list, (uint)((batchCount + 63) / 64), 1, 1);
+					rd.ComputeListEnd();
+
+					pendingSubmission = true;
+					rd.Submit();
+					rd.Sync();
+					pendingSubmission = false;
+
+					uint readBytes = (uint)(batchCount * 64);
+					byte[] sliceData = rd.BufferGetData(outBuf, 0, readBytes);
+					if (sliceData is null || sliceData.Length < (int)readBytes)
+					{
+						Interlocked.Increment(ref _cpuFallbackCount);
+						return false;
+					}
+
+					Buffer.BlockCopy(sliceData, 0, outProbeResults, probeOffset * 64, (int)readBytes);
+					probeOffset += batchCount;
+
+					double sliceMs = Stopwatch.GetElapsedTime(sliceStart).TotalMilliseconds;
+					bool paceLiveNow = liveGameplayPaced && !Engine_ServerSyncs.LoadCoverActive;
+					double targetMs = paceLiveNow ? LiveGameplayGiTargetSliceMs : LoadCoverTargetSliceMs;
+					int activeHardCap = Math.Min(probeCount, paceLiveNow ? 1024 : InitialLoadGiBatchProbes);
+					currentBatch = ComputeNextGiBatchSize(currentBatch, sliceMs, targetMs, activeHardCap);
+
+					if (paceLiveNow && probeOffset < probeCount)
+					{
+						Engine_ServerSyncs.WaitForNextDrawnFrame(
+							ComputeYieldFrames(sliceMs, LiveGameplayGiTargetSliceMs), 50, isCancelled);
+					}
+				}
+
+				Interlocked.Increment(ref _gpuGiBakeCount);
+				return true;
+			}
+			catch (Exception ex)
+			{
+				Interlocked.Increment(ref _cpuFallbackCount);
+				if (!Engine_AppRoot.IsTestHost)
+				{
+					GD.PushWarning($"[gpu-bake] static GI GPU bake fell back to CPU: {ex.Message}");
+				}
+				return false;
+			}
+			finally
+			{
+				if (rd is not null)
+				{
+					if (pendingSubmission)
+					{
+						try { rd.Sync(); } catch { }
+					}
+
+					FreeIfValid(rd, uniformSet);
+					FreeIfValid(rd, outBuf);
+					FreeIfValid(rd, probeBuf);
+					FreeIfValid(rd, lightBuf);
+					FreeIfValid(rd, pipeline);
+					FreeIfValid(rd, shader);
+					if (ownsDevice)
+					{
+						FreeIfValid(rd, triBuf);
+						FreeIfValid(rd, nodeBuf);
 						try { rd.Free(); } catch { }
 					}
 				}

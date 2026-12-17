@@ -5,6 +5,37 @@ using Godot;
 namespace Refii.Models;
 
 /// <summary>
+/// Pure managed policy helpers for composite part-slot mapping and streaming-stub caching decisions
+/// (zero Godot native static fields so headless unit tests never initialize native wrappers).
+/// </summary>
+public static class Engine_CompositePolicy
+{
+    /// <summary>
+    /// Maps a dense index into <c>mdl_part_paths</c> to the sparse input part slot that
+    /// <c>mdl_surface_parts</c> and <c>mdl_part_hashes</c> are indexed by.
+    /// </summary>
+    public static int ResolvePartSlot(int resolvedPartIndex, ReadOnlySpan<int> partSlots) =>
+        (uint)resolvedPartIndex < (uint)partSlots.Length
+            ? partSlots[resolvedPartIndex]
+            : resolvedPartIndex;
+
+    /// <summary>
+    /// Returns false when a composite build hit header-only streaming stubs or unindexed part hashes
+    /// so partial/mangled assemblies are retried after streaming banks mount instead of cached for good.
+    /// </summary>
+    public static bool ShouldCacheCompositeBuild(
+        bool hasError, int missingParts, bool hasHeaderOnlyStub, bool hasUnresolvedParts) =>
+        !hasError && !hasHeaderOnlyStub && !hasUnresolvedParts;
+
+    /// <summary>
+    /// Returns true once a composite stalled on header-only streaming stubs reaches the retry budget
+    /// and should promote its provisional partial mesh until banks finish mounting.
+    /// </summary>
+    public static bool ShouldPromoteProvisionalComposite(int stubReturnCount, int giveUpThreshold) =>
+        stubReturnCount >= giveUpThreshold;
+}
+
+/// <summary>
 /// One mesh assembled from SEVERAL models.
 ///
 /// Fable builds two kinds of thing this way. An entity can name a list of models in the GDB —
@@ -23,7 +54,17 @@ public static class Engine_MdlComposite
 {
     public const string PartPathsMeta = "mdl_part_paths";
 
+    /// <summary>
+    /// Sparse input part index (<c>parts</c> / <see cref="PartHashesMeta"/>) for each resolved entry in
+    /// <see cref="PartPathsMeta"/>, keeping consumers aligned when earlier parts are missing or stubs.
+    /// </summary>
+    public const string PartSlotsMeta = "mdl_part_slots";
+
     public const string PartSpansMeta = "mdl_part_spans";
+
+    /// <summary>The sparse input slot indices aligned 1:1 with <see cref="PartPathsMeta"/>, or empty on legacy meshes.</summary>
+    public static int[] PartSlotsOf(Mesh mesh) =>
+        mesh.HasMeta(PartSlotsMeta) ? mesh.GetMeta(PartSlotsMeta).AsInt32Array() : Array.Empty<int>();
 
     /// <summary>
     /// The model paths behind a drawn mesh — every part of a composite, or the one model a
@@ -96,11 +137,13 @@ public static class Engine_MdlComposite
         var pending =
             new List<(Godot.Collections.Array Arrays, Mesh.PrimitiveType Primitive,
                 string Name, Material Material, string? Bare, bool? Left, string Region, int Part,
-                Godot.Collections.Dictionary? Lods, float[]? LevelTable,
+                int ClothRecord, Godot.Collections.Dictionary? Lods, float[]? LevelTable,
                 Variant PrtDescriptor, Variant PrtTable, bool HasPrt,
                 int VertexCount, int[]? SourceMap, float[]? SelfAo)>();
         var surfaceRegions = new List<string>();
         var surfaceParts = new List<int>();
+        var surfaceClothRecords = new List<int>();
+        bool anyClothRecord = false;
         var surfaceLods = new Godot.Collections.Array();
         bool anyLods = false;
         var prtDescriptors = new Godot.Collections.Array();
@@ -113,6 +156,7 @@ public static class Engine_MdlComposite
         float[]? singleBoundSphere = null;
 
         var partPaths = new List<string>();
+        var partSlots = new List<int>();
         var partSpans = new List<int>();
         int partVertexBase = 0;
 
@@ -181,6 +225,7 @@ public static class Engine_MdlComposite
                 : partVertices;
 
             partPaths.Add(path);
+            partSlots.Add(partIndex);
             partSpans.Add(partVertexBase);
             partSpans.Add(partVertices);
             partVertexBase += partVertices;
@@ -201,6 +246,7 @@ public static class Engine_MdlComposite
                 partDescriptor.AsInt32Array().Length > 0 && partTable.AsFloat32Array().Length > 0;
 
             string[] partRegions = Engine_MdlMesh.SurfaceRegions(part);
+            int[] partClothRecords = Engine_MdlMesh.SurfaceClothRecords(part);
             int surfaceVertexOffset = 0;
             for (int surface = 0; surface < part.GetSurfaceCount(); surface++)
             {
@@ -269,6 +315,7 @@ public static class Engine_MdlComposite
                     eyeSides.TryGetValue(partIndex, out bool left) ? left : null,
                     surface < partRegions.Length ? partRegions[surface] : string.Empty,
                     partIndex,
+                    surface < partClothRecords.Length ? partClothRecords[surface] : -1,
                     Engine_MdlMesh.SurfaceLods(part, surface),
                     Engine_MdlSurfaceArrays.LevelTable(part, surface),
                     partDescriptor,
@@ -316,7 +363,7 @@ public static class Engine_MdlComposite
 
         foreach ((Godot.Collections.Array arrays, Mesh.PrimitiveType primitive, string name,
                   Material material, string? bare, bool? forcedLeft, string region, int fromPart,
-                  Godot.Collections.Dictionary? lods, float[]? levelTable,
+                  int clothRecord, Godot.Collections.Dictionary? lods, float[]? levelTable,
                   Variant prtDescriptor, Variant prtTable, bool hasPrt,
                   int surfVerts, int[]? surfSourceMap, float[]? surfSelfAo) in pending)
         {
@@ -332,6 +379,8 @@ public static class Engine_MdlComposite
             readySurfaces.Add((arrays, primitive, name, material, lods, levelTable));
             surfaceRegions.Add(region);
             surfaceParts.Add(fromPart);
+            surfaceClothRecords.Add(clothRecord);
+            anyClothRecord |= clothRecord >= 0;
             if (anySourceMap)
             {
                 if (surfSourceMap is not null)
@@ -408,11 +457,16 @@ public static class Engine_MdlComposite
         if (partPaths.Count != 0)
         {
             mesh.SetMeta(PartPathsMeta, partPaths.ToArray());
+            mesh.SetMeta(PartSlotsMeta, partSlots.ToArray());
             mesh.SetMeta(PartSpansMeta, partSpans.ToArray());
         }
 
         mesh.SetMeta(Engine_MdlMesh.SurfaceRegionsMeta, surfaceRegions.ToArray());
         mesh.SetMeta(SurfacePartsMeta, surfaceParts.ToArray());
+        if (anyClothRecord)
+        {
+            mesh.SetMeta(Engine_MdlMesh.SurfaceClothRecordsMeta, surfaceClothRecords.ToArray());
+        }
         if (anyPrt)
         {
             mesh.SetMeta(Engine_MdlTransfer.SurfaceDescriptorsMeta, prtDescriptors);

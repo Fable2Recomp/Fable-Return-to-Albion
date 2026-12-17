@@ -29,6 +29,7 @@ public static class Engine_CelestialElements
     private static readonly StringName Param_star_phase_rate = "star_phase_rate";
     private static readonly StringName Param_star_point_size = "star_point_size";
     private static readonly StringName Param_star_radius = "star_radius";
+    private static readonly StringName Param_sun_radiance_scale = "sun_radiance_scale";
 
     public const string NodeName = "Celestial";
 
@@ -655,6 +656,7 @@ public static class Engine_CelestialElements
                         sunTint[1] * element[9] * element[7],
                         sunTint[2] * element[10] * element[7], 1f);
                     material.SetShaderParameter(Param_element_colour, discColour);
+                    material.SetShaderParameter(Param_sun_radiance_scale, isClassic ? 1.0f : 4.5f);
                     ClassicColour(material, discColour);
                     FollowSlot(material, Refii.Models.Engine_ClassicTheme.SlotSunDisc, PsSunDiscTextureName);
                     wantVisible = sunActive && element[7] >= IntensityGate;
@@ -668,6 +670,7 @@ public static class Engine_CelestialElements
                         sunTint[0] * element[14],
                         sunTint[1] * element[14],
                         sunTint[2] * element[14], 1f));
+                    material.SetShaderParameter(Param_sun_radiance_scale, isClassic ? 1.0f : 2.2f);
                     wantVisible = sunActive && element[14] >= IntensityGate &&
                         view.MayReach(sun, SunGlareDistance,
                             new Vector2(element[15] * SunGlareSizeScale, element[15] * SunGlareSizeScale));

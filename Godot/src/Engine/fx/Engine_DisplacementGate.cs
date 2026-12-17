@@ -27,7 +27,7 @@ namespace Refii.Fx;
 /// </remarks>
 public static class Engine_DisplacementGate
 {
-    public const string Key = "android_displacement_in_view";
+    public const string Key = "displacement_in_view";
 
     /// <summary>The effect layer instances' cull margin (FableFx's Engine_FxLayerInstance.Create).</summary>
     public const float EffectMargin = 1f;
@@ -102,8 +102,8 @@ public static class Engine_DisplacementGate
         }
     }
 
-    /// <summary>`android_displacement_gate_log`: the `[disp-gate]` log lines (debug, off by default).</summary>
-    public const string LogKey = "android_displacement_gate_log";
+    /// <summary>`displacement_gate_log`: the `[disp-gate]` log lines (debug, off by default).</summary>
+    public const string LogKey = "displacement_gate_log";
 
     private static bool? _logging;
     private static bool _logHooked;

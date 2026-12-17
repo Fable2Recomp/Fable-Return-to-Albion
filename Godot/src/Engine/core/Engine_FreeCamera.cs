@@ -43,13 +43,52 @@ public static partial class Engine_FreeCamera
         return new Transform3D(basis, position);
     }
 
+    public static bool ShouldPauseInput(bool inputPaused, bool windowFocused) =>
+        inputPaused || !windowFocused;
+
+    public static Input.MouseModeEnum ResolveDesiredMouseMode(
+        bool inputPaused,
+        bool windowFocused,
+        bool requireRightMouseButton,
+        bool rightMouseButtonPressed)
+    {
+        if (ShouldPauseInput(inputPaused, windowFocused))
+        {
+            return Input.MouseModeEnum.Visible;
+        }
+
+        bool looking = !requireRightMouseButton || rightMouseButtonPressed;
+        return looking ? Input.MouseModeEnum.Captured : Input.MouseModeEnum.Visible;
+    }
+
     public sealed partial class MouseCaptureNode : Node
     {
         public Vector2 AccumulatedMotion;
         public bool RequireRightMouseButton { get; set; } = true;
 
+        public override void _Notification(int what)
+        {
+            if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut)
+            {
+                AccumulatedMotion = Vector2.Zero;
+                if (DisplayServer.GetName() != "headless" && Input.MouseMode == Input.MouseModeEnum.Captured)
+                {
+                    Input.MouseMode = Input.MouseModeEnum.Visible;
+                }
+            }
+            else if (what == NotificationWMWindowFocusIn || what == NotificationApplicationFocusIn)
+            {
+                AccumulatedMotion = Vector2.Zero;
+            }
+        }
+
         public override void _Input(InputEvent @event)
         {
+            if (GetWindow() is { } ownerWindow && !ownerWindow.HasFocus())
+            {
+                return;
+            }
+
             if (@event is InputEventMouseMotion mm &&
                 (RequireRightMouseButton
                     ? Input.IsMouseButtonPressed(MouseButton.Right)
@@ -104,19 +143,27 @@ public static partial class Engine_FreeCamera
                 treeOwner.GetTree().Root.AddChild(_mouseCaptureNode);
             }
 
-            if (inputPaused)
+            bool headless = DisplayServer.GetName() == "headless";
+            Window? ownerWindow = treeOwner.GetWindow();
+            bool windowFocused = (ownerWindow is null || ownerWindow.HasFocus()) &&
+                (headless || DisplayServer.WindowIsFocused());
+
+            if (ShouldPauseInput(inputPaused, windowFocused))
             {
                 _mouseCaptureNode.AccumulatedMotion = Vector2.Zero;
-                if (DisplayServer.GetName() != "headless" && Input.MouseMode != Input.MouseModeEnum.Visible)
+                if (!headless && Input.MouseMode != Input.MouseModeEnum.Visible)
                 {
                     Input.MouseMode = Input.MouseModeEnum.Visible;
                 }
                 return new Transform3D(Basis.FromEuler(new Vector3(_pitch, _yaw, 0f)), _position);
             }
 
-            bool looking = !_requireRightMouseButton || Input.IsMouseButtonPressed(MouseButton.Right);
-            Input.MouseModeEnum wanted = looking ? Input.MouseModeEnum.Captured : Input.MouseModeEnum.Visible;
-            if (Input.MouseMode != wanted)
+            Input.MouseModeEnum wanted = ResolveDesiredMouseMode(
+                inputPaused,
+                windowFocused,
+                _requireRightMouseButton,
+                Input.IsMouseButtonPressed(MouseButton.Right));
+            if (!headless && Input.MouseMode != wanted)
             {
                 Input.MouseMode = wanted;
             }

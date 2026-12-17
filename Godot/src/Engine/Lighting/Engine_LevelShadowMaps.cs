@@ -701,9 +701,12 @@ public static partial class Engine_LevelShadowMaps
 				return false;
 			}
 
+			bool lpmOk = atlasSize == expectedResolution
+				? lightsPerMap == expectedLightsPerMap
+				: lightsPerMap == GetConfiguredLightsPerMapForResolution(atlasSize);
 			if (magic != Magic || version != expectedVersion ||
-			    atlasSize != expectedResolution ||
-			    lightsPerMap != expectedLightsPerMap ||
+			    atlasSize < expectedResolution ||
+			    !lpmOk ||
 			    sliceCount <= 0 ||
 			    MathF.Abs(placedReach - expectedPlacedReach) >= 1e-3f ||
 			    MathF.Abs(interiorReach - expectedInteriorReach) >= 1e-3f)
@@ -734,6 +737,13 @@ public static partial class Engine_LevelShadowMaps
 
 	private static readonly object ActiveScenarioGate = new();
 	private static string _activeScenarioKey = string.Empty;
+	private static string _loadedScenarioKey = string.Empty;
+	private static int _loadedResolution;
+	private static int _loadedLightsPerMap;
+	private static float _loadedPlacedRange;
+	private static float _loadedInteriorReachScale;
+	private static bool _loadedFromPrebaked;
+	private static bool _loadedUpToDate;
 
 	/// <summary>
 	/// Loads and binds the scenario's <c>.shadows</c> file if present on disk, or binds a neutral
@@ -750,34 +760,87 @@ public static partial class Engine_LevelShadowMaps
 
 		if (Refii.Core.Engine_RendererMode.ClassicActive || Engine_BakePolicy.LevelsIgnoreBakes)
 		{
-			Clear();
+			if (Current is not null)
+			{
+				Clear();
+			}
+			else
+			{
+				lock (ActiveScenarioGate)
+				{
+					_activeScenarioKey = string.Empty;
+					_loadedScenarioKey = string.Empty;
+				}
+			}
 			return true;
 		}
 
-		// 1. Try cache directory first (<app>/cache/shadows/...)
+		// 1. Check native prebaked pack (<app>/prebaked/<Title>.rfbake or <Title>/shadows/...) first:
+		// valid prebaked assets are accepted unconditionally regardless of preset resolution.
+		string relPath = GetShadowMapRelativePath(level, gdbPath);
 		string diskPath = GetShadowMapDiskPath(level, gdbPath);
-		bool upToDate = IsFileValid(
-			diskPath,
-			ConfiguredAtlasResolution,
-			ConfiguredLightsPerMap,
-			Engine_LevelLights.PlacedRange,
-			Engine_LevelLights.BuildingInteriorReachScale);
-
+		int reqRes = ConfiguredAtlasResolution;
+		int reqLights = ConfiguredLightsPerMap;
+		float reqPlacedRange = Engine_LevelLights.PlacedRange;
+		float reqInteriorReach = Engine_LevelLights.BuildingInteriorReachScale;
 		lock (ActiveScenarioGate)
 		{
 			_activeScenarioKey = diskPath;
+			if (Current is not null &&
+			    string.Equals(_loadedScenarioKey, diskPath, StringComparison.OrdinalIgnoreCase) &&
+			    (_loadedFromPrebaked ||
+			     (_loadedResolution == reqRes &&
+			      _loadedLightsPerMap == reqLights &&
+			      MathF.Abs(_loadedPlacedRange - reqPlacedRange) < 1e-4f &&
+			      MathF.Abs(_loadedInteriorReachScale - reqInteriorReach) < 1e-4f)))
+			{
+				return _loadedFromPrebaked || _loadedUpToDate;
+			}
 		}
 
-		byte[]? raw = File.Exists(diskPath) ? File.ReadAllBytes(diskPath) : null;
+		byte[]? raw = null;
 		string resolvedLocation = diskPath;
+		bool upToDate = false;
 
-		if (raw is null && gdbPath.Length != 0)
+		if (Engine_BakePackResolver.TryReadPrebakedBytes(BakeAssetKind.Shadows, relPath, out byte[]? packRaw, out string packLoc, out _) &&
+		    packRaw is not null)
 		{
-			string fallbackDiskPath = GetShadowMapDiskPath(level, string.Empty);
-			if (!fallbackDiskPath.Equals(diskPath, StringComparison.OrdinalIgnoreCase) && File.Exists(fallbackDiskPath))
+			raw = packRaw;
+			resolvedLocation = packLoc;
+			upToDate = true;
+		}
+		else if (gdbPath.Length != 0)
+		{
+			string fallbackRel = GetShadowMapRelativePath(level, string.Empty);
+			if (!fallbackRel.Equals(relPath, StringComparison.OrdinalIgnoreCase) &&
+			    Engine_BakePackResolver.TryReadPrebakedBytes(BakeAssetKind.Shadows, fallbackRel, out packRaw, out packLoc, out _) &&
+			    packRaw is not null)
 			{
-				raw = File.ReadAllBytes(fallbackDiskPath);
-				resolvedLocation = fallbackDiskPath;
+				raw = packRaw;
+				resolvedLocation = packLoc;
+				upToDate = true;
+			}
+		}
+
+		// 2. Otherwise check local user cache directory (<app>/cache/shadows/...)
+		if (raw is null)
+		{
+			upToDate = IsFileValid(
+				diskPath,
+				ConfiguredAtlasResolution,
+				ConfiguredLightsPerMap,
+				Engine_LevelLights.PlacedRange,
+				Engine_LevelLights.BuildingInteriorReachScale);
+			raw = File.Exists(diskPath) ? File.ReadAllBytes(diskPath) : null;
+
+			if (raw is null && gdbPath.Length != 0)
+			{
+				string fallbackDiskPath = GetShadowMapDiskPath(level, string.Empty);
+				if (!fallbackDiskPath.Equals(diskPath, StringComparison.OrdinalIgnoreCase) && File.Exists(fallbackDiskPath))
+				{
+					raw = File.ReadAllBytes(fallbackDiskPath);
+					resolvedLocation = fallbackDiskPath;
+				}
 			}
 		}
 
@@ -824,6 +887,16 @@ public static partial class Engine_LevelShadowMaps
 			previous.RuntimeTextureArray = null;
 		}
 
+		lock (ActiveScenarioGate)
+		{
+			_loadedScenarioKey = diskPath;
+			_loadedResolution = reqRes;
+			_loadedLightsPerMap = reqLights;
+			_loadedPlacedRange = reqPlacedRange;
+			_loadedInteriorReachScale = reqInteriorReach;
+			_loadedFromPrebaked = Engine_BakePackResolver.TryReadPrebakedBytes(BakeAssetKind.Shadows, relPath, out _, out _, out _);
+			_loadedUpToDate = upToDate;
+		}
 		BindAtlasTexture(container);
 		Engine_LightTable.RebindShadowMap(container);
 		GD.Print(
@@ -858,6 +931,17 @@ public static partial class Engine_LevelShadowMaps
 		{
 			previous.Texels = Array.Empty<ushort>();
 			previous.RuntimeTextureArray = null;
+		}
+
+		lock (ActiveScenarioGate)
+		{
+			_loadedScenarioKey = expectedKey;
+			_loadedResolution = container.AtlasSize;
+			_loadedLightsPerMap = ConfiguredLightsPerMap;
+			_loadedPlacedRange = Engine_LevelLights.PlacedRange;
+			_loadedInteriorReachScale = Engine_LevelLights.BuildingInteriorReachScale;
+			_loadedFromPrebaked = false;
+			_loadedUpToDate = true;
 		}
 
 		int atlasSize = container.AtlasSize;
@@ -995,6 +1079,9 @@ public static partial class Engine_LevelShadowMaps
 
 		Texture2DArray fallback = EnsureFallbackAtlasTextureArray();
 		RenderingServer.GlobalShaderParameterSet(Engine_LightTable.ShadowAtlasGlobalName, fallback);
+		RenderingServer.GlobalShaderParameterSet(
+			Engine_LightTable.ShadowAtlasInvSizeGlobalName,
+			new Vector4(4.0f, 4.0f, 0.25f, 0.0f));
 	}
 
 	/// <summary>
@@ -1005,9 +1092,10 @@ public static partial class Engine_LevelShadowMaps
 
 	private static void Clear(bool preserveActiveScenario)
 	{
-		if (!preserveActiveScenario)
+		lock (ActiveScenarioGate)
 		{
-			lock (ActiveScenarioGate)
+			_loadedScenarioKey = string.Empty;
+			if (!preserveActiveScenario)
 			{
 				_activeScenarioKey = string.Empty;
 			}
@@ -1129,6 +1217,9 @@ public static partial class Engine_LevelShadowMaps
 			Texture2DArray fallback = EnsureFallbackAtlasTextureArray();
 			RenderingServer.GlobalShaderParameterSet(
 				Engine_LightTable.ShadowAtlasGlobalName, fallback);
+			RenderingServer.GlobalShaderParameterSet(
+				Engine_LightTable.ShadowAtlasInvSizeGlobalName,
+				new Vector4(4.0f, 4.0f, 0.25f, 0.0f));
 			ReleasePreviousBoundAtlas(null, fallback.GetRid(), 4);
 			return;
 		}
@@ -1153,8 +1244,13 @@ public static partial class Engine_LevelShadowMaps
 		if (err == Error.Ok)
 		{
 			container.RuntimeTextureArray = textureArray;
+			int atlasSize = Math.Max(1, container.AtlasSize);
+			int maxSlice = Math.Max(preparedSlices.Length - 1, 0);
 			RenderingServer.GlobalShaderParameterSet(Engine_LightTable.ShadowAtlasGlobalName, textureArray);
-			ReleasePreviousBoundAtlas(textureArray, textureArray.GetRid(), Math.Max(1, container.AtlasSize));
+			RenderingServer.GlobalShaderParameterSet(
+				Engine_LightTable.ShadowAtlasInvSizeGlobalName,
+				new Vector4(atlasSize, atlasSize, 1.0f / atlasSize, maxSlice));
+			ReleasePreviousBoundAtlas(textureArray, textureArray.GetRid(), atlasSize);
 		}
 		else
 		{

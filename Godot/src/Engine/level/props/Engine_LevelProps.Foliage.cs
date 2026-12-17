@@ -228,6 +228,16 @@ public static partial class Engine_LevelProps
         return float.IsFinite(radius) && radius > 0f ? radius : 0f;
     }
 
+    /// <summary>Dead skeletal trees (e.g. Wraithmarsh <c>WM_Tree_Dead*</c>) lack opaque canopy cards
+    /// and batch denser per triangle, so splitting them into 16 m cells when GPU Hi-Z culling is on
+    /// unlocks LOD1/LOD2 and occlusion culling without disturbing lush forest cell budgets.</summary>
+    internal static bool IsDeadTreePropPath(string? modelPath) =>
+        !string.IsNullOrEmpty(modelPath) &&
+        (modelPath.Contains("Tree_Dead", StringComparison.OrdinalIgnoreCase) ||
+         modelPath.Contains("DeadTree", StringComparison.OrdinalIgnoreCase));
+
+    private const float DeadTreeCellMetres = 16.0f;
+
     /// <summary>The cell a block's placements batch by: the foliage cell for ground foliage when set,
     /// the prop cell (<see cref="PropCellKey"/>) for everything else when set, or
     /// <see cref="UrbanPropCellMetres"/> (12 m) when unified GPU Hi-Z culling is enabled on rigid props.</summary>
@@ -243,9 +253,20 @@ public static partial class Engine_LevelProps
             return propCells;
         }
 
-        return Engine_StaticHiZCuller.Enabled && block.ModelClass != PropModelClass.Tree
-            ? UrbanPropCellMetres
-            : BatchCellMetres;
+        if (Engine_StaticHiZCuller.Enabled)
+        {
+            if (block.ModelClass != PropModelClass.Tree)
+            {
+                return UrbanPropCellMetres;
+            }
+
+            if (IsDeadTreePropPath(block.ModelPath))
+            {
+                return DeadTreeCellMetres;
+            }
+        }
+
+        return BatchCellMetres;
     }
 
     /// <summary>
@@ -264,9 +285,20 @@ public static partial class Engine_LevelProps
             return propCells;
         }
 
-        return Engine_StaticHiZCuller.Enabled && block.ModelClass != PropModelClass.Tree
-            ? UrbanPropCellHeightMetres
-            : BatchCellMetres;
+        if (Engine_StaticHiZCuller.Enabled)
+        {
+            if (block.ModelClass != PropModelClass.Tree)
+            {
+                return UrbanPropCellHeightMetres;
+            }
+
+            if (IsDeadTreePropPath(block.ModelPath))
+            {
+                return DeadTreeCellMetres;
+            }
+        }
+
+        return BatchCellMetres;
     }
 
     /// <summary>`prop_cell_metres`: the cube edge every other batched model (props, buildings, trees) is batched by; 0 keeps <see cref="BatchCellMetres"/>.</summary>

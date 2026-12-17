@@ -27,6 +27,8 @@ public static class Engine_LightTable
 
 	public const string ShadowAtlasGlobalName = "fable_static_shadow_atlas";
 
+	public const string ShadowAtlasInvSizeGlobalName = "fable_static_shadow_atlas_inv_size";
+
 	/// <summary>Texels. Bounded by the half-precision slot channel: 2 × (Capacity + SlotBase) ≤ 2048.</summary>
 	public const int Capacity = 1000;
 
@@ -179,6 +181,39 @@ public static class Engine_LightTable
 		}
 	}
 
+	/// <summary>Returns the cached table slot index for <paramref name="light"/>, or -1 if unregistered.</summary>
+	public static int SlotOf(Light3D light)
+	{
+		if (light is null)
+		{
+			return -1;
+		}
+
+		int slot = (int)MathF.Round(light.LightSpecular - SlotBase);
+		lock (Gate)
+		{
+			return slot >= 0 && slot < Capacity && ReferenceEquals(Slots[slot], light) ? slot : -1;
+		}
+	}
+
+	/// <summary>Reads stated range and static shadow atlas rect by cached <paramref name="slot"/> in a single lock.</summary>
+	public static bool TryGetSlotData(int slot, Light3D light, float nodeRange, out float statedRange, out Vector4 atlasRect)
+	{
+		lock (Gate)
+		{
+			if (slot >= 0 && slot < Capacity && ReferenceEquals(Slots[slot], light))
+			{
+				statedRange = Stated[slot] > 0f ? Stated[slot] : nodeRange;
+				atlasRect = !Refii.Models.Engine_ClassicMaterial.Active ? AtlasRects[slot] : Vector4.Zero;
+				return true;
+			}
+		}
+
+		statedRange = nodeRange;
+		atlasRect = Vector4.Zero;
+		return false;
+	}
+
 	/// <summary>The radius the shader ramps over for <paramref name="light"/>: stated, else the node's.</summary>
 	public static float StatedRangeOf(Light3D light, float nodeRange)
 	{
@@ -231,6 +266,33 @@ public static class Engine_LightTable
 		}
 
 		statedRange = nodeRange;
+		atlasRect = Vector4.Zero;
+		return false;
+	}
+
+	/// <summary>Returns the deterministic 64-bit light key for <paramref name="light"/> in O(1), or 0 if unregistered.</summary>
+	public static ulong GetKey(Light3D light)
+	{
+		int slot = (int)MathF.Round(light.LightSpecular - SlotBase);
+		lock (Gate)
+		{
+			return slot >= 0 && slot < Capacity && ReferenceEquals(Slots[slot], light) ? Keys[slot] : 0UL;
+		}
+	}
+
+	/// <summary>Returns the static octahedral shadow atlas rect for <paramref name="light"/> in O(1).</summary>
+	public static bool TryGetAtlasRect(Light3D light, out Vector4 atlasRect)
+	{
+		int slot = (int)MathF.Round(light.LightSpecular - SlotBase);
+		lock (Gate)
+		{
+			if (slot >= 0 && slot < Capacity && ReferenceEquals(Slots[slot], light))
+			{
+				atlasRect = !Refii.Models.Engine_ClassicMaterial.Active ? AtlasRects[slot] : Vector4.Zero;
+				return atlasRect.Z > 0.0f;
+			}
+		}
+
 		atlasRect = Vector4.Zero;
 		return false;
 	}

@@ -371,6 +371,10 @@ fable_static_shadow_atlas={
 "type": "sampler2DArray",
 "value": ""
 }
+fable_static_shadow_atlas_inv_size={
+"type": "vec4",
+"value": Vector4(4, 4, 0.25, 0)
+}
 xr_ps_constants={
 "type": "sampler2D",
 "value": ""
@@ -474,4 +478,68 @@ fable_mirror_alpha={
 fable_vista_ocean={
 "type": "vec2",
 "value": Vector2(0, 0)
+}
+fable_baked_gi_indirection={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_indoor={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_night={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_sky={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_dir={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_gi_bounds_min={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 4)
+}
+fable_baked_gi_bounds_inv={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+fable_baked_gi_grid={
+"type": "vec4",
+"value": Vector4(1, 1, 1, 1)
+}
+fable_baked_gi_weights={
+"type": "vec4",
+"value": Vector4(1, 1, 1, 0)
+}
+fable_baked_gi_sky_tint={
+"type": "vec4",
+"value": Vector4(1, 1, 1, 1)
+}
+fable_baked_light_grid_0={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_light_grid_1={
+"type": "sampler3D",
+"value": ""
+}
+fable_baked_light_table={
+"type": "sampler2D",
+"value": ""
+}
+fable_baked_light_grid_min={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+fable_baked_light_grid_inv={
+"type": "vec4",
+"value": Vector4(1, 1, 1, 0)
+}
+fable_baked_light_grid_dims={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
 }

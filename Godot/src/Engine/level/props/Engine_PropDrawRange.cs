@@ -88,16 +88,53 @@ public static class Engine_PropDrawRange
 	/// </summary>
 	public static bool TreeShadowStated { get; internal set; } = ReadTreeShadowStated();
 
-	/// <summary>`prop_draw_distance_scale`: every stated distance, times this. 1 is the 360.</summary>
-	public static readonly float DistanceScale = ReadFloat("prop_draw_distance_scale", 1f, 0.25f, 8f);
+	/// <summary>`prop_draw_distance_scale`: every stated distance, times this. 1 is the 360. Live.</summary>
+	public static float DistanceScale { get; private set; } = ReadFloat("prop_draw_distance_scale", 1f, 0.25f, 8f);
 
-	/// <summary>`prop_fade_fraction`: the least share of a range that fades rather than pops.</summary>
-	public static readonly float FadeFloor = ReadFloat("prop_fade_fraction", 0.15f, 0f, 0.9f);
+	/// <summary>`prop_fade_fraction`: the least share of a range that fades rather than pops. Live.</summary>
+	public static float FadeFloor { get; private set; } = ReadFloat("prop_fade_fraction", 0.15f, 0f, 0.9f);
 
 	/// <summary>Placements whose stated distances were unusable and kept the screen-size rule. Run total.</summary>
 	public static int Unstated;
 
+	private sealed record RawStamp(
+		StatedRange Range,
+		PropModelClass ModelClass,
+		PropRole Role,
+		bool HasLod,
+		float Spread,
+		bool IsEntityDraw);
+
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GeometryInstance3D, RawStamp> RawStamps = new();
+
 	private static readonly ConcurrentDictionary<string, PropModelClass> Classes = new();
+
+	/// <summary>
+	/// Re-reads draw-distance and fade CVars on live config change. Returns <c>true</c> if
+	/// <paramref name="name"/> is one of the range scales and live nodes should be re-stamped.
+	/// </summary>
+	internal static bool RefreshLive(string name)
+	{
+		if (!name.Equals("prop_draw_distance_scale", StringComparison.OrdinalIgnoreCase) &&
+			!name.Equals("prop_fade_fraction", StringComparison.OrdinalIgnoreCase) &&
+			!name.Equals("entity_draw_distance_scale", StringComparison.OrdinalIgnoreCase))
+		{
+			return false;
+		}
+
+		DistanceScale = ReadFloat("prop_draw_distance_scale", 1f, 0.25f, 8f);
+		FadeFloor = ReadFloat("prop_fade_fraction", 0.15f, 0f, 0.9f);
+		EntityDistanceScale = ReadFloat("entity_draw_distance_scale", 2f, 0.25f, 8f);
+		return true;
+	}
+
+	/// <summary>Overrides live scales in unit tests without reading <c>refii.toml</c>.</summary>
+	internal static void SetScalesForTesting(float distanceScale, float fadeFloor, float entityDistanceScale)
+	{
+		DistanceScale = Mathf.Clamp(distanceScale, 0.25f, 8f);
+		FadeFloor = Mathf.Clamp(fadeFloor, 0f, 0.9f);
+		EntityDistanceScale = Mathf.Clamp(entityDistanceScale, 0.25f, 8f);
+	}
 
 	private static float ReadFloat(string key, float fallback, float min, float max)
 	{
@@ -179,18 +216,44 @@ public static class Engine_PropDrawRange
 	/// </param>
 	public static bool Stamp(
 		GeometryInstance3D node, StatedRange range, PropModelClass modelClass, PropRole role, bool hasLod,
-		float spread)
+		float spread, bool isEntityDraw = false)
 	{
-		if (!Describe(Scaled(range), modelClass, role, hasLod, out float[] stated))
+		RawStamps.AddOrUpdate(node, new RawStamp(range, modelClass, role, hasLod, spread, isEntityDraw));
+		return StampCore(node, range, modelClass, role, hasLod, spread, isEntityDraw, countUnstated: true);
+	}
+
+	/// <summary>Re-stamps <paramref name="node"/> from its unscaled build-time contract using live CVars.</summary>
+	internal static bool RestampLive(GeometryInstance3D node)
+	{
+		if (!RawStamps.TryGetValue(node, out RawStamp? raw))
 		{
-			++Unstated;
+			return false;
+		}
+
+		return StampCore(node, raw.Range, raw.ModelClass, raw.Role, raw.HasLod, raw.Spread, raw.IsEntityDraw, countUnstated: false);
+	}
+
+	private static bool StampCore(
+		GeometryInstance3D node, StatedRange range, PropModelClass modelClass, PropRole role, bool hasLod,
+		float spread, bool isEntityDraw, bool countUnstated)
+	{
+		StatedRange effective = isEntityDraw
+			? range with { Draw = range.Draw * EntityDistanceScale }
+			: range;
+		StatedRange scaled = Scaled(effective);
+		if (!Describe(scaled, modelClass, role, hasLod, out float[] stated))
+		{
+			if (countUnstated)
+			{
+				++Unstated;
+			}
 			return false;
 		}
 
 		if (modelClass == PropModelClass.Tree && role != PropRole.Shadow &&
-			TreeBand(Scaled(range), role, hasLod, Engine_TreeReach.BillboardsDrawn) is { } band)
+			TreeBand(scaled, role, hasLod, Engine_TreeReach.BillboardsDrawn) is { } band)
 		{
-			StampBillboard(node, Scaled(range), role, hasLod);
+			StampBillboard(node, scaled, role, hasLod);
 			// Both tree shaders fade each placement themselves (the classic TreeDefines, the
 			// modern body's v_tree_fade), so the node's range only bounds where any copy can be
 			// drawn: from the fade-in's start to the fade-out's end, widened both ways by the
@@ -232,9 +295,9 @@ public static class Engine_PropDrawRange
 
 	/// <summary>
 	/// `entity_draw_distance_scale`: an entity's stated distance, times this. 1 is the 360; the
-	/// shipped 2 keeps characters twice as far as the original drew them.
+	/// shipped 2 keeps characters twice as far as the original drew them. Live.
 	/// </summary>
-	public static readonly float EntityDistanceScale = ReadFloat("entity_draw_distance_scale", 2f, 0.25f, 8f);
+	public static float EntityDistanceScale { get; private set; } = ReadFloat("entity_draw_distance_scale", 2f, 0.25f, 8f);
 
 	/// <summary>
 	/// The range an ENTITY states: its renderable's D (GDB `MaxDrawDistance` times the guest's

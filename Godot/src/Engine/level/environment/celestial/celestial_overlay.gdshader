@@ -12,9 +12,11 @@ uniform float element_depth_bias = 0.000001;
 uniform float element_vis = 1.0;
 uniform bool is_pbr = false;
 uniform vec4 element_phase = vec4(0.0, 0.0, 1.0, 0.0);
+uniform float sun_radiance_scale = 1.0;
 
 // PREMULTIPLY BY THE TEXEL'S ALPHA — 1 for the moon's bloom, 0 for the sun's glare.
 uniform float element_premultiply = 0.0;
+global uniform float fable_emission_boost = 1.0;
 
 varying vec3 v_colour;
 
@@ -91,6 +93,9 @@ void fragment() {
 	float vis = clamp(element_vis, 0.0, 1.0);
 	float alpha_mult = mix(1.0, texel.a, element_premultiply);
 	vec3 tex_rgb = is_pbr ? texel.rgb : texel.rgb;
-	ALBEDO = max(tex_rgb * alpha_mult * v_colour * (radial_falloff * vis * phase_halo), vec3(0.0));
+	float hdr_halo = element_phase.w > 0.0
+		? mix(1.0, max(fable_emission_boost, 1.0), 0.45)
+		: mix(1.0, max(fable_emission_boost, 1.0), 0.35);
+	ALBEDO = max(tex_rgb * alpha_mult * v_colour * (radial_falloff * vis * phase_halo * sun_radiance_scale * hdr_halo), vec3(0.0));
 	ALPHA = 1.0;
 }

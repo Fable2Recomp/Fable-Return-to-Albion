@@ -695,6 +695,7 @@ public partial class GameWorld : Node3D
 	/// <summary>The destination whose failure has already been reported, so the same one is not
 	/// said twice while a different one still is.</summary>
 	private string _reportedFailure = string.Empty;
+	private string _latchedFailedTarget = string.Empty;
 
 	private bool _scenarioReported;
 

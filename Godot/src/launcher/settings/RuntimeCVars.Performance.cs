@@ -8,8 +8,7 @@ public static partial class RuntimeCVarsGodot
     [
         new("mesh_auto_lod", DisplayCategory, RuntimeCVarType.Bool, "true",
             "Generate medium-detail mesh LODs automatically for models that shipped without any. "
-            + "Reduces geometry load with negligible visual difference (skipped automatically on Direct3D 12). "
-            + "Applies at the next launch.",
+            + "Reduces geometry load with negligible visual difference. Applies at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("mesh_lod_pixels", DisplayCategory, RuntimeCVarType.Double, "1",
@@ -20,14 +19,14 @@ public static partial class RuntimeCVarsGodot
             + "slow GPU."),
 
         new("prop_draw_distance_scale", DisplayCategory, RuntimeCVarType.Double, "1",
-            "How far placed scenery draws, as a multiple of the distance the level data "
-            + "states for each placement. 1 is the 360's own distances."),
+            "Master multiplier on how far placed scenery and foliage draw, relative to the level "
+            + "data's stated distances. 1 is the 360's own distances; higher pushes scenery and "
+            + "clutter out together. Takes effect live."),
 
         new("entity_draw_distance_scale", DisplayCategory, RuntimeCVarType.Double, "2",
             "How far characters and the props they carry or trade draw, as a multiple of the "
             + "distance each one's game data states. 1 is the 360's own distances; 2 doubles them. "
-            + "Applies at the next launch.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
+            + "Takes effect live."),
 
         new(Refii.Physics.Engine_ClothBody.DistanceScaleKey, DisplayCategory, RuntimeCVarType.Double, "1",
             "Multiplier on each entity's stated cloth simulation distance for blowing banners, "
@@ -57,7 +56,7 @@ public static partial class RuntimeCVarsGodot
 
         new("terrain_lod", DisplayCategory, RuntimeCVarType.Bool, "true",
             "Generate coarser levels for terrain chunks and distant landscape meshes. "
-            + "Reduces ground geometry cost (skipped automatically on Direct3D 12). Applies at the next launch.",
+            + "Reduces ground geometry cost. Applies at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("terrain_lod_bias", DisplayCategory, RuntimeCVarType.Double, "1",
@@ -70,14 +69,13 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("prop_cull_min_pixels", DisplayCategory, RuntimeCVarType.Int, "4",
-            "Scenery smaller than this many pixels tall on a 1080-line display stops "
-            + "drawing and casting shadows, fading out over the last stretch. 0 draws every prop "
-            + "at any distance. Applies at the next launch.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
+            "Unstated scenery smaller than this many pixels tall on a 1080-line display stops "
+            + "drawing and casting shadows. 0 draws every unstated prop at any distance. Takes effect live."),
 
         new("prop_cull_distance_scale", DisplayCategory, RuntimeCVarType.Double, "1",
-            "Scale factor for distance culling of non-building props and dressing by size. "
-            + "Buildings and large objects >=2.5m are excluded. 1 is default scale; 0 disables size culling."),
+            "Relative clutter distance trim for non-building props and dressing by size "
+            + "(applied on top of prop_draw_distance_scale). 1 keeps default relative proportions; "
+            + "0 disables size-tier culling. Takes effect live."),
 
         new("tree_card_lod", DisplayCategory, RuntimeCVarType.Bool, "true",
             "Thins the distant trees: the far tree models, which ship no coarser level, get "
@@ -96,7 +94,7 @@ public static partial class RuntimeCVarsGodot
             + "video memory. Applies at the next level load.",
             ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
-        new("android_optimize_index_order", DisplayCategory, RuntimeCVarType.Bool, "false",
+        new(Refii.Models.Engine_MdlIndexOrder.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "Reorder each opaque (non-blended) model surface's indices, and its LOD levels', "
             + "for the vertex cache (meshoptimizer), so the GPU shades fewer vertices. Only the "
             + "index order changes; the same triangles. Applies to models built after the next launch.",
@@ -110,7 +108,8 @@ public static partial class RuntimeCVarsGodot
 
         new(Refii.Models.Engine_MdlTreeStreams.LeanKey, DisplayCategory, RuntimeCVarType.Bool, "true",
             "A tree's wind data is stored in 4 bytes a vertex instead of 48 (the sway reads "
-            + "the same values), so a tree vertex is about 32 bytes."),
+            + "the same values), so a tree vertex is about 32 bytes. Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new(Refii.Models.Engine_TreeCardLods.ClusterKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "With tree_card_lod: trees whose crowns are built from leaf clusters (up to 32 "
@@ -123,8 +122,8 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Level.Engine_TreeReach.TreeHandoverKey, DisplayCategory, RuntimeCVarType.Double, "1",
-            "Where a tree swaps its full model for the game's own far model, as a fraction "
-            + "of the distance the area states (0.25 to 1). 1 keeps the stated distance. Takes effect at once."),
+            "Where a tree swaps its full model for the game's own far model, as a fraction or "
+            + "multiple of the distance the area states (0.25 to 2.5). 1 keeps the stated distance. Takes effect live."),
 
         new(Refii.Models.Engine_MdlAutoLod.SkinnedKey, DisplayCategory, RuntimeCVarType.Bool, "false",
             "People's and creatures' model pieces that ship no simpler versions (the hero's "
@@ -238,13 +237,25 @@ public static partial class RuntimeCVarsGodot
             + "captured only for newly loaded trees, never again for the sun or a turn. Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("entity_still_reconcile_scale", DisplayCategory, RuntimeCVarType.Int, "4",
-            "CPU: still scenery the entity walk has not seen change is "
-            + "re-checked against the game this many times less often (1 to 8). Live."),
+        new("loh_compaction", DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Memory: compact the .NET large-object heap after loading screens to reclaim gaps."),
 
         new("loh_compaction_defer_seconds", DisplayCategory, RuntimeCVarType.Int, "0",
             "Memory: the compaction of the app's large memory blocks after a load waits until the pause menu is open, "
             + "the next loading screen, or after this many seconds of play. 0 runs it at the end of the loading screen."),
+
+        new(Refii.Core.Engine_MemoryTier.Key, DisplayCategory, RuntimeCVarType.Bool, "true",
+            "Memory: periodically collect unneeded build allocations during loading and between areas."),
+
+        new(Refii.Core.Engine_MemoryTier.NonBlockingKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+            "Memory: with load_memory_release, run level-load collections in the background instead of blocking workers. "
+            + "Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
+
+        new(Refii.Core.Engine_MemoryTier.CeilingKey, DisplayCategory, RuntimeCVarType.Int, "0",
+            "Memory: with load_memory_release, collect when managed heap reaches this many MB (0 triggers every 200 MB of growth). "
+            + "Applies at the next level load.",
+            ApplyTiming: SettingApplyTiming.NextLevelLoad),
 
         new("hero_texture_sources_mb", DisplayCategory, RuntimeCVarType.Int, "0",
             "Memory: how many MB of decoded textures are kept for building characters' layered "
@@ -312,21 +323,13 @@ public static partial class RuntimeCVarsGodot
             "People and creatures farther than this many metres draw their hair, lace and "
             + "other see-through surfaces once, cut out with hard edges, instead of twice. 0 is off. Takes effect live."),
 
-        new(Refii.Entities.Engine_EntityPropLevers.BatchesKey, DisplayCategory, RuntimeCVarType.String, Refii.Entities.Engine_EntityPropLevers.Auto,
-            "Modern lighting: whether still objects the game places (crates, stall parts, "
-            + "bottles) are drawn in batches. Takes effect live.",
-            "auto|Auto,off|Off,on|On,cells|Cells"),
-
-        new(Refii.Entities.Engine_EntityPropLevers.CellKey, DisplayCategory, RuntimeCVarType.Double, "24",
-            "The square, in metres, android_entity_batches = 'cells' gathers still objects over (4 to 64). Takes effect live."),
-
         new(Refii.Entities.Engine_EntityPropLevers.LodBiasKey, DisplayCategory, RuntimeCVarType.Double, "1",
             "When objects the game places (crates, stall parts, bottles, doors) switch to their "
             + "simpler versions, as a multiple of mesh_lod_pixels (0.1 to 4). Takes effect live."),
 
         new(Refii.Entities.Engine_EntityPropLevers.DistanceKey, DisplayCategory, RuntimeCVarType.Double, "1",
             "How far objects the game places are drawn, as a multiple of their stated distance "
-            + "and prop_cull_distance_scale (0.25 to 2). Takes effect live."),
+            + "and prop_cull_distance_scale (0.25 to 4). Takes effect live."),
 
         new(Refii.Ui.Engine_HudRate.Key, DisplayCategory, RuntimeCVarType.Bool, "false",
             "HUD: the in-game HUD is drawn every other frame while nothing on it follows the "
@@ -350,29 +353,18 @@ public static partial class RuntimeCVarsGodot
             "auto|Auto,on|On,off|Off",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
-        new("android_guest_real_clock", DisplayCategory, RuntimeCVarType.Bool, "false",
-            "CPU: the game reads the real clock directly instead of through the stepped clock lock. "
-            + "Less contention between threads. Takes effect at the next launch.",
+        new(Refii.Core.Engine_GuestIdleWaits.ShortSleepsKey, DisplayCategory, RuntimeCVarType.Bool, "false",
+            "CPU: honours sub-millisecond guest sleeps instead of yielding immediately. Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Core.Engine_GuestIdleWaits.YieldBackoffKey, DisplayCategory, RuntimeCVarType.Bool, "true",
-            "CPU: a guest thread that keeps yielding while it waits sleeps for a moment between yields. "
-            + "Reduces busy-spin heat. Takes effect at the next launch.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
-        new(Refii.Core.Engine_GuestIdleWaits.ShortSleepsKey, DisplayCategory, RuntimeCVarType.Bool, "false",
-            "CPU: a sleep the game asks for that is shorter than a millisecond lasts as "
-            + "long as it asked instead of none at all. Takes effect at the next launch.",
+            "CPU: backs off spinning guest threads that keep yielding. Takes effect at the next launch.",
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Core.Engine_GuestIdleWaits.TickWaitKey, DisplayCategory, RuntimeCVarType.Int, "500",
             "CPU: the longest sleep, in microseconds, the game's simulation thread takes "
             + "while waiting for its next tick (500 to 8000). Takes effect at the next launch.",
-            ApplyTiming: SettingApplyTiming.NextLaunch),
-
-        new(Refii.Core.Engine_GuestIdleWaits.CompletionKey, DisplayCategory, RuntimeCVarType.Int, "1",
-            "CPU: how often, in milliseconds, the frames presented are reported finished (1 to 8). "
-            + "Takes effect at the next launch.",
+            OwnerTitle: Refii.Core.Engine_Title.Fable2.Folder,
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new(Refii.Core.Engine_GuestIdleWaits.RexNetIdleKey, DisplayCategory, RuntimeCVarType.Int, "16",
@@ -386,7 +378,7 @@ public static partial class RuntimeCVarsGodot
             ApplyTiming: SettingApplyTiming.NextLaunch),
 
         new("anim_facial_distance", DisplayCategory, RuntimeCVarType.Double, "15",
-            "Distance in metres from the primary camera within which Fable 2 facial rigs stream live eye/jaw "
+            "Distance in metres from the primary camera within which Fable 2 & Fable 3 facial rigs stream live eye/jaw "
             + "quaternions. Beyond this distance characters freeze facial micro-expressions with zero bridge traffic. "
             + "Live.",
             ApplyTiming: SettingApplyTiming.Live),

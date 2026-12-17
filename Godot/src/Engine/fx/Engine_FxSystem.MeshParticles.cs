@@ -10,27 +10,44 @@ public sealed partial class Engine_FxSystem
 {
 
     private readonly float[] _visAlignMatScratch = new float[9];
-    private readonly float[] _visRgScratch = new float[3];
-    private readonly float[] _visUgScratch = new float[3];
     private static readonly float[] UnitXAxis = { 1f, 0f, 0f };
     private static readonly float[] UnitYAxis = { 0f, 1f, 0f };
 
     /// <summary>Emitters that reached BuildVisuals, and those that came back with nothing.</summary>
     public static long VisualsBuilt;
 
-    private void BuildVisuals(FxSystemDef sysd, float sc, float[] rotW, List<VisualRuntime> outv)
+    private void BuildVisuals(FxSystemDef sysd, float sc, float[] placeRot, List<VisualRuntime> outv)
     {
         if (sysd.Visuals.Count == 0) return;
         foreach (FxVisual vis in sysd.Visuals)
         {
-            VisualRuntime? v = BuildVisual(vis, sc, rotW);
+            VisualRuntime? v = BuildVisual(vis, sc, placeRot);
             if (v is null) continue;
             (v.BlendMode, v.SatMask, v.SoftDepth) = ResolveVisualRenderState(vis);
             outv.Add(v);
         }
     }
 
-    private VisualRuntime? BuildVisual(FxVisual vis, float sc, float[] rotW)
+    private static void RefreshAlignedAxes(EmitterRuntime rt)
+    {
+        for (int i = 0; i < rt.Visuals.Count; i++)
+        {
+            VisualRuntime v = rt.Visuals[i];
+            if (!v.Aligned) continue;
+            MatVec(rt.PlaceRot, v.LocalAxisR, v.AxisR);
+            MatVec(rt.PlaceRot, v.LocalAxisU, v.AxisU);
+        }
+
+        for (int i = 0; i < rt.TrailVisuals.Count; i++)
+        {
+            VisualRuntime v = rt.TrailVisuals[i];
+            if (!v.Aligned) continue;
+            MatVec(rt.PlaceRot, v.LocalAxisR, v.AxisR);
+            MatVec(rt.PlaceRot, v.LocalAxisU, v.AxisU);
+        }
+    }
+
+    private VisualRuntime? BuildVisual(FxVisual vis, float sc, float[] placeRot)
     {
         if (vis.Texture.Length == 0 && !vis.HasMesh) return null;
         var v = new VisualRuntime
@@ -108,10 +125,10 @@ public sealed partial class Engine_FxSystem
         if (vis.HasAlignQuat)
         {
             QuatToMat(vis.AlignQuat, _visAlignMatScratch);
-            MatVec(_visAlignMatScratch, UnitXAxis, _visRgScratch);
-            MatVec(_visAlignMatScratch, UnitYAxis, _visUgScratch);
-            MatVec(rotW, _visRgScratch, v.AxisR);
-            MatVec(rotW, _visUgScratch, v.AxisU);
+            MatVec(_visAlignMatScratch, UnitXAxis, v.LocalAxisR);
+            MatVec(_visAlignMatScratch, UnitYAxis, v.LocalAxisU);
+            MatVec(placeRot, v.LocalAxisR, v.AxisR);
+            MatVec(placeRot, v.LocalAxisU, v.AxisU);
             v.Aligned = true;
         }
 
@@ -223,34 +240,62 @@ public sealed partial class Engine_FxSystem
 
     public static long BatchMaterialHits;
 
+    private static long _textureReadyGeneration;
+
+    /// <summary>
+    /// Monotonic generation bumped whenever an async FX texture finishes loading, prefetch offers a
+    /// decoded image, or a prior frame's 1 ms build budget defers an upload to the next frame.
+    /// Hosted on <see cref="Engine_FxSystem"/> so headless tests can query it without initializing Godot types.
+    /// </summary>
+    public static long TextureReadyGeneration => System.Threading.Volatile.Read(ref _textureReadyGeneration);
+
+    /// <summary>Bumps <see cref="TextureReadyGeneration"/> so cached pending-async misses retry.</summary>
+    public static void NotifyTextureReady() => System.Threading.Interlocked.Increment(ref _textureReadyGeneration);
+
+    /// <summary>Returns true while a cached async material miss belongs to the current texture-ready generation. Pure.</summary>
+    public static bool IsPendingAsyncMissCached(long failedGen, long currentGen) => failedGen == currentGen;
+
     /// <summary>The material for a batch and pass, looked up once: the name is built from the
     /// key ("texture|pass[|sat][|softN]", "|disp", "|addlayer[|sat][|softN]") and a hit is kept;
-    /// a miss is asked again, since a material can arrive later.</summary>
+    /// misses caused by in-flight async texture loads stay cached until <see cref="TextureReadyGeneration"/> advances.</summary>
     private VisualBatchMaterial? BatchMaterial(Func<string, VisualBatchMaterial?> lookup, DrawKey key, string pass)
     {
         if (_materials.TryGetValue((key, pass), out VisualBatchMaterial? hit)) return hit;
+        long texGen = TextureReadyGeneration;
+        if (_pendingMissGen.TryGetValue((key, pass), out long failedGen) &&
+            IsPendingAsyncMissCached(failedGen, texGen))
+        {
+            return null;
+        }
+
         string suffix = (key.Sat ? "|sat" : string.Empty) + (key.Soft > 0f ? "|soft" + key.Soft.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : string.Empty);
         string name = pass == "disp" ? key.Texture + "|disp" : key.Texture + "|" + pass + suffix;
         VisualBatchMaterial? found = lookup(name);
         if (found is null)
         {
-            // A null here is lost geometry: every caller `continue`s on it. Counted and named so
-            // the loss is visible.
-            ++BatchMaterialMisses;
-            if (MissedNames.Count < 24)
+            // Count only the initial miss per (key, pass) so unrelated async texture completions do
+            // not re-increment the geometry-loss counter for the same waiting batch.
+            if (!_pendingMissGen.ContainsKey((key, pass)))
             {
-                MissedNames.Add(name);
+                ++BatchMaterialMisses;
+                if (MissedNames.Count < 24)
+                {
+                    MissedNames.Add(name);
+                }
             }
 
+            _pendingMissGen[(key, pass)] = texGen;
             return null;
         }
 
+        _pendingMissGen.Remove((key, pass));
         ++BatchMaterialHits;
         _materials[(key, pass)] = found;
         return found;
     }
 
     private readonly Dictionary<(DrawKey Key, string Pass), VisualBatchMaterial> _materials = new();
+    private readonly Dictionary<(DrawKey Key, string Pass), long> _pendingMissGen = new();
 
     private void BeginSurfaces(ArrayMesh mesh)
     {

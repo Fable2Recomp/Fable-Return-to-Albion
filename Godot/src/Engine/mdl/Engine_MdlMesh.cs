@@ -27,6 +27,12 @@ public static class Engine_MdlMesh
     public const string SurfaceRegionsMeta = "mdl_surface_regions";
 
     /// <summary>
+    /// Per surface in surface order, the <c>.mdl</c> buffer/record index of the cloth block that
+    /// drives that surface (<c>&gt;= 0</c>), or <c>-1</c> when no cloth block stands in for it.
+    /// </summary>
+    public const string SurfaceClothRecordsMeta = "mdl_surface_cloth_records";
+
+    /// <summary>
     /// The header's bounding sphere {x, y, z, radius} in the file's own (Z-up) axes: the model's
     /// bound the title's tree billboards normalise by (Engine_ClassicBillboards).
     /// </summary>
@@ -51,6 +57,7 @@ public static class Engine_MdlMesh
     /// per entity on every reconcile. Callers only read the result.
     /// </summary>
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mesh, string[]> RegionCache = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mesh, int[]> ClothRecordCache = new();
 
     /// <summary>The region names a mesh carries per surface, or an empty array.</summary>
     public static string[] SurfaceRegions(Mesh mesh)
@@ -65,6 +72,21 @@ public static class Engine_MdlMesh
             : System.Array.Empty<string>();
         RegionCache.AddOrUpdate(mesh, regions);
         return regions;
+    }
+
+    /// <summary>The cloth record indices a mesh carries per surface, or an empty array.</summary>
+    public static int[] SurfaceClothRecords(Mesh mesh)
+    {
+        if (ClothRecordCache.TryGetValue(mesh, out int[]? cached))
+        {
+            return cached;
+        }
+
+        int[] records = mesh.HasMeta(SurfaceClothRecordsMeta)
+            ? mesh.GetMeta(SurfaceClothRecordsMeta).AsInt32Array()
+            : System.Array.Empty<int>();
+        ClothRecordCache.AddOrUpdate(mesh, records);
+        return records;
     }
 
     /// <summary>
@@ -241,6 +263,8 @@ public static int SurfacesWithLods;
         // nowhere else to put a per-surface fact, and because the streamer needs it long after
         // this function has returned.
         var surfaceRegions = new List<string>();
+        var surfaceClothRecords = new List<int>();
+        bool anyClothRecord = false;
         int sourceVertexTotal = 0;
         foreach (MdlMeshBuffer buffer in info.MeshBuffers)
         {
@@ -559,6 +583,8 @@ public static int SurfacesWithLods;
             }
 
             surfaceRegions.Add(geo.Region);
+            surfaceClothRecords.Add(geo.ClothRecord);
+            anyClothRecord |= geo.ClothRecord >= 0;
             ++added;
         }
 
@@ -595,6 +621,10 @@ public static int SurfacesWithLods;
             mesh.SetMeta(SelfAoMeta, emittedSelfAo.ToArray());
         }
         mesh.SetMeta(SurfaceRegionsMeta, surfaceRegions.ToArray());
+        if (anyClothRecord)
+        {
+            mesh.SetMeta(SurfaceClothRecordsMeta, surfaceClothRecords.ToArray());
+        }
         if (info.FileBoundingSphere.Length == 4)
         {
             mesh.SetMeta(BoundSphereMeta, info.FileBoundingSphere);
