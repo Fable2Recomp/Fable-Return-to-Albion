@@ -2661,7 +2661,11 @@ public partial class FableFx : Node3D
 								decoded.Dispose();
 								decoded = ready;
 							}
-							if (!PrefetchedImages.Offer(name, decoded))
+							if (PrefetchedImages.Offer(name, decoded))
+							{
+								Engine_FxSystem.NotifyTextureReady();
+							}
+							else
 							{
 								decoded.Dispose();
 							}
@@ -2681,7 +2685,6 @@ public partial class FableFx : Node3D
 					finally
 					{
 						PendingAsyncTextures.TryRemove(name, out _);
-						Engine_FxSystem.NotifyTextureReady();
 					}
 				});
 			}

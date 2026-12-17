@@ -20,7 +20,7 @@ public class Round12PerfAndRegressionTests
 	[TestCase]
 	public void GraphicsPresets_BalancedDisablesGtaoAndBumpsRevisionTo41()
 	{
-		AssertThat(GraphicsPresets.Revision).IsEqual(41);
+		AssertThat(GraphicsPresets.Revision).IsEqual(42);
 
 		IReadOnlyDictionary<string, string>? balanced = GraphicsPresets.Values(
 			GraphicsPresets.Balanced,

@@ -125,7 +125,7 @@ uniform bool has_envmap = false;
 ///
 /// It does NOT replace the specular map. There is no ORM slot for specular colour, and that
 /// colour is also what weights the environment reflection.
-uniform sampler2D orm_tex : hint_default_white, filter_linear_mipmap_anisotropic;
+uniform sampler2D orm_tex : hint_default_white, filter_linear_mipmap;
 uniform bool has_orm = false;
 
 /// Flag indicating that the material uses modern authored PBR assets rather than legacy 2008 Blinn-Phong.

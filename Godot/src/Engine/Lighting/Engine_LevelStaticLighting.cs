@@ -146,7 +146,7 @@ public sealed class StaticLightingContainer
 public static class Engine_LevelStaticLighting
 {
 	public const uint Magic = 0x49474652u; // "RFGI" little-endian
-	public const uint Version = 5u;
+	public const uint Version = 6u;
 	public const int BrickDim = 4;
 	public const int BrickVoxels = BrickDim * BrickDim * BrickDim;
 	public const int MaxBakedLightsPerCell = 8;
@@ -697,6 +697,15 @@ public static class Engine_LevelStaticLighting
 	/// Builds a BVH-pruned 3D spatial light-index grid covering all active baked lights (<see cref="MaxBakedLightsPerCell"/>
 	/// sorted slots per cell, 0-terminated). Pure.
 	/// </summary>
+	internal static bool IsHitInsideCell(
+		Vector3 hitPos,
+		Vector3 cellMin,
+		Vector3 cellMax,
+		float margin = 0.15f) =>
+		hitPos.X >= cellMin.X - margin && hitPos.X <= cellMax.X + margin &&
+		hitPos.Y >= cellMin.Y - margin && hitPos.Y <= cellMax.Y + margin &&
+		hitPos.Z >= cellMin.Z - margin && hitPos.Z <= cellMax.Z + margin;
+
 	public static SpatialLightGrid BuildSpatialLightGrid(
 		Engine_LevelShadowMaps.BvhTree worldBvh,
 		IReadOnlyList<BakeGiLightSpec> lights,
@@ -744,12 +753,16 @@ public static class Engine_LevelStaticLighting
 		bool checkBvh = worldBvh.TriangleCount > 0;
 		bool hasSecondSlice = false;
 
-		Span<Vector3> sampleOffsets = stackalloc Vector3[5];
+		Span<Vector3> sampleOffsets = stackalloc Vector3[9];
 		sampleOffsets[0] = new Vector3(0.5f, 0.5f, 0.5f);
-		sampleOffsets[1] = new Vector3(0.2f, 0.2f, 0.2f);
-		sampleOffsets[2] = new Vector3(0.8f, 0.2f, 0.8f);
-		sampleOffsets[3] = new Vector3(0.2f, 0.8f, 0.8f);
-		sampleOffsets[4] = new Vector3(0.8f, 0.8f, 0.2f);
+		sampleOffsets[1] = new Vector3(0.05f, 0.05f, 0.05f);
+		sampleOffsets[2] = new Vector3(0.95f, 0.05f, 0.95f);
+		sampleOffsets[3] = new Vector3(0.05f, 0.95f, 0.95f);
+		sampleOffsets[4] = new Vector3(0.95f, 0.95f, 0.05f);
+		sampleOffsets[5] = new Vector3(0.95f, 0.05f, 0.05f);
+		sampleOffsets[6] = new Vector3(0.05f, 0.05f, 0.95f);
+		sampleOffsets[7] = new Vector3(0.05f, 0.95f, 0.05f);
+		sampleOffsets[8] = new Vector3(0.95f, 0.95f, 0.95f);
 
 		for (int li = 0; li < lightCount; li++)
 		{
@@ -802,6 +815,8 @@ public static class Engine_LevelStaticLighting
 						if (checkBvh && startNode >= 0)
 						{
 							bool anyUnoccluded = false;
+							var cellMin = new Vector3(cellMinX, cellMinY, cellMinZ);
+							var cellMax = new Vector3(cellMaxX, cellMaxY, cellMaxZ);
 							for (int s = 0; s < sampleOffsets.Length; s++)
 							{
 								Vector3 samplePt = new(
@@ -818,17 +833,19 @@ public static class Engine_LevelStaticLighting
 
 								Vector3 dir = delta / segLen;
 								float tLimit = segLen - 0.15f;
-								if (tLimit <= 0.15f || !worldBvh.TraceClosestHit(
+								if (tLimit <= 0.15f ||
+									!worldBvh.TraceClosestHit(
 									    l.WorldOrigin,
 									    dir,
 									    0.15f,
 									    tLimit,
-									    out _,
+									    out float hitDist,
 									    out _,
 									    Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster,
 									    Engine_LevelShadowMaps.BvhTriangle.FlagShadowCaster,
 									    startNode,
-									    Engine_LevelShadowMaps.BvhTree.SubtreeHasShadowCaster))
+									    Engine_LevelShadowMaps.BvhTree.SubtreeHasShadowCaster) ||
+									IsHitInsideCell(l.WorldOrigin + (dir * hitDist), cellMin, cellMax))
 								{
 									anyUnoccluded = true;
 									break;

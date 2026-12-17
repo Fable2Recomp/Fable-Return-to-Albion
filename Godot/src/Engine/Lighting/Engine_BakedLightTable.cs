@@ -116,8 +116,9 @@ public static class Engine_BakedLightTable
 		if (_fallback is null)
 		{
 			byte[] empty = new byte[Rows * 16];
-			using Image img = Image.CreateFromData(1, Rows, false, Image.Format.Rgbaf, empty);
-			_fallback = ImageTexture.CreateFromImage(img);
+			Image img = Image.CreateFromData(1, Rows, false, Image.Format.Rgbaf, empty);
+			_fallback = Refii.Textures.Engine_TextureUpload.CreateFromImageSafe(img);
+			Refii.Textures.Engine_TextureUpload.RetireTransientImage(img);
 		}
 
 		if (_texture is null)

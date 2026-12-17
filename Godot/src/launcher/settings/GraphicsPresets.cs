@@ -34,7 +34,7 @@ public static partial class GraphicsPresets
     public const string LegacyDesktopRevisionKey = "performance_preset_revision";
 
     /// <summary>Current unified revision (above legacy desktop rev 6 and legacy Android rev 21).</summary>
-    public const int Revision = 41;
+    public const int Revision = 42;
 
     private const int LowRamTierRevision = 21;
     private const int PromotedLosslessDefaultsRevision = 24;
@@ -164,8 +164,8 @@ public static partial class GraphicsPresets
             ["volumetric_fog"] = "true",
             ["volumetric_fog_quality"] = "balanced",
             ["volumetric_close_range"] = "0",
-            ["volumetric_mid_range"] = "20",
-            ["volumetric_far_range"] = "40",
+            ["volumetric_mid_range"] = "15",
+            ["volumetric_far_range"] = "30",
             ["volumetric_shaft_limit"] = "16",
             ["volumetric_far_shaft_limit"] = "48",
             ["water_quality"] = "balanced",

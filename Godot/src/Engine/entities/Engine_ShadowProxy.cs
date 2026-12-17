@@ -101,7 +101,7 @@ public static class Engine_ShadowProxy
 		}
 		int surfaces = source.GetSurfaceCount();
 		int minSurfaces = (always || allowSingleOpaque) ? MinSkinnedSurfaces : MinRigidSurfaces;
-		if (surfaces < minSurfaces || surfaces > 64 ||
+		if (surfaces < minSurfaces || surfaces > MaxSurfaces ||
 			(source.SurfaceGetFormat(0) & Mesh.ArrayFormat.FormatBones) != 0)
 		{
 			return null;

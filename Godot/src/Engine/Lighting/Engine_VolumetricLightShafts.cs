@@ -19,8 +19,8 @@ public static class Engine_VolumetricLightShafts
 	public const int MaxCapsules = 32;
 	public const float MaxFogRangeMetres = 90.0f;
 	public const float DefaultCloseRangeMetres = 0.0f;
-	public const float DefaultMidRangeMetres = 20.0f;
-	public const float DefaultFarRangeMetres = 40.0f;
+	public const float DefaultMidRangeMetres = 15.0f;
+	public const float DefaultFarRangeMetres = 30.0f;
 	public const float DefaultNearVolumetricRange = 45.0f;
 	public const float MaxFarVolumetricRangeMetres = 160.0f;
 	public const float TierCrossfadeBandMetres = 10.0f;

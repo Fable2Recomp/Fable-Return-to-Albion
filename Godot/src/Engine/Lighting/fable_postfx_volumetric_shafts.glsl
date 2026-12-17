@@ -119,7 +119,7 @@ void eval_local_medium_mist(
 	}
 }
 
-float segment_segment_dist(vec3 p1, vec3 d1, vec3 p2, vec3 q2) {
+float segment_segment_dist_sq(vec3 p1, vec3 d1, vec3 p2, vec3 q2) {
 	vec3 d2 = q2 - p2;
 	vec3 r = p1 - p2;
 	float a = dot(d1, d1);
@@ -129,7 +129,7 @@ float segment_segment_dist(vec3 p1, vec3 d1, vec3 p2, vec3 q2) {
 	float t = 0.0;
 
 	if (a <= 1e-6 && e <= 1e-6) {
-		return length(r);
+		return dot(r, r);
 	}
 	if (a <= 1e-6) {
 		t = clamp(f / e, 0.0, 1.0);
@@ -155,10 +155,41 @@ float segment_segment_dist(vec3 p1, vec3 d1, vec3 p2, vec3 q2) {
 	}
 	// Avoid self-occluding right at the light origin (s < 0.05).
 	if (s < 0.05) {
-		return 1e5;
+		return 1e10;
 	}
 	vec3 closest_diff = r + d1 * s - d2 * t;
-	return length(closest_diff);
+	return dot(closest_diff, closest_diff);
+}
+
+float point_segment_dist_sq(vec3 p, vec3 a, vec3 ab, float ab_len2) {
+	if (ab_len2 <= 1e-6) {
+		vec3 d = p - a;
+		return dot(d, d);
+	}
+	float u = clamp(dot(p - a, ab) / ab_len2, 0.0, 1.0);
+	vec3 diff = p - (a + ab * u);
+	return dot(diff, diff);
+}
+
+uint filter_chord_capsule_mask(vec3 light_pos, vec3 chord_mid, float chord_half_len, uint mask) {
+	vec3 lc = chord_mid - light_pos;
+	float lc_len2 = dot(lc, lc);
+	uint kept = 0u;
+	while (mask != 0u) {
+		int c = findLSB(mask);
+		mask &= (mask - 1u);
+		int idx = BASE_CAPSULES + c * CAPSULE_STRIDE;
+		vec4 cap_a = buf.entries[idx];
+		vec4 cap_b = buf.entries[idx + 1];
+		vec3 cap_mid = 0.5 * (cap_a.xyz + cap_b.xyz);
+		vec3 cap_half = cap_b.xyz - cap_mid;
+		float cap_rad = sqrt(dot(cap_half, cap_half)) + cap_a.w + cap_b.w;
+		float bound_r = chord_half_len + cap_rad;
+		if (point_segment_dist_sq(cap_mid, light_pos, lc, lc_len2) <= bound_r * bound_r) {
+			kept |= (1u << uint(c));
+		}
+	}
+	return kept;
 }
 
 float eval_dynamic_capsules(vec3 light_pos, vec3 light_to_sample, uint mask) {
@@ -173,8 +204,13 @@ float eval_dynamic_capsules(vec3 light_pos, vec3 light_to_sample, uint mask) {
 		    dot(light_to_sample, cap_b.xyz - light_pos) < 0.0) {
 			continue;
 		}
-		float dist = segment_segment_dist(light_pos, light_to_sample, cap_a.xyz, cap_b.xyz);
-		vis *= smoothstep(cap_a.w * 0.65, cap_a.w + cap_b.w, dist);
+		float outer_r = cap_a.w + cap_b.w;
+		float d2 = segment_segment_dist_sq(light_pos, light_to_sample, cap_a.xyz, cap_b.xyz);
+		if (d2 >= outer_r * outer_r) {
+			continue;
+		}
+		float dist = sqrt(max(d2, 0.0));
+		vis *= smoothstep(cap_a.w * 0.65, outer_r, dist);
 		if (vis <= 1e-3) {
 			return 0.0;
 		}
@@ -388,6 +424,9 @@ void main() {
 			}
 
 			vec4 flux_spot = buf.entries[base + 1];
+			if (max(flux_spot.r, max(flux_spot.g, flux_spot.b)) <= 1e-5) {
+				continue;
+			}
 			float spot_cos = flux_spot.w;
 			vec3 spot_dir = buf.entries[base + 3].xyz;
 			if (spot_cos >= 0.0) {
@@ -404,12 +443,15 @@ void main() {
 			vec4 flags = buf.entries[base + 4];
 			float inv_stated_r2 = flags.w;
 			uint caster_mask = uint(flags.y + 0.5) | (uint(flags.z + 0.5) << 16);
+			vec3 chord_mid = cam_origin + ray_dir * (0.5 * (t0 + t1));
+			if (caster_mask != 0u) {
+				caster_mask = filter_chord_capsule_mask(pos_range.xyz, chord_mid, 0.5 * (t1 - t0), caster_mask);
+			}
 
 			vec3 chord_mist_sigma_s = vec3(0.0);
 			float chord_mist_extra_ext = 0.0;
 			if (tile_mist_mask != 0u) {
-				vec3 mid_pos = cam_origin + ray_dir * (0.5 * (t0 + t1));
-				eval_local_medium_mist(mid_pos, tile_mist_mask, chord_mist_sigma_s, chord_mist_extra_ext);
+				eval_local_medium_mist(chord_mid, tile_mist_mask, chord_mist_sigma_s, chord_mist_extra_ext);
 			}
 
 			float dt = (t1 - t0) / float(steps);

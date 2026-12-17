@@ -410,7 +410,11 @@ public sealed partial class Engine_AchievementToast : Node3D
 
 	private MeshInstance3D Attach(string name)
 	{
-		var node = new MeshInstance3D { Name = name };
+		var node = new MeshInstance3D
+		{
+			Name = name,
+			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+		};
 		AddChild(node);
 		return node;
 	}

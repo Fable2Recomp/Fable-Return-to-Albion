@@ -116,10 +116,10 @@ public sealed class BugsPerfAndPostPr121Tests
         AssertThat(Engine_LevelLighting.ResolveBlendSplits(true, 4, 2048)).IsTrue();
         AssertThat(Engine_LevelLighting.ResolveBlendSplits(false, 4, 4096)).IsFalse();
 
-        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(1920, 1080), 2048)).IsEqual(1);
-        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(2560, 1440), 4096)).IsEqual(1);
-        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(1920, 1080), 4096)).IsEqual(1);
-        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(5120, 1440), 8192)).IsEqual(1);
+        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(1920, 1080), 2048)).IsEqual(2);
+        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(2560, 1440), 4096)).IsEqual(2);
+        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(1920, 1080), 4096)).IsEqual(2);
+        AssertThat(Engine_PostFxEffect.ResolveShaftDiv(new Vector2I(5120, 1440), 8192)).IsEqual(2);
 
         int prevMaxShafts = Engine_VolumetricLightShafts.MaxActiveShaftLights;
         try
@@ -138,7 +138,7 @@ public sealed class BugsPerfAndPostPr121Tests
         AssertThat(balanced["sun_shadow_splits"]).IsEqual("4");
         AssertThat(balanced["sun_shadow_filter"]).IsEqual("2");
         AssertThat(balanced["sun_shadow_distance"]).IsEqual("120");
-        AssertThat(balanced["anisotropic_filtering"]).IsEqual("8");
+        AssertThat(balanced["anisotropic_filtering"]).IsEqual("4");
     }
 
     [TestCase]

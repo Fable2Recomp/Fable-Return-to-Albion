@@ -338,7 +338,16 @@ public sealed class Engine_ArrivalFit
 		_delayUsec += System.Math.Clamp(wantDelayUsec - _delayUsec, -maxFall, maxRise);
 		if (sharedDelayUsec is > 0.0)
 		{
-			_delayUsec = System.Math.Clamp(sharedDelayUsec.Value, MinDelayUsec, MaxDelayUsec);
+			double targetDelay = System.Math.Clamp(sharedDelayUsec.Value, MinDelayUsec, MaxDelayUsec);
+			if (_count <= 1 || seconds <= 0.0)
+			{
+				_delayUsec = targetDelay;
+			}
+			else
+			{
+				double sharedSlew = 0.160 * seconds * 1e6;
+				_delayUsec += System.Math.Clamp(targetDelay - _delayUsec, -sharedSlew, sharedSlew);
+			}
 		}
 
 		// Wall-time stop detection: explicit still restatements collapse after StillUsec, whereas
@@ -498,7 +507,7 @@ public sealed class Engine_ArrivalFit
 		}
 
 		double past = ((double)nowUsec - _delayUsec - newest.Usec) * 1e-6;
-		if ((!_stillWhenUnchanged || _count == 2) && past >= 0.0)
+		if (!_stillWhenUnchanged && past >= 0.0)
 		{
 			target = newest.Origin;
 			turn = newest.Rotation;

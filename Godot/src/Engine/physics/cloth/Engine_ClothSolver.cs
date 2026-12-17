@@ -931,6 +931,48 @@ public static class Engine_ClothSolver
         return true;
     }
 
+    /// <summary>
+    /// Validates simulated positions in <paramref name="inst"/> against non-finite coordinates or
+    /// runaway stretching relative to <see cref="ClothInstance.SkinTarget"/> / bind pose, resetting
+    /// the instance cleanly if any vertex diverges. Pure over <paramref name="inst"/>.
+    /// </summary>
+    public static bool SanitizeAndCheckRunaway(ClothInstance inst, float maxDisplacementFromSkinned = 2.5f)
+    {
+        PhysVec4[] pos = inst.PosCur;
+        PhysVec4[] refPos = inst.SkinTarget.Length >= pos.Length
+            ? inst.SkinTarget
+            : inst.Asset?.BindPos ?? Array.Empty<PhysVec4>();
+        float maxDispSq = maxDisplacementFromSkinned * maxDisplacementFromSkinned;
+
+        for (int i = 0; i < pos.Length; i++)
+        {
+            PhysVec4 p = pos[i];
+            if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z))
+            {
+                inst.ResetToSkinned();
+                return true;
+            }
+
+            if (i < refPos.Length)
+            {
+                PhysVec4 r = refPos[i];
+                if (float.IsFinite(r.X) && float.IsFinite(r.Y) && float.IsFinite(r.Z))
+                {
+                    float dx = p.X - r.X;
+                    float dy = p.Y - r.Y;
+                    float dz = p.Z - r.Z;
+                    if (((dx * dx) + (dy * dy) + (dz * dz)) > maxDispSq)
+                    {
+                        inst.ResetToSkinned();
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static int Weight(byte[] attr, int index, int entries)
     {
         if (index >= attr.Length)

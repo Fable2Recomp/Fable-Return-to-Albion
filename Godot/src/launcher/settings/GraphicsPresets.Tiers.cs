@@ -92,7 +92,7 @@ public static partial class GraphicsPresets
             bakedLightRange: "110.0", bakedShadowRange: "45.0",
             terrainAoResolution: "2048", staticShadowResolution: "2048",
             fxFreezeDistance: "35", decalFadeDistance: "40", animFacialDistance: "10", fxLightLimit: "8",
-            screenSpaceAo: "false", propFarShadingMetres: "40", anisotropicFiltering: "8",
+            screenSpaceAo: "false", propFarShadingMetres: "40", anisotropicFiltering: "4",
             bakedLightingQuality: "low"),
         Balanced => BuildForwardTier(
             propDrawScale: "1", propCullScale: "0.9", propCullMinPixels: "4", meshLodPixels: "1.15",
@@ -103,7 +103,7 @@ public static partial class GraphicsPresets
             bakedLightRange: "150.0", bakedShadowRange: "60.0",
             terrainAoResolution: "4096", staticShadowResolution: "2048",
             fxFreezeDistance: "50", decalFadeDistance: "64", animFacialDistance: "15", fxLightLimit: "16",
-            screenSpaceAo: "false", propFarShadingMetres: "0", anisotropicFiltering: "8",
+            screenSpaceAo: "false", propFarShadingMetres: "0", anisotropicFiltering: "4",
             bakedLightingQuality: "medium"),
         High => BuildForwardTier(
             propDrawScale: "1.35", propCullScale: "1.05", propCullMinPixels: "2", meshLodPixels: "0.65",

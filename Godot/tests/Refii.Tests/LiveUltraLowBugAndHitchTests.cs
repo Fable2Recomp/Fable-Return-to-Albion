@@ -98,7 +98,7 @@ public sealed class LiveUltraLowBugAndHitchTests
     [TestCase]
     public void ConfigRevision24MigratesStalePromotedLosslessCVarsAndPreservesOptOuts()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(41);
+        AssertThat(GraphicsPresets.Revision).IsEqual(42);
 
         (string Key, string LegacyDefault)[] crossPlatformKeys =
         {
@@ -587,7 +587,7 @@ public sealed class LiveUltraLowBugAndHitchTests
 
         IReadOnlyDictionary<string, string>? balanced =
             GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus);
-        AssertThat(balanced!["anisotropic_filtering"]).IsEqual("8");
+        AssertThat(balanced!["anisotropic_filtering"]).IsEqual("4");
         AssertThat(balanced["debanding"]).IsEqual("true");
         AssertThat(balanced["placed_light_limit"]).IsEqual("2");
 
@@ -599,6 +599,6 @@ public sealed class LiveUltraLowBugAndHitchTests
         };
         AssertThat(GraphicsPresets.Upgrade(rev27Balanced, SettingMetadata.DesktopForwardPlus)).IsTrue();
         AssertThat(rev27Balanced[GraphicsPresets.RevisionKey]).IsEqual(GraphicsPresets.Revision.ToString());
-        AssertThat(rev27Balanced["anisotropic_filtering"]).IsEqual("8");
+        AssertThat(rev27Balanced["anisotropic_filtering"]).IsEqual("4");
     }
 }

@@ -81,14 +81,14 @@ uniform sampler2DArray lod_detail_array : FABLE_TERRAIN_LOD_FILTER, repeat_enabl
 // guest does — `sub_82215BE0` passes the SAME scale float to the ground pair (material+0xB0 and
 // +0xB4, samplers s0/s2, both scaled by UVGroundFactor at +0xBC) and a different one to the
 // cliff pair (+0xC8/+0xCC, s13/s14, UVCliffFactor at +0xD4). There is no normal-only UV set.
-uniform sampler2DArray lod_normal_array : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2DArray lod_detail_normal_array : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2DArray lod_normal_array : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2DArray lod_detail_normal_array : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform bool has_normals = false;
 
 // The ground's share of the ORM: per-layer cavity derived from the normal slices — base
 // occlusion in R, the cliff projection's in G — sampled with the colour's own tiling. Linear
 // data, no source_color. It darkens only the AMBIENT half below, like the props' ao does.
-uniform sampler2DArray lod_ao_array : filter_linear_mipmap_anisotropic, repeat_enable, hint_default_white;
+uniform sampler2DArray lod_ao_array : filter_linear_mipmap, repeat_enable, hint_default_white;
 uniform bool has_ao = false;
 
 // The ground's PARALLAX — the same offset-mapping the props run, from a height the same
@@ -442,7 +442,7 @@ void fragment() {
 	// this pair since the beginning; the splat never did.
 	float side = fable_normal_side_precomputed(NORMAL, geom_cross, VIEW);
 	NORMAL *= side;
-#if !defined(FABLE_LITE_FLAT_TERRAIN) && !defined(FABLE_LITE_TERRAIN_NM_ANALYTIC)
+#if !defined(FABLE_LITE_FLAT_TERRAIN) && (!defined(FABLE_LITE_TERRAIN_NM_ANALYTIC) || !defined(FABLE_LITE))
 	BINORMAL *= side;
 #endif
 
@@ -461,13 +461,13 @@ void fragment() {
 	// ToArrayMesh emits (T = local +X, B = local -Z via w = +1) maps tangent xy straight onto
 	// the ground UV's axes, so this IS the props' offset-mapping line on the ground's UVs.
 	float view_dist_sq = dot(VERTEX, VERTEX);
-	bool sample_detail = view_dist_sq < 2025.0;
-	float detail_fade = sample_detail ? clamp((45.0 - sqrt(view_dist_sq)) * 0.1, 0.0, 1.0) : 0.0;
+	bool sample_detail = view_dist_sq < 1024.0;
+	float detail_fade = sample_detail ? clamp((32.0 - sqrt(view_dist_sq)) * 0.125, 0.0, 1.0) : 0.0;
 	vec2 par_dir = vec2(0.0);
 #ifndef FABLE_LITE
 	if (has_height && parallax_scale > 0.0) {
-		if (view_dist_sq < 324.0) {
-			float par_fade = clamp((18.0 - sqrt(view_dist_sq)) * (1.0 / 6.0), 0.0, 1.0);
+		if (view_dist_sq < 196.0) {
+			float par_fade = clamp((14.0 - sqrt(view_dist_sq)) * 0.25, 0.0, 1.0);
 			vec3 tangent_view = normalize(vec3(
 				dot(VIEW, TANGENT), dot(VIEW, BINORMAL), dot(VIEW, NORMAL)));
 			par_dir = tangent_view.xy * (parallax_scale * par_fade) / max(tangent_view.z, 0.4);
@@ -585,7 +585,7 @@ void fragment() {
 		vec3 layer_normal;
 		float layer_cavity;
 		sample_layer(si, world_xy, v_local, geom_normal, slope_w * sg, par_dir, quad_cliff,
-			sample_detail, detail_fade, local_dx, local_dy,
+			sample_detail && (k == 0 || sw >= 0.08), detail_fade, local_dx, local_dy,
 			layer_colour, layer_normal, layer_cavity);
 		final += layer_colour * sw;
 #ifndef FABLE_LITE_FLAT_TERRAIN
@@ -656,7 +656,7 @@ void fragment() {
 		vec3 layer_normal;
 		float layer_cavity;
 		sample_layer(slice, world_xy, v_local, geom_normal, layer_slope, par_dir, quad_cliff,
-			sample_detail, detail_fade, local_dx, local_dy,
+			sample_detail && (last || w >= 0.08), detail_fade, local_dx, local_dy,
 			layer_colour, layer_normal, layer_cavity);
 		final += layer_colour * w;
 #ifndef FABLE_LITE_FLAT_TERRAIN
@@ -735,10 +735,11 @@ void fragment() {
 	nm_t *= inversesqrt(max(dot(nm_t, nm_t), 1e-30));
 	vec3 nm_b = cross(NORMAL, nm_t);
 	nm_b *= dot(nm_b, mat3(VIEW_MATRIX) * MODEL_MATRIX[2].xyz) > 0.0 ? -side : side;
+	vec3 base_geom_n = NORMAL;
 #endif
 	if (has_normals) {
 #ifdef FABLE_LITE_TERRAIN_NM_ANALYTIC
-		NORMAL = normalize((nm_t * mapped_normal.x) + (nm_b * mapped_normal.y) + (NORMAL * mapped_normal.z));
+		NORMAL = normalize((nm_t * mapped_normal.x) + (nm_b * mapped_normal.y) + (base_geom_n * mapped_normal.z));
 #else
 		NORMAL_MAP = mapped_normal * 0.5 + 0.5;
 #endif
@@ -752,14 +753,9 @@ void fragment() {
 			max(weather_weights.z, weather_weights.y * 0.8));
 #else
 		vec3 base_nm = has_normals ? mapped_normal : vec3(0.0, 0.0, 1.0);
-		vec3 geom_n = NORMAL;
 		vec3 wnm = mix(base_nm, vec3(ripple.x * 2.0, ripple.y * 2.0, 1.0),
 			max(weather_weights.z, weather_weights.y * 0.8));
-		if (has_normals) {
-			NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (geom_n * wnm.z));
-		} else {
-			NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (geom_n * wnm.z));
-		}
+		NORMAL = normalize((nm_t * wnm.x) + (nm_b * wnm.y) + (base_geom_n * wnm.z));
 #endif
 	}
 #endif

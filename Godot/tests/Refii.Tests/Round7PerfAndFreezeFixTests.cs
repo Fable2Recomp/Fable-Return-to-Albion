@@ -188,12 +188,12 @@ public sealed class Round7PerfAndFreezeFixTests
     [TestCase]
     public void GraphicsPresets_Rev39_RestoresBalancedPerformanceDialsCleanly()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(41);
+        AssertThat(GraphicsPresets.Revision).IsEqual(42);
 
         IReadOnlyDictionary<string, string> balanced =
             GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;
         AssertThat(balanced["screen_space_aa"]).IsEqual("fxaa");
-        AssertThat(balanced["anisotropic_filtering"]).IsEqual("8");
+        AssertThat(balanced["anisotropic_filtering"]).IsEqual("4");
         AssertThat(balanced["ssao_quality"]).IsEqual("balanced");
         AssertThat(balanced["glass_quality"]).IsEqual("balanced");
         AssertThat(balanced["volumetric_far_shaft_limit"]).IsEqual("48");

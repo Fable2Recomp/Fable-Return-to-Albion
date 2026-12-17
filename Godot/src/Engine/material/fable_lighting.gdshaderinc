@@ -58,11 +58,11 @@
 
 #if defined(FABLE_LITE) && defined(FABLE_LITE_VERTEX_GROUND_AO) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO)
 #define FABLE_VERTEX_GROUND_AO
-#elif defined(FABLE_LITE) && defined(FABLE_LITE_NEAR_GROUND_AO) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO)
+#elif (defined(FABLE_LITE_NEAR_GROUND_AO) || defined(FABLE_SPEC_NEAR_GROUND_AO)) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_PROP_GROUND_AO)
 #define FABLE_NEAR_GROUND_AO
 #define FABLE_NEAR_GROUND_REACH 1.0
 #endif
-#if defined(FABLE_LITE) && defined(FABLE_LITE_VERTEX_TERRAIN_AO) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_TERRAIN_GROUND_AO)
+#if (defined(FABLE_LITE_VERTEX_TERRAIN_AO) || defined(FABLE_SPEC_VERTEX_TERRAIN_AO)) && !defined(FABLE_LITE_NO_BAKED_AO) && !defined(FABLE_LITE_NO_TERRAIN_GROUND_AO)
 #define FABLE_VERTEX_TERRAIN_AO
 #endif
 #if defined(FABLE_LITE) && (defined(FABLE_LITE_NO_BAKED_AO) || defined(FABLE_LITE_NO_TERRAIN_GROUND_AO))
@@ -903,14 +903,16 @@ vec3 fable_sample_baked_gi_ao(vec3 world_pos, vec3 world_normal, float combined_
 	vec3 total = ((indoor + night) * lamp_ao + (sky * sky_ao)) * (fable_baked_gi_weights.w * edge_fade);
 
 #ifndef FABLE_LITE
-	vec4 dir_info = textureLod(fable_baked_gi_dir, pool_uv, 0.0);
-	vec3 dom_dir = (dir_info.xyz * 2.0) - vec3(1.0);
-	float dir_len2 = dot(dom_dir, dom_dir);
-	if (dir_len2 > 1e-4) {
-		vec3 d = dom_dir * inversesqrt(dir_len2);
-		float ndotl = dot(world_normal, d);
-		float half_lambert = clamp(0.5 + (0.5 * ndotl), 0.15, 1.35);
-		total *= mix(1.0, half_lambert, clamp(dir_info.w, 0.0, 0.85));
+	if (max(total.r, max(total.g, total.b)) > 1e-4) {
+		vec4 dir_info = textureLod(fable_baked_gi_dir, pool_uv, 0.0);
+		vec3 dom_dir = (dir_info.xyz * 2.0) - vec3(1.0);
+		float dir_len2 = dot(dom_dir, dom_dir);
+		if (dir_len2 > 1e-4) {
+			vec3 d = dom_dir * inversesqrt(dir_len2);
+			float ndotl = dot(world_normal, d);
+			float half_lambert = clamp(0.5 + (0.5 * ndotl), 0.15, 1.35);
+			total *= mix(1.0, half_lambert, clamp(dir_info.w, 0.0, 0.85));
+		}
 	}
 #endif
 
@@ -1475,6 +1477,12 @@ vec3 fable_specular(
 #if defined(FABLE_LITE) || defined(FABLE_LITE_TRIM_VARYINGS) || defined(FABLE_LITE_FRAGMENT_WORLD) || defined(FABLE_LITE_PROP_FRAGMENT_WORLD) || defined(FABLE_LITE_TERRAIN_VIEW_FRAME) || defined(FABLE_LITE_MEDIUMP_VARYINGS)
 #include "res://src/Engine/material/fable_varyings_lite.gdshaderinc"
 #else
+#if defined(FABLE_NEAR_GROUND_AO)
+#define FABLE_GROUND_HEIGHT_VARYING
+#endif
+#if defined(FABLE_VERTEX_GROUND_AO)
+#define FABLE_GROUND_AO_VARYING
+#endif
 #define FABLE_VARY_MP
 #define FABLE_WORLD_VARYING
 #define FABLE_TREE_FADE_VARYING

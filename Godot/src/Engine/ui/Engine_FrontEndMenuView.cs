@@ -1239,7 +1239,11 @@ public partial class Engine_FrontEndMenuView : Node3D
 				Engine_UiSceneBuilder.OwnSubtreeMaterials(frame);
 			}
 
-			var label = new MeshInstance3D { Name = "Label" };
+			var label = new MeshInstance3D
+			{
+				Name = "Label",
+				CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+			};
 			row.AddChild(label);
 			_labels[i] = label;
 			_labelText[i] = string.Empty;
@@ -1585,6 +1589,7 @@ public partial class Engine_FrontEndMenuView : Node3D
 			{
 				Name = "CursorStandIn",
 				Mesh = new QuadMesh { Size = new Vector2(Styles[3].Truncate, RowPitch) },
+				CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
 				MaterialOverride = new StandardMaterial3D
 				{
 					Transparency = BaseMaterial3D.TransparencyEnum.Alpha,

@@ -141,7 +141,7 @@ public sealed class Round6AoAndPerfTests
     [TestCase]
     public void DesktopPresets_Rev38_KeepPlacedShadowLimitsAndScaleUpVisualWinsMonotonically()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(41);
+        AssertThat(GraphicsPresets.Revision).IsEqual(42);
 
         var low = GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.DesktopForwardPlus)!;
         var balanced = GraphicsPresets.Values(GraphicsPresets.Balanced, SettingMetadata.DesktopForwardPlus)!;

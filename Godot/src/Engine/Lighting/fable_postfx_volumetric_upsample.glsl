@@ -65,10 +65,11 @@ void main() {
 	}
 	barrier();
 
+	vec3 near_direct = vec3(0.0);
 	if (near_is_full) {
 		if (coord.x < push.full_size.x && coord.y < push.full_size.y) {
-			vec3 direct = texelFetch(shaft_half_tex, coord, 0).rgb;
-			if (max(direct.r, max(direct.g, direct.b)) > 1e-6) {
+			near_direct = texelFetch(shaft_half_tex, coord, 0).rgb;
+			if (max(near_direct.r, max(near_direct.g, near_direct.b)) > 1e-6) {
 				atomicOr(s_any_shaft, 1u);
 			}
 		}
@@ -154,8 +155,7 @@ void main() {
 
 	if ((s_any_shaft & 1u) != 0u) {
 		if (near_is_full) {
-			vec3 near_px = texelFetch(shaft_half_tex, coord, 0).rgb;
-			shaft += max(near_px, vec3(0.0));
+			shaft += max(near_direct, vec3(0.0));
 		} else {
 			vec2 half_coord_f = uv * vec2(push.half_size) - 0.5;
 			ivec2 base_c = ivec2(floor(half_coord_f));
@@ -184,17 +184,18 @@ void main() {
 				float t11 = (lt11.x >= 0 && lt11.x < 6 && lt11.y >= 0 && lt11.y < 6) ? s_t_half[lt11.y][lt11.x] : texelFetch(depth_half_tex, hc11, 0).r;
 
 				float t_full = min(lin_z, push.cam_proj_scales.z);
-				float inv_depth_sigma = 1.0 / max(0.12, t_full * 0.035);
+				float inv_depth_sigma = 1.0 / max(0.08, t_full * 0.025);
+				float edge_cut = max(0.20, t_full * 0.04);
 
 				float ws00 = max((1.0 - f.x) * (1.0 - f.y), 1e-4);
 				float ws10 = max(f.x * (1.0 - f.y), 1e-4);
 				float ws01 = max((1.0 - f.x) * f.y, 1e-4);
 				float ws11 = max(f.x * f.y, 1e-4);
 
-				float w00 = ws00 / (1.0 + abs(t00 - t_full) * inv_depth_sigma);
-				float w10 = ws10 / (1.0 + abs(t10 - t_full) * inv_depth_sigma);
-				float w01 = ws01 / (1.0 + abs(t01 - t_full) * inv_depth_sigma);
-				float w11 = ws11 / (1.0 + abs(t11 - t_full) * inv_depth_sigma);
+				float w00 = abs(t00 - t_full) > edge_cut ? ws00 * 0.01 : ws00 / (1.0 + abs(t00 - t_full) * inv_depth_sigma);
+				float w10 = abs(t10 - t_full) > edge_cut ? ws10 * 0.01 : ws10 / (1.0 + abs(t10 - t_full) * inv_depth_sigma);
+				float w01 = abs(t01 - t_full) > edge_cut ? ws01 * 0.01 : ws01 / (1.0 + abs(t01 - t_full) * inv_depth_sigma);
+				float w11 = abs(t11 - t_full) > edge_cut ? ws11 * 0.01 : ws11 / (1.0 + abs(t11 - t_full) * inv_depth_sigma);
 
 				vec3 sum_scatter = s00 * w00 + s10 * w10 + s01 * w01 + s11 * w11;
 				float sum_weight = w00 + w10 + w01 + w11;

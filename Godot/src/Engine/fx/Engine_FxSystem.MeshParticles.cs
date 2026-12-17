@@ -273,12 +273,15 @@ public sealed partial class Engine_FxSystem
         VisualBatchMaterial? found = lookup(name);
         if (found is null)
         {
-            // A null here is lost geometry: every caller `continue`s on it. Counted and named so
-            // the loss is visible.
-            ++BatchMaterialMisses;
-            if (MissedNames.Count < 24)
+            // Count only the initial miss per (key, pass) so unrelated async texture completions do
+            // not re-increment the geometry-loss counter for the same waiting batch.
+            if (!_pendingMissGen.ContainsKey((key, pass)))
             {
-                MissedNames.Add(name);
+                ++BatchMaterialMisses;
+                if (MissedNames.Count < 24)
+                {
+                    MissedNames.Add(name);
+                }
             }
 
             _pendingMissGen[(key, pass)] = texGen;

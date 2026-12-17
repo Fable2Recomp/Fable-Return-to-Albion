@@ -430,20 +430,20 @@ public static partial class RuntimeCVarsGodot
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("volumetric_fog_quality", LightingCategory, RuntimeCVarType.String, "balanced",
-            "Volumetric light-shaft raymarch step & temporal quality (Close 1:1, Mid 1/2x, Far 1/4x on all presets): "
-            + "Low (8/6/4 steps), Balanced (10/6/4 steps), High (12/8/4 steps), Ultra (16/10/6 steps).",
+            "Volumetric light-shaft raymarch step & temporal quality (Close 1/2x crisper, Mid 1/2x, Far 1/4x): "
+            + "Low (8/6/4 steps), Balanced (10/6/4 steps), High (14/8/4 steps), Ultra (16/10/6 steps).",
             "low|Low,balanced|Balanced,high|High,ultra|Ultra",
             Capabilities: SettingCapabilities.ForwardPlus),
 
         new("volumetric_close_range", LightingCategory, RuntimeCVarType.Double, "0",
-            "Distance in metres from the eye for Tier-1 full-resolution Close volumetric light shafts with dynamic character capsule shadows (0 disables Tier-1 Close).",
+            "Distance in metres from the eye for Tier-1 half-resolution Close crisp volumetric light shafts with dynamic character capsule shadows (High/Ultra).",
             Capabilities: SettingCapabilities.ForwardPlus),
 
-        new("volumetric_mid_range", LightingCategory, RuntimeCVarType.Double, "20",
+        new("volumetric_mid_range", LightingCategory, RuntimeCVarType.Double, "15",
             "Distance in metres from the eye for Tier-2 half-resolution Mid volumetric light shafts (0 to 120 m).",
             Capabilities: SettingCapabilities.ForwardPlus),
 
-        new("volumetric_far_range", LightingCategory, RuntimeCVarType.Double, "40",
+        new("volumetric_far_range", LightingCategory, RuntimeCVarType.Double, "30",
             "Distance in metres from the eye for Tier-3 Far quarter-resolution static volumetric light shafts (0 to 200 m).",
             Capabilities: SettingCapabilities.ForwardPlus),
 

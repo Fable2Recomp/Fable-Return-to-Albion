@@ -431,6 +431,7 @@ public sealed class Engine_UiTheme
 				Mesh = IconQuad(icon.Size),
 				Position = new Vector3(icon.TopLeft.X, icon.TopLeft.Y, 0f),
 				MaterialOverride = iconMaterial,
+				CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
 				Layers = iconAlpha > 0.001f ? 1u : 0u,
 			});
 			Engine_UiSceneBuilder.MarkOwnedMaterial(iconQuad, iconMaterial);
@@ -539,7 +540,11 @@ public sealed class Engine_UiTheme
 		int horizontalAlign = 0, int verticalAlign = 1,
 		float boxWidth = 0f, float boxHeight = 0f, int wrapMode = 0)
 	{
-		var node = new MeshInstance3D { Name = "Label" };
+		var node = new MeshInstance3D
+		{
+			Name = "Label",
+			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+		};
 		Paint(node, display, pointSize, colour, horizontalAlign, verticalAlign,
 			boxWidth, boxHeight, wrapMode);
 		return node;
@@ -627,6 +632,7 @@ public sealed class Engine_UiTheme
 				// Top-left anchored, drawing down in -Y, matching the glyph cells.
 				Position = new Vector3(icon.TopLeft.X, icon.TopLeft.Y, 0f),
 				MaterialOverride = iconMat,
+				CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
 				Layers = iconAlpha > 0.001f ? 1u : 0u,
 			});
 			Engine_UiSceneBuilder.MarkOwnedMaterial(quad, iconMat);

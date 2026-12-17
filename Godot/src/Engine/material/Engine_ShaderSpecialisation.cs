@@ -317,6 +317,11 @@ public static class Engine_ShaderSpecialisation
             defines.Add("FABLE_SPEC_NO_GRASS_BEND");
             defines.Add("FABLE_SPEC_NO_FOLIAGE_NORMALS");
             defines.Add("FABLE_SPEC_NO_GLASS");
+            if (modernOnly)
+            {
+                defines.Add("FABLE_SPEC_NEAR_GROUND_AO");
+                defines.Add("FABLE_LITE_GROUND_AO_GATHER");
+            }
             if (!facts.NormalMap)
             {
                 defines.Add("FABLE_SPEC_NO_NORMAL_MAP");
@@ -351,6 +356,8 @@ public static class Engine_ShaderSpecialisation
         {
             defines.Add("FABLE_MODERN_DIRECT");
             defines.Add("FABLE_SPEC_TERRAIN_ONE_SAMPLE");
+            defines.Add("FABLE_SPEC_VERTEX_TERRAIN_AO");
+            defines.Add("FABLE_LITE_TERRAIN_NM_ANALYTIC");
         }
         if (notPage) defines.Add("FABLE_SPEC_NOT_PAGE");
         if (!surfaceWeather) defines.Add("FABLE_SPEC_NO_WEATHER");

@@ -105,7 +105,7 @@ public sealed class Round8VolumetricAndPerfTests
 			foreach (string tier in new[] { "low", "balanced", "high", "ultra" })
 			{
 				var q = Engine_PostFxEffect.ResolveShaftQuality(res, tier);
-				AssertThat(q.CloseDiv).IsEqual(1);
+				AssertThat(q.CloseDiv).IsEqual(2);
 				AssertThat(q.MidDiv).IsEqual(2);
 				AssertThat(q.UseHalfResMid).IsTrue();
 			}
@@ -120,7 +120,7 @@ public sealed class Round8VolumetricAndPerfTests
 
 		AssertThat($"{ulow["volumetric_close_range"]}/{ulow["volumetric_mid_range"]}/{ulow["volumetric_far_range"]}").IsEqual("0/0/0");
 		AssertThat($"{low["volumetric_close_range"]}/{low["volumetric_mid_range"]}/{low["volumetric_far_range"]}").IsEqual("0/0/25");
-		AssertThat($"{bal["volumetric_close_range"]}/{bal["volumetric_mid_range"]}/{bal["volumetric_far_range"]}").IsEqual("0/20/40");
+		AssertThat($"{bal["volumetric_close_range"]}/{bal["volumetric_mid_range"]}/{bal["volumetric_far_range"]}").IsEqual("0/15/30");
 		AssertThat($"{high["volumetric_close_range"]}/{high["volumetric_mid_range"]}/{high["volumetric_far_range"]}").IsEqual("5/30/60");
 		AssertThat($"{ultra["volumetric_close_range"]}/{ultra["volumetric_mid_range"]}/{ultra["volumetric_far_range"]}").IsEqual("10/60/150");
 
@@ -236,8 +236,8 @@ public sealed class Round8VolumetricAndPerfTests
 		AssertThat(upsample).Contains("shaft_mid_tex");
 		AssertThat(upsample).Contains("mist_trans");
 
-		// Terrain detail normal & AO fade out between 35m and 45m (view_dist_sq < 2025.0) using DXIL-safe textureGrad.
-		AssertThat(terrain).Contains("view_dist_sq < 2025.0");
+		// Terrain detail normal & AO fade out before 32m (view_dist_sq < 1024.0) using DXIL-safe textureGrad.
+		AssertThat(terrain).Contains("view_dist_sq < 1024.0");
 		AssertThat(terrain).Contains("bool sample_detail");
 		AssertThat(terrain.Contains("lod_normal_array", StringComparison.Ordinal)).IsTrue();
 		int sampleLayerStart = terrain.IndexOf("void sample_layer(", StringComparison.Ordinal);
@@ -247,9 +247,9 @@ public sealed class Round8VolumetricAndPerfTests
 			sampleLayerBody.Split('\n').Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal)));
 		AssertThat(System.Text.RegularExpressions.Regex.IsMatch(sampleLayerCode, @"(?<![A-Za-z0-9_])texture\s*\(")).IsFalse();
 
-		// Both sample_layer call sites in terrain_splat_body.gdshaderinc (MAX_LAYERS + fallback) must pass sample_detail.
+		// Both sample_layer call sites in terrain_splat_body.gdshaderinc (MAX_LAYERS + fallback) must gate sample_detail.
 		int callCount = System.Text.RegularExpressions.Regex.Matches(terrain, @"sample_layer\(").Count;
-		int detailArgCount = System.Text.RegularExpressions.Regex.Matches(terrain, @"sample_detail,\s*detail_fade").Count;
+		int detailArgCount = System.Text.RegularExpressions.Regex.Matches(terrain, @"sample_detail[^,]*,\s*detail_fade").Count;
 		AssertThat(callCount).IsEqual(3); // 1 declaration + 2 calls
 		AssertThat(detailArgCount).IsEqual(2);
 

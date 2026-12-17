@@ -173,7 +173,9 @@ public partial class Engine_LightShadowBudget
 		}
 
 		bool hasMist = (Refii.Level.Engine_ModernMist.Instance?.Drawn ?? 0) > 0;
-		if (!Engine_VolumetricLightShafts.HasActiveMedium && !hasMist)
+		bool fogEnabled = Engine_LightingFrame.VolumetricFogEnabled;
+		bool shaftsZero = Engine_PostFxParams.VolumetricShaftScale <= 1e-4f;
+		if ((!fogEnabled && !hasMist) || (shaftsZero && !hasMist) || (!Engine_VolumetricLightShafts.HasActiveMedium && !hasMist))
 		{
 			ResetVolumetricShaftTelemetry(clearMid: true);
 			Engine_VolumetricLightShafts.HideVolume();

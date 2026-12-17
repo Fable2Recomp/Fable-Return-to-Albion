@@ -46,7 +46,7 @@ public sealed class Round3BakedGiAndPerfTests
     [TestCase]
     public void BakedGi_ConstantsAndAlwaysOnChannel_MatchV5CoupledPerLightSpec()
     {
-        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(5u);
+        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(6u);
         AssertThat(Engine_LevelLights.StationaryBakedDirectShare).IsEqual(1.0f);
 
         AssertThat(Engine_LevelLights.ComputeBakedGiDynamicEnergyScale(isStationaryHero: true, bakedGiActive: true))
@@ -120,7 +120,7 @@ public sealed class Round3BakedGiAndPerfTests
     [TestCase]
     public void GraphicsPresets_Rev38_DesktopTiersReflectCoupledLightingAndPresets()
     {
-        AssertThat(GraphicsPresets.Revision).IsEqual(41);
+        AssertThat(GraphicsPresets.Revision).IsEqual(42);
 
         IReadOnlyDictionary<string, string> low = GraphicsPresets.Values(GraphicsPresets.Low, SettingMetadata.DesktopForwardPlus)!;
         AssertThat(low[Engine_ShaderSpecialisation.TerrainMaxLayersKey]).IsEqual("2");

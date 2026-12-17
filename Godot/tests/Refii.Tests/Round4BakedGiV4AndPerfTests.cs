@@ -59,7 +59,7 @@ public sealed class Round4BakedGiV4AndPerfTests
     [TestCase]
     public void BakedGiV5_PresetSettingsAndSparseBricks_CropTightlyToPlayableLitBounds()
     {
-        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(5u);
+        AssertThat(Engine_LevelStaticLighting.Version).IsEqual(6u);
 
         (float lowCell, _, _, _, int lowMax) = Engine_LevelStaticLighting.GetPresetSettings(BakeQualityTier.Low);
         (float medCell, _, _, _, int medMax) = Engine_LevelStaticLighting.GetPresetSettings(BakeQualityTier.Medium);

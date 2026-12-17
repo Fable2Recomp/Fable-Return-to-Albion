@@ -31,8 +31,9 @@ public partial class Engine_PostFxEffect
     /// <summary>
     /// Resolves preset-scaled 3-tier volumetric shaft resolutions, per-tier raymarch step counts,
     /// temporal blend weights, and shadow softness from <c>volumetric_fog_quality</c>.
-    /// On all presets, Tier-1 Close runs at native 1:1 resolution (<c>CloseDiv = 1</c>), Tier-2 Mid
-    /// runs at half resolution (<c>MidDiv = 2</c>), and Tier-3 Far runs at quarter resolution. Pure.
+    /// Tier-1 Close and Tier-2 Mid run at half resolution (<c>CloseDiv = 2, MidDiv = 2</c>) while
+    /// Tier-3 Far runs at quarter resolution; Close keeps higher ray-step density, dynamic capsule
+    /// occlusion, and tighter shadow softness so Close shafts read crisper than Mid. Pure.
     /// </summary>
     internal static VolumetricShaftQuality ResolveShaftQuality(Vector2I size, string? volumetricQuality)
     {
@@ -41,44 +42,44 @@ public partial class Engine_PostFxEffect
         return q switch
         {
             "low" => new VolumetricShaftQuality(
-                CloseDiv: 1,
+                CloseDiv: 2,
                 MidDiv: 2,
                 CloseRaySteps: 8,
                 MidRaySteps: 6,
                 FarRaySteps: 4,
                 StaticTemporalAlpha: 0.85f,
                 DynamicTemporalAlpha: 0.65f,
-                ShadowSoftness: 0.025f,
+                ShadowSoftness: 0.022f,
                 UseHalfResMid: true),
             "high" => new VolumetricShaftQuality(
-                CloseDiv: 1,
+                CloseDiv: 2,
                 MidDiv: 2,
-                CloseRaySteps: 12,
+                CloseRaySteps: 14,
                 MidRaySteps: 8,
                 FarRaySteps: 4,
-                StaticTemporalAlpha: 0.74f,
-                DynamicTemporalAlpha: 0.55f,
-                ShadowSoftness: 0.016f,
+                StaticTemporalAlpha: 0.78f,
+                DynamicTemporalAlpha: 0.58f,
+                ShadowSoftness: 0.012f,
                 UseHalfResMid: true),
             "ultra" => new VolumetricShaftQuality(
-                CloseDiv: 1,
+                CloseDiv: 2,
                 MidDiv: 2,
                 CloseRaySteps: 16,
                 MidRaySteps: 10,
                 FarRaySteps: 6,
-                StaticTemporalAlpha: 0.68f,
-                DynamicTemporalAlpha: 0.50f,
-                ShadowSoftness: 0.012f,
+                StaticTemporalAlpha: 0.72f,
+                DynamicTemporalAlpha: 0.52f,
+                ShadowSoftness: 0.010f,
                 UseHalfResMid: true),
             _ => new VolumetricShaftQuality(
-                CloseDiv: 1,
+                CloseDiv: 2,
                 MidDiv: 2,
                 CloseRaySteps: 10,
                 MidRaySteps: 6,
                 FarRaySteps: 4,
                 StaticTemporalAlpha: 0.80f,
                 DynamicTemporalAlpha: 0.60f,
-                ShadowSoftness: 0.020f,
+                ShadowSoftness: 0.018f,
                 UseHalfResMid: true),
         };
     }

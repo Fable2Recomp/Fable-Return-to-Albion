@@ -925,13 +925,16 @@ public partial class Engine_ClothBody : MeshInstance3D
             ClothInstance inst = _instances[i];
 
             PhysVec4 moved = PhysVec4.Sub(inst.XformCur.R3, inst.XformPrev.R3);
-            if (PhysVec4.MSum3(moved, moved).X > TeleportResetDistanceSquared)
+            bool flipped = PhysVec4.MSum3(inst.XformCur.R0, inst.XformPrev.R0).X < -0.5f ||
+                           PhysVec4.MSum3(inst.XformCur.R2, inst.XformPrev.R2).X < -0.5f;
+            if (flipped || PhysVec4.MSum3(moved, moved).X > TeleportResetDistanceSquared)
             {
                 inst.ResetToSkinned();
             }
 
             Engine_ClothSolver.TransformCollidersToWorld(inst);
             Engine_ClothSolver.SimulateInstance(inst, _jobDt);
+            Engine_ClothSolver.SanitizeAndCheckRunaway(inst);
 
             int collided = 0;
             foreach (PhysVec4 flag in inst.CollidedFlags)
@@ -1539,6 +1542,10 @@ public partial class Engine_ClothBody : MeshInstance3D
         {
             int bone = SkeletonBone(piece, b, skeleton);
             Transform3D pose = bone >= 0 ? skeleton.GetBoneGlobalPose(bone) : Transform3D.Identity;
+            if (bone >= 0 && (!pose.Origin.IsFinite() || !pose.Basis.IsFinite() || pose.Origin.LengthSquared() > 100f))
+            {
+                pose = skeleton.GetBoneGlobalRest(bone);
+            }
             // The body's own bind, scale included, so the cloth skins exactly as the body does.
             Transform3D bind = bone >= 0 && bone < bindCount ? binds!.GetBindPose(bone) : inverseRest[b];
             Transform3D skin = bone >= 0 ? pose * bind : Transform3D.Identity;

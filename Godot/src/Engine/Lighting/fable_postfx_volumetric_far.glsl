@@ -342,6 +342,9 @@ void main() {
 			}
 
 			vec4 flux_spot = buf.entries[base + 1];
+			if (max(flux_spot.r, max(flux_spot.g, flux_spot.b)) <= 1e-5) {
+				continue;
+			}
 			float spot_cos = flux_spot.w;
 			vec4 spotdir_invr2 = buf.entries[base + 3];
 			if (spot_cos >= 0.0) {
