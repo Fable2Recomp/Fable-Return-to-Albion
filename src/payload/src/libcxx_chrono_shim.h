@@ -21,7 +21,9 @@
 // Defining one implies clock_cast<> would silently do nothing if it were ever called — it
 // cannot be, because libc++ has no clock_cast to call.
 //
-// SELF-GUARDING, so it is force-included on every platform and does nothing on libstdc++.
+// SELF-GUARDING, so it is force-included on every platform and does nothing on libstdc++. Nor on
+// Apple: rex/chrono/chrono.h declares this same primary itself under __APPLE__ (with a clock_cast),
+// and a second one there is "redefinition of 'clock_time_conversion'" (issue #181, macOS payload).
 
 #pragma once
 
@@ -29,7 +31,7 @@
 // before including one always reads as "not libc++" and the guard silently never fires.
 #include <version>
 
-#if defined(_LIBCPP_VERSION)
+#if defined(_LIBCPP_VERSION) && !defined(__APPLE__)
 
 #include <chrono>
 
@@ -38,4 +40,4 @@ template <class Dest, class Source>
 struct clock_time_conversion {};
 }  // namespace std::chrono
 
-#endif  // _LIBCPP_VERSION
+#endif  // _LIBCPP_VERSION && !__APPLE__
