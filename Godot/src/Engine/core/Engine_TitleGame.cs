@@ -109,6 +109,17 @@ public abstract class Engine_TitleGame
 	public virtual Godot.Control? CreateTouchControls() => null;
 
 	/// <summary>
+	/// Makes the phone's touch pad, the overlay a title registers here for every title that plays
+	/// from it; null until one has. A title that has no overlay of its own answers
+	/// <see cref="CreateTouchControls"/> with <see cref="SharedTouchControls"/>, and so never names
+	/// the title the pad's code lives under.
+	/// </summary>
+	protected static Func<Godot.Control>? TouchPadFactory { get; set; }
+
+	/// <summary>A new touch pad from <see cref="TouchPadFactory"/>, or null when no title registered one.</summary>
+	protected static Godot.Control? SharedTouchControls() => TouchPadFactory?.Invoke();
+
+	/// <summary>
 	/// Once the guest is up: the title's own nodes — its interactions, its feeds — added to the
 	/// session, and its UI pointed at the live guest.
 	/// </summary>

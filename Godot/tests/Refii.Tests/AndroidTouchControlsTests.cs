@@ -1007,6 +1007,41 @@ public sealed class AndroidTouchControlsTests
         AssertThat(poll >= 0).IsTrue();
     }
 
+    /// <summary>
+    /// Fable 3 plays from the same touch pad as Fable 2: Fable 2 registers the pad with the shell
+    /// as it registers itself, and both titles hand the Android host one from there. (Read from the
+    /// source: the pad is a Godot node, which this test host cannot make.)
+    /// </summary>
+    [TestCase]
+    public void BothTitlesPlayFromTheTouchPad()
+    {
+        string fable2 = TitleSource("Fable2/Fable2Title.cs");
+        int register = fable2.IndexOf("internal static void RegisterTitle()", System.StringComparison.Ordinal);
+        int factory = fable2.IndexOf("TouchPadFactory = () => new AndroidTouchControls { Name = \"AndroidTouchControls\" };", System.StringComparison.Ordinal);
+        AssertThat(register >= 0 && factory > register).OverrideFailureMessage("Fable 2 registers no touch pad").IsTrue();
+        foreach (string title in new[] { "Fable2/Fable2Title.cs", "Fable3/Fable3Title.cs" })
+        {
+            AssertThat(TitleSource(title).Contains("public override Godot.Control? CreateTouchControls() => SharedTouchControls();"))
+                .OverrideFailureMessage(title + " hands the host no touch pad").IsTrue();
+        }
+    }
+
+    /// <summary>
+    /// Fable 3 asks the shared shell for the pad and never names Fable 2's namespace, so the title
+    /// boundary holds (TitleBoundaryTests.EachTitleKeepsToItsOwnNamespace).
+    /// </summary>
+    [TestCase]
+    public void Fable3TakesThePadThroughTheShell()
+    {
+        string source = TitleSource("Fable3/Fable3Title.cs");
+        AssertThat(source.Contains("CreateTouchControls() => SharedTouchControls();")).IsTrue();
+        AssertThat(source.Contains("AndroidTouchControls")).IsFalse();
+    }
+
+    private static string TitleSource(string relative, [System.Runtime.CompilerServices.CallerFilePath] string source = "") =>
+        System.IO.File.ReadAllText(System.IO.Path.GetFullPath(System.IO.Path.Combine(
+            System.IO.Path.GetDirectoryName(source)!, "../../src/Titles", relative)));
+
     private static string HostSource([System.Runtime.CompilerServices.CallerFilePath] string source = "") =>
         System.IO.File.ReadAllText(System.IO.Path.GetFullPath(System.IO.Path.Combine(
             System.IO.Path.GetDirectoryName(source)!, "../../src/game/GameSession.cs")));

@@ -219,8 +219,9 @@ or `AndroidPhoneCompiler.RecipeRevision` compiles every unit once.
   stick that appears under the left thumb, a camera drag anywhere else, A/B/X/Y, Lock and
   Spells at the side edges, Menu, Emotes and View pills, each labelled with the controller
   button it presses, an Options pill, and a D-pad in menus. They press the same pad as a
-  controller (`GameInput.Touch`). The back gesture pauses or backs out; leaving the app
-  holds the game.
+  controller (`GameInput.Touch`). Fable 2 and Fable 3 play from the same controls; the parts
+  only Fable 2 has (spells, decorating, the pub games, the mirror) stay out of Fable 3. The back
+  gesture pauses or backs out; leaving the app holds the game.
 - **Mods.** The launcher's Modding tab is the desktop's Modding panel; the APK bundles
   `mods-src/` switched off. **Install from file…** opens Android's document picker, and the
   chosen `.f2mod` is checked and installed as on a PC, named after the file (or after the

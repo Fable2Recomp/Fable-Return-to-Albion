@@ -11,7 +11,13 @@ using Refii.Ui;
 public sealed class Fable2Title : Engine_TitleGame
 {
 	[ModuleInitializer]
-	internal static void RegisterTitle() => Register(new Fable2Title());
+	internal static void RegisterTitle()
+	{
+		Register(new Fable2Title());
+		// The touch pad is the phone's, not only Fable 2's: Fable 3 plays from it too
+		// (Fable3Title.CreateTouchControls). Its Fable 2-only parts check the active title.
+		TouchPadFactory = () => new AndroidTouchControls { Name = "AndroidTouchControls" };
+	}
 
 	public override Engine_Title Title => Engine_Title.Fable2;
 
@@ -54,7 +60,7 @@ public sealed class Fable2Title : Engine_TitleGame
 		Refii.Camera.Engine_CutsceneShot.Holds(Refii.Host.HostBridge.IsInGame) ||
 		Refii.Host.HostBridge.IsInGame && GameUi.FullCutscenePlaying();
 
-	public override Godot.Control CreateTouchControls() => new AndroidTouchControls { Name = "AndroidTouchControls" };
+	public override Godot.Control? CreateTouchControls() => SharedTouchControls();
 
 	public override void ApplyUiTemplates(Refii.Ui.Engine_UiTemplateSet set) => Fable2UiTemplates.Apply(set);
 

@@ -22,6 +22,12 @@ public sealed class Fable3Title : Engine_TitleGame
 	protected override void Install() => Refii.Host.HostBridge.SetTitleLegacyBridge(null);
 
 	/// <summary>
+	/// The phone's touch pad, the same overlay Fable 2 plays from: Fable 3 has no pad of its own,
+	/// and without one a phone with no controller can't get past the title screen.
+	/// </summary>
+	public override Godot.Control? CreateTouchControls() => SharedTouchControls();
+
+	/// <summary>
 	/// Measured 2026-11-09 (Mistpeak camp, the guest's own cloth publish): the guest simulated and
 	/// drew the morphed hero's hat and both coat pieces as cloth (3 pieces stated and drawn for the
 	/// hero entity), so its morphed garments keep their cloth.
