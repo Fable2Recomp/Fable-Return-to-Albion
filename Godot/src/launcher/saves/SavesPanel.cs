@@ -33,6 +33,19 @@ public partial class SavesPanel : VBoxContainer
 	private bool _gameRunning;
 	private bool _scopeInteractive = true;
 
+	/// <summary>
+	/// Opens a save folder for the player. Returns why it could not, or null. By default the
+	/// desktop's file manager.
+	/// </summary>
+	public Func<string, string?> OpenFolder { get; set; } = dir =>
+	{
+		OS.ShellOpen(dir);
+		return null;
+	};
+
+	/// <summary>How the Saves tab tells the player where a save folder is. By default its full path.</summary>
+	public Func<string, string> DescribeFolder { get; set; } = dir => dir;
+
 	/// <summary>Currently selected game title in the Saves tab.</summary>
 	public Engine_Title SelectedTitle => _selectedTitle;
 
@@ -84,6 +97,18 @@ public partial class SavesPanel : VBoxContainer
 		}
 	}
 
+	/// <summary>
+	/// Lists the saves again when the player comes back to the app: they may have just copied saves
+	/// in or out with "Open Saves Folder".
+	/// </summary>
+	public override void _Notification(int what)
+	{
+		if (what == NotificationApplicationFocusIn && IsVisibleInTree())
+		{
+			Refresh(_gameRunning);
+		}
+	}
+
 	public override void _Ready()
 	{
 		AddThemeConstantOverride("separation", 8);
@@ -116,7 +141,10 @@ public partial class SavesPanel : VBoxContainer
 		{
 			string dir = Engine_SaveLayout.GameDirectory(Engine_AppRoot.SaveDirectory, _selectedTitle.TitleId);
 			Directory.CreateDirectory(dir);
-			OS.ShellOpen(dir);
+			if (OpenFolder(dir) is { } problem)
+			{
+				_status.Text = problem;
+			}
 		};
 		headerRow.AddChild(openSaves);
 		AddChild(headerRow);
@@ -195,7 +223,7 @@ public partial class SavesPanel : VBoxContainer
 		string[] inSlots = Directory.Exists(slots)
 			? Directory.GetDirectories(slots).Select(Path.GetFileName).OfType<string>().OrderBy(n => n, StringComparer.Ordinal).ToArray()
 			: Array.Empty<string>();
-		_where.Text = $"{title.Name}'s saves are in {Engine_SaveLayout.GameDirectory(profile, title.TitleId)}: " +
+		_where.Text = $"{title.Name}'s saves are in {DescribeFolder(Engine_SaveLayout.GameDirectory(profile, title.TitleId))}: " +
 			$"{inSlots.Length} of {title.SaveSlots} slots used.";
 
 		_outgoing.Clear();

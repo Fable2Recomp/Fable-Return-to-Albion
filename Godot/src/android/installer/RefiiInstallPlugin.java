@@ -1,6 +1,7 @@
 package com.godot.game.refii;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.app.PendingIntent;
@@ -11,6 +12,7 @@ import android.content.pm.Signature;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import java.io.File;
 import java.io.FileInputStream;
@@ -69,6 +71,34 @@ public final class RefiiInstallPlugin extends GodotPlugin {
         } catch (RuntimeException ignored) {
             // Discovery falls back to direct connect; never fail the activity over it.
         }
+    }
+
+    /**
+     * Opens a folder inside the save folder in Android's Files app, through {@link RefiiSavesProvider}.
+     * {@code relative} is the folder's path from the save folder ("" for the save folder itself), with
+     * "/" between names. Files apps that can't open a folder get the save folder's root instead.
+     */
+    @UsedByGodot public String openSaves(String relative) {
+        try {
+            Activity activity = getActivity();
+            if (activity == null) return "Android activity is unavailable";
+            String authority = RefiiSavesProvider.authority(activity);
+            String folder = relative == null || relative.isEmpty()
+                    ? RefiiSavesProvider.ROOT_ID : RefiiSavesProvider.ROOT_ID + "/" + relative;
+            Intent open = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(DocumentsContract.buildDocumentUri(authority, folder),
+                            DocumentsContract.Document.MIME_TYPE_DIR)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            try {
+                activity.startActivity(open);
+            } catch (ActivityNotFoundException noFolderView) {
+                activity.startActivity(new Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(DocumentsContract.buildRootUri(authority, RefiiSavesProvider.ROOT_ID),
+                                DocumentsContract.Root.MIME_TYPE_ITEM)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
+            }
+            return "";
+        } catch (RuntimeException error) { return error.toString(); }
     }
 
     /** Whether Android lets this app install packages: the player's one-time "Allow from this source". */
