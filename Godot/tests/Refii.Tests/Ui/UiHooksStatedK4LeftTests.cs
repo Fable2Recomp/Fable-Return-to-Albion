@@ -35,8 +35,8 @@ public class UiHooksStatedK4LeftTests
 		{
 			AssertThat(Sites(tu1, hook)).IsEqual(sites);
 			AssertThat(Sites(disc, hook)).IsEqual(sites);
-			AssertThat(Field(disc, hook, "registers")).IsEqual(Field(tu1, hook, "registers"));
-			AssertThat(Field(disc, hook, "after_instruction")).IsEqual(Field(tu1, hook, "after_instruction"));
+			AssertThat(Field(disc, hook, "registers")).IsEqual(Field(tu1, hook, "registers")!);
+			AssertThat(Field(disc, hook, "after_instruction")).IsEqual(Field(tu1, hook, "after_instruction")!);
 		}
 
 		AssertThat(Field(tu1, "RefiiItemRowHero", "after_instruction")).IsEqual("set");

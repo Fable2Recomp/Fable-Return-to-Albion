@@ -38,7 +38,7 @@ public class UiHooksStatedK4UiTests
 		{
 			AssertThat(Sites(tu1, hook)).IsEqual(sites);
 			AssertThat(Sites(disc, hook)).IsEqual(sites);
-			AssertThat(Field(disc, hook, "registers")).IsEqual(Field(tu1, hook, "registers"));
+			AssertThat(Field(disc, hook, "registers")).IsEqual(Field(tu1, hook, "registers")!);
 			AssertThat(Field(disc, hook, "jump_address") is null).IsEqual(Field(tu1, hook, "jump_address") is null);
 		}
 
