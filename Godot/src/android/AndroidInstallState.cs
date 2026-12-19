@@ -291,7 +291,11 @@ public static class AndroidInstallState
         }
     }
 
-    /// <summary>Streams a document through Godot into a new local file with size limits and optional progress/cancellation.</summary>
+    /// <summary>
+    /// Streams a document through Godot into a new local file with size limits and optional progress/cancellation,
+    /// releasing the written pages and spent chunks every <see cref="AndroidCopyRelief.EveryBytes"/> so a
+    /// multi-gigabyte ISO copy does not build up memory pressure (issue 182).
+    /// </summary>
     internal static void CopyDocument(
         string uri,
         string target,
@@ -307,12 +311,19 @@ public static class AndroidInstallState
             throw new InvalidDataException(sizeError);
         using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
         long lastReport = System.Environment.TickCount64;
+        long released = 0;
         while (source.GetPosition() < length)
         {
             cancellation.ThrowIfCancellationRequested();
             byte[] data = source.GetBuffer((long)Math.Min(1024UL * 1024, length - source.GetPosition()));
             if (data.Length == 0) throw new EndOfStreamException("The picked file ended early");
             output.Write(data);
+            // A gigabyte-scale copy releases its written pages and spent chunks as it goes (issue 182).
+            if (AndroidCopyRelief.Due(output.Position, released))
+            {
+                AndroidCopyRelief.Release(output);
+                released = output.Position;
+            }
             if (progress != null && System.Environment.TickCount64 - lastReport >= 250)
             {
                 lastReport = System.Environment.TickCount64;
