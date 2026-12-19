@@ -34,8 +34,8 @@ public partial class AndroidPhoneLauncher : Control
     private bool _bakeSettled;
     /// <summary>Removes the sweep's listeners on the assets' mount.</summary>
     private Action? _detachBakeMount;
-    /// <summary>Whether a compile or a bake owns the worker.</summary>
-    private bool Busy => _task != null || _bakeTask != null;
+    /// <summary>Whether a compile, a bake or a DLC change owns the worker.</summary>
+    private bool Busy => _task != null || _bakeTask != null || _dlcTask != null;
     private CancellationTokenSource? _cancellation;
     private AndroidPhoneCompiler.Result? _result;
     private AndroidRuntimeOptions? _runtime;
@@ -284,6 +284,7 @@ public partial class AndroidPhoneLauncher : Control
         _exportBoth = Button(box, "Export logs and saves to Download (for bug reports)", () => Export(AndroidLogBundle.Contents.LogsAndSaves));
         _exportSaves = Button(box, "Export saves to Download (a backup)", () => Export(AndroidLogBundle.Contents.Saves));
         _importSave = Button(box, "Import save from an export", ImportSave);
+        AddDlcControls(box);
         if (Hosted) { _play.Hide(); _playCompiled.Hide(); CustomMinimumSize = new Vector2(0, 320); }
         try
         {
@@ -384,6 +385,7 @@ public partial class AndroidPhoneLauncher : Control
             UpdateButtons();
         }
         if (_bakeTask?.IsCompleted == true) FinishBake();
+        if (_dlcTask?.IsCompleted == true) FinishDlc();
         if (_status != null) _status.Text = Status;
     }
 
@@ -575,7 +577,10 @@ public partial class AndroidPhoneLauncher : Control
         if (Busy || !CanActivate(_result)) return;
         try
         {
+            string? previousGameRoot = _runtime?.GameRoot;
             _runtime = AndroidInstallState.Activate(_user, _selected, _result!);
+            // Before the prune deletes the replaced install, and its DLC folder with it.
+            if (AndroidDlc.CarryOver(previousGameRoot, _runtime.GameRoot)) GD.Print("[dlc] kept the installed DLC for the new installation");
             PruneUnused();
             Prepare(Path.Combine(_app, "runtime"), _runtime.GameRoot);
             ReleaseLauncherMemoryBeforeGame();
@@ -616,6 +621,7 @@ public partial class AndroidPhoneLauncher : Control
         _play!.Disabled = running || _runtime == null;
         _playCompiled!.Disabled = running || _result == null;
         if (_importSave != null) _importSave.Disabled = running || _transferring;
+        UpdateDlcControls();
     }
 
     /// <summary>Adds a controller-focusable action to the installer layout.</summary>

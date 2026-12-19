@@ -28,7 +28,8 @@ class PhoneCompilerExportTests(unittest.TestCase):
             manifest.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application/></manifest>')
             source = project/'src/android/installer'
             source.mkdir(parents=True)
-            for name in ('RefiiInstallPlugin.java', 'RefiiInstallService.java', 'RefiiPlayService.java', 'RefiiUpdateReceiver.java'):
+            for name in ('RefiiInstallPlugin.java', 'RefiiInstallService.java', 'RefiiPlayService.java', 'RefiiUpdateReceiver.java',
+                         'RefiiSavesProvider.java'):
                 (source/name).write_text('public synthetic fixture')
             exporter.stage_install_service(project)
             android = '{http://schemas.android.com/apk/res/android}'
@@ -48,6 +49,13 @@ class PhoneCompilerExportTests(unittest.TestCase):
             receiver = root.find('application/receiver')
             self.assertEqual(receiver.get(android+'name'), 'com.godot.game.refii.RefiiUpdateReceiver')
             self.assertEqual(receiver.get(android+'exported'), 'false')
+            # The save folder is shown to Android's document UI only, under this build's own authority.
+            saves = root.find('application/provider')
+            self.assertEqual(saves.get(android+'name'), 'com.godot.game.refii.RefiiSavesProvider')
+            self.assertEqual(saves.get(android+'authorities'), '${applicationId}.saves')
+            self.assertEqual(saves.get(android+'exported'), 'true')
+            self.assertEqual(saves.get(android+'permission'), 'android.permission.MANAGE_DOCUMENTS')
+            self.assertEqual(saves.find('intent-filter/action').get(android+'name'), 'android.content.action.DOCUMENTS_PROVIDER')
             # Every build also declares VIBRATE, from the export preset rather than this staging.
             info = ''.join("uses-permission: name='" + p.get(android+'name') + "'\n" for p in root.findall('uses-permission'))
             info += "uses-permission: name='android.permission.VIBRATE'\n"
@@ -64,6 +72,7 @@ class PhoneCompilerExportTests(unittest.TestCase):
             self.assertEqual((staged/'RefiiInstallService.java').read_text(), 'public synthetic fixture')
             self.assertEqual((staged/'RefiiPlayService.java').read_text(), 'public synthetic fixture')
             self.assertEqual((staged/'RefiiUpdateReceiver.java').read_text(), 'public synthetic fixture')
+            self.assertEqual((staged/'RefiiSavesProvider.java').read_text(), 'public synthetic fixture')
 
     def test_signed_apk_must_contain_the_exact_public_archive(self):
         payload = io.BytesIO()

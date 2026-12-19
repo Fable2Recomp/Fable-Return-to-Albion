@@ -83,6 +83,12 @@ def stage_install_service(project: Path) -> None:
     # Hears the update's install session; only the system's PendingIntent reaches it.
     ET.SubElement(app, "receiver", {android + "name": "com.godot.game.refii.RefiiUpdateReceiver",
         android + "exported": "false"})
+    # The save folder in Android's Files app. Only the system's document UI holds MANAGE_DOCUMENTS.
+    saves = ET.SubElement(app, "provider", {android + "name": "com.godot.game.refii.RefiiSavesProvider",
+        android + "authorities": "${applicationId}.saves", android + "exported": "true",
+        android + "grantUriPermissions": "true", android + "permission": "android.permission.MANAGE_DOCUMENTS"})
+    ET.SubElement(ET.SubElement(saves, "intent-filter"), "action",
+        {android + "name": "android.content.action.DOCUMENTS_PROVIDER"})
     ET.SubElement(app, "meta-data", {android + "name": "org.godotengine.plugin.v2.RefiiInstall",
         android + "value": "com.godot.game.refii.RefiiInstallPlugin"})
     ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
@@ -90,7 +96,8 @@ def stage_install_service(project: Path) -> None:
     tree.write(manifest, encoding="utf-8", xml_declaration=True)
     destination = project / "android/build/src/main/java/com/godot/game/refii"
     destination.mkdir(parents=True, exist_ok=False)
-    for name in ("RefiiInstallPlugin.java", "RefiiInstallService.java", "RefiiPlayService.java", "RefiiUpdateReceiver.java"):
+    for name in ("RefiiInstallPlugin.java", "RefiiInstallService.java", "RefiiPlayService.java", "RefiiUpdateReceiver.java",
+                 "RefiiSavesProvider.java"):
         shutil.copyfile(project / "src/android/installer" / name, destination / name)
 
 

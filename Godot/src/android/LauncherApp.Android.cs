@@ -69,6 +69,8 @@ public partial class LauncherApp
         _launch = new LaunchController(_patches);
         _updates = new UpdateChecker(AndroidSelfUpdate.Target);
         BindNodes();
+        _savesPanel.OpenFolder = AndroidSavesFolder.Open;
+        _savesPanel.DescribeFolder = AndroidSavesFolder.Describe;
         AddAndroidInstallation();
         if (SkipLauncher()) return;
         BuildAndroidLauncher();

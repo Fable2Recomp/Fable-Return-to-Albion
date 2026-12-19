@@ -354,6 +354,45 @@ public partial class Engine_PropStreamer
         return legacyEnd >= CullFarthestMetres ? 0f : legacyEnd;
     }
 
+    /// <summary>
+    /// How close the eye must come to a building interior's nearest wall before it draws, at
+    /// <c>prop_cull_distance_scale</c> 1. The interior is only seen through its doorways and windows,
+    /// so past this it is left to the exterior shell.
+    /// </summary>
+    public const float InteriorDoorReachMetres = 45f;
+
+    /// <summary>
+    /// The visibility range end for a building interior: <see cref="InteriorDoorReachMetres"/>
+    /// (times the object-distance scale, held to 0.7..2, and the caller's reach scale) from the
+    /// interior's NEAREST point, stated as Godot measures it, from the centre of its box.
+    /// </summary>
+    /// <remarks>
+    /// Godot tests a visibility range against the distance to the instance's box CENTRE. The reach
+    /// used to be set as that end directly, which is fine for a room but not for a long interior:
+    /// Castle Fairfax's Lucien's tower bridge interior is about 78 m long, and the childhood arrival
+    /// shot looks down it from the castle doors 45.1 m from its centre, so the whole hallway was culled
+    /// while the props standing in it drew (issues 179, 190, 192). Walking closer brought it back, and
+    /// the 2 m end margin kept it after. Half the box's diagonal is added: no point of the box is
+    /// further than that from its centre, so an eye within the reach of the nearest wall is always
+    /// within the end. The diagonal is rotation-free, so the box's own axes are enough.
+    /// </remarks>
+    /// <param name="meshSize">The mesh's own box size, before the instance's scale.</param>
+    /// <param name="scale">The instance's scale per axis; a negative (mirrored) axis counts by its size.</param>
+    /// <param name="effectiveCullScale">The object-distance scale; zero or less counts as 1.</param>
+    /// <param name="reachScale">The caller's reach multiplier (1 for level props).</param>
+    /// <returns>The range end in metres, or the reach alone when the size is not usable.</returns>
+    public static float InteriorDrawRange(Vector3 meshSize, Vector3 scale, float effectiveCullScale, float reachScale)
+    {
+        float cullScale = effectiveCullScale > 0f && float.IsFinite(effectiveCullScale) ? effectiveCullScale : 1f;
+        float reach = InteriorDoorReachMetres * Math.Clamp(cullScale, 0.7f, 2.0f) * reachScale;
+        Vector3 size = new(
+            MathF.Abs(meshSize.X * scale.X),
+            MathF.Abs(meshSize.Y * scale.Y),
+            MathF.Abs(meshSize.Z * scale.Z));
+        float halfDiagonal = size.Length() * 0.5f;
+        return float.IsFinite(halfDiagonal) ? reach + halfDiagonal : reach;
+    }
+
     public static bool ShouldExcludeFromPlanarReflection(float extent, bool swaysInWind, bool isBuilding) =>
         !isBuilding && (swaysInWind || (extent > 0f && extent < 3.2f));
 
@@ -391,7 +430,7 @@ public partial class Engine_PropStreamer
         if (IsInteriorMeshPath(modelPath))
         {
             instance.Layers &= ~Refii.Level.Engine_ReflectionLayer.Mask;
-            float doorRange = 45f * Math.Clamp(effectiveCullScale > 0f ? effectiveCullScale : 1f, 0.7f, 2.0f) * reachScale;
+            float doorRange = InteriorDrawRange(mesh.GetAabb().Size, instance.Transform.Basis.Scale, effectiveCullScale, reachScale);
             if (instance.VisibilityRangeEnd > 0f)
             {
                 doorRange = MathF.Min(instance.VisibilityRangeEnd, doorRange);
