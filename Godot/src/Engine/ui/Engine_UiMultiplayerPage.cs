@@ -42,7 +42,10 @@ public static class Engine_UiMultiplayerPage
 	/// <summary>Is this row one of ours? Headers included — a header's page is its summary.</summary>
 	public static bool Owns(Engine_UiExpandableMenu.Item? row) =>
 		row is not null &&
-		(row.Name.StartsWith("friend:", System.StringComparison.Ordinal) ||
+		(row.Name.StartsWith("player:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("otherplayer:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("befriend:", System.StringComparison.Ordinal) ||
+		 row.Name.StartsWith("friend:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("request:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("dismiss:", System.StringComparison.Ordinal) ||
 		 row.Name.StartsWith("invite:", System.StringComparison.Ordinal) ||

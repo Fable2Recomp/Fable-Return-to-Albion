@@ -53,6 +53,10 @@ public static class Engine_UiNetworkWords
 		"REFII_MP_TOAST_ANSWER_F3", "REFII_MP_REQUEST_ACCEPTED", "REFII_MP_REQUEST_NOT_ACCEPTED", "REFII_MP_REQUEST_DISMISSED",
 		"REFII_MP_REQUEST_NOT_DISMISSED", "REFII_MP_INVITE_ACCEPTED", "REFII_MP_INVITE_NOT_ACCEPTED", "REFII_MP_INVITE_DECLINED",
 		"REFII_MP_INVITE_GONE", "REFII_MP_ABOUT_INVITE_DENY",
+		"REFII_MP_PLAYERS", "REFII_MP_NO_PLAYERS", "REFII_MP_ABOUT_PLAYERS", "REFII_MP_NONE_PLAYERS",
+		"REFII_MP_NONE_PLAYERS_OFF", "REFII_MP_ADD_AS_FRIEND", "REFII_MP_ABOUT_ADD_FRIEND", "REFII_MP_REQUEST_LOOKING",
+		"REFII_MP_COPY_INVITE", "REFII_MP_ABOUT_COPY_INVITE", "REFII_MP_INVITE_COPIED", "REFII_MP_PASTE_INVITE",
+		"REFII_MP_ABOUT_PASTE_INVITE", "REFII_MP_INVITE_CODE_BAD",
 	};
 
 	/// <summary>
@@ -62,7 +66,7 @@ public static class Engine_UiNetworkWords
 	public static readonly string[] WireStatuses =
 	{
 		"Exploring",
-		"Looking for co-op",
+		LookingForCoop,
 		"Trading",
 		"Giving gifts",
 	};
@@ -80,6 +84,9 @@ public static class Engine_UiNetworkWords
 
 	/// <summary>Status <paramref name="index"/> as drawn.</summary>
 	public static string Status(int index) => Engine_OwnWords.Say(StatusKey(index));
+
+	/// <summary>The status of a player who wants a partner, as sent.</summary>
+	public const string LookingForCoop = "Looking for co-op";
 
 	/// <summary>The key of a status as received, or null when it is none of <see cref="WireStatuses"/>.</summary>
 	public static string? WireStatusKey(string? wire)
@@ -158,6 +165,20 @@ public static class Engine_UiNetworkWords
 		string state = Engine_OwnWords.Say(FriendStateKey(joinable, online, title, heard), title ?? string.Empty);
 		return online && !string.IsNullOrEmpty(status) ? $"{state} — {DrawnStatus(status)}" : state;
 	}
+
+	/// <summary>
+	/// The state text of a player who is not a friend: in a game or online, then their status. A stranger's own
+	/// words are never drawn: a status that is none of <see cref="WireStatuses"/> is left out, and so is the first
+	/// of them, which everybody states until they choose another.
+	/// </summary>
+	public static string PlayerState(bool hosting, string? status)
+	{
+		string state = Engine_OwnWords.Say(hosting ? "REFII_MP_STATE_IN_A_GAME" : "REFII_MP_STATE_ONLINE");
+		return WireStatusKey(status) is { } key && key != StatusKeys[0] ? $"{state} — {Engine_OwnWords.Say(key)}" : state;
+	}
+
+	/// <summary>The state text of a player of another title.</summary>
+	public static string ElsewhereState(string title) => Engine_OwnWords.Say("REFII_MP_STATE_IN_TITLE", title);
 
 	/// <summary>A friend's (or a friend's game's) page: their status quoted, then where they are and what A does.</summary>
 	public static string FriendPage(bool joinable, bool online, string? title, string? status, bool heard = true)

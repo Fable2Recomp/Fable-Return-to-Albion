@@ -106,7 +106,7 @@ public partial class GamePresence : Node
 		if (!HostBridge.IsInGame)
 		{
 			details = "At the main menu";
-			state = string.Empty;
+			state = Online();
 		}
 		else if (GameWhereabouts.Current is { } place && place.DisplayName.Length > 0)
 		{
@@ -123,4 +123,8 @@ public partial class GamePresence : Node
 		bool joinable = NetBridge.HostState() is { Hosting: true, Joinable: true };
 		return (details, joinable ? "Co-op, open to join" : state, joinable);
 	}
+
+	/// <summary>How many are playing this title now, ourselves included; nothing while nobody else is.</summary>
+	private static string Online() =>
+		NetBridge.Network() is { Shard.Count: > 0 } view ? $"{view.Shard.Count + 1} players online" : string.Empty;
 }

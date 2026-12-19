@@ -114,16 +114,21 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 		}
 
 		_rows = Engine_UiPlayerPages.Rows(_page, Engine_UiNetworkSource.Friends(string.Empty),
-			Engine_UiNetworkSource.Invites(string.Empty), Engine_UiNetworkSource.Games(string.Empty));
+			Engine_UiNetworkSource.Invites(string.Empty), Engine_UiNetworkSource.Games(string.Empty),
+			Engine_UiNetworkSource.Players(string.Empty));
+		_rows.Add(_page == NetBridge.PlayerPageKind.Sessions
+			? Engine_UiNetworkSource.PasteInvite
+			: Engine_UiNetworkSource.CopyInvite);
 		var rows = new List<Fable3ScreenPage.Row>(_rows.Count);
 		bool anyActs = false;
 		foreach (Engine_UiMenuSources.Row row in _rows)
 		{
 			NetBridge.Act? act = Engine_UiPlayerPages.ActOf(_page, row.Name, row.Ghosted);
-			anyActs |= act is not null;
-			string description = Engine_UiNetworkSource.OtherGameLine(Engine_UiPlayerPages.PeerOf(row.Name))
+			bool code = IsCodeRow(row.Name);
+			anyActs |= act is not null || code;
+			string description = code ? Engine_UiNetworkSource.ActionDetail(row.Name) : Engine_UiNetworkSource.OtherGameLine(Engine_UiPlayerPages.PeerOf(row.Name))
 				?? Engine_UiNetworkSource.Detail(Engine_UiPlayerPages.DescribedBy(act, row.Name));
-			rows.Add(new Fable3ScreenPage.Row(row.Name, row.Label, act is null, description));
+			rows.Add(new Fable3ScreenPage.Row(row.Name, row.Label, code ? row.Ghosted : act is null, description));
 		}
 
 		var prompts = new List<Fable3ScreenPage.Prompt>(2);
@@ -150,6 +155,18 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 		}
 
 		Engine_UiMenuSources.Row picked = _rows[row];
+		if (IsCodeRow(picked.Name) && !picked.Ghosted)
+		{
+			string headed = TitleOf(_page);
+			_page = NetBridge.PlayerPageKind.None;
+			string told = picked.Name == Engine_UiNetworkSource.PasteInviteRow
+				? Engine_UiNetworkSource.JoinByClipboard()
+				: Engine_UiNetworkSource.CopyInviteCode();
+			GD.Print($"[fable3-player-pages] {picked.Name}: {told}");
+			Engine_UiHostBoxes.TellHeaded(headed, Engine_OwnWords.Say(told), null);
+			return;
+		}
+
 		if (Engine_UiPlayerPages.ActOf(_page, picked.Name, picked.Ghosted) is not { } act)
 		{
 			return;
@@ -175,6 +192,9 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 			case NetBridge.Act.Invite:
 				key = Engine_UiNetworkSource.InviteFriend(peer);
 				break;
+			case NetBridge.Act.AddFriend:
+				key = Engine_UiNetworkSource.Befriend(peer) ?? "REFII_MP_REQUEST_LOOKING";
+				break;
 			case NetBridge.Act.AcceptInvite:
 				key = Engine_UiNetworkSource.AcceptInvite(peer);
 				break;
@@ -194,6 +214,10 @@ public partial class Fable3PlayerPages : Fable3HostSurface
 
 		Engine_UiHostBoxes.TellHeaded(title, said, null);
 	}
+
+	/// <summary>A row that copies or takes an invitation code: it names no player.</summary>
+	private static bool IsCodeRow(string name) =>
+		name is Engine_UiNetworkSource.PasteInviteRow or Engine_UiNetworkSource.CopyInviteRow;
 
 	/// <summary>The page's title: the box an answer on it is told in carries it too.</summary>
 	private static string TitleOf(NetBridge.PlayerPageKind page) => Engine_OwnWords.Say(page switch

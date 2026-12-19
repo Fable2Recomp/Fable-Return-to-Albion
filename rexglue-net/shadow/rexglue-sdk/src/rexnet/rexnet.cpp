@@ -1868,6 +1868,62 @@ bool RexNet::IsFriend(const RexNetPeerId& peer) {
   return friends_.contains(std::string(reinterpret_cast<const char*>(key), 20));
 }
 
+namespace {
+/// The player's stated status in a rich blob: [count u8], then per KV [key u16 LE][type][len][bytes].
+std::string StatusIn(const std::vector<uint8_t>& rich) {
+  if (rich.empty()) {
+    return {};
+  }
+  const uint8_t* p = rich.data();
+  const uint8_t* end = p + rich.size();
+  for (uint8_t count = *p++; count != 0 && end - p >= 4; --count) {
+    const uint16_t key = static_cast<uint16_t>(p[0] | (p[1] << 8));
+    const bool is_string = p[2] != 0;
+    const uint8_t len = p[3];
+    p += 4;
+    if (end - p < len) {
+      break;
+    }
+    if (key == kRichKeyPlayerStatus && is_string) {
+      return std::string(reinterpret_cast<const char*>(p), len);
+    }
+    p += len;
+  }
+  return {};
+}
+}  // namespace
+
+std::string RexNet::ShownNameLocked(const RexNetPeerId& peer, const std::string& online, bool is_friend) {
+  if (is_friend) {
+    if (auto it = presence_.find(online); it != presence_.end() && !it->second.display_name.empty()) {
+      return it->second.display_name;
+    }
+    if (auto it = friend_names_.find(online); it != friend_names_.end() && !it->second.empty()) {
+      return it->second;
+    }
+  }
+  return Pseudonym(peer);
+}
+
+void RexNet::WatchTitle(uint32_t title_id) { rexnet_watch_title(handle_, title_id); }
+
+std::vector<RexNet::PlayerElsewhere> RexNet::SnapshotPlayersElsewhere() {
+  // Hearsay, refreshed as it is passed on: the core forgets after as long.
+  constexpr auto kForget = std::chrono::seconds(180);
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard lock(mutex_);
+  std::erase_if(elsewhere_, [&](const auto& entry) { return now - entry.second.last_seen > kForget; });
+  std::vector<PlayerElsewhere> out;
+  out.reserve(elsewhere_.size());
+  for (const auto& [online, entry] : elsewhere_) {
+    // Seen here since: they changed games.
+    if (!shard_members_.contains(online)) {
+      out.push_back(entry.player);
+    }
+  }
+  return out;
+}
+
 std::vector<RexNet::ShardMember> RexNet::SnapshotShardMembers() {
   // Peers beat every PRESENCE_HEARTBEAT (30 s) in rexnet-core. There is no
   // leave message -- a peer that crashes or walks out simply stops -- so
@@ -2486,6 +2542,7 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
       }
       if (p < end) {
         member.rich.assign(p, end);
+        member.status = StatusIn(member.rich);
       }
 
       uint8_t key[20];
@@ -2497,19 +2554,7 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
         // theirs from the presence/friend-name tables; everyone else
         // gets a pseudonym, resolved here so no caller can leak one.
         member.is_friend = friends_.contains(online);
-        if (member.is_friend) {
-          if (auto it = presence_.find(online); it != presence_.end()) {
-            member.display_name = it->second.display_name;
-          }
-          if (member.display_name.empty()) {
-            if (auto it = friend_names_.find(online); it != friend_names_.end()) {
-              member.display_name = it->second;
-            }
-          }
-        }
-        if (member.display_name.empty()) {
-          member.display_name = Pseudonym(event.peer);
-        }
+        member.display_name = ShownNameLocked(event.peer, online, member.is_friend);
         const bool is_new = !shard_members_.contains(online);
         const std::string shown = member.display_name;
         const uint8_t state = member.state;
@@ -2524,6 +2569,21 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
                       shard_members_.size());
         }
       }
+      break;
+    }
+    case REXNET_EVENT_PLAYING_ELSEWHERE: {
+      uint8_t key[20];
+      OnlineKey(event.peer, key);
+      const std::string online(reinterpret_cast<const char*>(key), 20);
+      std::lock_guard lock(mutex_);
+      PlayerElsewhere player;
+      player.peer = event.peer;
+      player.is_friend = friends_.contains(online);
+      player.display_name = ShownNameLocked(event.peer, online, player.is_friend);
+      player.state = event.flag;
+      player.title_id = event.virtual_ip;
+      elsewhere_[online] = ElsewhereEntry{
+          std::move(player), std::chrono::steady_clock::now() - std::chrono::seconds(event.port)};
       break;
     }
     case REXNET_EVENT_SESSION_FOUND: {
@@ -2587,7 +2647,21 @@ void RexNet::HandleEvent(const RexNetEvent& event) {
     }
     case REXNET_EVENT_EXTERNAL_ADDRESS: {
       std::string endpoint(reinterpret_cast<const char*>(event.data), event.data_len);
+      constexpr std::string_view kGoneHint = "gone ";
       constexpr std::string_view kRelayHint = "relay ";
+      if (endpoint.starts_with(kGoneHint)) {
+        endpoint.erase(0, kGoneHint.size());
+        REXNET_INFO("endpoint {} no longer reaches us", endpoint);
+        std::lock_guard lock(mutex_);
+        if (public_endpoints_.erase(endpoint) != 0) {
+          join_secret_dirty_ = true;
+        } else if (endpoint.starts_with(kRelayHint) &&
+                   endpoint.compare(kRelayHint.size(), std::string::npos, relay_endpoint_) == 0) {
+          relay_endpoint_.clear();
+          join_secret_dirty_ = true;
+        }
+        break;
+      }
       if (endpoint.starts_with(kRelayHint)) {
         endpoint.erase(0, kRelayHint.size());
         REXNET_INFO("relay endpoint {} (the invite's way in while no direct one is confirmed)",

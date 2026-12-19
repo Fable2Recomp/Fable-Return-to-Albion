@@ -54,6 +54,9 @@ public static class NetBridge
 		/// <see cref="DeclineInvite"/>.
 		/// </summary>
 		AskToJoin = 7,
+
+		/// <summary>Send this peer a friend request: a player the shard shows, whose code we do not hold.</summary>
+		AddFriend = 8,
 	}
 
 	/// <summary>Our own identity, or null when RexNet is off or not up yet.</summary>
@@ -109,6 +112,23 @@ public static class NetBridge
 		try
 		{
 			return RefiiNetSetPlayerStatus(status) != 0;
+		}
+		catch (DllNotFoundException)
+		{
+			return false;
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return false;
+		}
+	}
+
+	/// <summary>Asks the node to keep a list of who is playing another title. False while it is not up.</summary>
+	public static bool WatchTitle(uint titleId)
+	{
+		try
+		{
+			return RefiiNetWatchTitle(titleId) != 0;
 		}
 		catch (DllNotFoundException)
 		{
@@ -233,9 +253,15 @@ public static class NetBridge
 	/// <summary>This node: its peer id, the shard it is in (empty outside one), its virtual address and the title.</summary>
 	public readonly record struct NetworkSelf(string PeerId, string ShardId, uint VirtualIp, uint TitleId);
 
-	/// <summary>A member of our shard. State: 0 offline, 1 online, 2 in game, 3 joinable.</summary>
+	/// <summary>
+	/// A member of our shard. State: 0 offline, 1 online, 2 in game, 3 joinable. Status: what they state about
+	/// themselves, as sent: another player's text, drawn only when it is one of ours.
+	/// </summary>
 	public readonly record struct ShardMember(
-		string PeerId, string Name, bool IsFriend, int State, bool HasSession, string SessionId);
+		string PeerId, string Name, bool IsFriend, int State, bool HasSession, string SessionId, string Status = "");
+
+	/// <summary>A player of another title we watch (<see cref="WatchTitle"/>). State as <see cref="ShardMember"/>.</summary>
+	public readonly record struct OtherPlayer(string PeerId, string Name, bool IsFriend, int State, uint TitleId);
 
 	/// <summary>A peer holding a virtual address. Status: 0 idle, 1 pending, 2 connected, 3 lost.</summary>
 	public readonly record struct Link(
@@ -250,7 +276,8 @@ public static class NetBridge
 		uint RttMs);
 
 	/// <summary>The node's view of the network.</summary>
-	public sealed record NetworkView(NetworkSelf Self, List<ShardMember> Shard, List<Link> Links);
+	public sealed record NetworkView(
+		NetworkSelf Self, List<ShardMember> Shard, List<OtherPlayer> Others, List<Link> Links);
 
 	/// <summary>The node's own view of RexNet, or null with no node up.</summary>
 	public static NetworkView? Network()
@@ -269,6 +296,7 @@ public static class NetBridge
 
 		NetworkSelf? self = null;
 		var shard = new List<ShardMember>();
+		var others = new List<OtherPlayer>();
 		var links = new List<Link>();
 		foreach (string line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
 		{
@@ -278,8 +306,11 @@ public static class NetBridge
 				case "self" when f.Length == 5:
 					self = new NetworkSelf(f[1], f[2], Num(f[3]), Num(f[4]));
 					break;
-				case "shard" when f.Length == 7:
-					shard.Add(new ShardMember(f[1], f[2], f[3] == "1", (int)Num(f[4]), f[5] == "1", f[6]));
+				case "shard" when f.Length == 8:
+					shard.Add(new ShardMember(f[1], f[2], f[3] == "1", (int)Num(f[4]), f[5] == "1", f[6], f[7]));
+					break;
+				case "other" when f.Length == 6:
+					others.Add(new OtherPlayer(f[1], f[2], f[3] == "1", (int)Num(f[4]), Num(f[5])));
 					break;
 				case "link" when f.Length == 10:
 					links.Add(new Link(
@@ -288,7 +319,7 @@ public static class NetBridge
 			}
 		}
 
-		return self is { } own ? new NetworkView(own, shard, links) : null;
+		return self is { } own ? new NetworkView(own, shard, others, links) : null;
 	}
 
 	public static List<Request> Requests()
@@ -706,6 +737,49 @@ public static class NetBridge
 			: Encoding.UTF8.GetString(buffer, 0, (int)written);
 	}
 
+	/// <summary>
+	/// An invitation to our game as text (<c>REXI-…</c>), or null while none is hosted. It carries the way in as it is
+	/// now and the token that admits its holder, so whoever is handed it joins without another yes.
+	/// </summary>
+	public static string? InviteCode()
+	{
+		var buffer = new byte[256];
+		uint written;
+		try
+		{
+			written = RefiiNetInviteCode(buffer, (uint)buffer.Length);
+		}
+		catch (DllNotFoundException)
+		{
+			return null;
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return null;
+		}
+
+		return written == 0 || written > buffer.Length
+			? null
+			: Encoding.UTF8.GetString(buffer, 0, (int)written);
+	}
+
+	/// <summary>Joins the game an invitation code names; false when it is not one, or is another title's.</summary>
+	public static bool JoinByCode(string code)
+	{
+		try
+		{
+			return RefiiNetJoinByCode(code) == 1;
+		}
+		catch (DllNotFoundException)
+		{
+			return false;
+		}
+		catch (EntryPointNotFoundException)
+		{
+			return false;
+		}
+	}
+
 	private static uint Num(string text) => uint.TryParse(text, out uint value) ? value : 0u;
 
 	private static bool Call(Func<int> entry)
@@ -805,6 +879,9 @@ public static class NetBridge
 	private static extern int RefiiNetSendPlayerSignal(int id);
 
 	[DllImport(Library)]
+	private static extern int RefiiNetWatchTitle(uint titleId);
+
+	[DllImport(Library)]
 	private static extern uint RefiiNetRequests(byte[] outText, uint capacity);
 
 	[DllImport(Library)]
@@ -854,6 +931,12 @@ public static class NetBridge
 
 	[DllImport(Library)]
 	private static extern uint RefiiNetOwnSession(byte[] outText, uint capacity);
+
+	[DllImport(Library)]
+	private static extern uint RefiiNetInviteCode(byte[] outText, uint capacity);
+
+	[DllImport(Library)]
+	private static extern int RefiiNetJoinByCode([MarshalAs(UnmanagedType.LPUTF8Str)] string code);
 
 	[DllImport(Library)]
 	private static extern void RefiiNetDiscordActivity([MarshalAs(UnmanagedType.LPUTF8Str)] string details, [MarshalAs(UnmanagedType.LPUTF8Str)] string state, int joinable);

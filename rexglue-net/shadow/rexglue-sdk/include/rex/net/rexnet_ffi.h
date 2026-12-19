@@ -159,6 +159,12 @@
 #define REXNET_EVENT_JOIN_ASKED 28
 
 /**
+ * Somebody is playing a title we watch: peer, title id in `virtual_ip`, state
+ * in `flag`, seconds since they were heard there in `port`.
+ */
+#define REXNET_EVENT_PLAYING_ELSEWHERE 29
+
+/**
  * Return codes of the `-> int32_t` entry points: the call is non-blocking,
  * so this says only whether the command was taken, never how it went.
  */
@@ -549,6 +555,15 @@ void rexnet_stream_close(struct RexNetHandle *handle, uint64_t stream_id);
  * `handle` from [`rexnet_init`].
  */
 void rexnet_shard_enable(struct RexNetHandle *handle, uint16_t cap);
+
+/**
+ * Keep a list of who is playing this other title (§17.3); they arrive as
+ * PLAYING_ELSEWHERE events. Our own title is ignored.
+ *
+ * # Safety
+ * `handle` from [`rexnet_init`].
+ */
+void rexnet_watch_title(struct RexNetHandle *handle, uint32_t title_id);
 
 /**
  * Enter the shard with this 16-byte id outright: an invite carried it, so

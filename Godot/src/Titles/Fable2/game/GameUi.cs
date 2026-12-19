@@ -8843,6 +8843,27 @@ public partial class GameUi : Node, IGameTitleUi
 					Engine_UiNetworkSource.LetIn(argument, Time.GetTicksMsec()), argument));
 				break;
 
+			case "invitecode":
+				Engine_UiNetworkSource.Say(Refii.Text.Engine_OwnWords.Say(Engine_UiNetworkSource.CopyInviteCode()));
+				break;
+
+			case "joincode":
+				if (ConfirmLeavingGame(command, argument))
+				{
+					Engine_UiNetworkSource.Say(Refii.Text.Engine_OwnWords.Say(Engine_UiNetworkSource.JoinByClipboard()));
+				}
+
+				break;
+
+			case "befriend":
+				// What became of it is said on the player's own page (Engine_UiNetworkSource.Detail).
+				if (Engine_UiNetworkSource.Befriend(argument) is { } unsent)
+				{
+					Engine_UiNetworkSource.Say(Refii.Text.Engine_OwnWords.Say(unsent));
+				}
+
+				break;
+
 			case "invite":
 				// THE HOST OFFERS: the friend is told and answers under their Invitations. Never into the other title.
 				Engine_UiNetworkSource.Say(Engine_UiNetworkSource.OtherGameLine(argument) ?? Refii.Text.Engine_OwnWords.Say(

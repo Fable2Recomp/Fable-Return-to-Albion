@@ -621,10 +621,23 @@ class RexNet {
     std::array<uint8_t, 16> session_id{};
     /// Per-title ambient KVs, exactly as the sender packed them.
     std::vector<uint8_t> rich;
+    std::string status;  // what they state about themselves (kRichKeyPlayerStatus)
   };
   /// Live shard roster, freshest first. Excludes members not heard from
   /// within the liveness window.
   std::vector<ShardMember> SnapshotShardMembers();
+
+  /// Keep a list of who is playing another title. Seen and befriended, never joined.
+  void WatchTitle(uint32_t title_id);
+  struct PlayerElsewhere {
+    RexNetPeerId peer;
+    std::string display_name;  // as ShardMember::display_name
+    bool is_friend = false;
+    uint8_t state = 0;  // as ShardMember::state
+    uint32_t title_id = 0;
+  };
+  /// The players of the watched titles heard in their own shards lately, by peer.
+  std::vector<PlayerElsewhere> SnapshotPlayersElsewhere();
 
   /// Raw handle for shim code that needs FFI calls not yet wrapped.
   RexNetHandle* handle() { return handle_; }
@@ -727,6 +740,13 @@ class RexNet {
     std::chrono::steady_clock::time_point last_seen;
   };
   std::unordered_map<std::string, ShardMemberEntry> shard_members_;
+  struct ElsewhereEntry {
+    PlayerElsewhere player;
+    std::chrono::steady_clock::time_point last_seen;
+  };
+  std::map<std::string, ElsewhereEntry> elsewhere_;
+  /// The name a player is shown by (§17.2): a friend's own, else a pseudonym.
+  std::string ShownNameLocked(const RexNetPeerId& peer, const std::string& online, bool is_friend);
   std::unordered_map<std::string, RexNetPeerId> friends_;
   // Peers with a live libp2p control connection (by 20-byte online key).
   std::unordered_map<std::string, bool> control_linked_;

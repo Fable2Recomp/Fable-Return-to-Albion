@@ -38,7 +38,7 @@ public class NetworkWordsTests
 			AssertThat(Engine_OwnWords.Shared.Has(key)).OverrideFailureMessage(key).IsTrue();
 		}
 
-		AssertThat(Engine_UiNetworkWords.Keys.Count).IsEqual(119);
+		AssertThat(Engine_UiNetworkWords.Keys.Count).IsEqual(133);
 	}
 
 	[TestCase]

@@ -420,9 +420,11 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiNetFriends(char* out, uint32_t capacity) {
 
 /// The node's view of the network, one record per line, the first field naming the record:
 ///   `self \t peerId \t shardId \t virtualIp \t titleId` — shardId is empty outside a shard;
-///   `shard \t peerId \t name \t friend \t state \t hasSession \t sessionId` — a member of our
-///       shard heard within the liveness window (state: 0 offline, 1 online, 2 in game,
-///       3 joinable);
+///   `shard \t peerId \t name \t friend \t state \t hasSession \t sessionId \t status` — a member
+///       of our shard heard within the liveness window (state: 0 offline, 1 online, 2 in game,
+///       3 joinable; status: what they state about themselves, may be empty);
+///   `other \t peerId \t name \t friend \t state \t titleId` — a player of a title we watch
+///       (`RefiiNetWatchTitle`);
 ///   `link \t peerId \t name \t virtualIp \t status \t degraded \t control \t friend \t relay
 ///       \t rttMs` — a peer with a virtual address (status: 0 idle, 1 pending, 2 connected,
 ///       3 lost; rttMs 0 when unmeasured).
@@ -453,7 +455,16 @@ REFII_HOST_ABI_EXPORT uint32_t RefiiNetNetwork(char* out, uint32_t capacity) {
         FieldNum(text, member.is_friend ? 1u : 0u, '\t');
         FieldNum(text, member.state, '\t');
         FieldNum(text, member.has_session ? 1u : 0u, '\t');
-        Field(text, member.has_session ? HexOf(member.session_id) : std::string(), '\n');
+        Field(text, member.has_session ? HexOf(member.session_id) : std::string(), '\t');
+        Field(text, member.status, '\n');
+    }
+    for (const rex::net::RexNet::PlayerElsewhere& player : net->SnapshotPlayersElsewhere()) {
+        Field(text, "other", '\t');
+        Field(text, PeerText(player.peer), '\t');
+        Field(text, player.display_name, '\t');
+        FieldNum(text, player.is_friend ? 1u : 0u, '\t');
+        FieldNum(text, player.state, '\t');
+        FieldNum(text, player.title_id, '\n');
     }
 
     if (!NetStillUp(net)) {
@@ -658,6 +669,22 @@ REFII_HOST_ABI_EXPORT int RefiiNetSetPlayerStatus(const char* status) {
     return 1;
 #else
     (void)status;
+    return 0;
+#endif
+}
+
+/// Keeps a list of who is playing another title (the `other` rows of `RefiiNetNetwork`).
+/// 1 when the node took it.
+REFII_HOST_ABI_EXPORT int RefiiNetWatchTitle(uint32_t titleId) {
+#if defined(REXGLUE_ENABLE_REXNET)
+    rex::net::RexNet* net = Net();
+    if (net == nullptr) {
+        return 0;
+    }
+    net->WatchTitle(titleId);
+    return 1;
+#else
+    (void)titleId;
     return 0;
 #endif
 }
@@ -1017,6 +1044,8 @@ REFII_HOST_ABI_EXPORT int RefiiNetAddFriendByCode(const char* code, const char* 
 
 namespace {
 
+constexpr const char* kInviteCodePrefix = "REXI-";
+
 const char* PeerActionName(int action) {
     switch (action) {
         case 0: return "accept request";
@@ -1027,6 +1056,7 @@ const char* PeerActionName(int action) {
         case 5: return "invite";
         case 6: return "join";
         case 7: return "ask to join";
+        case 8: return "send friend request";
         default: return "unknown action";
     }
 }
@@ -1051,6 +1081,7 @@ int PeerActionRun(const char* peer_text, int action, const char*& why) {
         case 2: net->FriendRemove(peer); return 1;
         case 4: net->DeclineInvite(peer); return 1;
         case 5: net->SendInvite(peer); return 1;
+        case 8: net->FriendRequest(peer, std::string()); return 1;
         case 7: {
             // ALREADY IN THEIR GAME: the same test as action 6's refusal; nothing is sent, and 2 tells
             // the shell why (`NetBridge.AlreadyInTheirGame`).
@@ -1177,7 +1208,8 @@ int PeerActionRun(const char* peer_text, int action, const char*& why) {
 /// `action`: 0 accept request, 1 dismiss request, 2 remove friend, 3 accept invite,
 /// 4 decline invite, 5 invite this peer to our session, 6 join this peer's session (a friend's
 /// from their presence, anyone else's from the shard beat their orb rides on), 7 ask this peer to
-/// invite us (their yes is an invite the node accepts for us; 5 answers a peer's ask yes, 4 no).
+/// invite us (their yes is an invite the node accepts for us; 5 answers a peer's ask yes, 4 no),
+/// 8 send this peer a friend request (no code needed: the shard states their peer id).
 ///
 /// Returns 1 done, 0 refused; 7 returns 2 when the guest is already in that peer's session (nothing sent).
 ///
@@ -1264,6 +1296,35 @@ REFII_HOST_ABI_EXPORT int RefiiNetJoinSession(const char* peer_text, uint32_t ti
     (void)peer_text;
     (void)title_id;
     (void)session_hex;
+    return 0;
+#endif
+}
+
+/// An invitation to our game as text a player can send by any means: `REXI-` and the join material Discord
+/// carries (host, session, shard, the way in now, and the token that admits its holder). 0 with no session.
+REFII_HOST_ABI_EXPORT uint32_t RefiiNetInviteCode(char* out, uint32_t capacity) {
+#if defined(REXGLUE_ENABLE_REXNET)
+    rex::net::RexNet* net = Net();
+    const std::string material = net != nullptr ? net->JoinSecret() : std::string();
+    return material.empty() ? 0 : Emit(kInviteCodePrefix + material, out, capacity);
+#else
+    (void)out;
+    (void)capacity;
+    return 0;
+#endif
+}
+
+/// Joins the game an invitation code names. 0 when the text is not one, or names another title's game.
+REFII_HOST_ABI_EXPORT int RefiiNetJoinByCode(const char* code) {
+#if defined(REXGLUE_ENABLE_REXNET)
+    rex::net::RexNet* net = Net();
+    const std::string_view text = code != nullptr ? code : "";
+    if (net == nullptr || !text.starts_with(kInviteCodePrefix)) {
+        return 0;
+    }
+    return net->JoinFromSecret(std::string(text.substr(std::string_view(kInviteCodePrefix).size()))) ? 1 : 0;
+#else
+    (void)code;
     return 0;
 #endif
 }

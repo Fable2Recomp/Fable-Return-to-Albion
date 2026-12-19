@@ -22,9 +22,14 @@ public static class Engine_UiPlayerPages
 	private const string FriendRow = "friend:";
 	private const string InviteRow = "invite:";
 	private const string GameRow = "game:";
+	private const string PlayerRow = "player:";
+
+	/// <summary>A player of another title: befriended, never invited or joined.</summary>
+	private const string OtherRow = "otherplayer:";
 
 	/// <summary>The book's second row per friend ("Invite to my game"): the book's own, never a page row here.</summary>
 	private const string InviteFriendRow = "invitefriend:";
+	private const string BefriendRow = "befriend:";
 	private const string NoneRow = "none:";
 
 	/// <summary>The peer a row names, or empty for a placeholder.</summary>
@@ -41,21 +46,23 @@ public static class Engine_UiPlayerPages
 
 	/// <summary>
 	/// The rows of <paramref name="page"/>. The invite picker and the party: the friends (an offline one
-	/// ghosted, as the book has it). The sessions: the invitations first (an accept), then the book's games list
-	/// (<see cref="Engine_UiNetworkSource.Games"/>: friends whose presence states a session of this title, and what
-	/// the last search found) and nothing else — a friend who states no session, or whose presence never reaches
-	/// us (one who has not added us back), has no game to join. A on a game ASKS to join
-	/// (<see cref="NetBridge.Act.AskToJoin"/>: the host's player answers), never a direct join. A page with
+	/// ghosted, as the book has it), then the other players online. The sessions: the invitations first (an accept), then the book's games list
+	/// (<see cref="Engine_UiNetworkSource.Games"/>: hosts among the friends and the players online, and what the
+	/// last search found), then the players online with no game up, whom A sends a friend request — a friend who
+	/// states no session, or whose presence never reaches us (one who has not added us back), has no game to join.
+	/// A on a game ASKS to join (<see cref="NetBridge.Act.AskToJoin"/>: the host's player answers), never a direct join. A page with
 	/// nothing to list keeps the book's placeholder, so it never opens on no row.
 	/// </summary>
 	public static List<Engine_UiMenuSources.Row> Rows(NetBridge.PlayerPageKind page,
 		IReadOnlyList<Engine_UiMenuSources.Row> friends, IReadOnlyList<Engine_UiMenuSources.Row> invites,
-		IReadOnlyList<Engine_UiMenuSources.Row> games)
+		IReadOnlyList<Engine_UiMenuSources.Row> games, IReadOnlyList<Engine_UiMenuSources.Row> players)
 	{
 		var rows = new List<Engine_UiMenuSources.Row>();
 		if (page is NetBridge.PlayerPageKind.Invite or NetBridge.PlayerPageKind.Party)
 		{
 			Take(rows, friends, null);
+			Take(rows, players, null);
+			rows.RemoveAll(row => row.Name.StartsWith(OtherRow, System.StringComparison.Ordinal));
 			return Placeheld(rows, friends);
 		}
 
@@ -67,6 +74,7 @@ public static class Engine_UiPlayerPages
 		var listed = new HashSet<string>(System.StringComparer.Ordinal);
 		Take(rows, invites, listed);
 		Take(rows, games, listed);
+		Take(rows, players, listed);
 		return Placeheld(rows, games);
 	}
 
@@ -83,7 +91,10 @@ public static class Engine_UiPlayerPages
 
 		if (page is NetBridge.PlayerPageKind.Invite or NetBridge.PlayerPageKind.Party)
 		{
-			return rowName.StartsWith(FriendRow, System.StringComparison.Ordinal) ? NetBridge.Act.Invite : null;
+			return rowName.StartsWith(FriendRow, System.StringComparison.Ordinal) ||
+				rowName.StartsWith(PlayerRow, System.StringComparison.Ordinal)
+					? NetBridge.Act.Invite
+					: null;
 		}
 
 		if (page != NetBridge.PlayerPageKind.Sessions)
@@ -96,6 +107,12 @@ public static class Engine_UiPlayerPages
 			return NetBridge.Act.AcceptInvite;
 		}
 
+		if (rowName.StartsWith(PlayerRow, System.StringComparison.Ordinal) ||
+			rowName.StartsWith(OtherRow, System.StringComparison.Ordinal))
+		{
+			return NetBridge.Act.AddFriend;
+		}
+
 		return rowName.StartsWith(GameRow, System.StringComparison.Ordinal) ||
 			rowName.StartsWith(FriendRow, System.StringComparison.Ordinal)
 				? NetBridge.Act.AskToJoin
@@ -104,16 +121,17 @@ public static class Engine_UiPlayerPages
 
 	/// <summary>
 	/// The book row whose description says what <paramref name="act"/> on <paramref name="rowName"/> does: an
-	/// invite is the book's "Invite to my game" row for that friend (its own row asks to join); every other row
-	/// is its own.
+	/// invite is the book's "Invite to my game" row for that player (their own row asks to join, or to be friends);
+	/// every other row is its own.
 	/// </summary>
 	public static string DescribedBy(NetBridge.Act? act, string rowName) =>
-		act == NetBridge.Act.Invite && rowName.StartsWith(FriendRow, System.StringComparison.Ordinal)
+		act == NetBridge.Act.Invite
 			? InviteFriendRow + PeerOf(rowName)
 			: rowName;
 
 	private static bool IsBookOnly(string rowName) =>
-		rowName.StartsWith(InviteFriendRow, System.StringComparison.Ordinal);
+		rowName.StartsWith(InviteFriendRow, System.StringComparison.Ordinal) ||
+		rowName.StartsWith(BefriendRow, System.StringComparison.Ordinal);
 
 	/// <summary>The rows of <paramref name="from"/> that name a peer, each peer once.</summary>
 	private static void Take(List<Engine_UiMenuSources.Row> into, IReadOnlyList<Engine_UiMenuSources.Row> from,

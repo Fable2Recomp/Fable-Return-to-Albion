@@ -96,6 +96,12 @@ fn host_a_game(node: &EngineHandles, id: u8) {
     });
 }
 
+/// Let `partner` into the game: addresses are pinned by a game in progress, which
+/// an empty hosted session is not.
+fn play_with(node: &EngineHandles, partner: &EngineHandles) {
+    let _ = node.cmd_tx.send(Command::InviteReply { peer: partner.peer_id, accept: true });
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hosting_node_enters_the_existing_shard_and_keeps_its_address() {
     let dir_a = tempdir();
@@ -113,6 +119,7 @@ async fn a_hosting_node_enters_the_existing_shard_and_keeps_its_address() {
     // The host opens its game BEFORE it looks for a shard: placement used to be
     // deferred for as long as the game lasted.
     host_a_game(&host, 0xA1);
+    play_with(&host, &other);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut seen = Vec::new();
     own_addresses(&mut host, &mut seen);
@@ -143,6 +150,8 @@ async fn two_hosting_nodes_in_two_shards_still_converge() {
     // Both host, then both look at once: the split-brain case with both pinned.
     host_a_game(&a, 0xA2);
     host_a_game(&b, 0xB2);
+    play_with(&a, &b);
+    play_with(&b, &a);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (mut seen_a, mut seen_b) = (Vec::new(), Vec::new());
     own_addresses(&mut a, &mut seen_a);

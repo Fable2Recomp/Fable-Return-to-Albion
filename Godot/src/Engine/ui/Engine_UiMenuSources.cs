@@ -127,6 +127,7 @@ public static class Engine_UiMenuSources
 			// The shell's own screen: mods from the load order on disk, the rest from the live
 			// RexNet node. No guest screen backs any of them.
 			[Engine_UiNetworkSource.ModsSource] = Engine_UiNetworkSource.Mods,
+			[Engine_UiNetworkSource.PlayersSource] = Engine_UiNetworkSource.Players,
 			[Engine_UiNetworkSource.FriendsSource] = Engine_UiNetworkSource.Friends,
 			[Engine_UiNetworkSource.RequestsSource] = Engine_UiNetworkSource.Requests,
 			[Engine_UiNetworkSource.InvitesSource] = Engine_UiNetworkSource.Invites,

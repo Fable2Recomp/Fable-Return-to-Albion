@@ -247,6 +247,9 @@ pub const REXNET_EVENT_INVITE_FAILED: u32 = 27;
 /// virtual_ip = their title id. Answer with rexnet_send_invite (yes) or
 /// rexnet_invite_reply(.., false) (no).
 pub const REXNET_EVENT_JOIN_ASKED: u32 = 28;
+/// Somebody is playing a title we watch: peer, title id in `virtual_ip`, state
+/// in `flag`, seconds since they were heard there in `port`.
+pub const REXNET_EVENT_PLAYING_ELSEWHERE: u32 = 29;
 
 /// Rust-side view of the same numbering.
 #[repr(u32)]
@@ -281,6 +284,7 @@ pub enum RexNetEventKind {
     FriendDelivered = REXNET_EVENT_FRIEND_DELIVERED,
     InviteFailed = REXNET_EVENT_INVITE_FAILED,
     JoinAsked = REXNET_EVENT_JOIN_ASKED,
+    PlayingElsewhere = REXNET_EVENT_PLAYING_ELSEWHERE,
 }
 
 /// Return codes of the `-> int32_t` entry points: the call is non-blocking,
@@ -479,6 +483,13 @@ fn fill_event(out: &mut RexNetEvent, event: Event) {
             out.peer = RexNetPeerId::from_peer(&peer);
             out.virtual_ip = title_id; // repurposed: title id
             set_data(out, &session_id);
+        }
+        Event::PlayingElsewhere { peer, title_id, state, age } => {
+            out.kind = RexNetEventKind::PlayingElsewhere as u32;
+            out.peer = RexNetPeerId::from_peer(&peer);
+            out.virtual_ip = title_id; // repurposed: title id
+            out.flag = state;
+            out.port = age; // repurposed: seconds
         }
         Event::JoinAsked { peer, title_id } => {
             out.kind = RexNetEventKind::JoinAsked as u32;
@@ -1175,6 +1186,18 @@ pub unsafe extern "C" fn rexnet_stream_close(handle: *mut RexNetHandle, stream_i
 pub unsafe extern "C" fn rexnet_shard_enable(handle: *mut RexNetHandle, cap: u16) {
     with_handle(handle, |h| {
         let _ = h.cmd_tx.send(Command::ShardEnable { cap });
+    });
+}
+
+/// Keep a list of who is playing this other title (§17.3); they arrive as
+/// PLAYING_ELSEWHERE events. Our own title is ignored.
+///
+/// # Safety
+/// `handle` from [`rexnet_init`].
+#[no_mangle]
+pub unsafe extern "C" fn rexnet_watch_title(handle: *mut RexNetHandle, title_id: u32) {
+    with_handle(handle, |h| {
+        let _ = h.cmd_tx.send(Command::WatchTitle { title_id });
     });
 }
 

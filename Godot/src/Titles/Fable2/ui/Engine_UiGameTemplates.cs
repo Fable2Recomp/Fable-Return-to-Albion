@@ -813,6 +813,12 @@ public static class Engine_UiGameTemplates
           "hostOnly": true
         },
         {
+          "name": "Players Online",
+          "tag": "REFII_MP_PLAYERS",
+          "source": "players",
+          "hostOnly": true
+        },
+        {
           "name": "Friends",
           "tag": "REFII_MP_FRIENDS",
           "source": "friends",

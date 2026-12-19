@@ -30,6 +30,7 @@ public static class Engine_UiNetworkSource
 
 	public const string InvitesSource = "invites";
 	public const string GamesSource = "games";
+	public const string PlayersSource = "players";
 
 	/// <summary>Every subject in one list, for the multiplayer book.</summary>
 	public const string AllSource = "multiplayer";
@@ -38,17 +39,19 @@ public static class Engine_UiNetworkSource
 	public const string HostingSource = "hosting";
 
 	/// <summary>
-	/// The four subjects that get a page of their own, in list order: the row's name (its identity,
+	/// The subjects that get a page of their own, in list order: the row's name (its identity,
 	/// never shown: <see cref="IsGroupName"/>) and the key its label is drawn from (<see cref="Refii.Text.Engine_OwnWords"/>).
 	/// </summary>
 	public static readonly (string Source, string Title, string Tag)[] Pages =
 	{
+		(PlayersSource, "Players Online", "REFII_MP_PLAYERS"),
 		(FriendsSource, "Friends", "REFII_MP_FRIENDS"),
 		(RequestsSource, "Friend Requests", "REFII_MP_FRIEND_REQUESTS"),
 		(InvitesSource, "Invitations", "REFII_MP_INVITATIONS"),
 		(GamesSource, "Games", "REFII_MP_GAMES"),
 	};
 
+	private const string PlayersGroup = "Players Online";
 	private const string FriendsGroup = "Friends";
 	private const string RequestsGroup = "Friend Requests";
 	private const string InvitesGroup = "Invitations";
@@ -56,7 +59,7 @@ public static class Engine_UiNetworkSource
 
 	/// <summary>Is this the name of one of the book's group headers?</summary>
 	public static bool IsGroupName(string name) =>
-		name is FriendsGroup or RequestsGroup or InvitesGroup or GamesGroup;
+		name is PlayersGroup or FriendsGroup or RequestsGroup or InvitesGroup or GamesGroup;
 
 	/// <summary>Command prefix a row dispatches with; the suffix is the verb and its argument.</summary>
 	public const string CommandPrefix = "Net:";
@@ -106,6 +109,7 @@ public static class Engine_UiNetworkSource
 	{
 		Cached.Clear();
 		_friendsAt = 0;
+		_shardAt = 0;
 	}
 
 	/// <summary>
@@ -125,6 +129,38 @@ public static class Engine_UiNetworkSource
 		_friendsAt = now;
 		return _friends;
 	}
+
+	/// <summary>The players of our shard who are not friends, read at most once per <see cref="FreshMs"/>.</summary>
+	private static List<NetBridge.ShardMember> Strangers()
+	{
+		ReadShard();
+		return _strangers;
+	}
+
+	/// <summary>The players of other titles who are not friends, off the same read.</summary>
+	private static List<NetBridge.OtherPlayer> Elsewhere()
+	{
+		ReadShard();
+		return _elsewhere;
+	}
+
+	private static void ReadShard()
+	{
+		ulong now = Godot.Time.GetTicksMsec();
+		if (_shardAt == 0 || now - _shardAt >= FreshMs)
+		{
+			NetBridge.NetworkView? view = NetBridge.Network();
+			_strangers = view is null ? new() : Engine_UiPlayersOnline.Strangers(view.Shard);
+			_elsewhere = view is null ? new() : Engine_UiPlayersOnline.Elsewhere(view.Others);
+			_shardAt = now;
+		}
+	}
+
+	private static List<NetBridge.OtherPlayer> _elsewhere = new();
+
+	private static List<NetBridge.ShardMember> _strangers = new();
+
+	private static ulong _shardAt;
 
 	private static List<NetBridge.Friend> _friends = new();
 
@@ -258,33 +294,91 @@ public static class Engine_UiNetworkSource
 		return rows;
 	}
 
+	/// <summary>
+	/// Everybody on our shard who is not a friend. A asks to join the one whose game is up, and sends the others a
+	/// friend request; the rows under a player are whatever else can be done.
+	/// </summary>
+	public static IReadOnlyList<Engine_UiMenuSources.Row> Players(string argument) =>
+		Fresh("Players", BuildPlayers);
+
+	private static IReadOnlyList<Engine_UiMenuSources.Row> BuildPlayers()
+	{
+		var rows = new List<Engine_UiMenuSources.Row>();
+		bool hosting = HostsSession;
+		int listed = 0;
+		foreach (NetBridge.ShardMember player in Strangers())
+		{
+			if (++listed > Engine_UiPlayersOnline.MostListed)
+			{
+				break;
+			}
+
+			string state = Engine_UiNetworkWords.PlayerState(player.HasSession, player.Status);
+			rows.Add(Row(
+				$"player:{player.PeerId}",
+				$"{Named(player.PeerId)} — {state}",
+				$"{CommandPrefix}{(player.HasSession ? "ask" : "befriend")}:{player.PeerId}"));
+			if (player.HasSession)
+			{
+				rows.Add(Row(
+					$"befriend:{player.PeerId}", Words("REFII_MP_ADD_AS_FRIEND"),
+					$"{CommandPrefix}befriend:{player.PeerId}"));
+			}
+
+			if (hosting)
+			{
+				rows.Add(Row(
+					$"invitefriend:{player.PeerId}", Words("REFII_MP_INVITE_TO_GAME"),
+					$"{CommandPrefix}invite:{player.PeerId}"));
+			}
+		}
+
+		// THE OTHER GAME'S PLAYERS, after ours: a friend request is all there is to send them.
+		foreach (NetBridge.OtherPlayer player in Elsewhere())
+		{
+			if (++listed > Engine_UiPlayersOnline.MostListed)
+			{
+				break;
+			}
+
+			rows.Add(Row(
+				$"otherplayer:{player.PeerId}",
+				$"{Named(player.PeerId)} — {Engine_UiNetworkWords.ElsewhereState(TitleName(player.TitleId))}",
+				$"{CommandPrefix}befriend:{player.PeerId}"));
+		}
+
+		Placeholder(rows, "players", Words("REFII_MP_NO_PLAYERS"));
+		return rows;
+	}
+
+	/// <summary>
+	/// A friend request to a player the shard shows; the node keeps trying until it arrives. Null when it was
+	/// handed over (the page then says what became of it), else the key of the line to say.
+	/// </summary>
+	public static string? Befriend(string peer)
+	{
+		if (!NetBridge.PeerAction(peer, NetBridge.Act.AddFriend))
+		{
+			return "REFII_MP_ASK_NOT_SENT";
+		}
+
+		Engine_UiPlayersOnline.Sent(peer);
+		RememberSent(peer, Named(peer));
+		Invalidate();
+		return null;
+	}
+
+	/// <summary>What A does for a player who is not in a game, or what became of the request already sent.</summary>
+	private static string BefriendPage(string peer) =>
+		Words(Engine_UiPlayersOnline.RequestKey(Engine_UiPlayersOnline.State(peer)) ?? "REFII_MP_ABOUT_ADD_FRIEND",
+			Named(peer));
+
 	public static IReadOnlyList<Engine_UiMenuSources.Row> Requests(string argument) =>
 		Fresh("Requests", BuildRequests);
 
 	private static IReadOnlyList<Engine_UiMenuSources.Row> BuildRequests()
 	{
 		PollNode(Godot.Time.GetTicksMsec());
-
-		// DECLINES ARRIVE HERE, on the same refresh that re-reads the requests: the node
-		// drains them on read, so this is the one place that takes them, and the add row's
-		// page is where they are said.
-		foreach (string peer in NetBridge.Delivered())
-		{
-			string who = _sentNames.TryGetValue(peer, out string? name) && name.Length != 0
-				? name
-				: Named(peer);
-			// "Sent" was the node taking it; this is the other side's acknowledgement.
-			_declinedSays = Words("REFII_MP_REQUEST_REACHED", who);
-		}
-
-		foreach (string peer in NetBridge.Declined())
-		{
-			string who = _sentNames.TryGetValue(peer, out string? name) && name.Length != 0
-				? name
-				: Named(peer);
-			_declinedSays = Words("REFII_MP_REQUEST_DECLINED", who);
-		}
-
 		var rows = new List<Engine_UiMenuSources.Row>();
 
 		// DISCORD "ASK TO JOIN", answered here or by the in-world question. The node queues each
@@ -356,12 +450,12 @@ public static class Engine_UiNetworkSource
 	}
 
 	/// <summary>
-	/// Friends who are hosting, plus whatever the last DHT sweep turned up.
+	/// Friends who are hosting, the players of our shard who are, and whatever the last DHT sweep turned up.
 	/// </summary>
 	/// <remarks>
-	/// FRIENDS FIRST AND WITHOUT A SEARCH. A friend's session arrives on their presence record,
-	/// which the node already holds, so those rows are there the moment the screen opens;
-	/// `Net:search` is only needed for public sessions from strangers.
+	/// FRIENDS FIRST, AND NEITHER NEEDS A SEARCH: a friend's session arrives on their presence record and a
+	/// stranger's public one on the shard's beat, both of which the node already holds. `Net:search` adds the public
+	/// sessions of players in no shard of ours.
 	/// </remarks>
 	public static IReadOnlyList<Engine_UiMenuSources.Row> Games(string argument) =>
 		Fresh("Games", BuildGames);
@@ -388,6 +482,18 @@ public static class Engine_UiNetworkSource
 				$"{CommandPrefix}ask:{friend.PeerId}"));
 		}
 
+		foreach (NetBridge.ShardMember player in Strangers())
+		{
+			// A host the search also found keeps the search's row, which says how many seats are open.
+			if (player.HasSession && !Found.Exists(s => s.HostPeerId == player.PeerId) && listed.Add(player.PeerId))
+			{
+				rows.Add(Row(
+					$"game:{player.PeerId}",
+					Words("REFII_MP_GAME_OF", Named(player.PeerId)),
+					$"{CommandPrefix}ask:{player.PeerId}"));
+			}
+		}
+
 		foreach (NetBridge.Session session in Found)
 		{
 			if (!listed.Add(session.HostPeerId))
@@ -404,8 +510,43 @@ public static class Engine_UiNetworkSource
 
 
 		Placeholder(rows, "games", Words("REFII_MP_NO_GAMES"));
+		rows.Add(PasteInvite);
 		return rows;
 	}
+
+	/// <summary>The row that joins the game whose invitation code is on the clipboard.</summary>
+	public static Engine_UiMenuSources.Row PasteInvite =>
+		Row(PasteInviteRow, Words("REFII_MP_PASTE_INVITE"), $"{CommandPrefix}joincode");
+
+	/// <summary>The row that copies an invitation code to our own game; ghosted while none is hosted.</summary>
+	public static Engine_UiMenuSources.Row CopyInvite =>
+		Row(CopyInviteRow, Words("REFII_MP_COPY_INVITE"), $"{CommandPrefix}invitecode", ghosted: !HostsSession);
+
+	public const string PasteInviteRow = "joincode";
+	public const string CopyInviteRow = "host:invitecode";
+
+	/// <summary>
+	/// Puts an invitation code to our game on the clipboard. The key of the line to say.
+	/// </summary>
+	public static string CopyInviteCode()
+	{
+		if (NetBridge.InviteCode() is not { } code)
+		{
+			return "REFII_MP_INVITE_NOT_HOSTING";
+		}
+
+		Godot.DisplayServer.ClipboardSet(code);
+		return "REFII_MP_INVITE_COPIED";
+	}
+
+	/// <summary>
+	/// Joins the game whose invitation code is on the clipboard: the host handed it out, so it is their yes. The
+	/// key of the line to say.
+	/// </summary>
+	public static string JoinByClipboard() =>
+		NetBridge.JoinByCode(Godot.DisplayServer.ClipboardGet().Trim())
+			? "REFII_MP_INVITE_ACCEPTED"
+			: "REFII_MP_INVITE_CODE_BAD";
 
 	/// <summary>
 	/// What the last search turned up.
@@ -490,6 +631,7 @@ public static class Engine_UiNetworkSource
 			Engine_UiNetworkWords.WhoCanJoin((int)mode, hosting),
 			$"{CommandPrefix}joinmode:{(((int)mode + 1) % 3).ToString(System.Globalization.CultureInfo.InvariantCulture)}",
 			ghosted: !hosting));
+		rows.Add(CopyInvite);
 
 		// FABLE 3'S ORB STATUS AND ORB EMOTES, over presence: what this player is here for, said to
 		// everyone who sees them, and a greeting sent to all of them.
@@ -519,6 +661,7 @@ public static class Engine_UiNetworkSource
 	private static IReadOnlyList<Engine_UiMenuSources.Row> BuildAll()
 	{
 		var rows = new List<Engine_UiMenuSources.Row>();
+		Group(rows, PlayersGroup, BuildPlayers());
 		Group(rows, FriendsGroup, BuildFriends());
 		Group(rows, RequestsGroup, BuildRequests());
 		Group(rows, InvitesGroup, BuildInvites());
@@ -550,6 +693,7 @@ public static class Engine_UiNetworkSource
 		{
 			return rowName switch
 			{
+				PlayersGroup => Words("REFII_MP_ABOUT_PLAYERS", Strangers().Count + Elsewhere().Count),
 				FriendsGroup => Words("REFII_MP_ABOUT_FRIENDS"),
 				RequestsGroup => Words("REFII_MP_ABOUT_REQUESTS"),
 				InvitesGroup => Words("REFII_MP_ABOUT_INVITES"),
@@ -563,6 +707,14 @@ public static class Engine_UiNetworkSource
 
 		switch (kind)
 		{
+			case "befriend":
+			case "otherplayer":
+				return BefriendPage(peer);
+
+			case "player" when !IsHosting(peer):
+				return BefriendPage(peer);
+
+			case "player":
 			case "friend":
 			case "game":
 				foreach (NetBridge.Friend friend in FriendList())
@@ -581,7 +733,7 @@ public static class Engine_UiNetworkSource
 						friend.Joinable, friend.Online, friend.TitleName, friend.Status, Heard(friend)));
 				}
 
-				// A game row can name a stranger's session off the last search.
+				// A game row can name a stranger's session, off the last search or the shard.
 				foreach (NetBridge.Session session in Found)
 				{
 					if (session.HostPeerId == peer)
@@ -591,7 +743,9 @@ public static class Engine_UiNetworkSource
 					}
 				}
 
-				return Words("REFII_MP_NOT_LISTED");
+				return IsHosting(peer)
+					? WithAsk(peer, Words("REFII_MP_FRIEND_HOSTING_GAME"))
+					: Words("REFII_MP_NOT_LISTED");
 
 			case "request":
 				foreach (NetBridge.Request request in NetBridge.Requests())
@@ -647,6 +801,7 @@ public static class Engine_UiNetworkSource
 				return peer switch
 				{
 					"mods" => Words("REFII_MP_NONE_MODS"),
+					"players" => Words(NetBridge.Available ? "REFII_MP_NONE_PLAYERS" : "REFII_MP_NONE_PLAYERS_OFF"),
 					"friends" => Words(NetBridge.Available ? "REFII_MP_NONE_FRIENDS" : "REFII_MP_NONE_FRIENDS_OFF"),
 					"requests" => Words("REFII_MP_NONE_REQUESTS"),
 					"invites" => Words("REFII_MP_NONE_INVITES"),
@@ -667,7 +822,7 @@ public static class Engine_UiNetworkSource
 
 	/// <summary>
 	/// Whether <paramref name="peer"/> is in a game we could ask to join: a friend whose presence states a
-	/// session, or a host the last search found.
+	/// session, a player of our shard whose beat does, or a host the last search found.
 	/// </summary>
 	public static bool IsHosting(string peer)
 	{
@@ -679,7 +834,8 @@ public static class Engine_UiNetworkSource
 			}
 		}
 
-		return Found.Exists(session => session.HostPeerId == peer);
+		return Strangers().Exists(player => player.PeerId == peer && player.HasSession) ||
+			Found.Exists(session => session.HostPeerId == peer);
 	}
 
 	/// <summary>A friend whose presence states the other title (<see cref="Engine_UiJoinAsks.OtherGame"/>).</summary>
@@ -700,13 +856,17 @@ public static class Engine_UiNetworkSource
 			}
 
 			string game = friend.TitleName.Length != 0 ? friend.TitleName
-				: System.Linq.Enumerable.FirstOrDefault(Refii.Core.Engine_Title.All, t => t.TitleId == friend.TitleId)?.Name
-					?? friend.TitleId.ToString("X8", System.Globalization.CultureInfo.InvariantCulture);
+				: TitleName(friend.TitleId);
 			return Words("REFII_MP_OTHER_GAME", Named(peer), game);
 		}
 
 		return null;
 	}
+
+	/// <summary>The game <paramref name="titleId"/> is, or the id itself for one this build does not know.</summary>
+	private static string TitleName(uint titleId) =>
+		System.Linq.Enumerable.FirstOrDefault(Refii.Core.Engine_Title.All, t => t.TitleId == titleId)?.Name
+			?? titleId.ToString("X8", System.Globalization.CultureInfo.InvariantCulture);
 
 	/// <summary>The name <paramref name="peer"/> is shown by (RexNet's naming rule).</summary>
 	public static string NameOf(string peer) => Named(peer);
@@ -938,9 +1098,52 @@ public static class Engine_UiNetworkSource
 		return false;
 	}
 
+	/// <summary>
+	/// What the node is told each time it comes up: the player's status, so others see it without the page ever
+	/// being opened, and the other titles whose players are listed.
+	/// </summary>
+	private static void StateOurselves()
+	{
+		if (!NetBridge.Available)
+		{
+			_stated = false;
+			return;
+		}
+
+		if (_stated)
+		{
+			return;
+		}
+
+		_stated = NetBridge.SetPlayerStatus(Engine_UiJoinRequests.Statuses[Engine_UiJoinRequests.StatusIndex]);
+		foreach (Refii.Core.Engine_Title title in Refii.Core.Engine_Title.All)
+		{
+			if (title.TitleId != Refii.Core.Engine_Title.Active.TitleId)
+			{
+				_stated &= NetBridge.WatchTitle(title.TitleId);
+			}
+		}
+	}
+
+	private static bool _stated;
+
 	public static void PollNode(ulong nowMs)
 	{
 		bool moved = false;
+		StateOurselves();
+
+		// WHAT BECAME OF OUR FRIEND REQUESTS: the node drains both on read, so this is the one place that takes
+		// them. Said on the player's own page and on the add row's.
+		foreach (string peer in NetBridge.Delivered())
+		{
+			RequestNews(peer, Engine_UiPlayersOnline.Request.Delivered);
+		}
+
+		foreach (string peer in NetBridge.Declined())
+		{
+			RequestNews(peer, Engine_UiPlayersOnline.Request.Declined);
+		}
+
 		foreach (NetBridge.Notice notice in NetBridge.Notices())
 		{
 			string peer = notice.PeerId;
@@ -1057,6 +1260,13 @@ public static class Engine_UiNetworkSource
 	/// <summary>What the add row's page says after a decline, until the next paste.</summary>
 	private static string _declinedSays = string.Empty;
 
+	private static void RequestNews(string peer, Engine_UiPlayersOnline.Request news)
+	{
+		Engine_UiPlayersOnline.Heard(peer, news);
+		string who = _sentNames.TryGetValue(peer, out string? name) && name.Length != 0 ? name : Named(peer);
+		_declinedSays = Words(Engine_UiPlayersOnline.RequestKey(news)!, who);
+	}
+
 	/// <summary>Notes who a request went to.</summary>
 	public static void RememberSent(string peerId, string name) => _sentNames[peerId] = name;
 
@@ -1073,6 +1283,8 @@ public static class Engine_UiNetworkSource
 	public static string ActionDetail(string rowName) => rowName switch
 	{
 		"host:status" => Words("REFII_MP_ABOUT_STATUS"),
+		CopyInviteRow => Words("REFII_MP_ABOUT_COPY_INVITE"),
+		PasteInviteRow => Words("REFII_MP_ABOUT_PASTE_INVITE"),
 		_ when rowName.StartsWith("host:greet", System.StringComparison.Ordinal) => Words("REFII_MP_ABOUT_GREET"),
 		"Hosting" or "host:joinable" => Words("REFII_MP_ABOUT_JOINABLE"),
 		// A PENDING CONFIRM HOLDS THE PAGE until it is answered; a plain outcome fades back to
