@@ -9,7 +9,8 @@ namespace Refii.AndroidRuntime;
 /// The touch control editor, opened from Options: it edits the layout of the kind of screen Options was
 /// opened on (the world, a menu, a pub game's board...), each kept apart. Every movable control is ringed;
 /// drag one to move it, tap one to pick it, and the toolbar in the middle of the screen (where no control
-/// stands) makes the picked one smaller or bigger or puts it back. Reset screen goes back to the built
+/// stands) makes the picked one smaller or bigger or puts it back. The move stick is shown resting in its
+/// zone so it can be picked and resized too, though not dragged: it appears under the thumb wherever it lands. Reset screen goes back to the built
 /// layout for this screen; a preset keeps every screen's layout under a name, to load again
 /// (<see cref="AndroidTouchCustomLayout"/>, which saves every change).
 /// While it is open the touch controls leave every touch to it, so nothing reaches the game.
@@ -41,6 +42,9 @@ public partial class AndroidTouchEditor : CanvasLayer
 
     /// <summary>The controls as the touch controls last laid them out.</summary>
     public Func<IReadOnlyList<TouchControl>>? Controls { get; set; }
+
+    /// <summary>The move stick's radius as laid out, in canvas units: what its preview is drawn and picked at.</summary>
+    public Func<float>? StickRadius { get; set; }
 
     /// <summary>The picked control's id, or null.</summary>
     internal string? Picked { get; private set; }
@@ -150,13 +154,16 @@ public partial class AndroidTouchEditor : CanvasLayer
                 // The smallest control under the finger: a pill over a larger region wins.
                 Picked = Editable().Where(c => c.Hit(touch.Position))
                     .OrderBy(c => c.Bounds.Size.LengthSquared()).FirstOrDefault()?.Id;
+                // Buttons standing over the stick's resting place still win; past them, the stick.
+                if (Picked is null && Stick() is { } stick && touch.Position.DistanceTo(stick.Centre) <= stick.Radius)
+                    Picked = AndroidTouchCustomLayout.StickId;
                 _finger = Picked is null ? -1 : touch.Index;
                 Refresh();
                 break;
             case InputEventScreenTouch { Pressed: false } touch when touch.Index == _finger:
                 _finger = -1;
                 break;
-            case InputEventScreenDrag drag when drag.Index == _finger && Picked is { } id:
+            case InputEventScreenDrag drag when drag.Index == _finger && Picked is { } id && id != AndroidTouchCustomLayout.StickId:
                 AndroidTouchCustomLayout.Move(_screen, id, drag.Relative, GetViewport().GetVisibleRect().Size);
                 break;
         }
@@ -170,6 +177,21 @@ public partial class AndroidTouchEditor : CanvasLayer
 
     internal IEnumerable<TouchControl> Editable() =>
         (Controls?.Invoke() ?? Array.Empty<TouchControl>()).Where(AndroidTouchCustomLayout.Editable);
+
+    /// <summary>
+    /// The move stick as the editor shows it: resting in its zone at its laid-out radius, or null on a
+    /// screen with no stick.
+    /// </summary>
+    internal (Vector2 Centre, float Radius)? Stick()
+    {
+        TouchControl? zone = (Controls?.Invoke() ?? Array.Empty<TouchControl>()).FirstOrDefault(c => c.Kind == TouchControlKind.Stick);
+        if (zone is null) return null;
+        float radius = StickRadius?.Invoke() ?? AndroidTouchLayout.StickRadius;
+        return (AndroidTouchCustomLayout.StickPreview(zone.Bounds, radius), radius);
+    }
+
+    /// <summary>Whether the move stick is the picked control.</summary>
+    internal bool StickPicked => Picked == AndroidTouchCustomLayout.StickId && Stick() is not null;
 
     /// <summary>The control's name as the player knows it: its caption, its label, or its id.</summary>
     private static string NameOf(TouchControl control) =>
@@ -262,16 +284,20 @@ public partial class AndroidTouchEditor : CanvasLayer
     internal void Refresh(string? select = null)
     {
         TouchControl? picked = Editable().FirstOrDefault(c => c.Id == Picked);
+        bool stick = picked is null && StickPicked;
         if (_picked is not null)
         {
             string screen = AndroidTouchCustomLayout.ScreenName(_screen);
-            _picked.Text = picked is null
-                ? $"{screen}: drag a control to move it, or tap one to resize it"
-                : $"{screen}: {NameOf(picked)}, size {AndroidTouchCustomLayout.Of(_screen, picked.Id).Size * 100:0}%";
+            _picked.Text = picked is not null
+                ? $"{screen}: {NameOf(picked)}, size {AndroidTouchCustomLayout.Of(_screen, picked.Id).Size * 100:0}%"
+                : stick
+                    ? $"{screen}: Move stick, size {AndroidTouchCustomLayout.StickScale(_screen) * 100:0}%"
+                    : $"{screen}: drag a control to move it, or tap one (or the stick) to resize it";
         }
 
         foreach (Button? button in new[] { _smaller, _bigger, _resetOne })
-            if (button is not null) button.Disabled = picked is null;
+            if (button is not null) button.Disabled = picked is null && !stick;
+        if (_resetOne is not null) _resetOne.Text = stick ? "Reset stick" : "Reset button";
         if (_opacity is not null && ConfigPath?.Invoke() is { Length: > 0 } config)
         {
             try

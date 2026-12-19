@@ -147,6 +147,7 @@ public partial class AndroidDiagnosticButtons : CanvasLayer
         _editor = new AndroidTouchEditor
         {
             Name = "AndroidTouchEditor", Controls = () => Touch?.LaidOut ?? Array.Empty<TouchControl>(),
+            StickRadius = () => Touch?.StickRadius ?? AndroidTouchLayout.StickRadius,
             Screen = () => Touch?.CurrentContext ?? TouchContext.World,
             ConfigPath = () => ConfigPath?.Invoke() ?? "", SettingsWritten = () => Touch?.RereadSettingsSoon(),
         };

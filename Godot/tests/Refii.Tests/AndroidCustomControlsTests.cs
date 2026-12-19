@@ -128,4 +128,96 @@ public class AndroidCustomControlsTests
         AssertThat(AndroidTouchCustomLayout.Editable(new TouchControl("DPad", TouchControlKind.DPad, new Rect2(0, 0, 10, 10),
             false, 0u, TouchTrigger.None, "", "", Colors.White, OverHud: true))).IsFalse();
     }
+
+    private static TouchControl StickZone(Rect2 bounds) =>
+        new(AndroidTouchCustomLayout.StickId, TouchControlKind.Stick, bounds, false, 0u, TouchTrigger.None, "", "", Colors.White);
+
+    /// <summary>
+    /// The move stick takes a size like a button, per screen and within the same range, but its zone never
+    /// moves or grows: the stick floats under the thumb, so only its own size is the player's.
+    /// </summary>
+    [TestCase]
+    public void TestTheStickCanBeResizedButItsZoneStaysPut()
+    {
+        string path = Temp("layouts");
+        try
+        {
+            AndroidTouchCustomLayout.Load(path);
+            AssertThat(AndroidTouchCustomLayout.StickScale(TouchContext.World)).IsEqual(1f);
+            AndroidTouchCustomLayout.Resize(TouchContext.World, AndroidTouchCustomLayout.StickId, 3);
+            AssertThat(AndroidTouchCustomLayout.StickScale(TouchContext.World)).IsEqual(1.3f);
+            // Each screen keeps its own: the menus' stick is untouched.
+            AssertThat(AndroidTouchCustomLayout.StickScale(TouchContext.Menu)).IsEqual(1f);
+            // The zone the stick floats in is laid out as built.
+            TouchControl zone = StickZone(new Rect2(0, 75, 450, 425));
+            AssertThat(AndroidTouchCustomLayout.Apply(new[] { zone }, new Vector2(1000, 500), TouchContext.World)[0].Bounds)
+                .IsEqual(zone.Bounds);
+            // Kept across a reload, held to the range, and reset like a button.
+            AndroidTouchCustomLayout.Load(path);
+            AssertThat(AndroidTouchCustomLayout.StickScale(TouchContext.World)).IsEqual(1.3f);
+            AndroidTouchCustomLayout.Resize(TouchContext.World, AndroidTouchCustomLayout.StickId, -100);
+            AssertThat(AndroidTouchCustomLayout.StickScale(TouchContext.World)).IsEqual(AndroidTouchCustomLayout.MinSize);
+            AndroidTouchCustomLayout.ResetControl(TouchContext.World, AndroidTouchCustomLayout.StickId);
+            AssertThat(AndroidTouchCustomLayout.StickScale(TouchContext.World)).IsEqual(1f);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>The editor's resting stick sits bottom-left in its zone, where a thumb lands, and always whole inside it.</summary>
+    [TestCase]
+    public void TestTheStickPreviewRestsWholeInsideItsZone()
+    {
+        var zone = new Rect2(0, 75, 450, 425);
+        AssertThat(AndroidTouchCustomLayout.StickPreview(zone, 100f)).IsEqual(new Vector2(150, 350));
+        foreach (float radius in new[] { 64f, 128f, 192f })
+        {
+            Vector2 centre = AndroidTouchCustomLayout.StickPreview(zone, radius);
+            AssertThat(centre.X - radius >= zone.Position.X - 0.01f).IsTrue();
+            AssertThat(centre.Y + radius <= zone.End.Y + 0.01f).IsTrue();
+        }
+
+        // A zone too small for the stick still gives a point, at its edge, rather than none.
+        Vector2 cramped = AndroidTouchCustomLayout.StickPreview(new Rect2(0, 0, 100, 100), 128f);
+        AssertThat(cramped).IsEqual(new Vector2(128, 128));
+    }
+
+    /// <summary>
+    /// A bigger stick in play: the pad given the scaled radius lets the knob travel that far, so the stick's
+    /// full tilt and sprint come at the longer push, and a smaller one at a shorter.
+    /// </summary>
+    [TestCase]
+    public void TestAResizedStickTravelsItsOwnRadius()
+    {
+        foreach (float scale in new[] { 0.5f, 1f, 1.5f })
+        {
+            float radius = AndroidTouchLayout.StickRadius * scale;
+            var pad = new AndroidTouchPad();
+            pad.SetLayout(TouchContext.World, new[] { StickZone(new Rect2(0, 0, 1000, 1000)) }, Array.Empty<Rect2>(), radius);
+            var down = new Vector2(500, 500);
+            pad.Down(0, down, 0.0);
+            pad.Move(0, down + new Vector2(900, 0), new Vector2(900, 0));
+            AssertThat(Mathf.IsEqualApprox(pad.StickKnob.Length(), radius)).IsTrue();
+            AssertThat(pad.Sprinting).IsTrue();
+        }
+    }
+
+    /// <summary>
+    /// The pieces are joined up: the touch controls lay the stick out at the player's size for the screen,
+    /// and the editor shows and picks the stick, resizes it, but never drags it.
+    /// </summary>
+    [TestCase]
+    public void TestTheTouchControlsAndTheEditorUseTheStickSize()
+    {
+        string controls = Source("Titles/Fable2/android/AndroidTouchControls.cs");
+        AssertThat(controls).Contains("AndroidTouchLayout.StickRadius * AndroidTouchLayout.Unit(size, _scale) * AndroidTouchCustomLayout.StickScale(context)");
+        string editor = Source("android/AndroidTouchEditor.cs");
+        AssertThat(editor).Contains("Picked = AndroidTouchCustomLayout.StickId;");
+        AssertThat(editor).Contains("id != AndroidTouchCustomLayout.StickId:");
+        AssertThat(editor).Contains("button.Disabled = picked is null && !stick;");
+        AssertThat(Source("android/AndroidTouchEditorSurface.cs")).Contains("Editor.Stick() is { } stick");
+        AssertThat(Source("android/AndroidDiagnosticButtons.cs")).Contains("StickRadius = () => Touch?.StickRadius");
+    }
+
+    private static string Source(string relative, [System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
+        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "../../src", relative)));
 }
