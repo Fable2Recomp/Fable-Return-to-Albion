@@ -13,6 +13,8 @@
 // answer is the guest's own with that comparison taken out. A 1 with engine+0x258 clear can only
 // have come from the deadline, and becomes 0. While the host builds the region the answer is 1,
 // which holds the guest in its own loading screen (Fable 3's rex_Engine_IsPreLoading, the same).
+// It is also 1 until a host on another thread has looked for the load since the ask
+// (core/world_look_gate.h): state 7 asks once, and the 0 of a busy host lost the hold.
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -47,7 +49,7 @@ REX_EXTERN(rex_lhRenderer_IsEnginePreLoading) {
   const uint32_t engine = ctx.r3.u32;
   __imp__rex_lhRenderer_IsEnginePreLoading(ctx, base);
 
-  const bool host_building = refii_bridge_world_build_pending() != 0;
+  const bool host_building = refii_bridge_world_build_holds_guest() != 0;
   if (host_building) {
     ctx.r3.u64 = 1;
   } else if (ctx.r3.u32 != 0u && engine != 0u && refii::vfs::LoadGuestU8(base, engine + kStreamingBusy) == 0u) {

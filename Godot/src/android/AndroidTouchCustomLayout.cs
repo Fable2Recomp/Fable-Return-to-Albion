@@ -21,7 +21,8 @@ public sealed record TouchAdjust(float Dx, float Dy, float Size);
 /// and hit-testing both follow and moving A in the world leaves A in the menus alone. Named presets keep
 /// every screen's layout together to come back to; Default is the layouts as built. The move stick and the
 /// camera drag are regions rather than buttons, and the item ring sits over the HUD's own slots, so those
-/// stay put. Saved beside refii.toml as <see cref="FileName"/>; every edit saves.
+/// stay put; the stick can still be resized (<see cref="StickScale"/>), since it floats under the thumb
+/// and only its size is the player's to choose. Saved beside refii.toml as <see cref="FileName"/>; every edit saves.
 /// </summary>
 public static class AndroidTouchCustomLayout
 {
@@ -33,6 +34,12 @@ public static class AndroidTouchCustomLayout
 
     /// <summary>The size range and step the editor's Smaller and Bigger move through.</summary>
     public const float MinSize = 0.5f, MaxSize = 2f, SizeStep = 0.1f;
+
+    /// <summary>
+    /// The move stick's id, under which its size is kept like a button's. Only the size is used: the stick
+    /// appears wherever the thumb lands in its zone, so there is no place to move it to.
+    /// </summary>
+    public const string StickId = "Stick";
 
     /// <summary>
     /// What is saved: each screen's layout in use, by <see cref="TouchContext"/> name, and the named presets,
@@ -114,6 +121,27 @@ public static class AndroidTouchCustomLayout
     /// <summary>The adjustment in use for <paramref name="id"/> on <paramref name="screen"/>: none is no shift at full size.</summary>
     public static TouchAdjust Of(TouchContext screen, string id) =>
         Current(screen).TryGetValue(id, out TouchAdjust? adjust) ? adjust : new(0f, 0f, 1f);
+
+    /// <summary>
+    /// How large the move stick is drawn on <paramref name="screen"/>, as a multiple of
+    /// <see cref="AndroidTouchLayout.StickRadius"/>. It scales the knob's travel too, so a bigger stick
+    /// takes a longer push to reach full tilt (and to sprint) and a smaller one a shorter.
+    /// </summary>
+    public static float StickScale(TouchContext screen) => Of(screen, StickId).Size;
+
+    /// <summary>
+    /// Where the touch editor shows the move stick so it can be picked and resized: resting in the bottom-left
+    /// of its <paramref name="zone"/>, where a left thumb lands, kept whole inside it as the live stick is.
+    /// </summary>
+    /// <param name="zone">The stick's zone, in canvas units.</param>
+    /// <param name="radius">The stick's radius at its current size, in canvas units.</param>
+    public static Vector2 StickPreview(Rect2 zone, float radius)
+    {
+        var rest = new Vector2(zone.Position.X + radius * 1.5f, zone.End.Y - radius * 1.5f);
+        return new Vector2(
+            Mathf.Clamp(rest.X, zone.Position.X + radius, Mathf.Max(zone.Position.X + radius, zone.End.X - radius)),
+            Mathf.Clamp(rest.Y, zone.Position.Y + radius, Mathf.Max(zone.Position.Y + radius, zone.End.Y - radius)));
+    }
 
     /// <summary>Shifts a control by <paramref name="delta"/> canvas units on a screen of <paramref name="size"/>.</summary>
     public static void Move(TouchContext screen, string id, Vector2 delta, Vector2 size)

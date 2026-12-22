@@ -123,7 +123,7 @@ REX_EXTERN(rex_GameLoop_HighFrequencyUpdate) {
 
 REX_EXTERN(rex_Engine_IsPreLoading) {
   __imp__rex_Engine_IsPreLoading(ctx, base);
-  if (refii_bridge_world_build_pending() != 0) {
+  if (refii_bridge_world_build_holds_guest() != 0) {
     ctx.r3.u64 = 1;
   }
 }

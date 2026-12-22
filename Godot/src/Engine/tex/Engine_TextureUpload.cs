@@ -85,7 +85,7 @@ public static class Engine_TextureUpload
             System.Environment.GetEnvironmentVariable(SeparateRenderThreadEnvironmentVariable),
             System.Environment.GetCommandLineArgs(),
             OS.GetCmdlineArgs(),
-            ProjectSettings.GetSetting("rendering/driver/threads/thread_model", 1).AsInt32());
+            ProjectSettings.GetSettingWithOverride("rendering/driver/threads/thread_model").AsInt32());
 
     /// <summary>
     /// Pure helper controlling synchronous <c>TextureGetRdTexture</c> verification: enabled on

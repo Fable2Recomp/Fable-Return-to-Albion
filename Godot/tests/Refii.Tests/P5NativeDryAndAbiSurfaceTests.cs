@@ -49,6 +49,7 @@ public sealed class P5NativeDryAndAbiSurfaceTests
             "RefiiHostToldHeadlessElement",
             "RefiiHostGetDrunkState",
             "RefiiHostSetWorldBuildPending",
+            "RefiiHostNoteWorldLook",
             "RefiiHostGetWorldSprites",
             "RefiiHostGetHudPulsers",
             "RefiiHostGetCollectedKeys",

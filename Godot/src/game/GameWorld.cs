@@ -527,7 +527,21 @@ public partial class GameWorld : Node3D
 	/// has already activated the level's entities and settled their initial bone poses, halting
 	/// guest simulation steps so NPCs, income notices and HUD transitions do not run behind the cover.
 	/// </summary>
-	public static bool FreezeGuestForLoad { get; private set; }
+	/// <remarks>Volatile: a phone's guest thread reads it (<see cref="GameSession.AsyncGuestThread"/>), the main thread sets it.</remarks>
+	public static bool FreezeGuestForLoad
+	{
+		get => _freezeGuestForLoad;
+		private set => _freezeGuestForLoad = value;
+	}
+
+	private static volatile bool _freezeGuestForLoad;
+
+	/// <summary>
+	/// Whether the guest runs beside this thread (a phone) and can ask about a load before this thread
+	/// has seen it, so that it is told of each look (<see cref="HostBridge.NoteWorldLook"/>). Where the
+	/// guest is stepped on this thread, waiting for a look would wait for ever.
+	/// </summary>
+	private static bool GuestHasItsOwnThread => GameSession.Current is { AsyncGuestThread: true };
 
 	private static int _activeHoldGuestSteps;
 

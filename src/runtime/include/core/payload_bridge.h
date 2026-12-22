@@ -520,6 +520,12 @@ int32_t refii_bridge_camera_read(float* out);
 // on the guest's own preload gate reads it, so the guest waits in its loading screen.
 void refii_bridge_set_world_build_pending(int32_t pending);
 int32_t refii_bridge_world_build_pending(void);
+// - the host has looked for a load the guest states (0: it will not look again); non-zero when a
+//   preload ask is waiting for a look. Only a host whose guest has its own thread calls it;
+// - what a title's preload gate answers with: non-zero while the host builds, or has not looked
+//   since the guest asked (src/runtime/include/core/world_look_gate.h).
+int32_t refii_bridge_world_looked(int32_t looking);
+int32_t refii_bridge_world_build_holds_guest(void);
 
 // THE CAMERA A TITLE STATES (src/runtime/include/core/camera_statements.h for the record and the
 // call ids): its hooks state each camera setter, activation, easing step and push in the guest's

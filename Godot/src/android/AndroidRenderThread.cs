@@ -8,7 +8,8 @@ namespace Refii.AndroidRuntime;
 
 /// <summary>
 /// refii.toml's <c>android_render_thread</c> on Android: Godot's separate render thread
-/// (<c>rendering/driver/threads/thread_model = 2</c>) or its default, rendering on the main thread.
+/// (<c>rendering/driver/threads/thread_model.android = 2</c>, what the app ships with) or rendering
+/// on the main thread.
 /// </summary>
 /// <remarks>
 /// The thread model is fixed in <c>Main::setup2</c>, before any game code runs, so a running game
@@ -20,10 +21,14 @@ namespace Refii.AndroidRuntime;
 /// the host writes the key there. A change takes effect at the next launch, which the cvar says
 /// already.
 ///
-/// OFF UNLESS refii.toml SAYS <c>android_render_thread = true</c>, which every graphics preset does
-/// (<see cref="GraphicsPresets"/>); Godot marks the mode experimental. The file is the toml's mirror: a hand-written
-/// <c>driver/threads/thread_model</c> there is replaced by what the toml says, and every other
-/// key in the file is kept.
+/// ON UNLESS refii.toml SAYS <c>android_render_thread = false</c>. project.godot ships the same default
+/// (<c>driver/threads/thread_model.android = 2</c>), because the override does not exist yet when a fresh
+/// install starts for the first time: without it that whole first launch rendered on the main thread, at
+/// about two thirds of the frame rate of every launch after it. The packaged key carries the
+/// <c>.android</c> feature, which Godot prefers over the plain one, so the override states that key and
+/// states it both ways: a missing line would mean on, and a plain one would be ignored. The file is the
+/// toml's mirror: a hand-written <c>driver/threads/thread_model</c> there is replaced by what the toml
+/// says, and every other key in the file is kept.
 ///
 /// ONE FILE FOR EVERY TITLE. Each title's config states its own setting, but the thread model is the
 /// app's: the file mirrors the active title's, written when its game starts and when the launcher
@@ -42,7 +47,13 @@ internal static class AndroidRenderThread
     public const string SettingsPath = "user://renderer.cfg";
 
     private const string Section = "rendering";
-    private const string SettingKey = "driver/threads/thread_model";
+    private const string PlainKey = "driver/threads/thread_model";
+
+    /// <summary>The key the app is packaged with, and so the only one that can change it (see the remarks).</summary>
+    private const string SettingKey = PlainKey + ".android";
+
+    /// <summary>Godot's <c>OS::RENDER_THREAD_SAFE</c>: rendering on the main thread.</summary>
+    private const int Main = 1;
 
     /// <summary>Godot's <c>OS::RENDER_SEPARATE_THREAD</c>.</summary>
     private const int Separate = 2;
@@ -51,9 +62,12 @@ internal static class AndroidRenderThread
     public static bool Configured(IReadOnlyDictionary<string, string> values) =>
         Refii.Core.Engine_RefiiConfig.Bool(values, Key, true);
 
-    /// <summary>Whether this run renders on its own thread: the setting as the override file left it at start.</summary>
+    /// <summary>
+    /// Whether this run renders on its own thread: the setting as the package and the override file left it
+    /// at start, read with its <c>.android</c> feature as Godot's own startup reads it.
+    /// </summary>
     public static bool Active =>
-        ProjectSettings.GetSetting("rendering/driver/threads/thread_model", 1).AsInt32() == Separate;
+        ProjectSettings.GetSettingWithOverride(Section + "/" + PlainKey).AsInt32() == Separate;
 
     /// <summary>
     /// Brings <see cref="SettingsPath"/> in line with <paramref name="values"/>. Never throws: a
@@ -67,22 +81,15 @@ internal static class AndroidRenderThread
         try
         {
             string? existing = File.Exists(path) ? File.ReadAllText(path) : null;
-            string? wanted = Rewrite(existing, separate);
+            string wanted = Rewrite(existing, separate);
             if (wanted == existing)
             {
                 return string.Empty;
             }
 
-            if (wanted is null)
-            {
-                File.Delete(path);
-            }
-            else
-            {
-                string temporary = path + ".tmp";
-                File.WriteAllText(temporary, wanted, new UTF8Encoding(false));
-                File.Move(temporary, path, overwrite: true);
-            }
+            string temporary = path + ".tmp";
+            File.WriteAllText(temporary, wanted, new UTF8Encoding(false));
+            File.Move(temporary, path, overwrite: true);
 
             GD.Print($"[android] render thread {(separate ? "separate" : "main (Godot's default)")} from the next launch; " +
                 $"this run renders {(Active ? "on its own thread" : "on the main thread")}");
@@ -96,10 +103,11 @@ internal static class AndroidRenderThread
     }
 
     /// <summary>
-    /// The override file's text with the thread model stated (<paramref name="separate"/>) or
-    /// removed, every other line as it was; null when nothing would be left in it.
+    /// The override file's text with the thread model stated either way, because leaving it out would mean
+    /// the packaged default rather than off. A plain key an earlier version wrote gives way to it, and every
+    /// other line stays as it was.
     /// </summary>
-    public static string? Rewrite(string? existing, bool separate)
+    public static string Rewrite(string? existing, bool separate)
     {
         var lines = new List<string>((existing ?? string.Empty).Replace("\r\n", "\n").Split('\n'));
         if (lines.Count > 0 && lines[^1].Length == 0)
@@ -128,7 +136,7 @@ internal static class AndroidRenderThread
             }
 
             int equals = line.IndexOf('=');
-            if (section == Section && equals > 0 && line[..equals].Trim() == SettingKey)
+            if (section == Section && equals > 0 && line[..equals].Trim() is SettingKey or PlainKey)
             {
                 if (at < 0)
                 {
@@ -145,15 +153,8 @@ internal static class AndroidRenderThread
             sectionEnd = lines.Count;
         }
 
-        string stated = SettingKey + "=" + Separate;
-        if (!separate)
-        {
-            if (at >= 0)
-            {
-                lines.RemoveAt(at);
-            }
-        }
-        else if (at >= 0)
+        string stated = SettingKey + "=" + (separate ? Separate : Main);
+        if (at >= 0)
         {
             lines[at] = stated;
         }
@@ -180,16 +181,6 @@ internal static class AndroidRenderThread
             lines.Add("[" + Section + "]");
             lines.Add(string.Empty);
             lines.Add(stated);
-        }
-
-        bool anySetting = lines.Exists(line =>
-        {
-            string trimmed = line.Trim();
-            return trimmed.Length != 0 && !trimmed.StartsWith('[') && !trimmed.StartsWith(';') && !trimmed.StartsWith('#');
-        });
-        if (!anySetting)
-        {
-            return null;
         }
 
         return string.Join("\n", lines) + "\n";

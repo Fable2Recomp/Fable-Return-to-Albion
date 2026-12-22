@@ -23,6 +23,9 @@ public interface IAndroidTouchControls
 	/// <summary>The controls as last laid out, the player's own layout applied: what the touch editor outlines and drags.</summary>
 	IReadOnlyList<TouchControl> LaidOut { get; }
 
+	/// <summary>The move stick's radius as last laid out, in canvas units, the player's size applied: what the touch editor shows it at.</summary>
+	float StickRadius { get; }
+
 	/// <summary>Rereads the touch settings shortly, once refii.toml's cache has seen a change just written (the touch editor's opacity).</summary>
 	void RereadSettingsSoon();
 }

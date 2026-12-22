@@ -49,6 +49,13 @@ public partial class GameWorld
 		if (!PumpRegionRetirement()) return;
 
 		FollowGuestIntoTheWorld();
+		// Said after the look, not before: the hold it may have put up must be what the guest reads.
+		// A frame that returns above has not looked, so the guest goes on waiting through it.
+		if (GuestHasItsOwnThread)
+		{
+			HostBridge.NoteWorldLook(true);
+		}
+
 		if (HasActiveWorld)
 		{
 			System.Threading.Interlocked.Increment(ref _activeWorldFrames);

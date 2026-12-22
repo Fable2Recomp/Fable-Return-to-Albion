@@ -109,7 +109,7 @@ using namespace refii::hostcore;
 extern "C" {
 /// ABI version. Bump on any breaking change so a stale library is detected rather than
 /// crashing the editor. Full version changelog lives in docs/host_abi_history.md.
-REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 289; }
+REFII_HOST_ABI_EXPORT int RefiiHostBridgeAbiVersion(void) { return 290; }
 
 REFII_HOST_ABI_EXPORT void RefiiHostSetStaticOwnedRecords(const uint32_t* record_hashes, uint32_t count) {
     refii_bridge_static_world_set_owned_records(record_hashes, count);
@@ -326,6 +326,10 @@ REFII_HOST_ABI_EXPORT void RefiiHostSetWorldBuildPending(uint32_t pending) {
     if (const auto& cb = Title(); cb.on_world_build_pending != nullptr) {
         cb.on_world_build_pending(is_pending);
     }
+}
+
+REFII_HOST_ABI_EXPORT uint32_t RefiiHostNoteWorldLook(uint32_t looking) {
+    return refii_bridge_world_looked(looking != 0u ? 1 : 0) != 0 ? 1u : 0u;
 }
 
 REFII_HOST_ABI_EXPORT uint32_t RefiiHostGetHudPulsers(uint32_t* out_hashes, float* out_phases,

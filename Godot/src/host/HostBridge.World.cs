@@ -262,6 +262,28 @@ public static partial class HostBridge
 	}
 
 	/// <summary>
+	/// Says that the main thread has looked for a load the guest states, or, with
+	/// <paramref name="looking"/> false, that it will not look again. A guest on its own thread asks
+	/// "IsEnginePreLoading" once and goes on when the answer is 0, so it must not be answered before
+	/// the look that would have raised <see cref="SetWorldBuildPending"/>. While such an ask waits,
+	/// the level reads kept for this guest frame are dropped: they may be older than the ask.
+	/// Never called where the guest is stepped on the main thread, which cannot look while it waits.
+	/// </summary>
+	public static void NoteWorldLook(bool looking)
+	{
+		if (TryGetAbiVersion() is null)
+		{
+			return;
+		}
+
+		if (RefiiHostNoteWorldLook(looking ? 1u : 0u) != 0u)
+		{
+			_levelChangeFrame = 0u;
+			_currentLevelFrame = 0u;
+		}
+	}
+
+	/// <summary>
 	/// Whether the guest's world is activated and populated — `World+0xA8`, set by the entity
 	/// activator and cleared by the world teardown, and the one signal both load paths write
 	/// (travel from level-change state 5, load-from-save from its own state 2). Prefer this to
@@ -676,6 +698,9 @@ public static partial class HostBridge
 
 	[DllImport(Library)]
 	private static extern void RefiiHostSetWorldBuildPending(uint pending);
+
+	[DllImport(Library)]
+	private static extern uint RefiiHostNoteWorldLook(uint looking);
 
 	[DllImport(Library)]
 	private static extern uint RefiiHostDescribeGameFlowQueue(byte[] outText, uint capacity);

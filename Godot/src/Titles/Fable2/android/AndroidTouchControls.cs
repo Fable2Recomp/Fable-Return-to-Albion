@@ -100,6 +100,9 @@ public partial class AndroidTouchControls : Control, IAndroidTouchControls
     /// <inheritdoc/>
     public IReadOnlyList<TouchControl> LaidOut => _pad.Controls;
 
+    /// <inheritdoc/>
+    public float StickRadius => _pad.StickRadius;
+
     /// <summary>The context the controls are laid out for, for the status report.</summary>
     public TouchContext CurrentContext => _pad.Context;
 
@@ -327,8 +330,9 @@ public partial class AndroidTouchControls : Control, IAndroidTouchControls
                 controls = AndroidTouchLayout.BuildSpellPicker(size, _scale, offered).Concat(controls).ToList();
             }
 
+            // The player's stick size for this screen scales its radius, and with it the knob's travel.
             _pad.SetLayout(context, controls, _passThrough,
-                AndroidTouchLayout.StickRadius * AndroidTouchLayout.Unit(size, _scale));
+                AndroidTouchLayout.StickRadius * AndroidTouchLayout.Unit(size, _scale) * AndroidTouchCustomLayout.StickScale(context));
         }
 
         foreach (string action in _pad.TakeActions())

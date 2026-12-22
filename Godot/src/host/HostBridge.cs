@@ -23,7 +23,7 @@ public static partial class HostBridge
 	/// ABI this binding expects; bump together with the native `RefiiHostBridgeAbiVersion`.
 	/// The check is exact and `GameSession` treats a mismatch as fatal before the guest initialises.
 	/// </summary>
-	public const int ExpectedAbiVersion = 289;
+	public const int ExpectedAbiVersion = 290;
 
 	/// <summary>Generation sentinel meaning "always read" / returned by C++ when unchanged.</summary>
 	public const uint StatedUnchangedSentinel = 0xFFFFFFFFu;
@@ -720,27 +720,36 @@ public static partial class HostBridge
 	private static int _timeBaseFrozenState = -1;
 
 	/// <summary>
+	/// Keeps the native call and <see cref="_timeBaseFrozenState"/> together: a phone's guest thread and the
+	/// main thread both set the freeze, and a state that disagreed with the clock would leave it stopped.
+	/// </summary>
+	private static readonly object TimeBaseFrozenGate = new();
+
+	/// <summary>
 	/// Freezes or unfreezes the driven guest time base during intentional host holds (pause, load cover)
 	/// so the native grant-silence watchdog does not resume real-rate simulation ticks.
 	/// </summary>
 	public static void SetTimeBaseFrozen(bool frozen)
 	{
 		int wanted = frozen ? 1 : 0;
-		if (_timeBaseFrozenState == wanted)
+		lock (TimeBaseFrozenGate)
 		{
-			return;
-		}
+			if (_timeBaseFrozenState == wanted)
+			{
+				return;
+			}
 
-		try
-		{
-			RefiiHostSetTimeBaseFrozen((uint)wanted);
-			_timeBaseFrozenState = wanted;
-		}
-		catch (System.DllNotFoundException)
-		{
-		}
-		catch (System.EntryPointNotFoundException)
-		{
+			try
+			{
+				RefiiHostSetTimeBaseFrozen((uint)wanted);
+				_timeBaseFrozenState = wanted;
+			}
+			catch (System.DllNotFoundException)
+			{
+			}
+			catch (System.EntryPointNotFoundException)
+			{
+			}
 		}
 	}
 
