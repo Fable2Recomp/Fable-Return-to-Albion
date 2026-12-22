@@ -408,6 +408,16 @@ public partial class GameSession : Node
 		EmitSignal(SignalName.Started);
 	}
 
+	/// <summary>
+	/// Whether a load keeps the guest from stepping: its level's entities stand behind the loading cover, or
+	/// the classic light shapes are being built there. One rule for both ways the guest is driven, the main
+	/// thread's steps and the phone's own guest thread, because the thread once had no such rule and ran the
+	/// story unseen until the cover lifted.
+	/// </summary>
+	/// <param name="worldBuild"><see cref="GameWorld.FreezeGuestForLoad"/>.</param>
+	/// <param name="classicSettle"><see cref="Refii.Models.Engine_ClassicLoad.FreezeGuest"/>.</param>
+	public static bool LoadHoldsGuest(bool worldBuild, bool classicSettle) => worldBuild || classicSettle;
+
 	private void StartAsyncBoot(string directory)
 	{
 		if (_asyncThread is not null)
@@ -459,12 +469,28 @@ public partial class GameSession : Node
 				throw new InvalidOperationException(result.Message);
 			}
 
+			// The main thread will look for this guest's loads. Said before the first step and not at the
+			// first look: on a first launch the main thread was still busy building the HUD, and had not
+			// even made the world that looks, when the guest asked whether its first level was loading.
+			HostBridge.NoteWorldLook(true);
 			_driving = true;
 			var clock = System.Diagnostics.Stopwatch.StartNew();
 			double deadline = 0.0;
+			bool clockHeld = false;
 			while (!_stopping)
 			{
-				if (Paused || Away)
+				// The load cover holds this thread as it holds the main thread's steps in _Process. Without
+				// it the story ran on behind the loading screen, and a fresh install's long first load hid
+				// the whole scene after the intro movie. The clock stops and starts here, between steps, so
+				// a step is never left waiting on a time that does not come.
+				bool loadHeld = LoadHoldsGuest(GameWorld.FreezeGuestForLoad, Refii.Models.Engine_ClassicLoad.FreezeGuest);
+				if (loadHeld != clockHeld)
+				{
+					clockHeld = loadHeld;
+					HostBridge.SetTimeBaseFrozen(loadHeld);
+				}
+
+				if (Paused || Away || loadHeld)
 				{
 					System.Threading.Thread.Sleep(10);
 					deadline = clock.Elapsed.TotalMilliseconds;
@@ -500,6 +526,12 @@ public partial class GameSession : Node
 				{
 					deadline = clock.Elapsed.TotalMilliseconds;
 				}
+			}
+
+			// Leaving during a load: the guest's own threads need their clock to finish.
+			if (clockHeld)
+			{
+				HostBridge.SetTimeBaseFrozen(false);
 			}
 		}
 		catch (Exception error)
@@ -864,7 +896,7 @@ public partial class GameSession : Node
 
 		// Hold guest simulation steps while the world build cover or classic light-shape settle freezes the guest,
 		// while still draining enhanced texture completions so workers never pile up behind a load hold.
-		bool freezeClock = Paused || GameWorld.FreezeGuestForLoad || Refii.Models.Engine_ClassicLoad.FreezeGuest;
+		bool freezeClock = Paused || LoadHoldsGuest(GameWorld.FreezeGuestForLoad, Refii.Models.Engine_ClassicLoad.FreezeGuest);
 		HostBridge.SetTimeBaseFrozen(freezeClock);
 		if (freezeClock)
 		{

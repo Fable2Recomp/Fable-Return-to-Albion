@@ -9,6 +9,8 @@ public partial class GameWorld
 
 	public override void _ExitTree()
 	{
+		// Nobody looks for a load from here on, so the guest must not wait for it.
+		HostBridge.NoteWorldLook(false);
 		_regionPark.DiscardAll(DisposeParkedRegion);
 		EndHostAim(forwardResidualDelta: false);
 		_cameraDirty = true;

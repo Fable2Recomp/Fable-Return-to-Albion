@@ -35,20 +35,36 @@ public sealed class AndroidRenderThreadTests
         }
     }
 
-    /// <summary>No file and nothing to state writes nothing; stating it makes the section.</summary>
+    /// <summary>
+    /// The package renders on its own thread before any override exists, so a fresh install's first launch
+    /// is as fast as every later one, and the desktop default is left alone.
+    /// </summary>
+    [TestCase]
+    public void AFreshInstallStartsOnTheSeparateThread()
+    {
+        string project = Source("../project.godot").Replace("\r\n", "\n");
+        string rendering = project[project.IndexOf("[rendering]\n", System.StringComparison.Ordinal)..];
+        AssertThat(rendering).Contains("\ndriver/threads/thread_model.android=2\n");
+        AssertThat(project).NotContains("driver/threads/thread_model=");
+        AssertThat(Source("android/AndroidRenderThread.cs")).Contains("ProjectSettings.GetSettingWithOverride(");
+    }
+
+    /// <summary>No file states the setting either way: a missing line would mean the packaged default, on.</summary>
     [TestCase]
     public void AnEmptyOverrideGainsOnlyTheThreadModel()
     {
-        AssertThat(AndroidRenderThread.Rewrite(null, false)).IsNull();
+        AssertThat(AndroidRenderThread.Rewrite(null, false))
+            .IsEqual("[rendering]\n\ndriver/threads/thread_model.android=1\n");
         AssertThat(AndroidRenderThread.Rewrite(null, true))
-            .IsEqual("[rendering]\n\ndriver/threads/thread_model=2\n");
+            .IsEqual("[rendering]\n\ndriver/threads/thread_model.android=2\n");
     }
 
-    /// <summary>Turning it off removes the file the key alone filled.</summary>
+    /// <summary>Off is stated over the plain key an earlier version wrote, which the package outranks.</summary>
     [TestCase]
-    public void OffRemovesAFileThatHeldOnlyTheThreadModel()
+    public void OffReplacesTheEarlierPlainKey()
     {
-        AssertThat(AndroidRenderThread.Rewrite("[rendering]\n\ndriver/threads/thread_model=2\n", false)).IsNull();
+        AssertThat(AndroidRenderThread.Rewrite("[rendering]\n\ndriver/threads/thread_model=2\n", false))
+            .IsEqual("[rendering]\n\ndriver/threads/thread_model.android=1\n");
     }
 
     /// <summary>A hand-written thread model is replaced and every other key is kept.</summary>
@@ -57,9 +73,9 @@ public sealed class AndroidRenderThreadTests
     {
         const string existing = "[rendering]\r\n\r\ndriver/depth_prepass/enable=false\r\ndriver/threads/thread_model = 1\r\n";
         AssertThat(AndroidRenderThread.Rewrite(existing, true))
-            .IsEqual("[rendering]\n\ndriver/depth_prepass/enable=false\ndriver/threads/thread_model=2\n");
+            .IsEqual("[rendering]\n\ndriver/depth_prepass/enable=false\ndriver/threads/thread_model.android=2\n");
         AssertThat(AndroidRenderThread.Rewrite(existing, false))
-            .IsEqual("[rendering]\n\ndriver/depth_prepass/enable=false\n");
+            .IsEqual("[rendering]\n\ndriver/depth_prepass/enable=false\ndriver/threads/thread_model.android=1\n");
     }
 
     /// <summary>The same key in another section is not the thread model.</summary>
@@ -67,9 +83,10 @@ public sealed class AndroidRenderThreadTests
     public void OnlyTheRenderingSectionsKeyIsTouched()
     {
         const string existing = "[display]\n\ndriver/threads/thread_model=7\n";
-        AssertThat(AndroidRenderThread.Rewrite(existing, false)).IsEqual(existing);
+        AssertThat(AndroidRenderThread.Rewrite(existing, false))
+            .IsEqual("[display]\n\ndriver/threads/thread_model=7\n\n[rendering]\n\ndriver/threads/thread_model.android=1\n");
         AssertThat(AndroidRenderThread.Rewrite(existing, true))
-            .IsEqual("[display]\n\ndriver/threads/thread_model=7\n\n[rendering]\n\ndriver/threads/thread_model=2\n");
+            .IsEqual("[display]\n\ndriver/threads/thread_model=7\n\n[rendering]\n\ndriver/threads/thread_model.android=2\n");
     }
 
     /// <summary>A file already as wanted comes back unchanged, so nothing is rewritten each launch.</summary>
@@ -79,7 +96,7 @@ public sealed class AndroidRenderThreadTests
         string once = AndroidRenderThread.Rewrite(null, true)!;
         AssertThat(AndroidRenderThread.Rewrite(once, true)).IsEqual(once);
         string kept = AndroidRenderThread.Rewrite("[rendering]\n\ndriver/depth_prepass/enable=false\n", true)!;
-        AssertThat(kept).IsEqual("[rendering]\n\ndriver/depth_prepass/enable=false\ndriver/threads/thread_model=2\n");
+        AssertThat(kept).IsEqual("[rendering]\n\ndriver/depth_prepass/enable=false\ndriver/threads/thread_model.android=2\n");
         AssertThat(AndroidRenderThread.Rewrite(kept, true)).IsEqual(kept);
     }
 
@@ -88,8 +105,12 @@ public sealed class AndroidRenderThreadTests
     public void ABareSectionAndRepeats()
     {
         AssertThat(AndroidRenderThread.Rewrite("[rendering]\n", true))
-            .IsEqual("[rendering]\n\ndriver/threads/thread_model=2\n");
+            .IsEqual("[rendering]\n\ndriver/threads/thread_model.android=2\n");
         AssertThat(AndroidRenderThread.Rewrite("[rendering]\ndriver/threads/thread_model=1\ndriver/threads/thread_model=2\n", true))
-            .IsEqual("[rendering]\ndriver/threads/thread_model=2\n");
+            .IsEqual("[rendering]\ndriver/threads/thread_model.android=2\n");
     }
+
+    private static string Source(string relative, [System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
+        System.IO.File.ReadAllText(System.IO.Path.GetFullPath(
+            System.IO.Path.Combine(System.IO.Path.GetDirectoryName(here)!, "../../src", relative)));
 }

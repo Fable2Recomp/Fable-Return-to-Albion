@@ -20,6 +20,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -27,6 +28,7 @@
 #include "core/camera_statements.h"
 #include "core/camera_views.h"
 #include "core/payload_bridge.h"
+#include "core/world_look_gate.h"
 
 namespace {
 
@@ -37,6 +39,7 @@ std::array<std::atomic<float>, 11> g_camera{};
 std::atomic<bool> g_camera_stated{false};
 
 std::atomic<int32_t> g_world_build_pending{0};
+refii::world_look::Gate g_world_look;
 
 constexpr uint32_t kRing = 1u << 16;
 std::mutex g_statement_mutex;
@@ -234,6 +237,17 @@ extern "C" void refii_bridge_set_world_build_pending(int32_t pending) {
 
 extern "C" int32_t refii_bridge_world_build_pending(void) {
   return g_world_build_pending.load(std::memory_order_acquire);
+}
+
+extern "C" int32_t refii_bridge_world_looked(int32_t looking) {
+  return g_world_look.Look(looking != 0) ? 1 : 0;
+}
+
+extern "C" int32_t refii_bridge_world_build_holds_guest(void) {
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+  return g_world_look.Holds(refii_bridge_world_build_pending() != 0, now) ? 1 : 0;
 }
 
 extern "C" void refii_bridge_camera_statement(const uint32_t* words) {

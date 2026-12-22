@@ -32,6 +32,7 @@
 #include "core/stated_fx_events.h"
 #include "core/stated_static_world.h"
 #include "core/told_statements.h"
+#include "core/world_look_gate.h"
 
 namespace {
 
@@ -1746,6 +1747,55 @@ void TestDoorPoseGuardNullAndInvalidHandles() {
   assert(!refii::door_guard::ShouldSkipDoorPoseSample(base, 1u, kDoor, 0x4Cu, false));
 }
 
+// The guest's one ask at the end of a load waits for a look the host began after it.
+void TestWorldLookGate() {
+  using refii::world_look::Gate;
+  constexpr int64_t kSecond = 1'000'000'000;
+
+  // A host that never looks is answered with its hold alone, as the desktop always was.
+  Gate desktop;
+  assert(!desktop.Holds(false, 0));
+  assert(desktop.Holds(true, kSecond));
+  assert(!desktop.Holds(false, 2 * kSecond));
+
+  // The first launch: the ask comes while the host is busy, and the hold goes up at its next looks.
+  Gate busy;
+  assert(!busy.Look(true));
+  assert(busy.Holds(false, kSecond));
+  assert(busy.Holds(false, 7 * kSecond));
+  assert(busy.Look(true));
+  assert(busy.Look(true));
+  assert(busy.Holds(false, 8 * kSecond));
+  assert(busy.Holds(true, 9 * kSecond));
+  assert(busy.Look(true));
+  // A long build is not cut short by the limit, and its end lets the guest go at once.
+  assert(busy.Holds(true, 200 * kSecond));
+  assert(!busy.Holds(false, 201 * kSecond));
+  assert(!busy.Look(true));
+
+  // Nothing to build: three looks, then on. The same asker polling is not made to wait again,
+  // and a hold that goes up is obeyed whatever was answered last.
+  Gate idle;
+  idle.Look(true);
+  assert(idle.Holds(false, kSecond));
+  idle.Look(true);
+  idle.Look(true);
+  idle.Look(true);
+  assert(!idle.Holds(false, kSecond + 1));
+  assert(!idle.Holds(false, kSecond + 1000));
+  assert(idle.Holds(true, kSecond + 2000));
+  assert(!idle.Holds(false, 2 * kSecond));
+  // The next load, later, waits for looks of its own.
+  assert(idle.Holds(false, 5 * kSecond));
+
+  // The guest is let go at the limit, and when the host stops looking.
+  assert(idle.Holds(false, 34 * kSecond));
+  assert(!idle.Holds(false, 35 * kSecond));
+  assert(idle.Holds(false, 40 * kSecond));
+  assert(!idle.Look(false));
+  assert(!idle.Holds(false, 40 * kSecond + 1));
+}
+
 }  // namespace
 
 int main() {
@@ -1781,5 +1831,6 @@ int main() {
   TestRexPayloadBridgeNullSafe();
   TestUtf8ConversionInvalidBytesNoThrow();
   TestDoorPoseGuardNullAndInvalidHandles();
+  TestWorldLookGate();
   return 0;
 }

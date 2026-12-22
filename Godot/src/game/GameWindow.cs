@@ -599,6 +599,13 @@ public partial class GameWindow : Node
 			{
 				AddChild(_world = new GameWorld { Name = "GameWorld" });
 			}
+			else if (_world is null && _session.AsyncGuestThread && !HostBridge.IsInGame)
+			{
+				// Until the world stands, this is the look at whether the guest is loading one, and there is
+				// none outside the game: an ask from the front end must not wait for a world that never comes.
+				// Read afresh, because the flag above is kept for a guest frame and a load may pass none.
+				HostBridge.NoteWorldLook(true);
+			}
 		}
 		TraceFrontEnd();
 		StepShots();

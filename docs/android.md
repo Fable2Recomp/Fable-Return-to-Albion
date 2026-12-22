@@ -195,7 +195,8 @@ or `AndroidPhoneCompiler.RecipeRevision` compiles every unit once.
   `Balanced` preset's value (and 30 FPS cap on touch). `debug_channel = true` opens the debug
   channel on `127.0.0.1` (port in `files/runtime/debug/refii-debug.json`; forward it with adb).
   `android_render_thread` defaults to `true` across the engine so Godot's renderer runs on its own
-  thread where supported. `android_tex_upload_cache`
+  thread where supported, from a fresh install's first launch (`thread_model.android` in
+  `project.godot`). `android_tex_upload_cache`
   (on by default) keeps each texture's GPU-ready form on disk for a GPU without BC, for faster
   repeat loads; `android_eac_normals` (off) stores normal maps there as EAC RG11, at half the
   video memory and a slower load. `android_compress_mesh_attributes` (off) stores models that are
