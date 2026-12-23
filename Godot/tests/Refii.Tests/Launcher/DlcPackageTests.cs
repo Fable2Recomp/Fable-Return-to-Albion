@@ -182,5 +182,49 @@ public class DlcPackageTests
 			AssertThat(SupportedDlc.TryQuickInspect(Engine_Title.Fable3, pcCab, out _, out string cabErr)).IsFalse();
 			AssertThat(cabErr).Contains(".cab");
 		}
+
+		const string userResignedDay1 = @"F:\Downloads\A5383E1D894E91886D9AC2A4AB66FE168665501D4D";
+		if (File.Exists(userResignedDay1))
+		{
+			AssertThat(SupportedDlc.TryVerifyFull(Engine_Title.Fable3, userResignedDay1, out SupportedDlc.KnownDlc? match, out string err))
+				.OverrideFailureMessage(string.IsNullOrEmpty(err) ? "TryVerifyFull returned false" : err)
+				.IsTrue();
+			AssertThat(match?.CanonicalId).IsEqual("A5383E1D894E91886D9AC2A4AB66FE168665501D4D");
+		}
+	}
+
+	[TestCase]
+	public void TryQuickInspectMatchesAllDlcsByTopHashEvenWhenHeaderContentIdDiffers()
+	{
+		string dir = NewTempDir();
+		try
+		{
+			foreach (SupportedDlc.KnownDlc known in SupportedDlc.ForTitle(Engine_Title.Fable3))
+			{
+				string resignedPath = Path.Combine(dir, known.CanonicalId + "_resigned");
+				File.WriteAllBytes(resignedPath, MakeSyntheticStfsHeader(
+					StfsPackage.ContentTypeMarketplace,
+					Engine_Title.Fable3.TitleId,
+					"C339732B625ABA6E389299D77C5F1F7CEBD06F30",
+					known.TopHashHex));
+				AssertThat(SupportedDlc.TryQuickInspect(Engine_Title.Fable3, resignedPath, out SupportedDlc.KnownDlc? match, out string err))
+					.OverrideFailureMessage(string.IsNullOrEmpty(err) ? "TryQuickInspect returned false" : err)
+					.IsTrue();
+				AssertThat(match?.CanonicalId).IsEqual(known.CanonicalId);
+			}
+
+			string badTopHashPath = Path.Combine(dir, "matching_cid_bad_tophash");
+			File.WriteAllBytes(badTopHashPath, MakeSyntheticStfsHeader(
+				StfsPackage.ContentTypeMarketplace,
+				Engine_Title.Fable3.TitleId,
+				"215DC229DFD34BB053F10EDF6F0A63D024FF8D7A",
+				"00112233445566778899AABBCCDDEEFF00112233"));
+			AssertThat(SupportedDlc.TryQuickInspect(Engine_Title.Fable3, badTopHashPath, out _, out string badErr)).IsFalse();
+			AssertThat(badErr).Contains("Unrecognized");
+		}
+		finally
+		{
+			if (Directory.Exists(dir)) Directory.Delete(dir, true);
+		}
 	}
 }

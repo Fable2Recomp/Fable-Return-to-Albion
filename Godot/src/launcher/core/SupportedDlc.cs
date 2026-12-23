@@ -11,10 +11,11 @@ namespace Refii.Launcher.Core;
 /// Strict allowlist of verified Xbox 360 Marketplace STFS DLC packages for each supported title.
 /// </summary>
 /// <remarks>
-/// Mirrors <see cref="SupportedGame"/>'s payload-identity discipline: file names and file extensions
-/// are untrusted; a package is matched by its STFS <c>TitleId</c>, <c>ContentType</c>
-/// (<c>0x00000002</c>), header <c>ContentId</c> + <c>TopHash</c>, and verified on install by its
-/// streamed payload (<c>0xC000..EOF</c>) SHA-256 digest.
+/// Mirrors <see cref="SupportedGame"/>'s payload-identity discipline: file names, file extensions,
+/// and mutable header labels (<c>ContentId</c>) are untrusted; a package is matched across all
+/// supported DLCs by its STFS <c>TitleId</c>, <c>ContentType</c> (<c>0x00000002</c>),
+/// <c>DescriptorType</c> (<c>0</c>), and payload-bound <c>TopHash</c>, and verified on install by
+/// its expected file size and streamed payload (<c>0xC000..EOF</c>) SHA-256 digest.
 /// </remarks>
 public static class SupportedDlc
 {
@@ -182,15 +183,14 @@ public static class SupportedDlc
 
 		foreach (KnownDlc candidate in allowlist)
 		{
-			if (string.Equals(header.ContentId, candidate.ContentIdHex, StringComparison.OrdinalIgnoreCase) &&
-				string.Equals(header.TopHash, candidate.TopHashHex, StringComparison.OrdinalIgnoreCase))
+			if (string.Equals(header.TopHash, candidate.TopHashHex, StringComparison.OrdinalIgnoreCase))
 			{
 				match = candidate;
 				return true;
 			}
 		}
 
-		error = $"Unrecognized or unverified {title.Name} DLC package (ContentId {header.ContentId}).";
+		error = $"Unrecognized or unverified {title.Name} DLC package (ContentId {header.ContentId}, TopHash {header.TopHash}).";
 		return false;
 	}
 
