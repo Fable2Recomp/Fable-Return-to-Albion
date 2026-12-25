@@ -194,6 +194,25 @@ public static class SupportedGame
 		UpdatedVersion = 0x00000303,
 	};
 
+	/// <summary>
+	/// Fable 3's France / Canada disc (version 0.0.0.6), listed from the header values a player
+	/// read from their own disc (issue #186). It is the USA / Europe disc re-signed: the image
+	/// digest, the file key, the image size and the file size are those of the USA / Europe
+	/// executable, so it runs on the disc config (Fable3/versions/Fable3). Its title update has
+	/// not been found, so it installs without one. Proven to be this program or refused when the
+	/// player installs it (<see cref="Fable3ImageDigest"/>, <see cref="Fable3FileKey"/>).
+	/// </summary>
+	public static readonly Pressing Fable3FranceCanada = new()
+	{
+		Name = "France / Canada",
+		MediaId = new byte[]
+		{
+			0x41, 0x25, 0x40, 0x49, 0x73, 0x6A, 0xE4, 0xBF,
+			0xCD, 0x34, 0xCB, 0x01, 0xA3, 0x71, 0x06, 0x9D,
+		},
+		BaseVersion = 0x00000006,
+	};
+
 	private static readonly Pressing[] Fable2Pressings = { UsaEurope, Russia, France, Spain, Italy, Germany };
 
 	/// <summary>The image digest every supported Fable 2 disc executable carries.</summary>
@@ -205,8 +224,13 @@ public static class SupportedGame
 	/// <summary>The first delta block hash every supported Fable 2 title update carries.</summary>
 	public static readonly byte[] Fable2DeltaDigest = Convert.FromHexString("E619AEAD089E7FD77B87CEC64DE051BB93C06CB5");
 
+	/// <summary>The image digest every supported Fable 3 disc executable carries.</summary>
+	public static readonly byte[] Fable3ImageDigest = Convert.FromHexString("82C094FDBA82BFA0051614A719D9669A8491AEAA");
 
-	private static readonly Pressing[] Fable3Pressings = { Fable3UsaEurope };
+	/// <summary>The encrypted file key every supported Fable 3 disc executable carries.</summary>
+	public static readonly byte[] Fable3FileKey = Convert.FromHexString("7653B1E3327698EE9D827C1C862840D0");
+
+	private static readonly Pressing[] Fable3Pressings = { Fable3UsaEurope, Fable3FranceCanada };
 
 	/// <summary>The supported disc pressings for <paramref name="title"/>.</summary>
 	public static Pressing[] PressingsFor(Refii.Core.Engine_Title title) =>
@@ -310,13 +334,15 @@ public static class SupportedGame
 			return false;
 		}
 
-		if (title != Refii.Core.Engine_Title.Fable3 &&
-			(!executable.ImageDigest.AsSpan().SequenceEqual(Fable2ImageDigest) ||
-			 !executable.FileKey.AsSpan().SequenceEqual(Fable2FileKey)))
+		bool fable3 = title == Refii.Core.Engine_Title.Fable3;
+		byte[] imageDigest = fable3 ? Fable3ImageDigest : Fable2ImageDigest;
+		byte[] fileKey = fable3 ? Fable3FileKey : Fable2FileKey;
+		if (!executable.ImageDigest.AsSpan().SequenceEqual(imageDigest) ||
+			!executable.FileKey.AsSpan().SequenceEqual(fileKey))
 		{
 			error = "This disc image's executable is not the program this build was made from: its " +
 					"image digest is " + Convert.ToHexString(executable.ImageDigest) + ", and every supported " +
-					title.Name + " disc carries " + Convert.ToHexString(Fable2ImageDigest) + ".";
+					title.Name + " disc carries " + Convert.ToHexString(imageDigest) + ".";
 			return false;
 		}
 

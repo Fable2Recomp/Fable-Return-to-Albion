@@ -260,6 +260,87 @@ public class SupportedGameTests
     }
 
     [TestCase]
+    public void TestFable3FranceCanadaDiscIsTheSameProgramWithoutAnUpdate()
+    {
+        Refii.Core.Engine_Title previous = Refii.Core.Engine_Title.Active;
+        Refii.Core.Engine_Title.Active = Refii.Core.Engine_Title.Fable3;
+        try
+        {
+            SupportedGame.Pressing disc = SupportedGame.Fable3FranceCanada;
+            AssertThat(disc.ShortMediaIdText).IsEqual("A371069D");
+            AssertThat(XexIdentity.FormatVersion(disc.BaseVersion)).IsEqual("0.0.0.6");
+            AssertThat(disc.HasTitleUpdate).IsFalse();
+
+            XexIdentity executable = Executable(disc, disc.BaseVersion);
+            executable.ImageDigest = SupportedGame.Fable3ImageDigest;
+            executable.FileKey = SupportedGame.Fable3FileKey;
+            bool accepted = SupportedGame.IsExecutable(executable, disc, out string error);
+            AssertThat(error).IsEmpty();
+            AssertThat(accepted).IsTrue();
+
+            // The USA / Europe disc is the same program and is still accepted.
+            XexIdentity usa = Executable(SupportedGame.Fable3UsaEurope, SupportedGame.Fable3UsaEurope.BaseVersion);
+            usa.ImageDigest = SupportedGame.Fable3ImageDigest;
+            usa.FileKey = SupportedGame.Fable3FileKey;
+            AssertThat(SupportedGame.IsExecutable(usa, SupportedGame.Fable3UsaEurope, out error))
+                .OverrideFailureMessage("USA / Europe: " + error).IsTrue();
+
+            // Picked as the other pressing, it is named as a wrong pick.
+            AssertThat(SupportedGame.IsExecutable(executable, SupportedGame.Fable3UsaEurope, out error)).IsFalse();
+            AssertThat(error).Contains("Select France / Canada (A371069D)");
+
+            // Another program under this media id is refused: Fable 3 discs are checked as Fable 2's are.
+            executable.ImageDigest = SupportedGame.Fable2ImageDigest;
+            AssertThat(SupportedGame.IsExecutable(executable, out error)).IsFalse();
+            AssertThat(error).Contains("not the program this build was made from");
+
+            // No title update is listed for it.
+            var patch = new XexIdentity
+            {
+                IsPatch = true,
+                TitleId = SupportedGame.TitleId,
+                MediaId = (byte[])disc.MediaId.Clone(),
+                SourceVersion = disc.BaseVersion,
+                Version = 0x00000306,
+            };
+            AssertThat(SupportedGame.IsTitleUpdate(patch, out error)).IsFalse();
+            AssertThat(error).Contains("install it without one");
+        }
+        finally
+        {
+            Refii.Core.Engine_Title.Active = previous;
+        }
+    }
+
+    [TestCase]
+    public void TestFable2DiscsAreStillHeldToFable2sProgram()
+    {
+        Refii.Core.Engine_Title fable2 = Refii.Core.Engine_Title.Fable2;
+        SupportedGame.Pressing[] pressings = SupportedGame.PressingsFor(fable2);
+        AssertThat(pressings.Length).IsEqual(6);
+        foreach (SupportedGame.Pressing pressing in pressings)
+        {
+            XexIdentity disc = Executable(pressing, pressing.BaseVersion);
+            disc.TitleId = fable2.TitleId;
+            AssertThat(SupportedGame.IsExecutable(fable2, disc, out string error))
+                .OverrideFailureMessage(pressing.Name + ": " + error).IsTrue();
+
+            // Fable 3's program under a Fable 2 media id is refused, and the message names Fable 2's digest.
+            disc.ImageDigest = SupportedGame.Fable3ImageDigest;
+            disc.FileKey = SupportedGame.Fable3FileKey;
+            AssertThat(SupportedGame.IsExecutable(fable2, disc, out error)).IsFalse();
+            AssertThat(error).Contains("every supported " + fable2.Name + " disc carries " +
+                System.Convert.ToHexString(SupportedGame.Fable2ImageDigest));
+        }
+
+        // The Fable 3 pressing is no Fable 2 disc.
+        XexIdentity french = Executable(SupportedGame.Fable3FranceCanada, SupportedGame.Fable3FranceCanada.BaseVersion);
+        french.TitleId = fable2.TitleId;
+        AssertThat(SupportedGame.IsExecutable(fable2, french, out string refused)).IsFalse();
+        AssertThat(refused).Contains("different pressing");
+    }
+
+    [TestCase]
     public void TestDiscOfAnotherPressingIsReportedAsWrongPick()
     {
         XexIdentity french = Executable(SupportedGame.France, SupportedGame.France.BaseVersion);
