@@ -137,6 +137,89 @@ public sealed class Dx12AndMemoryOptimizationTests
 	}
 
 	/// <summary>
+	/// A completed material sweep is recorded even when a material failed, so the next launch reads
+	/// the record instead of opening every model again (issue #217). The stock Fable 2 data has one
+	/// material that names a texture no bank holds; here one model does the same.
+	/// </summary>
+	[TestCase]
+	public void OrmSweepIsRecordedWhenAMaterialFailed()
+	{
+		AssertThat(Engine_TexSettings.OrmEnabled)
+			.OverrideFailureMessage("This test needs the material sweep on (texture_orm_enabled, Modern renderer).")
+			.IsTrue();
+
+		string root = Path.Combine(Refii.Tests.TestTemp.Root, "refii-orm-marker-" + Guid.NewGuid().ToString("N"));
+		string game = Path.Combine(root, "game");
+		Directory.CreateDirectory(game);
+		File.WriteAllBytes(Path.Combine(game, "a.bnk"), Refii.Bnk.BnkWriter.Write(new List<Refii.Bnk.BnkWriterEntry>
+		{
+			new()
+			{
+				Path = "art/props/lamp.mdl",
+				Bytes = Refii.Tests.Modding.ModPbrPipelineTests.BuildSyntheticMdl(
+					"Lamp", string.Empty, "art/props/not_in_any_bank_s.tex", string.Empty),
+			},
+		}));
+
+		// The sweep's record has one place, the title's texture cache: keep whatever is there.
+		string marker = Engine_TexPrebuild.OrmMarkerPath;
+		byte[]? kept = File.Exists(marker) ? File.ReadAllBytes(marker) : null;
+		// A clean tree has no cache folder yet, and File.Delete throws without one.
+		Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+		try
+		{
+			File.Delete(marker);
+			Engine_TexPrebuild.Progress first = Engine_TexPrebuild.RunOrm(game);
+			AssertThat(first.Total).IsEqual(1);
+			AssertThat(first.Built).IsEqual(0);
+			AssertThat(first.Failed).IsEqual(1);
+			AssertThat(first.Current).IsEqual("art/props/not_in_any_bank_s.tex");
+
+			int files;
+			using (Refii.Bnk.BnkFileSystem mount = Refii.Bnk.BnkFileSystem.Mount(game))
+			{
+				files = mount.FileCount;
+			}
+
+			bool recorded = Engine_TexPrebuild.TryReadFastMarker(marker, files, out int built, out int total, out int failed);
+			AssertThat(recorded).IsTrue();
+			AssertThat(built).IsEqual(0);
+			AssertThat(total).IsEqual(1);
+			AssertThat(failed).IsEqual(1);
+
+			// The next launch answers from the record: a sweep names the item it worked on, the record does not.
+			Engine_TexPrebuild.Progress second = Engine_TexPrebuild.RunOrm(game);
+			AssertThat(second.Done).IsEqual(1);
+			AssertThat(second.Total).IsEqual(1);
+			AssertThat(second.Failed).IsEqual(1);
+			AssertThat(second.Current).IsEmpty();
+
+			// A cancelled sweep is still not recorded.
+			File.Delete(marker);
+			using var cancelled = new System.Threading.CancellationTokenSource();
+			cancelled.Cancel();
+			Engine_TexPrebuild.RunOrm(game, cancel: cancelled.Token);
+			AssertThat(File.Exists(marker)).IsFalse();
+		}
+		finally
+		{
+			if (kept is not null)
+			{
+				File.WriteAllBytes(marker, kept);
+			}
+			else
+			{
+				File.Delete(marker);
+			}
+
+			if (Directory.Exists(root))
+			{
+				Directory.Delete(root, recursive: true);
+			}
+		}
+	}
+
+	/// <summary>
 	/// Verifies that the BNK filesystem and UI bitmap font cache census helpers
 	/// execute safely without unmanaged Godot interop when unmounted.
 	/// </summary>

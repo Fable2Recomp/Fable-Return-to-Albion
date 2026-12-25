@@ -573,7 +573,13 @@ public static class Engine_TexPrebuild
 		});
 
 		Progress final = Snapshot(done, total, built, failed, current);
-		if (!cancel.IsCancellationRequested && total > 0 && final.Failed == 0)
+
+		// A COMPLETED sweep is recorded even when an item failed, as RunTextures does. A material
+		// that names a texture no bank holds fails on every boot (the stock Fable 2 data has one:
+		// "1914 built, 1 failed of 1915"), so waiting for zero failures meant the marker was never
+		// written and every launch opened every model in the game again. A failed item is left to
+		// the live path, which builds it on demand.
+		if (!cancel.IsCancellationRequested && total > 0)
 		{
 			WriteFastMarker(OrmMarkerPath, banks.FileCount, final.Built, final.Total, final.Failed);
 		}

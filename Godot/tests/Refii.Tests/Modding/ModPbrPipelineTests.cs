@@ -16,7 +16,7 @@ using Refii.Mods;
 [TestSuite]
 public class ModPbrPipelineTests
 {
-    private static byte[] BuildSyntheticMdl(
+    internal static byte[] BuildSyntheticMdl(
         string meshName,
         string diffuseTex,
         string specularTex,
