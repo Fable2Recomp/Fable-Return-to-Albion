@@ -92,6 +92,9 @@ public static class Engine_EntityAppearance
 
     private static bool _lastSaturationMaskActive;
 
+    /// <summary>Stands in for the theme and viewport state in tests; null reads the real one.</summary>
+    internal static bool? SaturationMaskActiveForTests;
+
     /// <summary>Opacity at or above which the guest draws without blending (`flt_83320A70`).</summary>
     private const float OpaqueFrom = 0.999f;
 
@@ -125,7 +128,7 @@ public static class Engine_EntityAppearance
     /// </summary>
     public static void SyncSaturationMaskState()
     {
-        bool active = Refii.Lighting.Engine_PostFxParams.IsSaturationMaskActive;
+        bool active = SaturationMaskActiveForTests ?? Refii.Lighting.Engine_PostFxParams.IsSaturationMaskActive;
         if (active == _lastSaturationMaskActive)
         {
             return;
@@ -155,6 +158,7 @@ public static class Engine_EntityAppearance
             }
 
             node.MaterialOverlay = OverlayMaterial(updated);
+            MirrorMaskToCloth(node, updated);
             if (updated == 0)
             {
                 Overlays.Remove(node);
@@ -251,6 +255,36 @@ public static class Engine_EntityAppearance
         if (Refii.Models.Engine_ClassicMaterial.Active)
         {
             written.Classic = MirrorTint(cloth, ClassicTintParameter, tinted ? tint.Classic : null, written.Classic);
+        }
+
+        // A cloth made after the body took its mask (Engine_ClothBody.Attach) takes it here.
+        if (node is MeshInstance3D body)
+        {
+            Overlays.TryGetValue(body, out int carried);
+            SetClothMask(cloth, carried);
+        }
+    }
+
+    /// <summary>
+    /// The body's saturation mask onto its cloth. The cloth node draws the body's cloth-driven
+    /// surfaces in the body's place (Engine_ClothBody), so the body's own overlay never marks those
+    /// pixels: without this a masked hero's coat tails take the unmasked saturation. Only the mask:
+    /// the kept depth of a faded body stays the body's.
+    /// </summary>
+    private static void MirrorMaskToCloth(MeshInstance3D node, int overlay)
+    {
+        if (node.GetNodeOrNull(Refii.Physics.Engine_ClothBody.NodeName) is GeometryInstance3D cloth)
+        {
+            SetClothMask(cloth, overlay);
+        }
+    }
+
+    private static void SetClothMask(GeometryInstance3D cloth, int overlay)
+    {
+        ShaderMaterial? mask = OverlayMaterial(overlay & OverlayMask);
+        if (cloth.MaterialOverlay != mask)
+        {
+            cloth.MaterialOverlay = mask;
         }
     }
 
@@ -420,6 +454,7 @@ public static class Engine_EntityAppearance
         if (overlay != carried)
         {
             node.MaterialOverlay = OverlayMaterial(overlay);
+            MirrorMaskToCloth(node, overlay);
             if (overlay == 0)
             {
                 Overlays.Remove(node);
