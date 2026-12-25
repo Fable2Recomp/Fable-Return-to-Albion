@@ -248,9 +248,17 @@ REX_EXTERN(rex_PlayerBuildingData_HasWorkers) {
   }
 }
 
-// `sub_828CE5C8(record r3)` → its value. TU1 0x828CE5C8.
+// `sub_828CE5C8(record r3)`. TU1 0x828CE5C8. The value is the record's +44, not r3: the call stores it there only
+// when the building is loaded (`stw r3,0x2C(r31)` 0x828CE748); for a building of a region that is not loaded r3
+// is the failed lookup's result (0, or the entity when its live bit is clear: `bl sub_82264488` 0x828CE5F8, r3
+// untouched to the return) and +44 keeps the value the save or the last visit left. Its one caller, the value
+// walk `sub_828D4218`, reads +44 after the call and never r3 (0x828D42B0). Disc `sub_828ADC18` has the same body
+// and the same single caller (`sub_828B3860`).
 REX_EXTERN(rex_PlayerBuildingData_Value) {
   const uint32_t record = ctx.r3.u32;
   __imp__rex_PlayerBuildingData_Value(ctx, base);
-  refii_bridge_property_list_record_field(record, REFII_PROPERTY_FIELD_VALUE, static_cast<int32_t>(ctx.r3.u32));
+  if (Heap(record)) {
+    refii_bridge_property_list_record_field(record, REFII_PROPERTY_FIELD_VALUE,
+                                            static_cast<int32_t>(Load32(base, record + 44u)));
+  }
 }
