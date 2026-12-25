@@ -76,7 +76,8 @@ one step from a config file naming the tools. It runs, each as a script of its o
 2. **native**: `build-native.py --rexnet`, the ARM64 runtime libraries.
 3. **bundle**: `pack-phone-bundle.py`, the phone compiler bundle for this runtime.
 4. **export**: `export-apk.py --phone-compiler-bundle --nativeaot --netplay`, which
-   publishes the C# ahead of time, packages and signs the APK and verifies it.
+   publishes the C# ahead of time, packages and signs the APK and verifies it. The APK
+   carries `LICENSE` and `THIRD_PARTY_NOTICES.txt`; the launcher's Licences tab shows them.
 
 | Needs | Version |
 |---|---|

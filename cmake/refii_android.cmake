@@ -161,7 +161,6 @@ if(REFII_ANDROID_PHONE_TOOLS)
     set_source_files_properties("${_refii_cli}/main.cpp" PROPERTIES COMPILE_DEFINITIONS "main=rexglue_cli_main")
     target_include_directories(refii_phone_codegen PRIVATE
         "${REFII_REXGLUE_SHADOW_BUILD_DIR}/src"
-        "${REFII_REXGLUE_SHADOW_BUILD_DIR}/thirdparty/disasm"
         "${REFII_REXGLUE_SHADOW_BUILD_DIR}/thirdparty/cli11/include")
     target_link_libraries(refii_phone_codegen PRIVATE rexcodegen log)
     target_link_options(refii_phone_codegen PRIVATE -Wl,--no-undefined -Wl,-z,now

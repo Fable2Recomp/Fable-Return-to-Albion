@@ -23,8 +23,7 @@ set(REFII_STAGED_SHARED_TARGETS
     rexruntime
     TracyClient
     # The shader pipeline, loaded by the launcher to compile the player's shader banks: the bank
-    # extractor with its C ABI, the translator it links, and XenosRecomp under that. The
-    # compiler the translator runs is staged as bin/dxc below.
+    # extractor with its C ABI, the translator it links, and XenosRecomp under that.
     refii-shader-sbk
     refii-shader-xenos-translator
     XenosRecomp
@@ -52,7 +51,7 @@ endfunction()
 #
 # Stamped (`stage_godot_$<CONFIG>.stamp`) and driven by a single `cmake -P` script rather than an
 # unstamped phony target spawning 28 `cmake -E` processes on every build:
-#   - When no staged library or DXC file moved: 0.00s Ninja no-op.
+#   - When no staged library moved: 0.00s Ninja no-op.
 #   - When any staged library re-linked: runs `refii_run_stage_godot.cmake` once and updates only
 #     the changed files via ONLY_IF_DIFFERENT.
 function(refii_define_stage_godot)
@@ -90,23 +89,9 @@ function(refii_define_stage_godot)
         endif()
     endforeach()
 
-    set(_shader_lib_lines "")
-    foreach(_f IN LISTS REFII_SHADER_LIBRARY_FILES)
-        list(APPEND _file_deps "${_f}")
-        list(APPEND _shader_lib_lines "    \"${_f}\"")
-    endforeach()
-
-    set(_shader_tool_lines "")
-    foreach(_f IN LISTS REFII_SHADER_TOOL_FILES)
-        list(APPEND _file_deps "${_f}")
-        list(APPEND _shader_tool_lines "    \"${_f}\"")
-    endforeach()
-
     list(JOIN _prune_lines "\n" _prune_body)
     list(JOIN _title_lines "\n" _title_body)
     list(JOIN _shared_lines "\n" _shared_body)
-    list(JOIN _shader_lib_lines "\n" _shader_lib_body)
-    list(JOIN _shader_tool_lines "\n" _shader_tool_body)
 
     set(_manifest "${CMAKE_BINARY_DIR}/stage_godot_manifest_$<CONFIG>.cmake")
     string(CONCAT _manifest_content
@@ -114,8 +99,6 @@ function(refii_define_stage_godot)
         "set(REFII_STAGE_PRUNE_PAIRS\n${_prune_body}\n)\n"
         "set(REFII_STAGE_TITLE_FILES\n${_title_body}\n)\n"
         "set(REFII_STAGE_SHARED_FILES\n${_shared_body}\n)\n"
-        "set(REFII_STAGE_SHADER_LIB_FILES\n${_shader_lib_body}\n)\n"
-        "set(REFII_STAGE_SHADER_TOOL_FILES\n${_shader_tool_body}\n)\n"
     )
     file(GENERATE
         OUTPUT "${_manifest}"

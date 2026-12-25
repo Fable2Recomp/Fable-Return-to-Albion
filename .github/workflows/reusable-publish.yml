@@ -8,6 +8,9 @@
 # Each platform publishes its own package when its own build passes, so one platform failing
 # holds back only itself: the release keeps that platform's previous package (nightly) or lacks
 # it (a draft) until its workflow is re-run.
+#
+# The source of the LGPL libraries in the package is attached first, so no package is ever
+# published without it.
 name: Publish package (shared steps)
 
 on:
@@ -26,6 +29,13 @@ jobs:
     name: Publish
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the source of the LGPL libraries
+        run: |
+          git submodule update --init --depth 1 rexglue-net/rexglue-sdk
+          git -C rexglue-net/rexglue-sdk submodule update --init --depth 1 thirdparty/FFmpeg thirdparty/libmspack
+
       - uses: actions/download-artifact@v4
         with:
           name: ${{ inputs.artifact }}
@@ -35,10 +45,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           # releases.yml creates the draft within a minute of the tag; a build takes far longer.
           gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null
+          tools/licenses/attach_lgpl_source.sh sources "$TAG"
           # A desktop package is a zip, the phone's an APK.
           shopt -s nullglob
           gh release upload "$TAG" packages/*.zip packages/*.apk --repo "${{ github.repository }}" --clobber
@@ -47,6 +59,7 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           # The nightly run of releases.yml has already moved the pre-release to this commit. A
           # platform run by hand before any nightly exists makes the pre-release itself.
@@ -57,5 +70,6 @@ jobs:
               --title "Nightly dev build $(date -u +%Y-%m-%d) (${GITHUB_SHA::9})" \
               --notes "**Nightly dev build, not a release.** Untested beyond the automated checks; expect breakage. Betas are the numbered releases."
           fi
+          tools/licenses/attach_lgpl_source.sh sources nightly
           shopt -s nullglob
           gh release upload nightly packages/*.zip packages/*.apk --repo "${{ github.repository }}" --clobber

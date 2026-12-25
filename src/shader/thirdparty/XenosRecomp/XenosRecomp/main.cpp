@@ -1,6 +1,8 @@
 #include "shader.h"
 #include "shader_recompiler.h"
+#ifdef XENOS_RECOMP_SHADER_CACHE
 #include "dxc_compiler.h"
+#endif
 #include "xenos_recomp_api.h"
 #include <atomic>
 #include <cassert>
@@ -91,6 +93,7 @@ static void translateSingleShaderFile(const char* input,
     }
 }
 
+#ifdef XENOS_RECOMP_SHADER_CACHE
 struct RecompiledShader
 {
     uint8_t* data = nullptr;
@@ -98,6 +101,7 @@ struct RecompiledShader
     std::vector<uint8_t> spirv;
     uint32_t specConstantsMask = 0;
 };
+#endif
 
 int XenosRecompEntrypoint(int argc, char** argv)
 {
@@ -139,6 +143,10 @@ int XenosRecompEntrypoint(int argc, char** argv)
 
     if (std::filesystem::is_directory(input))
     {
+#ifndef XENOS_RECOMP_SHADER_CACHE
+        fmt::println(stderr, "XenosRecomp was built without the shader cache mode; pass one shader file");
+        return 1;
+#else
         std::vector<std::unique_ptr<uint8_t[]>> files;
         std::map<XXH64_hash_t, RecompiledShader> shaders;
 
@@ -276,6 +284,7 @@ int XenosRecompEntrypoint(int argc, char** argv)
         f.println("const size_t g_shaderCacheEntryCount = {};", shaders.size());
 
         writeAllBytes(output, f.out.data(), f.out.size());
+#endif
     }
     else
     {

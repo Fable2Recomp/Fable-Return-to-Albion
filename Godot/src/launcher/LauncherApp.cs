@@ -59,6 +59,7 @@ public partial class LauncherApp : Control
 	private List<GitContributor> _contributors = new();
 	private readonly LauncherNews _news = new();
 	private string _infoBodyMadeFrom = string.Empty;
+	private int _licencePage = LauncherLicences.Index;
 
 	/// <summary>
 	/// Everything derived from the player's game — data, game code, classic shaders, modernized
@@ -621,10 +622,10 @@ public partial class LauncherApp : Control
 
 	private Font? LoadLauncherFont()
 	{
-		Font? baseFont = ResourceLoader.Load<Font>("res://assets/launcher/fable2.ttf");
+		Font? baseFont = ResourceLoader.Load<Font>("res://assets/launcher/EBGaramond-Medium.ttf");
 		if (baseFont is null)
 		{
-			string external = LauncherPaths.GetLauncherAssetPath("fable2.ttf");
+			string external = LauncherPaths.GetLauncherAssetPath("EBGaramond-Medium.ttf");
 			if (File.Exists(external))
 			{
 				var fileFont = new FontFile();
@@ -777,7 +778,7 @@ public partial class LauncherApp : Control
 
 	private void ApplySystemFont(Control control, int size)
 	{
-		// Design language: the display face (fable2.ttf) is reserved for identity;
+		// Design language: the display face (EB Garamond) is reserved for identity;
 		// body and controls use the system UI face for legibility at small sizes.
 		// Remove (not null) the override: null logs "rp_font is null" per call.
 		control.RemoveThemeFontOverride("font");
@@ -1584,8 +1585,18 @@ public partial class LauncherApp : Control
 		ApplyInfoTabs();
 		_infoTabs.TabChanged += _ =>
 		{
+			_licencePage = LauncherLicences.Index;
 			RefreshInfoBody();
 			FadeInNewsContent();
+		};
+		_infoBody.MetaClicked += page =>
+		{
+			if (page.VariantType == Variant.Type.Int)
+			{
+				_licencePage = page.AsInt32();
+				RefreshInfoBody();
+				_bodyScroll.ScrollVertical = 0;
+			}
 		};
 
 		_settingsTabs.ClearTabs();
@@ -2197,7 +2208,8 @@ public partial class LauncherApp : Control
 		// player's place in it alone.
 		string made = string.Join('|', _infoTabs.CurrentTab, tab.Source, LauncherScale.Font(100),
 			_commitsLoading, _commitsLoaded, _commits.Count,
-			_contributorsLoading, _contributorsLoaded, _contributors.Count, _news.AvatarGeneration);
+			_contributorsLoading, _contributorsLoaded, _contributors.Count, _news.AvatarGeneration,
+			_licencePage);
 		if (made == _infoBodyMadeFrom)
 		{
 			return;
@@ -2212,6 +2224,10 @@ public partial class LauncherApp : Control
 
 			case LauncherInfoSource.ProjectContributors:
 				WriteCredits();
+				break;
+
+			case LauncherInfoSource.Licences:
+				LauncherLicences.Write(_infoBody, _licencePage);
 				break;
 
 			default:

@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://tc55nxxw33ga"
-path="res://.godot/imported/fable2.ttf-1e630e0988f5fe772182702fbe636270.fontdata"
+uid="uid://bphxl7iwbuye6"
+path="res://.godot/imported/EBGaramond-Medium.ttf-be7ccb66f821765f85980bad25389e41.fontdata"
 
 [deps]
 
-source_file="res://assets/launcher/fable2.ttf"
-dest_files=["res://.godot/imported/fable2.ttf-1e630e0988f5fe772182702fbe636270.fontdata"]
+source_file="res://assets/launcher/EBGaramond-Medium.ttf"
+dest_files=["res://.godot/imported/EBGaramond-Medium.ttf-be7ccb66f821765f85980bad25389e41.fontdata"]
 
 [params]
 

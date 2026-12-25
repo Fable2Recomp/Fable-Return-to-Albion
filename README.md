@@ -13,7 +13,7 @@
 [![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](#prerequisites)
 [![Rust](https://img.shields.io/badge/RexNet-Rust%201.88%2B-dea584?logo=rust&logoColor=white)](#prerequisites)
 [![Recompiler](https://img.shields.io/badge/Recompiler-ReXGlue%20SDK-ff69b4)](https://github.com/rexglue/rexglue-sdk)
-[![License](https://img.shields.io/badge/License-GPL--2.0%20%2F%20MIT-green.svg)](#licensing)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](#licensing)
 
 [![Linux x86_64](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/linux-x86_64.yml/badge.svg?branch=main)](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/linux-x86_64.yml)
 [![Linux ARM64](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/linux-arm64.yml/badge.svg?branch=main)](https://github.com/Fable2Recomp/Fable-Return-to-Albion/actions/workflows/linux-arm64.yml)
@@ -110,6 +110,8 @@ flowchart LR
   - Native `.f2mod` packaging format with automatic conflict detection and archetype inheritance.
   - GDB Title Update patch compositors (`.gdb.tu`) and Babel localization overlays (`.babel.csv`).
   - Runtime hot-reloading for code hooks, assets, and shaders.
+
+*This product includes software developed by in <in@fishtank.com>* (the disc image reader, derived from [extract-xiso](https://github.com/XboxDev/extract-xiso)).
 
 ---
 
@@ -305,5 +307,8 @@ Join our community on [Discord](https://discord.gg/zVVtGbEsCR) to discuss develo
 ## Licensing
 
 - **Refii Engine & Launcher**: Licensed under the [MIT License](LICENSE).
-- **ReXGlue & PPC Disassembler**: ReXGlue SDK incorporates the GNU binutils PowerPC disassembler licensed under **GPL-2.0-or-later**.
-- **Third-Party Notices**: Complete license acknowledgments for Godot, SDL3, Tracy, and other bundled libraries can be found in `THIRD_PARTY_NOTICES.txt`.
+- **ReXGlue SDK**: Licensed under the BSD 3-Clause License, with portions derived from Xenia (BSD 3-Clause) and XenonRecomp (MIT).
+- **Not built or shipped**: The ReXGlue SDK submodule's source still holds the GNU binutils PowerPC disassembler (`thirdparty/disasm`, GPL-2.0-or-later) and an `include/rex/ppc/function.h` with code from UnleashedRecomp (GPL-3.0). The build uses this project's own versions in `rexglue-net/shadow` instead.
+- **Third-Party Notices**: Complete license acknowledgments for Godot, SDL3, Tracy, FFmpeg (LGPL), and the other bundled libraries can be found in [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt), beside the binary in every desktop package, and under **Licences** in the launcher.
+
+This project is not affiliated with or endorsed by Microsoft or its studios.

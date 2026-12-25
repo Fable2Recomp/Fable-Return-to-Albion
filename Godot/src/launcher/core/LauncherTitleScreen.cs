@@ -13,6 +13,9 @@ public enum LauncherInfoSource
 	/// <summary>The project repository's contributors, fetched by the launcher.</summary>
 	ProjectContributors,
 
+	/// <summary>The shipped LICENSE and THIRD_PARTY_NOTICES.txt.</summary>
+	Licences,
+
 	/// <summary>The tab's own <see cref="LauncherInfoTab.Text"/>, as BBCode.</summary>
 	Text,
 }

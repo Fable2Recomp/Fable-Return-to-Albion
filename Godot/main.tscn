@@ -4,7 +4,7 @@
 [ext_resource type="Texture2D" uid="uid://da210bysxbaqm" path="res://assets/launcher/backgrounds/01.png" id="2_7mycd"]
 [ext_resource type="Texture2D" uid="uid://dbvfhs3v2qnqr" path="res://assets/launcher/backgrounds/02.png" id="2_272bh"]
 [ext_resource type="Script" uid="uid://dpyig0l0xxsdp" path="res://src/launcher/settings/SettingsPanel.cs" id="2_settings"]
-[ext_resource type="FontFile" uid="uid://tc55nxxw33ga" path="res://assets/launcher/fable2.ttf" id="3_272bh"]
+[ext_resource type="FontFile" uid="uid://bphxl7iwbuye6" path="res://assets/launcher/EBGaramond-Medium.ttf" id="3_272bh"]
 [ext_resource type="Script" uid="uid://cdfrbr6g8xo31" path="res://src/launcher/mods/ModdingPanel.cs" id="3_modding"]
 [ext_resource type="Script" uid="uid://c0iwmp3i4gvk5" path="res://src/launcher/reinstall/ReinstallPanel.cs" id="4_reinstall"]
 

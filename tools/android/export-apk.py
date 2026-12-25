@@ -320,6 +320,7 @@ def phone_compiler_settings(project_text: str, preset_text: str) -> tuple[str, s
 
 
 BUNDLED_MODS = "bundled-mods.zip"
+NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.txt")
 
 
 def bundled_mod_files(source: Path) -> list[Path]:
@@ -356,6 +357,19 @@ def stage_bundled_mods(source: Path, project: Path) -> dict:
         archive.writestr(zipfile.ZipInfo("manifest.txt", (1980, 1, 1, 0, 0, 0)),
             "".join(name + "\n" for name in listed), zipfile.ZIP_DEFLATED)
     return dict(mods=sorted({name.split("/")[0] for name in listed}), files=len(listed), sha256=sha256(target))
+
+
+def stage_notices(source: Path, project: Path) -> dict:
+    """Copy the project's licence and third-party notices into the staged project as raw resources.
+
+    The desktop packages ship the same two files beside the binary (StagePackageCommand.cs); the
+    launcher's Licences tab reads them from res:// on Android.
+    """
+    for name in NOTICES:
+        if not (source / name).is_file():
+            raise ValueError("Licence file missing: " + name)
+        shutil.copyfile(source / name, project / name)
+    return {name: sha256(project / name) for name in NOTICES}
 
 
 def include_resource(preset_text: str, name: str) -> str:
@@ -606,6 +620,8 @@ def main() -> int:
         args.debug_network, args.netplay, args.nativeaot, args.version_code, args.version_name), encoding="utf-8")
     bundled = stage_bundled_mods(source, project)
     preset.write_text(include_resource(preset.read_text(encoding="utf-8"), BUNDLED_MODS), encoding="utf-8")
+    for name in stage_notices(source, project):
+        preset.write_text(include_resource(preset.read_text(encoding="utf-8"), name), encoding="utf-8")
     (output / "bundled-mods.json").write_text(json.dumps(bundled, indent=2), encoding="utf-8")
     project_settings = project / "project.godot"
     project_settings.write_text(android_export_settings(project_settings.read_text(encoding="utf-8"), args.rendering_method), encoding="utf-8")

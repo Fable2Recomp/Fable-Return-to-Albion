@@ -6,7 +6,9 @@
 #include <Objidl.h>
 #endif
 
+#ifdef XENOS_RECOMP_SHADER_CACHE
 #include <dxcapi.h>
+#endif
 
 #include <bit>
 #include <cassert>

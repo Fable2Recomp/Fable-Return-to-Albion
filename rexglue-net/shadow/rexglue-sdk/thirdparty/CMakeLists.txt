@@ -162,11 +162,6 @@ set(XXHASH_BUILD_XXHSUM OFF CACHE BOOL "" FORCE)
 add_subdirectory(xxHash/cmake_unofficial)
 target_compile_options(xxhash PRIVATE -w)
 
-# disasm - PowerPC disassembler (existing local library)
-add_subdirectory(disasm)
-# Suppress warnings in disasm
-target_compile_options(disasm PRIVATE -w)
-
 #=============================================================================
 # fmt - Formatting library (must come before spdlog)
 #=============================================================================

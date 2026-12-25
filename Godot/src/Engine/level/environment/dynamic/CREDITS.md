@@ -12,7 +12,8 @@ Everything the shader needs by default is generated in-project:
 - Sun, moon (with phase), stars and lightning are procedural in `dynamic_sky.gdshader`.
 
 Optional textures the shader has slots for (`moon_use_texture` / `moon_texture`,
-`star_use_texture` / `star_texture`). None are downloaded or checked in; all are free to use:
+`star_use_texture` / `star_texture`). The moon map and the star map are checked in and shipped, as
+`Godot/assets/dynamic_sky/lroc_color_2k.jpg` and `starmap_2020_4k.exr`; the rest are references:
 
 | Asset | Source | Licence | Notes |
 | --- | --- | --- | --- |
@@ -21,5 +22,9 @@ Optional textures the shader has slots for (`moon_use_texture` / `moon_texture`,
 | Kenney Particle Pack (80 sprites: drops, flakes, smoke, flares) | https://kenney.nl/assets/particle-pack | CC0 | Only needed if the weather particle quads get textured sprites later. |
 | Sky3D (Godot 4 day/night addon) | https://github.com/TokisanGames/Sky3D | MIT (bundled milky-way texture needs its own credit) | Reference implementation only; nothing copied. |
 | Mahamaya Sky Shader (Godot 4 procedural sky) | https://github.com/MahamayaGames-5/Mahamaya-Sky-Shader | see repo | Reference only; nothing copied. |
+
+The thunder, `Godot/assets/dynamic_sky/thunder-clap.mp3` and `thunder-roll.mp3`, is BigSoundBank's
+sounds #3113 and #3114 by Joseph Sardin (https://bigsoundbank.com), CC0; the files' own tags say
+"CC0 / WTFPL / Public domain".
 
 NASA SVS policy: "All of our content is in the public domain (unless otherwise noted)".

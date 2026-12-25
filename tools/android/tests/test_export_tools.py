@@ -449,5 +449,23 @@ class BundledModsTests(unittest.TestCase):
             exporter.include_resource(preset.split("[preset.3]")[0], exporter.BUNDLED_MODS)
 
 
+class NoticesTests(unittest.TestCase):
+    """The APK carries the same LICENSE and THIRD_PARTY_NOTICES.txt as the desktop packages."""
+
+    def test_both_files_are_staged_and_named(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, project = Path(temporary) / "source", Path(temporary) / "project"
+            root.mkdir()
+            project.mkdir()
+            (root / "LICENSE").write_text("MIT", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                exporter.stage_notices(root, project)
+            (root / "THIRD_PARTY_NOTICES.txt").write_text("notices", encoding="utf-8")
+            report = exporter.stage_notices(root, project)
+            self.assertEqual(sorted(report), ["LICENSE", "THIRD_PARTY_NOTICES.txt"])
+            self.assertEqual((project / "LICENSE").read_text(encoding="utf-8"), "MIT")
+            self.assertEqual((project / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8"), "notices")
+
+
 if __name__ == "__main__":
     unittest.main()

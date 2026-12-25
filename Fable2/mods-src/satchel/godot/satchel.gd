@@ -17,7 +17,7 @@ extends Node
 ## the game's own tag (the inventory pages' category names, GUI_USE) or a key of
 ## language/<culture>/text/book.babel.csv, through host.text.
 
-const FONT := "res://assets/launcher/fable2.ttf"
+const FONT := "res://assets/launcher/EBGaramond-Medium.ttf"
 const ACTION := "mod.satchel."       # the InputMap prefix of input.json's actions
 const REFRESH := [0.25, 1.0]          # seconds after an action until the items are read again
 const SETTLE := 1.6                   # seconds a garment may take to show as on before it counts as refused
@@ -92,7 +92,6 @@ var layer: CanvasLayer
 var canvas: Control
 var face: Font
 var plain: Font
-var numerals: Font                    # the face's superscript figures: its ordinary 1 and 2 have decorative cuts
 var player := 1                       # whose screen: the player whose Tab opened it
 
 var open := false
@@ -163,10 +162,6 @@ func _ready() -> void:
 	if face == null:
 		face = ThemeDB.fallback_font
 	plain = face
-	var figures := FontVariation.new()
-	figures.base_font = face
-	figures.opentype_features = { TextServerManager.get_primary_interface().name_to_tag("sups"): 1 }
-	numerals = figures
 	layer = CanvasLayer.new()
 	layer.layer = 6                     # over the UI (5), under the loading screen (8)
 	add_child(layer)
@@ -1128,10 +1123,7 @@ func _draw_row(item: Dictionary, x: float, y: float, name_width: float, size: fl
 			continue
 		var w: float = column.width * tu
 		var align := HORIZONTAL_ALIGNMENT_LEFT if column.key == "kind" else HORIZONTAL_ALIGNMENT_RIGHT
-		var cell_font: Font = plain if column.key == "kind" or not _cell(item, column.key).is_valid_float() else numerals
-		var cell_size: float = size * (0.92 if cell_font == plain else 1.3)
-		var cell_y: float = text_y + (size * 0.42 if cell_font == numerals else 0.0)
-		_text(cell_font, Vector2(at, cell_y), _cell(item, column.key), cell_size, DIM if column.key == "kind" else CREAM, w - 0.004 * tu, align)
+		_text(plain, Vector2(at, text_y), _cell(item, column.key), size * 0.92, DIM if column.key == "kind" else CREAM, w - 0.004 * tu, align)
 		at += w
 
 
@@ -1291,9 +1283,8 @@ func _draw_bar(view: Vector2) -> void:
 		_text(face, Vector2(x + 0.02 * tu, y + size * 0.34), notice, _fitted(notice, size * 1.05, room), colour, room)
 	if gold >= 0:
 		var text := str(gold)
-		var font_size := size * 1.5
-		var width := numerals.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, int(font_size)).x
-		_text(numerals, Vector2(right - width, y + font_size * 0.42), text, font_size, COIN)
+		var width := plain.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, int(size)).x
+		_text(plain, Vector2(right - width, y + size * 0.34), text, size, COIN)
 		_coin(Vector2(right - width - 0.022 * tu, y))
 
 

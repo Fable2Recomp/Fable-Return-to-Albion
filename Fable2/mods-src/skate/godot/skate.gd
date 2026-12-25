@@ -8,7 +8,7 @@ extends Node
 
 const MODEL := "game://art/inventory/weapons/skateboard/skateboard.mdl"
 const TOP_PUSH := 9.0               # metres a second, the most pushing reaches
-const FONT := "res://assets/launcher/fable2.ttf"
+const FONT := "res://assets/launcher/EBGaramond-Medium.ttf"
 const FLIP_TIME := 0.36             # as mod/init.lua has it
 const FLIP_DROP := 0.16             # how far under the feet the board falls away to turn
 const GRAB_LIFT := 0.5              # how far up the board comes to meet a hand

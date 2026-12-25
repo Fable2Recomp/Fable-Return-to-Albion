@@ -51,38 +51,20 @@ foreach(_entry IN LISTS REFII_STAGE_TITLE_FILES)
     endif()
 endforeach()
 
-# Stage shared native libraries and DXC libraries into bin/.
-foreach(_src_file IN LISTS REFII_STAGE_SHARED_FILES REFII_STAGE_SHADER_LIB_FILES)
+# Stage shared native libraries into bin/.
+foreach(_src_file IN LISTS REFII_STAGE_SHARED_FILES)
     if(EXISTS "${_src_file}")
         get_filename_component(_fname "${_src_file}" NAME)
         file(COPY_FILE "${_src_file}" "${REFII_STAGE_BIN_DIR}/${_fname}" ONLY_IF_DIFFERENT)
     endif()
 endforeach()
 
-# Stage DXC compiler executable and shader_common.h into bin/dxc/.
-if(REFII_STAGE_SHADER_TOOL_FILES)
-    file(MAKE_DIRECTORY "${REFII_STAGE_BIN_DIR}/dxc")
-    foreach(_src_file IN LISTS REFII_STAGE_SHADER_TOOL_FILES)
-        if(EXISTS "${_src_file}")
-            get_filename_component(_fname "${_src_file}" NAME)
-            file(COPY_FILE "${_src_file}" "${REFII_STAGE_BIN_DIR}/dxc/${_fname}" ONLY_IF_DIFFERENT)
-            # dxc-macos looks for libdxcompiler.dylib at @executable_path/../lib; it is staged in
-            # bin/, one level up from bin/dxc/. The edit voids the signature, so it is re-signed.
-            if(CMAKE_HOST_APPLE AND _fname STREQUAL "dxc-macos")
-                execute_process(
-                    COMMAND install_name_tool -add_rpath "@executable_path/.."
-                        "${REFII_STAGE_BIN_DIR}/dxc/${_fname}"
-                    RESULT_VARIABLE _rc ERROR_VARIABLE _err)
-                if(NOT _rc EQUAL 0 AND NOT _err MATCHES "would duplicate path")
-                    message(FATAL_ERROR "install_name_tool on dxc-macos failed: ${_err}")
-                endif()
-                execute_process(
-                    COMMAND codesign --force -s - "${REFII_STAGE_BIN_DIR}/dxc/${_fname}"
-                    RESULT_VARIABLE _rc ERROR_VARIABLE _err)
-                if(NOT _rc EQUAL 0)
-                    message(FATAL_ERROR "codesign of dxc-macos failed: ${_err}")
-                endif()
-            endif()
-        endif()
-    endforeach()
-endif()
+# Remove what earlier builds staged and nothing ships any more: this directory is only ever added
+# to, and the package takes whatever is in it.
+file(REMOVE_RECURSE "${REFII_STAGE_BIN_DIR}/dxc")
+file(REMOVE
+    "${REFII_STAGE_BIN_DIR}/dxcompiler.dll"
+    "${REFII_STAGE_BIN_DIR}/libdxcompiler.so"
+    "${REFII_STAGE_BIN_DIR}/libdxcompiler.dylib"
+    "${REFII_STAGE_BIN_DIR}/dxil.dll"
+    "${REFII_STAGE_BIN_DIR}/libdxil.so")

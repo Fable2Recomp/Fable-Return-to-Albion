@@ -22,6 +22,8 @@ carried as a build cost nobody pays for. Nothing depends on them.
   restores them exactly; copying them here would bloat the repo for nothing.
 - **`appimagetool-x86_64/aarch64.AppImage`.** Prebuilt third-party tools, ~28 MB, still
   tracked at `packaging/appimage/`.
+- **The ImGui launcher's font** (`src/launcher/assets/fable2.ttf`). A commercial typeface, taken out of
+  the zip; the launcher's face is now EB Garamond, in `Godot/assets/launcher`.
 
 The zips are built from `git ls-files`, so they contain the committed state and nothing
 untracked or generated.

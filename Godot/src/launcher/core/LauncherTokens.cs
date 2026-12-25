@@ -51,7 +51,7 @@ public static class LauncherTokens
 	public const int RadiusMd = 10;   // floating drawer, dialogs
 	public const int RadiusPill = 999; // notice tag only
 
-	// Type scale. Display face is the bundled fable2.ttf (wrapped in a FontVariation
+	// Type scale. Display face is the bundled EB Garamond Medium (wrapped in a FontVariation
 	// for tracked spacing); everything else is the system UI face (no font override).
 	public const int DisplaySize = 22;
 	public const int InfoTitleSize = 20;

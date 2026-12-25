@@ -3,7 +3,7 @@
 end each side and each key's number in a small capsule on top of its ring. The art goes to
 art/gui/hud and the pieces that place it to ui/hud.json, in 720p units around the bottom centre.
 
-    make_art.py <the mod's folder> <fable2.ttf>
+    make_art.py <the mod's folder> <the launcher's font>
 """
 import json, math, os, sys
 from PIL import Image, ImageDraw, ImageFont
@@ -20,7 +20,8 @@ ICON = RADIUS * 1.4
 CAPSULE = (ORB * 0.5, ORB * 0.37)
 BADGE = (ORB * 0.46, ORB * 0.3)
 DIGIT_BOX = (ORB * 0.75, ORB * 0.6)
-DIGIT_SIZE = ORB * 0.52
+DIGIT_SIZE = ORB * 0.32
+DIGIT_EDGE = ORB * 0.065                # the dark line around a digit
 TOUCH_SCALE = 1.6                       # the bar's size on a touchscreen, over the setting's
 
 GOLD = (0.76, 0.65, 0.4)
@@ -125,16 +126,14 @@ def capsule(fill):
 
 
 def digit(text, face):
-    """The Fable II face's superscript figures set large: its ordinary 1 and 2 have decorative cuts
-    that read as damage this small. White, so a piece tints it; its dark edge stays dark. Centred by
-    the ink drawn: the box the font states for a superscript is the full figure's, so placing by it
-    leaves the figure high in its capsule."""
+    """One key's number in the launcher's face. White, so a piece tints it; its dark edge stays dark.
+    Centred by the ink drawn, so every figure sits in the middle of its capsule."""
     image = canvas(*DIGIT_BOX)
     px = SCALE * AA
     font = ImageFont.truetype(face, round(DIGIT_SIZE * px), layout_engine=ImageFont.Layout.RAQM)
-    stroke = round(max(2.0, DIGIT_SIZE / 8.0) * 0.5 * px)
+    stroke = round(DIGIT_EDGE * 0.5 * px)
     drawn = Image.new("RGBA", (image.width * 2, image.height * 2), (0, 0, 0, 0))
-    ImageDraw.Draw(drawn).text((image.width * 0.5, image.height * 0.5), text, font=font, features=["sups"],
+    ImageDraw.Draw(drawn).text((image.width * 0.5, image.height * 0.5), text, font=font,
                                fill=(255, 255, 255, 255), stroke_width=stroke, stroke_fill=rgba(SHADOW))
     ink = drawn.crop(drawn.getchannel("A").getbbox())
     image.alpha_composite(ink, (round((image.width - ink.width) * 0.5), round((image.height - ink.height) * 0.5)))

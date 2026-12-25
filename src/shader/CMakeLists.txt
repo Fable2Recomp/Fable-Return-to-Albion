@@ -104,6 +104,8 @@ set(XXHASH_BUILD_XXHSUM OFF CACHE BOOL "" FORCE)
 set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ZSTD_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+# Nothing here calls XenosRecomp on a folder, and that mode alone links dxcompiler.
+set(XENOS_RECOMP_SHADER_CACHE OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(
     "${REFII_SHADER_XENOSRECOMP_ROOT}"
@@ -190,41 +192,10 @@ if(NOT EXISTS "${REFII_SHADER_DXC_TOOL}")
     message(FATAL_ERROR "Missing vendored DXC tool at ${REFII_SHADER_DXC_TOOL}")
 endif()
 
-# What the translator needs beside itself at runtime, in two places. refii_stage_godot
-# (cmake/refii_stage_godot.cmake) stages them; the translator looks for bin/dxc before the
-# compile-time paths above, which name this tree's vendored copies and exist on no player's
-# machine.
-#
-# THE COMPILER'S LIBRARIES GO IN bin/ ITSELF: XenosRecomp links libdxcompiler, so the loader
-# has to find it where XenosRecomp is (RPATH $ORIGIN on Linux, the DLL's own directory on
-# Windows). The dxc tool and the common header go under bin/dxc, and the tool is launched with
-# bin/ on its library path.
-set(_refii_shader_tool_files
-    "${REFII_SHADER_DXC_TOOL}"
-    "${REFII_SHADER_XENOSRECOMP_ROOT}/XenosRecomp/shader_common.h"
-)
-if(WIN32)
-    set(_refii_shader_library_files
-        "${REFII_SHADER_DXC_LIB_DIR}/dxcompiler.dll"
-        "${REFII_SHADER_DXC_LIB_DIR}/dxil.dll"
-    )
-elseif(APPLE)
-    set(_refii_shader_library_files
-        "${REFII_SHADER_DXC_LIB_DIR}/libdxcompiler.dylib"
-    )
-else()
-    set(_refii_shader_library_files
-        "${REFII_SHADER_DXC_LIB_DIR}/libdxcompiler.so"
-    )
-    # The DXIL signer, where dxc-bin has one for the architecture: x64 does, arm64 does not.
-    # Nothing on Linux needs signed DXIL (shader_sbk_pipeline.cpp), so its absence states nothing.
-    if(EXISTS "${REFII_SHADER_DXC_LIB_DIR}/libdxil.so")
-        list(APPEND _refii_shader_library_files "${REFII_SHADER_DXC_LIB_DIR}/libdxil.so")
-    endif()
-endif()
-set(REFII_SHADER_TOOL_FILES "${_refii_shader_tool_files}" PARENT_SCOPE)
-set(REFII_SHADER_LIBRARY_FILES "${_refii_shader_library_files}" PARENT_SCOPE)
-
+# NONE OF IT IS SHIPPED: not the dxc tool, its library, shader_common.h or the DXIL signer
+# (dxil.dll, libdxil.so). Only the vulkan and d3d12 targets use them, and those are run from a
+# source tree, which the paths above name. The launcher asks for the godot target alone, which
+# writes Godot's shading language and runs no compiler.
 
 add_library(refii-shader-xenos-translator SHARED
     ${REFII_SHADER_ROOT}/src/refii_shader_xenos_translator_main.cpp
@@ -258,19 +229,6 @@ if(WIN32)
         WINDOWS_EXPORT_ALL_SYMBOLS ON
     )
 endif()
-
-# And beside XenosRecomp in the build tree as well. Its RPATH is $ORIGIN alone, so without this
-# the build tree's copy cannot load — and the Godot resolver takes the NEWEST copy it finds
-# across the staging directory and every out/build/*/lib, so an unloadable build-tree copy is
-# one it can pick. Hung off the translator, which this directory defines and which links
-# XenosRecomp: add_custom_command(TARGET) can only name a target of its own directory.
-add_custom_command(TARGET refii-shader-xenos-translator POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${_refii_shader_library_files} "$<TARGET_FILE_DIR:XenosRecomp>"
-    COMMENT "Placing the DirectX Shader Compiler beside XenosRecomp"
-    COMMAND_EXPAND_LISTS
-    VERBATIM
-)
 
 target_link_libraries(refii-shader-sbk
     PUBLIC

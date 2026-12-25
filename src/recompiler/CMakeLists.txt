@@ -12,9 +12,10 @@
 # library beside the runtime it imports is resolved from its own directory by the loader,
 # which is how every other refii_* library already reaches rexruntime.
 #
-# LICENSING: rexcodegen carries the GNU binutils PowerPC disassembler (GPL-2.0-or-later),
-# so this library is the one GPL component of a release, as the generator executable
-# was before it. THIRD_PARTY_NOTICES.txt names it; nothing else may link rexcodegen.
+# LICENSING: rexcodegen is BSD-3-Clause, with parts from XenonRecomp (MIT). Its PowerPC decoder is
+# this project's own, rexglue-net/shadow/rexglue-sdk/src/codegen/ppc_decoder (BSD-3-Clause). The SDK's
+# thirdparty/disasm, from GNU binutils (GPL-2.0-or-later), is not built; linking it would put this
+# library back under the GPL.
 
 add_library(refii_recompiler SHARED
     src/recompiler.cpp

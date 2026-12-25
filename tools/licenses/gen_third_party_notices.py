@@ -1,72 +1,133 @@
 #!/usr/bin/env python3
 """Writes THIRD_PARTY_NOTICES.txt: the licence of every third-party component a release ships.
 
-Run it again whenever a submodule, a rexnet crate, the Godot pin or the .NET SDK changes:
+Run it again whenever a submodule, a rexnet crate, the Godot pin, the .NET runtime, the Rust
+toolchain or the Android dependencies change:
 
-    python3 tools/licenses/gen_third_party_notices.py [--godot PATH] [--dotnet-root PATH]
+    python3 tools/licenses/gen_third_party_notices.py [--godot PATH]
 
 Licence texts are copied from the files that ship with each component, never retyped. The few
-texts that are not in the tree were fetched from upstream into tools/licenses/texts/. Identical texts are printed once,
-under the list of components that use them.
+texts that are not in the tree were fetched from upstream, at the version that ships, into
+tools/licenses/texts/. Identical texts are printed once, under the list of components that use them.
 
-Inputs it needs on the machine: cargo (for the rexnet dependency graph, read --offline), the
-pinned Godot editor (it prints its own licence data), and the .NET SDK the export uses.
+Inputs it needs on the machine: the submodules, cargo (for the rexnet dependency graph, read
+--offline) and the pinned Godot editor (it prints its own licence data).
 """
 
 import argparse
 import glob
+import html
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TEXTS = ROOT / "tools/licenses/texts"
 RX = "rexglue-net/rexglue-sdk/thirdparty"
 OUT = ROOT / "THIRD_PARTY_NOTICES.txt"
-SCRATCH = Path.home() / ".cache/refii-scratch/notices"
+SCRATCH = Path(os.environ.get("TMPDIR") or Path.home() / ".cache/refii-scratch/notices")
 
-# The platforms a release is built for; crates needed only elsewhere (UEFI, wasm, macOS) are
-# not in any shipped binary.
+# The platforms a release is built for; crates needed only elsewhere (UEFI, wasm) are not in any
+# shipped binary.
 RELEASE_TARGETS = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
-                   "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
+                   "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
+                   "aarch64-apple-darwin", "aarch64-linux-android"]
+
+# The runtimes the exports ship, not the SDK that builds them: the texts in texts/ come from the
+# microsoft.netcore.app.runtime.* packages of these versions.
+DOTNET_VERSIONS = [("8.0.34", "desktop", "dotnet-8.0-ThirdPartyNotices.txt"),
+                   ("9.0.23", "Android", "dotnet-9.0-ThirdPartyNotices.txt")]
+
+ZSTD = "src/shader/thirdparty/XenosRecomp/thirdparty/zstd"
+SHADOW = "rexglue-net/shadow/rexglue-sdk"
 
 # A file reference is a path, or (path, first_line, last_line) for a licence carried in a
-# source file's header comment.
+# source file's header comment. pin names a submodule of rexglue-sdk whose commit is printed.
 NATIVE = [
     # --- rexglue: runtime, kernel and the code generator -------------------------------------
     dict(name="rexglue-sdk (includes code from Xenia)", url="https://github.com/Loreaxe/rexglue-sdk",
          spdx="BSD-3-Clause", files=["rexglue-net/rexglue-sdk/LICENSE"]),
-    dict(name="GNU binutils PowerPC disassembler (in the refii_recompiler library only)",
-         url="https://www.gnu.org/software/binutils/", spdx="GPL-2.0-or-later",
-         files=[(f"{RX}/disasm/ppc-dis.c", 1, 20), f"{RX}/FFmpeg/COPYING.GPLv2"]),
-    dict(name="FFmpeg (libavcodec, libavutil)", url="https://github.com/wmarti/FFmpeg",
+    # Its code is in the SDK's PPC headers (context.h, intrinsics.h, func.h), fpscr.h and parts of src/codegen.
+    dict(name="XenonRecomp (parts of rexglue's code generator and PowerPC headers)",
+         url="https://github.com/hedge-dev/XenonRecomp", spdx="MIT", files=["tools/licenses/texts/XenonRecomp-LICENSE.md"]),
+    dict(name="PowerPC decoder of the code generator (Return to Albion; base opcodes from Xenia's tables)",
+         spdx="BSD-3-Clause", files=[f"{SHADOW}/src/codegen/ppc_decoder/LICENSE"]),
+    dict(name="VIXL (AArch64 load/store decoding in the rexglue runtime)", url="https://github.com/Linaro/vixl",
+         spdx="BSD-3-Clause", files=[("rexglue-net/rexglue-sdk/src/core/exception_handler.cpp", 19, 43)]),
+    dict(name="freedreno (Xenos instruction definitions in the rexglue runtime)",
+         url="https://github.com/freedreno/freedreno", spdx="MIT",
+         files=[("rexglue-net/rexglue-sdk/include/rex/graphics/format/ucode.h", 61, 83)]),
+    # Only the two API headers: no DirectX compiler library or tool is shipped.
+    dict(name="DirectX Shader Compiler API headers (dxcapi.h, DxbcConverter.h; in the rexglue runtime and "
+              "bin/recompile/include, Windows only)", url="https://github.com/microsoft/DirectXShaderCompiler", spdx="NCSA",
+         files=[(f"{RX}/dxc/include/dxcapi.h", 2, 11), ("tools/licenses/texts/DirectXShaderCompiler-LICENSE.TXT", 1, 43)]),
+    dict(name="DirectXTex (float conversions in the rexglue runtime)", url="https://github.com/microsoft/DirectXTex",
+         spdx="MIT", files=["tools/licenses/texts/DirectXTex-LICENSE.txt"]),
+    dict(name="Boost.Context 1.89.0 (rexglue runtime, Android only)", url="https://github.com/boostorg/context",
+         spdx="BSL-1.0", files=[(f"{SHADOW}/thirdparty/boost_context_android/make_arm64_aapcs_elf_gas.S", 1, 6),
+                               f"{SHADOW}/thirdparty/boost_context_android/LICENSE_1_0.txt"]),
+    dict(name="FFmpeg 4.4 (libavcodec, libavutil)", url="https://github.com/wmarti/FFmpeg", pin="thirdparty/FFmpeg",
          spdx="LGPL-2.1-or-later", files=[f"{RX}/FFmpeg/LICENSE.md", f"{RX}/FFmpeg/COPYING.LGPLv2.1"]),
-    dict(name="libmspack", url="https://github.com/kyz/libmspack", spdx="LGPL-2.1-only",
-         files=[f"{RX}/libmspack/libmspack/COPYING.LIB"]),
+    dict(name="Independent JPEG Group DCT (in FFmpeg)", url="https://www.ijg.org", spdx="IJG",
+         files=[(f"{RX}/FFmpeg/libavcodec/jfdctfst.c", 1, 38), (f"{RX}/FFmpeg/libavcodec/jrevdct.c", 1, 38),
+                (f"{RX}/FFmpeg/libavcodec/jfdctint_template.c", 1, 38)]),
+    dict(name="MIPS Technologies fixed-point FFT (in FFmpeg)", spdx="BSD-3-Clause",
+         files=[(f"{RX}/FFmpeg/libavcodec/fft_fixed_32.c", 1, 31)]),
+    dict(name="Floating point AAN DCT (in FFmpeg)", spdx="ISC", files=[(f"{RX}/FFmpeg/libavcodec/faandct.c", 1, 19)]),
+    dict(name="musl scanf (in FFmpeg)", url="https://musl.libc.org", spdx="MIT",
+         files=[(f"{RX}/FFmpeg/libavutil/avsscanf.c", 1, 22)]),
+    dict(name="Adler-32 from zlib (in FFmpeg)", spdx="Zlib", files=[(f"{RX}/FFmpeg/libavutil/adler32.c", 1, 22)]),
+    dict(name="libmspack (LZX decoder)", url="https://github.com/kyz/libmspack", pin="thirdparty/libmspack",
+         spdx="LGPL-2.1-only",
+         files=[(f"{RX}/libmspack/libmspack/mspack/lzxd.c", 1, 11), f"{RX}/libmspack/libmspack/COPYING.LIB"]),
     dict(name="{fmt}", url="https://github.com/fmtlib/fmt", spdx="MIT", files=[f"{RX}/fmt/LICENSE"]),
     dict(name="spdlog", url="https://github.com/gabime/spdlog", spdx="MIT", files=[f"{RX}/spdlog/LICENSE"]),
     dict(name="Dear ImGui", url="https://github.com/ocornut/imgui", spdx="MIT", files=[f"{RX}/imgui/LICENSE.txt"]),
     dict(name="toml++", url="https://github.com/marzer/tomlplusplus", spdx="MIT", files=[f"{RX}/tomlplusplus/LICENSE"]),
     dict(name="inja", url="https://github.com/pantor/inja", spdx="MIT", files=[f"{RX}/inja/LICENSE"]),
-    dict(name="JSON for Modern C++ (via inja)", url="https://github.com/nlohmann/json", spdx="MIT",
+    dict(name="JSON for Modern C++ (via inja; with MIT code by Bj\u00f6rn Hoehrmann, 2008-2009, Florian Loitsch, 2009, "
+              "and The Abseil Authors, 2018)", url="https://github.com/nlohmann/json", spdx="MIT",
          files=["tools/licenses/texts/nlohmann-json-LICENSE.MIT"]),
     dict(name="CLI11", url="https://github.com/CLIUtils/CLI11", spdx="BSD-3-Clause", files=[f"{RX}/cli11/LICENSE"]),
-    # Shipped as bin/dxc: the compiler the shader pipeline runs on the player's banks. The
-    # vendored binaries (src/shader/thirdparty/XenosRecomp/thirdparty/dxc-bin) carry no licence
-    # file, so the text was fetched from upstream.
-    dict(name="DirectX Shader Compiler (dxc, in bin/dxc)",
-         url="https://github.com/microsoft/DirectXShaderCompiler", spdx="NCSA",
-         files=["tools/licenses/texts/DirectXShaderCompiler-LICENSE.TXT"]),
     dict(name="UTF8-CPP", url="https://github.com/nemtrif/utfcpp", spdx="BSL-1.0", files=[f"{RX}/utfcpp/LICENSE"]),
     dict(name="o1heap", url="https://github.com/pavel-kirienko/o1heap", spdx="MIT", files=[f"{RX}/o1heap/LICENSE"]),
     dict(name="SIMDe", url="https://github.com/simd-everywhere/simde", spdx="MIT", files=[f"{RX}/simde/COPYING"]),
+    dict(name="munit (test headers of SIMDe, in bin/recompile/include)", url="https://github.com/nemequ/munit",
+         spdx="MIT", files=[(f"{RX}/simde/test/munit/munit.h", 1, 23)]),
     dict(name="xxHash", url="https://github.com/Cyan4973/xxHash", spdx="BSD-2-Clause", files=[f"{RX}/xxHash/LICENSE"]),
     dict(name="SDL 3", url="https://github.com/libsdl-org/SDL", spdx="Zlib", files=[f"{RX}/sdl3/LICENSE.txt"]),
+    dict(name="Steam controller list (in SDL 3)", spdx="Zlib", files=[(f"{RX}/sdl3/src/joystick/controller_list.h", 1, 19)]),
+    dict(name="HIDAPI (in SDL 3)", url="https://github.com/libusb/hidapi", spdx="BSD-3-Clause",
+         files=[f"{RX}/sdl3/src/hidapi/LICENSE-bsd.txt"]),
+    dict(name="yuv2rgb (in SDL 3)", url="https://github.com/descampsa/yuv2rgb", spdx="BSD-3-Clause",
+         files=[f"{RX}/sdl3/src/video/yuv2rgb/LICENSE"]),
+    dict(name="FDLIBM (in SDL 3)", spdx="see text", files=[(f"{RX}/sdl3/src/libm/e_atan2.c", 2, 11)]),
+    dict(name="X11 keysym table (in SDL 3)", spdx="MIT", files=[(f"{RX}/sdl3/src/events/imKStoUCS.c", 1, 25)]),
+    dict(name="EDID parser (in SDL 3)", spdx="MIT", files=[(f"{RX}/sdl3/src/video/x11/edid.h", 1, 23)]),
+    dict(name="XSETTINGS client (in SDL 3)", spdx="HPND-sell-variant",
+         files=[(f"{RX}/sdl3/src/video/x11/xsettings-client.c", 1, 23)]),
+    dict(name="Wayland protocols (in SDL 3)", url="https://gitlab.freedesktop.org/wayland/wayland-protocols", spdx="MIT",
+         wayland=f"{RX}/sdl3/wayland-protocols", files=[]),
     dict(name="Tracy Profiler", url="https://github.com/wolfpld/tracy", spdx="BSD-3-Clause", files=[f"{RX}/tracy/LICENSE"]),
+    dict(name="LZ4 (in the Tracy library)", url="https://github.com/lz4/lz4", spdx="BSD-2-Clause",
+         files=[(f"{RX}/tracy/public/common/tracy_lz4.cpp", 1, 34)]),
+    dict(name="libbacktrace (in the Tracy library)", url="https://github.com/ianlancetaylor/libbacktrace",
+         spdx="BSD-3-Clause", files=[(f"{RX}/tracy/public/libbacktrace/alloc.cpp", 1, 32)]),
+    dict(name="concurrentqueue (in the Tracy library)", url="https://github.com/cameron314/concurrentqueue",
+         spdx="BSD-2-Clause", files=[(f"{RX}/tracy/public/client/tracy_concurrentqueue.h", 7, 28)]),
+    dict(name="SPSCQueue (in the Tracy library)", url="https://github.com/rigtorp/SPSCQueue", spdx="MIT",
+         files=[(f"{RX}/tracy/public/client/tracy_SPSCQueue.h", 1, 21)]),
+    dict(name="rpmalloc (in the Tracy library)", url="https://github.com/mjansson/rpmalloc", spdx="public domain",
+         files=[(f"{RX}/tracy/public/client/tracy_rpmalloc.cpp", 3, 12)]),
+    dict(name="robin-hood-hashing (in the Tracy library)", url="https://github.com/martinus/robin-hood-hashing",
+         spdx="MIT", files=[(f"{RX}/tracy/server/tracy_robin_hood.h", 9, 32)]),
+    dict(name="pdqsort (in the Tracy library)", url="https://github.com/orlp/pdqsort", spdx="Zlib",
+         files=[(f"{RX}/tracy/server/tracy_pdqsort.h", 1, 20)]),
     # In the Tracy library: the in-game Worker disassembles the code a capture transfers.
     dict(name="Capstone (x86 and AArch64, in the Tracy library)", url="https://github.com/capstone-engine/capstone",
          spdx="BSD-3-Clause AND NCSA",
@@ -92,8 +153,6 @@ NATIVE = [
          files=[(f"{RX}/dxbc/DXBCChecksum.cpp", 1, 72)]),
     dict(name="Vulkan-Headers", url="https://github.com/KhronosGroup/Vulkan-Headers", spdx="Apache-2.0 OR MIT",
          files=[f"{RX}/vulkan-headers/LICENSE.md"]),
-    dict(name="Vulkan-Loader", url="https://github.com/KhronosGroup/Vulkan-Loader", spdx="Apache-2.0",
-         files=[f"{RX}/vulkan-loader/LICENSE.txt"]),
     dict(name="Vulkan Memory Allocator", url="https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
          spdx="MIT", files=[f"{RX}/vulkan-memory-allocator/LICENSE.txt"]),
     dict(name="SPIRV-Headers", url="https://github.com/KhronosGroup/SPIRV-Headers", spdx="MIT",
@@ -109,12 +168,14 @@ NATIVE = [
          files=["src/shader/thirdparty/XenosRecomp/LICENSE.md"]),
     dict(name="{fmt} (via XenosRecomp)", url="https://github.com/fmtlib/fmt", spdx="MIT",
          files=["src/shader/thirdparty/XenosRecomp/thirdparty/fmt/LICENSE"]),
-    dict(name="SMOL-V (via XenosRecomp)", url="https://github.com/aras-p/smol-v", spdx="MIT",
-         files=["src/shader/thirdparty/XenosRecomp/thirdparty/smol-v/license.txt"]),
     dict(name="xxHash (via XenosRecomp)", url="https://github.com/Cyan4973/xxHash", spdx="BSD-2-Clause",
          files=["src/shader/thirdparty/XenosRecomp/thirdparty/xxHash/LICENSE"]),
     dict(name="Zstandard (via XenosRecomp; also in the Tracy library)", url="https://github.com/facebook/zstd", spdx="BSD-3-Clause",
-         files=["src/shader/thirdparty/XenosRecomp/thirdparty/zstd/LICENSE"]),
+         files=[f"{ZSTD}/LICENSE"]),
+    dict(name="libdivsufsort-lite (in Zstandard)", url="https://github.com/y-256/libdivsufsort", spdx="MIT",
+         files=[(f"{ZSTD}/lib/dictBuilder/divsufsort.c", 1, 25)]),
+    dict(name="zstdmt threading wrapper (in Zstandard)", url="https://github.com/mcmilk/zstdmt", spdx="BSD-3-Clause",
+         files=[(f"{ZSTD}/lib/common/threading.c", 1, 12), f"{ZSTD}/LICENSE"]),
     dict(name="extract-xiso (logic in Godot/src/xiso)", url="https://github.com/XboxDev/extract-xiso",
          spdx="BSD-4-Clause-style, see text", files=["Godot/src/xiso/extract-xiso-LICENSE.txt"]),
     dict(name="ncnn (texture upscaler, when built)", url="https://github.com/Tencent/ncnn", spdx="BSD-3-Clause",
@@ -123,7 +184,53 @@ NATIVE = [
     dict(name="GNU libstdc++ headers (bin/recompile/stdcxx)", url="https://gcc.gnu.org/onlinedocs/libstdc++/",
          spdx="GPL-3.0-or-later WITH GCC-exception-3.1",
          files=["tools/licenses/texts/GCC-exception-3.1.txt", f"{RX}/FFmpeg/COPYING.GPLv3"]),
+    dict(name="LLVM, Clang, LLD and libc++ (in the Zig toolchain in bin/recompile/zig; on Android librefii_clang.so, "
+              "librefii_lld.so and libc++_shared.so)", url="https://github.com/llvm/llvm-project",
+         spdx="Apache-2.0 WITH LLVM-exception", files=["tools/licenses/texts/LLVM-LICENSE.TXT"]),
+    # --- the macOS export template -----------------------------------------------------------------
+    # Linked into Godot's official macOS binary, but not in the licence data the engine reports.
+    dict(name="MoltenVK (in the Godot binary, macOS only)", url="https://github.com/KhronosGroup/MoltenVK",
+         spdx="Apache-2.0", files=[f"{RX}/moltenvk/LICENSE"]),
+    dict(name="cereal (in MoltenVK, macOS only)", url="https://github.com/USCiLab/cereal", spdx="BSD-3-Clause",
+         files=["tools/licenses/texts/cereal-LICENSE.txt"]),
+    # --- media in the launcher's data -------------------------------------------------------------
+    dict(name="EB Garamond Medium 1.002 (the launcher's font, Godot/assets/launcher/EBGaramond-Medium.ttf)",
+         url="https://github.com/octaviopardo/EBGaramond12", spdx="OFL-1.1",
+         files=["Godot/assets/launcher/EBGaramond-OFL.txt"]),
+    # The files' own tags say "CC0 / WTFPL / Public domain".
+    dict(name="Thunder sounds #3113 and #3114 by Joseph Sardin, BigSoundBank (Godot/assets/dynamic_sky/thunder-*.mp3)",
+         url="https://bigsoundbank.com", spdx="CC0-1.0", files=["tools/licenses/texts/CC0-1.0.txt"]),
+    dict(name="CGI Moon Kit, LRO WAC colour map (Godot/assets/dynamic_sky/lroc_color_2k.jpg)",
+         url="https://svs.gsfc.nasa.gov/4720", spdx="public domain", text="Image: NASA's Scientific Visualization Studio."),
+    dict(name="Deep Star Maps 2020 (Godot/assets/dynamic_sky/starmap_2020_4k.exr)",
+         url="https://svs.gsfc.nasa.gov/4851", spdx="public domain", text="Image: NASA's Scientific Visualization Studio."),
 ]
+
+# The Java and Kotlin libraries in the Android package (its classes.dex), from Godot's Gradle build.
+# Every one declares the Apache License 2.0 in its Maven metadata.
+ANDROID_LIBRARIES = """\
+androidx.activity:activity 1.8.1
+androidx.annotation:annotation 1.8.1
+androidx.arch.core:core-common, core-runtime 2.2.0
+androidx.collection:collection 1.1.0
+androidx.concurrent:concurrent-futures 1.1.0
+androidx.core:core 1.8.0
+androidx.core:core-splashscreen 1.0.1
+androidx.customview:customview 1.0.0
+androidx.documentfile:documentfile 1.1.0
+androidx.fragment:fragment 1.8.6
+androidx.lifecycle:lifecycle-* 2.6.1
+androidx.loader:loader 1.0.0
+androidx.profileinstaller:profileinstaller 1.3.1
+androidx.savedstate:savedstate 1.2.1
+androidx.startup:startup-runtime 1.1.1
+androidx.tracing:tracing 1.0.0
+androidx.versionedparcelable:versionedparcelable 1.1.1
+androidx.viewpager:viewpager 1.0.0
+com.google.guava:listenablefuture 1.0
+org.jetbrains:annotations
+org.jetbrains.kotlin:kotlin-stdlib 2.1.21
+org.jetbrains.kotlinx:kotlinx-coroutines-core, kotlinx-coroutines-android"""
 
 PREAMBLE = """\
 THIRD-PARTY NOTICES
@@ -139,16 +246,18 @@ Generated by tools/licenses/gen_third_party_notices.py. Do not edit by hand.
 TERMS THAT GO BEYOND KEEPING A NOTICE
 -------------------------------------
 
-* The rexglue code generator, the refii_recompiler library in bin/, contains the GNU binutils
-  PowerPC disassembler and is therefore distributed under the GNU General Public License,
-  version 2 or later. No other file in the release contains it. Its complete corresponding source is the
-  Fable 2: Return to Albion source of the same version, including the rexglue-net/rexglue-sdk submodule
-  (https://github.com/Loreaxe/rexglue-sdk) and the rexglue-net/shadow tree.
+* The disc image reader is a derivative of extract-xiso. Its licence requires this acknowledgement:
+  This product includes software developed by in <in@fishtank.com>.
 
-* FFmpeg (in librefii_binkdecode, librefii_xmadecode and the rexglue runtime) and libmspack (in
-  the rexglue runtime) are licensed under the GNU Lesser General Public License, version 2.1.
-  Their source is at the URLs listed below and in the Fable 2: Return to Albion source of the same version. You may
-  rebuild those libraries from modified source and relink them.
+* FFmpeg (in the binkdecode and xmadecode libraries and the rexglue runtime) and libmspack (in
+  the rexglue runtime) are licensed under the GNU Lesser General Public License, version 2.1;
+  FFmpeg also under any later version. Its full text is below. Their source, at the commits listed
+  below, is at the URLs given there, in the Fable 2: Return to Albion source of the same version,
+  and in the lgpl-source-ffmpeg-libmspack archive attached to each release. You may modify
+  those libraries, rebuild the files that contain them and use the result in place of the ones
+  supplied.
+
+* This software is based in part on the work of the Independent JPEG Group.
 
 * The GNU libstdc++ headers in bin/recompile/stdcxx are licensed under the GPL, version 3, with
   the GCC Runtime Library Exception, version 3.1. They are used to compile the game code on your
@@ -160,6 +269,11 @@ TERMS THAT GO BEYOND KEEPING A NOTICE
 * On Windows the release includes the Microsoft Visual C++ runtime, redistributed under the
   Microsoft Visual Studio redistributable terms.
 
+* The Android package has no bin/ directory: its compiler is librefii_clang.so and librefii_lld.so,
+  and the licences of the headers it uses are in licenses/ inside assets/phonecompiler/data.zip.
+
+Fable 2: Return to Albion is not affiliated with or endorsed by Microsoft or its studios.
+
 Fable 2: Return to Albion contains no code or data from Fable 2. The game code built on your machine and every game
 asset belong to their owners.
 
@@ -167,10 +281,11 @@ asset belong to their owners.
 CONTENTS
 --------
 
-  1. Native libraries and tools
-  2. Rust crates (rexnet networking)
+  1. Native libraries, tools and media
+  2. Rust crates (rexnet networking) and the Rust standard library
   3. Godot Engine
   4. .NET runtime
+  5. Java and Kotlin libraries (Android package only)
 """
 
 
@@ -207,12 +322,50 @@ def section(title, entries):
     return "".join(out)
 
 
+def submodule_commit(path):
+    """The commit rexglue-sdk pins for one of its submodules."""
+    return subprocess.run(["git", "-C", str(ROOT / "rexglue-net/rexglue-sdk"), "rev-parse", f"HEAD:{path}"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def wayland_copyrights(folder):
+    """The <copyright> element of every protocol, with identical ones merged."""
+    texts = []
+    for path in sorted((ROOT / folder).glob("*.xml")):
+        for text in re.findall(r"<copyright>(.*?)</copyright>", path.read_text(encoding="utf-8"), re.S):
+            texts.append((path.name, html.unescape(textwrap.dedent(text.strip("\n")).rstrip())))
+    if not texts:
+        sys.exit(f"No Wayland protocols under {folder}; are the submodules checked out?")
+    return "\n\n".join(", ".join(names) + ":\n\n" + text for names, text in grouped(texts))
+
+
 def native_entries():
     entries = []
     for c in NATIVE:
         url = f" <{c['url']}>" if c.get("url") else ""
-        label = f"{c['name']}{url} -- {c['spdx']}"
-        entries.append((label, "\n\n".join(read_ref(r).strip("\n") for r in c["files"])))
+        pin = f", commit {submodule_commit(c['pin'])}" if c.get("pin") else ""
+        label = f"{c['name']}{url}{pin} -- {c['spdx']}"
+        texts = [read_ref(r).strip("\n") for r in c.get("files", [])]
+        if c.get("wayland"):
+            texts.append(wayland_copyrights(c["wayland"]))
+        if c.get("text"):
+            texts.append(c["text"])
+        entries.append((label, "\n\n".join(texts)))
+    return entries
+
+
+def rust_std_entries():
+    """The Rust standard library and the crates it links, all taken under MIT."""
+    entries = []
+    for path in sorted((TEXTS / "rust-std").glob("*-LICENSE-MIT.txt")):
+        name, version = path.name.removesuffix("-LICENSE-MIT.txt").rsplit("-", 1)
+        text = path.read_text(encoding="utf-8")
+        label = f"{name} {version} (in the Rust standard library) -- MIT"
+        if name == "rust":
+            label = (f"Rust standard library {version} <https://github.com/rust-lang/rust> -- MIT, "
+                     "with character tables under Unicode-3.0")
+            text = text.strip("\n") + "\n\n" + (TEXTS / "rust-std/Unicode-3.0.txt").read_text(encoding="utf-8")
+        entries.append((label, text))
     return entries
 
 
@@ -317,42 +470,37 @@ def find_godot():
     return Path(found[-1]) if found else None
 
 
-def find_dotnet_root():
-    for candidate in (os.environ.get("DOTNET_ROOT"), "/usr/lib/dotnet", "/usr/share/dotnet",
-                      str(Path.home() / ".dotnet")):
-        if candidate and (Path(candidate) / "ThirdPartyNotices.txt").is_file():
-            return Path(candidate)
-    return None
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--godot", type=Path, default=find_godot(), help="the pinned Godot .NET editor")
-    ap.add_argument("--dotnet-root", type=Path, default=find_dotnet_root(), help="the .NET SDK root")
     args = ap.parse_args()
     if not args.godot:
         sys.exit("No Godot editor under tools/godot; pass --godot.")
-    if not args.dotnet_root:
-        sys.exit("No .NET SDK with ThirdPartyNotices.txt found; pass --dotnet-root.")
 
     parts = [PREAMBLE]
-    parts.append(section("1. NATIVE LIBRARIES AND TOOLS", native_entries()))
+    parts.append(section("1. NATIVE LIBRARIES, TOOLS AND MEDIA", native_entries()))
 
     crates, missing = cargo_entries()
-    parts.append(section("2. RUST CRATES (rexnet networking, linked into the rexglue runtime)", crates))
+    parts.append(section("2. RUST CRATES (rexnet networking and the Rust standard library, linked into the rexglue runtime)",
+                         crates + rust_std_entries()))
 
     version, godot = godot_text(args.godot)
     parts.append(f"\n\n{'=' * 100}\n3. GODOT ENGINE ({version}) <https://godotengine.org> -- MIT\n"
                  f"{'=' * 100}\n\nGodot Engine and the components it contains, as reported by the engine.\n\n{godot}")
 
-    dn = args.dotnet_root
-    parts.append(f"\n\n{'=' * 100}\n4. .NET RUNTIME <https://github.com/dotnet/runtime> -- MIT\n{'=' * 100}\n\n"
-                 + (dn / "LICENSE.txt").read_text(encoding="utf-8").strip("\n") + "\n\n" + "-" * 100 + "\n\n"
-                 + (dn / "ThirdPartyNotices.txt").read_text(encoding="utf-8").strip("\n") + "\n")
+    versions = ", ".join(f"{version} ({where})" for version, where, _ in DOTNET_VERSIONS)
+    parts.append(section(f"4. .NET RUNTIME {versions} <https://github.com/dotnet/runtime> -- MIT",
+                         [(f".NET runtime {versions}", (TEXTS / "dotnet-LICENSE.txt").read_text(encoding="utf-8"))]
+                         + [(f"Third-party notices of the .NET runtime {version} ({where})",
+                             (TEXTS / name).read_text(encoding="utf-8")) for version, where, name in DOTNET_VERSIONS]))
+
+    parts.append(section("5. JAVA AND KOTLIN LIBRARIES (Android package only) -- Apache-2.0",
+                         [(ANDROID_LIBRARIES, (TEXTS / "Kotlin-NOTICE.txt").read_text(encoding="utf-8") + "\n"
+                           + (TEXTS / "Apache-2.0.txt").read_text(encoding="utf-8"))]))
 
     OUT.write_text("".join(parts), encoding="utf-8")
     print(f"Wrote {OUT.relative_to(ROOT)}: {len(NATIVE)} native components, {len(crates)} crates, "
-          f"Godot {version}, .NET from {dn}")
+          f"Godot {version}, .NET {versions}")
     for label in missing:
         print(f"WARNING: crate ships no licence text and is not MIT; add its text by hand: {label}",
               file=sys.stderr)

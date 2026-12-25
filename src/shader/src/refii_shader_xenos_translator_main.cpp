@@ -13,7 +13,6 @@
 #include <vector>
 
 #if defined(__unix__) || defined(__APPLE__)
-#include <dlfcn.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -45,74 +44,19 @@
 
 namespace {
 
-/// The directory this library was loaded from, or empty when the platform cannot say.
-std::filesystem::path LibraryDirectory() {
-#if defined(_WIN32)
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCSTR>(&LibraryDirectory), &module) ||
-        module == nullptr) {
-        return {};
-    }
-    char path[MAX_PATH] = {};
-    const DWORD length = GetModuleFileNameA(module, path, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) {
-        return {};
-    }
-    return std::filesystem::path(path).parent_path();
-#else
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<void*>(&LibraryDirectory), &info) == 0 ||
-        info.dli_fname == nullptr) {
-        return {};
-    }
-    return std::filesystem::path(info.dli_fname).parent_path();
-#endif
-}
-
-/// Where the compiler, its libraries and shader_common.h are at runtime.
-///
-/// BESIDE THE LIBRARY FIRST. A shipped app stages them as bin/dxc (see
-/// cmake/refii_stage_godot.cmake); the compile-time paths below name the dev tree's vendored
-/// copies, which exist on no player's machine. A dev tree has no bin/dxc until it is staged,
-/// so it falls through to them.
-const std::filesystem::path& BundledToolDirectory() {
-    static const std::filesystem::path directory = [] {
-        const std::filesystem::path library = LibraryDirectory();
-        if (library.empty()) {
-            return std::filesystem::path{};
-        }
-        const std::filesystem::path candidate = library / "dxc";
-        const std::filesystem::path tool =
-            candidate / std::filesystem::path(REFII_XENOS_DXC_TOOL_PATH).filename();
-        std::error_code ignored;
-        return std::filesystem::exists(tool, ignored) ? candidate : std::filesystem::path{};
-    }();
-    return directory;
-}
-
+// The dxc tool, its libraries and shader_common.h, in the source tree this was built from. Only
+// the vulkan and d3d12 targets reach them; no shipped app has them, and the godot target, the one
+// the launcher asks for, needs none of the three.
 std::string DxcToolPath() {
-    const std::filesystem::path& bundled = BundledToolDirectory();
-    if (bundled.empty()) {
-        return REFII_XENOS_DXC_TOOL_PATH;
-    }
-    return (bundled / std::filesystem::path(REFII_XENOS_DXC_TOOL_PATH).filename()).string();
+    return REFII_XENOS_DXC_TOOL_PATH;
 }
 
-// The compiler's libraries sit beside this library (bin/), where XenosRecomp, which links
-// them, is loaded from; the tool under bin/dxc is launched with that directory on its path.
 std::string DxcLibraryDirectory() {
-    const std::filesystem::path& bundled = BundledToolDirectory();
-    return bundled.empty() ? std::string(REFII_XENOS_DXC_LIB_DIR) : bundled.parent_path().string();
+    return REFII_XENOS_DXC_LIB_DIR;
 }
 
 std::string ShaderCommonPath() {
-    const std::filesystem::path& bundled = BundledToolDirectory();
-    if (bundled.empty()) {
-        return REFII_XENOSRECOMP_SHADER_COMMON_PATH;
-    }
-    return (bundled / "shader_common.h").string();
+    return REFII_XENOSRECOMP_SHADER_COMMON_PATH;
 }
 
 }  // namespace

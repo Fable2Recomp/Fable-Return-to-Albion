@@ -70,7 +70,8 @@ with the bar and the menus as data (`ui/hud.json`, `ui/templates.json`), and the
   keyboard attack mode (`attack_mode`).
 - **The look** is Fable Anniversary's bar. The pictures are the mod's own
   (`art/gui/hud/hotbar_*.png`), written with the pieces that place them by `source/make_art.py`, in
-  place of the atlas cuts above. The key numbers are the Fable II face's superscript figures.
+  place of the atlas cuts above. The key numbers are set in the launcher's
+  font, EB Garamond; `tools/hotbar_digits.py` redraws them alone.
 
 ## Limits
 

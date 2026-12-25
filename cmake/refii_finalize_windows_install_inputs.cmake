@@ -22,15 +22,11 @@ set(_required_inputs
     "${STAGING_BIN}/refii_binkdecode.dll"
     "${STAGING_BIN}/refii_xmadecode.dll"
     "${STAGING_BIN}/refii_recompiler.dll"
-    # The shader pipeline the launcher loads, with the compiler it links and the tool it runs
+    # The shader pipeline the launcher loads
     # (src/shader/CMakeLists.txt names them; cmake/refii_stage_godot.cmake stages them).
     "${STAGING_BIN}/refii_shader_sbk.dll"
     "${STAGING_BIN}/refii_shader_xenos_translator.dll"
     "${STAGING_BIN}/XenosRecomp.dll"
-    "${STAGING_BIN}/dxcompiler.dll"
-    "${STAGING_BIN}/dxil.dll"
-    "${STAGING_BIN}/dxc/dxc.exe"
-    "${STAGING_BIN}/dxc/shader_common.h"
     "${_recompile}/include_dirs.cmake"
     "${_recompile}/Fable2/hook_sources.cmake"
     "${_recompile}/Fable3/hook_sources.cmake"

@@ -47,7 +47,10 @@ public sealed class Fable2LauncherScreen : LauncherTitleScreen
 			"[color=#2b221b]A unified native PC remaster and recompilation hub for Fable 2 and Fable 3, " +
 			"built from your own Xbox 360 discs.[/color]\n\n" +
 			"[color=#5a4e3e]• Fable 2: Install, mod (.f2mod), and play directly from the launch dock.\n" +
-			"• Fable 3 (Experimental): Early development support — install from disc and manage .f3mod packages alongside Fable 2.[/color]"),
+			"• Fable 3 (Experimental): Early development support — install from disc and manage .f3mod packages alongside Fable 2.[/color]\n\n" +
+			"[color=#5a4e3e]This product includes software developed by in <in@fishtank.com>.\n" +
+			"Not affiliated with or endorsed by Microsoft or its studios.[/color]"),
+		new("Licences", LauncherInfoSource.Licences),
 	};
 
 	public override IReadOnlyList<LauncherInfoTab> InfoTabs => Tabs;

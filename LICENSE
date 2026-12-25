@@ -30,8 +30,8 @@ It does not cover:
 
 - Third-party code. Everything under a `thirdparty/` directory, and every git
   submodule (rexglue-sdk, Fable2AssetBrowser, ncnn, zlib), keeps the licence
-  found beside it. That includes FFmpeg and libmspack, which are LGPL-2.1 or
-  later.
+  found beside it. That includes FFmpeg, which is LGPL-2.1 or later, and
+  libmspack, which is LGPL-2.1. THIRD_PARTY_NOTICES.txt has the full texts.
 
 - Code derived from rexglue-sdk, including `rexglue-net/shadow/`. It is
   available under the BSD 3-Clause licence in `rexglue-net/rexglue-sdk/LICENSE`:
