@@ -40,17 +40,13 @@ set(REFII_GODOT_EXECUTABLE "" CACHE FILEPATH
 set(REFII_GODOT_DIR "${CMAKE_SOURCE_DIR}/tools/godot" CACHE PATH
     "Directory the pinned Godot editor and its export template are staged into")
 
+# Where the pinned archives are downloaded from; empty means the engine's own release page. A
+# local folder works as file:///path/to/folder.
+set(REFII_GODOT_BASE_URL "" CACHE STRING
+    "Address or file:// folder the pinned Godot archives are taken from")
+
 # ON makes a plain `cmake --build` produce the release zip, rather than needing a separate
 # `--target refii_package`. OFF still defines the target, so it stays available on demand.
-# The modding SDK's pins, staged into the package as sdk/pins.json. Only a FLOOR: the editor a
-# player opens is the latest stable at or above it, because the plugins are plugins and a C#
-# project has a lowest Godot it opens in rather than a highest. The exact pin the build itself
-# uses lives in refii_fetch_godot.cmake and is a separate question.
-set(REFII_GODOT_FLOOR "4.7" CACHE STRING
-    "Lowest Godot the modding SDK opens in; must match project.godot's feature tag")
-set(REFII_DOTNET_MAJOR "8" CACHE STRING
-    "The .NET major the launcher assembly targets, for the modding editor's SDK check")
-
 option(REFII_PACKAGE "Build the release package (export + stage + zip) as part of ALL" ON)
 
 # WHERE THE MSVC RUNTIME LIVES, so the package can carry it.
@@ -206,6 +202,7 @@ function(refii_define_godot_export_target)
             -DGODOT=${REFII_GODOT_EXECUTABLE}
             -DPROJECT_DIR=${CMAKE_SOURCE_DIR}/Godot
             -DGODOT_SCRIPT=${CMAKE_SOURCE_DIR}/cmake/refii_fetch_godot.cmake
+            -DREFII_GODOT_BASE_URL=${REFII_GODOT_BASE_URL}
             -DGODOT_DIR=${REFII_GODOT_DIR}
             -DHOST_PLATFORM=${_host_platform}
             -DHOST_ARCH=${_host_arch}
@@ -226,9 +223,7 @@ function(refii_define_godot_export_target)
             -DWORK_DIR=${_work}
             -DAPP_NAME=${REFII_PACKAGE_NAME}
             -DOUT_BINARY=${_binary}
-            -DREFII_GODOT_FLOOR=${REFII_GODOT_FLOOR}
-            -DREFII_GODOT_FLAVOUR=${REFII_GODOT_FLAVOUR}
-            -DREFII_DOTNET_MAJOR=${REFII_DOTNET_MAJOR}
+            -DREFII_GODOT_BASE_URL=${REFII_GODOT_BASE_URL}
             -DZIP_PATH=${_zip}
             -DPROJECT_DIR=${CMAKE_SOURCE_DIR}/Godot
             -DSTAGING_ROOT=${REFII_GODOT_BUILD_DIR}
@@ -260,7 +255,8 @@ function(refii_define_godot_export_target)
     foreach(_dependency
             refii_hostbridge
             refii_payload_sdk
-            refii_stage_godot)
+            refii_stage_godot
+            refii-luac32) # the test gate compiles the guest's Lua with it
         if(TARGET ${_dependency})
             add_dependencies(refii_package ${_dependency})
         endif()

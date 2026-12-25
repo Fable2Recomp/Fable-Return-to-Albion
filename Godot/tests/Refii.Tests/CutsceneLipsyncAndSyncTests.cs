@@ -22,8 +22,12 @@ public sealed class CutsceneLipsyncAndSyncTests
     private static uint Bits(float v) => unchecked((uint)BitConverter.SingleToInt32Bits(v));
 
     [BeforeTest]
+    public void ResetBefore() => ResetState();
+
     [AfterTest]
-    public void ResetState()
+    public void ResetAfter() => ResetState();
+
+    private static void ResetState()
     {
         Engine_CutsceneShot.Forget();
         Engine_DrawnFrame.ResetForTests();

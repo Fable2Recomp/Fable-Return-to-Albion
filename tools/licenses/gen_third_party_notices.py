@@ -4,14 +4,15 @@
 Run it again whenever a submodule, a rexnet crate, the Godot pin, the .NET runtime, the Rust
 toolchain or the Android dependencies change:
 
-    python3 tools/licenses/gen_third_party_notices.py [--godot PATH]
+    python3 tools/licenses/gen_third_party_notices.py --android-godot PATH [--godot PATH]
 
 Licence texts are copied from the files that ship with each component, never retyped. The few
 texts that are not in the tree were fetched from upstream, at the version that ships, into
 tools/licenses/texts/. Identical texts are printed once, under the list of components that use them.
 
 Inputs it needs on the machine: the submodules, cargo (for the rexnet dependency graph, read
---offline) and the pinned Godot editor (it prints its own licence data).
+--offline), the pinned Godot editor and the official 4.7.1 .NET editor the Android package is
+exported with (each prints its own licence data).
 """
 
 import argparse
@@ -40,7 +41,7 @@ RELEASE_TARGETS = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
 
 # The runtimes the exports ship, not the SDK that builds them: the texts in texts/ come from the
 # microsoft.netcore.app.runtime.* packages of these versions.
-DOTNET_VERSIONS = [("8.0.34", "desktop", "dotnet-8.0-ThirdPartyNotices.txt"),
+DOTNET_VERSIONS = [("10.0.16", "desktop", "dotnet-10.0-ThirdPartyNotices.txt"),
                    ("9.0.23", "Android", "dotnet-9.0-ThirdPartyNotices.txt")]
 
 ZSTD = "src/shader/thirdparty/XenosRecomp/thirdparty/zstd"
@@ -464,6 +465,15 @@ func _init():
         return version, (work / "notices.txt").read_text(encoding="utf-8")
 
 
+def only_in(other, main):
+    """The components and licences of one engine's text that the other's does not state word for word."""
+    components = [c for c in other.split("\n* ")[1:]]
+    components[-1:] = components[-1].split("\n" + "-" * 100 + "\n", 1)[:1]
+    licences = other.split("\n" + "-" * 100 + "\n")[1:]
+    return ("".join(f"\n* {c.rstrip()}\n" for c in components if f"\n* {c.rstrip()}\n" not in main)
+            + "".join(f"\n{'-' * 100}\n{text}" for text in licences if text.rstrip() not in main))
+
+
 def find_godot():
     found = sorted(glob.glob(str(ROOT / "tools/godot/Godot_v*_mono_*")), key=os.path.getmtime)
     found = [f for f in found if os.access(f, os.X_OK) and os.path.isfile(f)]
@@ -473,6 +483,7 @@ def find_godot():
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--godot", type=Path, default=find_godot(), help="the pinned Godot .NET editor")
+    ap.add_argument("--android-godot", type=Path, required=True, help="the official Godot 4.7.1 .NET editor")
     args = ap.parse_args()
     if not args.godot:
         sys.exit("No Godot editor under tools/godot; pass --godot.")
@@ -487,6 +498,9 @@ def main():
     version, godot = godot_text(args.godot)
     parts.append(f"\n\n{'=' * 100}\n3. GODOT ENGINE ({version}) <https://godotengine.org> -- MIT\n"
                  f"{'=' * 100}\n\nGodot Engine and the components it contains, as reported by the engine.\n\n{godot}")
+    android_version, android_godot = godot_text(args.android_godot)
+    parts.append(f"\n{'-' * 100}\nThe Android package contains Godot {android_version} with this repository's patches instead. "
+                 f"The\ncomponents and licences it states differently:\n{only_in(android_godot, godot)}")
 
     versions = ", ".join(f"{version} ({where})" for version, where, _ in DOTNET_VERSIONS)
     parts.append(section(f"4. .NET RUNTIME {versions} <https://github.com/dotnet/runtime> -- MIT",

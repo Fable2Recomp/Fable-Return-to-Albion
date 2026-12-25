@@ -16,9 +16,11 @@ permissions:
   contents: read
 
 env:
-  GODOT_VERSION: 4.7.1-stable
-  GODOT_ARCHIVE: Godot_v4.7.1-stable_mono_linux_x86_64.zip
-  GODOT_SHA256: 6ca7ff0459f1b806900be683c1b0837c607a9c16834c530dc68c81b9fc3ae1f6
+  GODOT_VERSION: 4.8-refii0
+  GODOT_ARCHIVE: Godot_v4.8-refii0_mono_linux_x86_64.zip
+  GODOT_SHA256: 1bf8c9c30e39c10741ba5f55b4b306d2d832b58f0fb6ad07a578c0acf792be0d
+  # Another place to take it from (repository variable); unset is its release page.
+  REFII_GODOT_BASE_URL: ${{ vars.REFII_GODOT_BASE_URL }}
   REFII_NO_SHARED_COMPILATION: '1'
 
 jobs:
@@ -44,16 +46,13 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            8.0.x
-            10.0.x
+          dotnet-version: 10.0.x
 
       - name: Cache NuGet packages
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-linux-${{ hashFiles('Godot/**/*.csproj', 'tools/build_cache/*.csproj') }}
-          restore-keys: nuget-linux-
+          key: nuget-linux-${{ hashFiles('Godot/**/*.csproj', 'tools/build_cache/*.csproj', 'cmake/refii_fetch_godot.cmake') }}
 
       - name: Cache pinned Godot Mono editor
         id: cache-godot
@@ -67,11 +66,17 @@ jobs:
         run: |
           mkdir -p tools/godot _godot_tmp
           curl -fsSL -o "_godot_tmp/$GODOT_ARCHIVE" \
-            "https://github.com/godotengine/godot/releases/download/$GODOT_VERSION/$GODOT_ARCHIVE"
+            "${REFII_GODOT_BASE_URL:-https://github.com/Fable2Recomp/godot/releases/download/$GODOT_VERSION}/$GODOT_ARCHIVE"
           echo "$GODOT_SHA256  _godot_tmp/$GODOT_ARCHIVE" | sha256sum -c -
           unzip -q "_godot_tmp/$GODOT_ARCHIVE" -d _godot_tmp/extract
           cp -a _godot_tmp/extract/Godot_v*/* tools/godot/
           rm -rf _godot_tmp
+
+      # The packages Godot/NuGet.config sends every Godot reference to: the editor's own.
+      - name: Stage the editor's C# packages
+        run: |
+          mkdir -p tools/godot-nupkgs
+          cp tools/godot/GodotSharp/Tools/nupkgs/*.nupkg tools/godot-nupkgs/
 
       - name: Resolve GODOT_BIN
         run: |

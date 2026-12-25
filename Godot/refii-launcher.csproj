@@ -1,8 +1,8 @@
-<Project Sdk="Godot.NET.Sdk/4.7.1">
+<Project Sdk="Godot.NET.Sdk/4.8.0">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
-    <!-- Android export uses the supported Mono runtime pack; desktop remains .NET 8. -->
-    <TargetFramework Condition="'$(GodotTargetPlatform)' == 'android'">net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- Android's own (net9.0) is in src/android/Android.targets: the 4.8 editor rewrites this file
+         and deletes a platform's framework that is older than its minimum. -->
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <RootNamespace>Refii.Launcher</RootNamespace>
     <Nullable>enable</Nullable>
@@ -15,6 +15,10 @@
          (EnableDynamicLoading=true emits a DLL), where [ModuleInitializer] is intentionally
          used to register title descriptors at assembly load time. -->
     <NoWarn>$(NoWarn);CA2255</NoWarn>
+    <!-- Godot 4.8 marks the main screen calls of editor plugins and SpinBox.Prefix/Suffix as old. They
+         still work, and Android compiles these files against 4.7.1, which has no replacement. They
+         stay warnings where a build turns warnings into errors (pr-tests.yml). -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);CS0618;CS0672</WarningsNotAsErrors>
 
     <!--
       THE ROSLYN BUILD SERVER HANGS AN AUTOMATED PACKAGE BUILD.
@@ -40,7 +44,7 @@
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
 
-  <!-- The Android export's NativeAOT build (opt-in): src/android/Android.targets. -->
+  <!-- The Android export's framework and NativeAOT build (opt-in): src/android/Android.targets. -->
   <Import Project="src/android/Android.targets" />
 
   <ItemGroup>

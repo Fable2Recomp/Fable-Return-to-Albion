@@ -8,9 +8,9 @@
 
 [![Discord](https://img.shields.io/discord/1375490057905111151?color=7289da&label=Discord&logo=discord&logoColor=white)](https://discord.gg/8UFM6p7UdR)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20ARM64-blue.svg)](#cross-platform-matrix)
-[![Engine](https://img.shields.io/badge/Engine-Godot%204.7.1%20.NET-478cbf?logo=godotengine&logoColor=white)](https://godotengine.org)
+[![Engine](https://img.shields.io/badge/Engine-Godot%204.8%20.NET-478cbf?logo=godotengine&logoColor=white)](https://github.com/Fable2Recomp/godot)
 [![C++](https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white)](#prerequisites)
-[![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](#prerequisites)
+[![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](#prerequisites)
 [![Rust](https://img.shields.io/badge/RexNet-Rust%201.88%2B-dea584?logo=rust&logoColor=white)](#prerequisites)
 [![Recompiler](https://img.shields.io/badge/Recompiler-ReXGlue%20SDK-ff69b4)](https://github.com/rexglue/rexglue-sdk)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](#licensing)
@@ -44,7 +44,7 @@
 
 This is **not an emulator**. The original Xbox 360 PowerPC game code is decompiled and statically recompiled into native machine instructions via the [ReXGlue](https://github.com/rexglue/rexglue-sdk) recompiler SDK. The underlying simulation—quests, character progression, AI behaviour trees, physics, and world state—executes natively at hardware speed with cycle-accurate logic. 
 
-Everything surrounding the simulation is built completely anew inside **Godot 4.7.1 (.NET)**:
+Everything surrounding the simulation is built completely anew inside **Godot 4.8 (.NET)**, in [our own build](https://github.com/Fable2Recomp/godot) of it (Android: 4.7.1):
 - High-fidelity scene-referred HDR rendering pipeline with custom shaders.
 - Decoupled framerate supporting high-refresh monitors.
 - Native support for Ultrawide (21:9) and Super Ultrawide (32:9) monitors.
@@ -68,7 +68,7 @@ flowchart LR
     subgraph Runtime ["Native Execution Closure"]
         NativeLib["librefii_generated (.dll / .so)"]
         RexNet["RexNet Multiplayer Module"]
-        Godot["Godot 4.7.1 .NET Engine"]
+        Godot["Godot 4.8 .NET Engine"]
     end
 
     subgraph Output ["Experience"]
@@ -133,7 +133,7 @@ Every platform is built by its own GitHub workflow (badges above) and published 
 | Platform | Package | Requirements | Updates |
 | :--- | :--- | :--- | :--- |
 | **Windows x86_64 / ARM64** | `Fable Return to Albion-windows-<arch>.zip` | Windows 10 or 11, Direct3D 12 or Vulkan | In the launcher |
-| **Linux x86_64 / ARM64** | `Fable Return to Albion-linux-<arch>.zip` | Vulkan | In the launcher |
+| **Linux x86_64 / ARM64** | `Fable Return to Albion-linux-<arch>.zip` | Vulkan, glibc 2.39 or newer (Ubuntu 24.04 level) | In the launcher |
 | **macOS (Apple Silicon)** | `Fable Return to Albion-macos-arm64.zip` | M-series Mac, macOS 13.3 or newer (Metal) | In the launcher |
 | **Android ARM64** | `Fable Return to Albion-android-arm64.apk` | Android 12 or newer, Snapdragon 855 class or better | In the launcher; Android asks you to confirm each install |
 
@@ -181,12 +181,12 @@ The game code is compiled on your own machine from your own game files on every 
 | **Clang / LLVM** | `20.0+` (`clang` & `clang++`) | Compiling native C++ engine libraries and ReXGlue core |
 | **CMake** | `3.25+` | Cross-platform build system configuration |
 | **Ninja** | `1.11+` | High-speed multi-threaded build executor |
-| **.NET SDK** | `8.0+` | Building the Godot launcher and test suite |
+| **.NET SDK** | `10.0+` | Building the Godot launcher and test suite |
 | **Rust Toolchain** | `1.88+` (`cargo` and `rustc`) | Building the `rexnet-core` multiplayer module |
 | **Git** | `2.30+` | Source control and recursive submodules |
 
 > [!NOTE]
-> All other tools—including the pinned **Godot 4.7.1 (.NET)** engine binary, export templates, and the **Zig 0.16** toolchain—are automatically fetched, checksummed, and cached into `tools/` upon first run.
+> All other tools—including the pinned **Godot 4.8 (.NET)** engine binary, export templates, and the **Zig 0.16** toolchain—are automatically fetched, checksummed, and cached into `tools/` upon first run.
 
 ### 1. Clone the Repository
 
@@ -295,7 +295,7 @@ We welcome contributions from developers, modders, and reverse engineers of all 
 
 1. **Fork & Branch**: Create a feature branch for your work (`git checkout -b feature/my-enhancement`).
 2. **Follow Coding Standards**:
-   - C# code follows modern idiomatic .NET 8 (NativeAOT-compatible, zero-allocation hot paths).
+   - C# code follows modern idiomatic .NET 10 (Android .NET 9; NativeAOT-compatible, zero-allocation hot paths).
    - C++ code adheres to C++23 standards with Clang formatting.
    - All tests must pass with 0 warnings (`-warnaserror`).
 3. **Submit a Pull Request**: Provide a clear description of your changes and test coverage.

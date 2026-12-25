@@ -30,13 +30,22 @@ public enum EditorReadiness
 public sealed class EditorPins
 {
 	/// <summary>The lowest Godot the project opens in — <c>project.godot</c>'s own feature tag.</summary>
-	public string GodotFloor = "4.7";
+	public string GodotFloor = "4.8";
 
 	/// <summary>Which Godot build: the .NET one, because the project is C#.</summary>
 	public string Flavour = "mono";
 
 	/// <summary>The .NET major the assembly targets.</summary>
-	public string DotnetMajor = "8";
+	public string DotnetMajor = "10";
+
+	/// <summary>The exact engine this package was built with; empty in packages that predate it.</summary>
+	public string GodotVersion = "";
+
+	/// <summary>That engine's editor for this platform; empty when there is none yet.</summary>
+	public string EditorUrl = "";
+
+	/// <summary>SHA-256 of the archive at <see cref="EditorUrl"/>.</summary>
+	public string EditorSha256 = "";
 
 	/// <summary>Release asset that lists the checksums for a Godot release.</summary>
 	public string ChecksumAsset = "SHA512-SUMS.txt";
@@ -105,9 +114,9 @@ public static class EditorWorkspace
 	/// <summary>
 	/// The Godot editor this install downloaded, or null.
 	///
-	/// Matched by name — the archive unpacks into a versioned folder, and the version is not
-	/// known ahead of time because the latest stable is what gets fetched. On macOS it is the
-	/// executable inside the app bundle each version unpacks into its own folder.
+	/// Matched by name — the archive unpacks into a versioned folder. A package that names its
+	/// engine takes only that one: an editor left by an older package has other C# packages. On
+	/// macOS it is the executable inside the app bundle each version unpacks into its own folder.
 	/// </summary>
 	public static string? FindEditor()
 	{
@@ -116,15 +125,17 @@ public static class EditorWorkspace
 			return null;
 		}
 
+		string version = ReadPins().GodotVersion;
+		string prefix = version.Length > 0 ? $"Godot_v{version}_" : "Godot_v";
 		if (OperatingSystem.IsMacOS())
 		{
-			return FindMacOSEditor();
+			return FindMacOSEditor(prefix);
 		}
 
 		string[] candidates;
 		try
 		{
-			candidates = Directory.GetFiles(GodotRoot, "Godot_v*", SearchOption.AllDirectories);
+			candidates = Directory.GetFiles(GodotRoot, $"{prefix}*", SearchOption.AllDirectories);
 		}
 		catch (Exception)
 		{
@@ -157,12 +168,12 @@ public static class EditorWorkspace
 	}
 
 	/// <summary>The newest version folder's <c>&lt;name&gt;.app/Contents/MacOS/Godot</c>.</summary>
-	private static string? FindMacOSEditor()
+	private static string? FindMacOSEditor(string prefix)
 	{
 		string? best = null;
 		try
 		{
-			foreach (string version in Directory.GetDirectories(GodotRoot, "Godot_v*"))
+			foreach (string version in Directory.GetDirectories(GodotRoot, $"{prefix}*"))
 			{
 				foreach (string bundle in Directory.GetDirectories(version, "*.app"))
 				{
@@ -306,9 +317,9 @@ public static class EditorWorkspace
 	/// <summary>
 	/// The pins the package wrote, or the defaults.
 	///
-	/// ONLY A FLOOR IS PINNED, not a version: the plugins are plugins, and a C# project has a
-	/// lowest Godot it opens in rather than a highest. The build keeps its own exact pin for
-	/// reproducible exports; the editor a player opens is the latest stable at or above this.
+	/// THE ENGINE THE PACKAGE WAS BUILT WITH is pinned exactly, because the project's C# packages
+	/// belong to that engine. The floor only decides which editor already on the computer will do,
+	/// and what packages without that pin download.
 	/// </summary>
 	public static EditorPins ReadPins()
 	{
@@ -327,6 +338,9 @@ public static class EditorWorkspace
 			pins.Flavour = ReadString(root, "flavour", pins.Flavour);
 			pins.DotnetMajor = ReadString(root, "dotnetMajor", pins.DotnetMajor);
 			pins.ChecksumAsset = ReadString(root, "checksumAsset", pins.ChecksumAsset);
+			pins.GodotVersion = ReadString(root, "godotVersion", pins.GodotVersion);
+			pins.EditorUrl = ReadString(root, "editorUrl", pins.EditorUrl);
+			pins.EditorSha256 = ReadString(root, "editorSha256", pins.EditorSha256);
 		}
 		catch (Exception)
 		{

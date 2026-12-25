@@ -352,7 +352,7 @@ public static class GodotExportCommand
         {
             errorMessage =
                 $"Godot reported success but wrote no executable into {bundlePath}/Contents/MacOS. " +
-                "Usually the export template is missing, or was not thinned to the preset's architecture.";
+                "Usually the export template is missing, or has no binary for the preset's architecture.";
             return false;
         }
 

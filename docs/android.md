@@ -37,7 +37,9 @@ co-op work, with the gaps listed at the end.
   unified 5-tier `graphics_preset` (`Ultra Low`, `Low`, `Balanced`, `High`, `Ultra`, plus
   `Custom`) in `Godot/src/launcher/settings/GraphicsPresets.cs` is shared across desktop and
   mobile builds and adapts to renderer and touch capabilities (`SettingMetadata.ActiveCapabilities`).
-- **Godot.** The desktop keeps the official 4.7.1 editor and binaries. The Android
+- **Godot.** The desktop runs our own Godot 4.8 on .NET 10. Android stays on the official
+  4.7.1: `export-apk.py` takes its copy of the project back to it (`pin_android_engine`), so
+  shared C# has to compile against both; a 4.8 name goes inside `#if GODOT4_8_OR_GREATER`. The Android
   templates carry seventeen engine patches (`tools/android/godot-patches/README.md`); the four
   C# binding races they fix (0004, 0005, 0007, 0008) are not Android-specific, only rarer on
   desktop.
@@ -82,7 +84,7 @@ one step from a config file naming the tools. It runs, each as a script of its o
 | Needs | Version |
 |---|---|
 | Godot .NET editor and Android templates | 4.7.1 stable mono (or the 4.7.1 source, SCons, Swappy and NDK r29 to patch the templates) |
-| .NET SDK | 9.0 with the `android` workload (the desktop stays on .NET 8) |
+| .NET SDK | 9.0 with the `android` workload (the desktop is on .NET 10) |
 | Java, Android SDK, NDK | JDK 17; platform 36 and build-tools 36.1.0; NDK r28c (28.2.13676358) |
 | Native tools | CMake 3.25+, Ninja, Python 3.11+, rustup with `aarch64-linux-android` |
 | ReXGlue generator | only to generate a module on the PC (`build-native.py --game-directory`): the desktop `rexglue` built from this checkout's SDK, as the config's optional `host_codegen` |

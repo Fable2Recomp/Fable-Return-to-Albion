@@ -157,9 +157,12 @@ public static class Program
             CrtDirs: SplitSemicolonPaths(crtRaw),
             ObjdumpPath: GetOrDefault(flags, "objdump", string.Empty),
             StripPath: GetOrDefault(flags, "strip", string.Empty),
-            GodotFloor: GetOrDefault(flags, "godot-floor", "4.7"),
-            GodotFlavour: GetOrDefault(flags, "godot-flavour", "mono"),
-            DotnetMajor: GetOrDefault(flags, "dotnet-major", "8"),
+            GodotFloor: RequireString(flags, "godot-floor"),
+            GodotFlavour: RequireString(flags, "godot-flavour"),
+            DotnetMajor: RequireString(flags, "dotnet-major"),
+            GodotVersion: RequireString(flags, "godot-version"),
+            EditorUrl: GetOrDefault(flags, "editor-url", string.Empty),
+            EditorSha256: GetOrDefault(flags, "editor-sha256", string.Empty),
             CacheDir: cacheDir,
             PreservedExportFiles: preservedExportFiles);
 

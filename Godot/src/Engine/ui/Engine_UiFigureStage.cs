@@ -87,6 +87,8 @@ public partial class Engine_UiFigureStage : Node3D
 				AmbientLightSource = Environment.AmbientSource.Color,
 				AmbientLightColor = new Color(0.3f, 0.3f, 0.3f),
 				AmbientLightEnergy = 1f,
+				// Godot 4.8 reflects a plain background colour too; the figures never had that shine.
+				ReflectedLightSource = Environment.ReflectionSource.Disabled,
 				TonemapMode = Environment.ToneMapper.Linear,
 			},
 		});

@@ -85,7 +85,12 @@ public static class Engine_TextureUpload
             System.Environment.GetEnvironmentVariable(SeparateRenderThreadEnvironmentVariable),
             System.Environment.GetCommandLineArgs(),
             OS.GetCmdlineArgs(),
-            ProjectSettings.GetSettingWithOverride("rendering/driver/threads/thread_model").AsInt32());
+            // Godot 4.8 does not register the setting when --render-thread decided; reading it then warns.
+            ProjectSettings.HasSetting(ThreadModelSetting)
+                ? ProjectSettings.GetSettingWithOverride(ThreadModelSetting).AsInt32()
+                : 0);
+
+    private const string ThreadModelSetting = "rendering/driver/threads/thread_model";
 
     /// <summary>
     /// Pure helper controlling synchronous <c>TextureGetRdTexture</c> verification: enabled on

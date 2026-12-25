@@ -28,8 +28,11 @@ using System.Threading.Tasks;
 /// <param name="ObjdumpPath">Optional path to <c>llvm-objdump</c> / <c>objdump</c> for Windows PE import scanning.</param>
 /// <param name="StripPath">Optional path to <c>llvm-strip</c> / <c>strip</c> on Linux.</param>
 /// <param name="GodotFloor">Pinned minimum Godot version written to <c>sdk/pins.json</c>.</param>
-/// <param name="GodotFlavour">Godot flavour written to <c>sdk/pins.json</c> (default <c>mono</c>).</param>
-/// <param name="DotnetMajor">.NET major version written to <c>sdk/pins.json</c> (default <c>8</c>).</param>
+/// <param name="GodotFlavour">Godot flavour written to <c>sdk/pins.json</c>.</param>
+/// <param name="DotnetMajor">.NET major version written to <c>sdk/pins.json</c>.</param>
+/// <param name="GodotVersion">Exact engine release the package was built with, written to <c>sdk/pins.json</c>.</param>
+/// <param name="EditorUrl">That release's editor archive for this platform, or empty when there is none.</param>
+/// <param name="EditorSha256">SHA-256 of that archive, or empty when there is none.</param>
 /// <param name="CacheDir">Shared build cache root (<c>&lt;repo&gt;/out/cache</c>).</param>
 /// <param name="PreservedExportFiles">Optional set of relative paths already synced by <see cref="GodotExportCommand"/>.</param>
 public sealed record StagePackageOptions(
@@ -49,6 +52,9 @@ public sealed record StagePackageOptions(
     string GodotFloor,
     string GodotFlavour,
     string DotnetMajor,
+    string GodotVersion,
+    string EditorUrl,
+    string EditorSha256,
     string CacheDir,
     IReadOnlySet<string>? PreservedExportFiles = null);
 
@@ -294,6 +300,20 @@ public static class StagePackageCommand
 
         expectedPaths.Add($"{shippedPrefix}sdk/pins.json");
 
+        // The engine's C# packages: sdk/NuGet.config looks for them in ../tools/godot-nupkgs.
+        string godotPackagesDir = Path.Combine(options.RepoRoot, "tools", "godot-nupkgs");
+        if (Directory.Exists(godotPackagesDir))
+        {
+            foreach (string package in Directory.EnumerateFiles(godotPackagesDir, "*.nupkg"))
+            {
+                AddSingleFileToPlan(
+                    package,
+                    $"{shippedPrefix}tools/godot-nupkgs/{Path.GetFileName(package)}",
+                    expectedPaths,
+                    copyPlan);
+            }
+        }
+
         // 7. Root license files.
         AddSingleFileToPlan(licensePath, $"{shippedPrefix}LICENSE", expectedPaths, copyPlan);
         AddSingleFileToPlan(noticesPath, $"{shippedPrefix}THIRD_PARTY_NOTICES.txt", expectedPaths, copyPlan);
@@ -371,14 +391,14 @@ public static class StagePackageCommand
             }
         }
 
-        string floor = string.IsNullOrEmpty(options.GodotFloor) ? "4.7" : options.GodotFloor;
-        string flavour = string.IsNullOrEmpty(options.GodotFlavour) ? "mono" : options.GodotFlavour;
-        string dotnetMajor = string.IsNullOrEmpty(options.DotnetMajor) ? "8" : options.DotnetMajor;
         string pinsContent =
             "{\n" +
-            $"  \"godotFloor\": \"{floor}\",\n" +
-            $"  \"flavour\": \"{flavour}\",\n" +
-            $"  \"dotnetMajor\": \"{dotnetMajor}\",\n" +
+            $"  \"godotFloor\": \"{options.GodotFloor}\",\n" +
+            $"  \"godotVersion\": \"{options.GodotVersion}\",\n" +
+            $"  \"editorUrl\": \"{options.EditorUrl}\",\n" +
+            $"  \"editorSha256\": \"{options.EditorSha256}\",\n" +
+            $"  \"flavour\": \"{options.GodotFlavour}\",\n" +
+            $"  \"dotnetMajor\": \"{options.DotnetMajor}\",\n" +
             "  \"checksumAsset\": \"SHA512-SUMS.txt\"\n" +
             "}\n";
         if (WriteUtf8IfChanged(Path.Combine(shippedDir, "sdk", "pins.json"), pinsContent))

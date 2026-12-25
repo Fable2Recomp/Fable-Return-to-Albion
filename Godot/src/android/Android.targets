@@ -1,9 +1,14 @@
 <!--
   The Android export's MSBuild settings, imported by refii-launcher.csproj where they stood in it.
-  Every group and target here is conditioned on GodotTargetPlatform 'android' with a linux-bionic
-  runtime identifier, so a desktop build evaluates none of it.
+  Every group and target here is conditioned on GodotTargetPlatform 'android', and all but the
+  framework on a linux-bionic runtime identifier, so a desktop build evaluates none of it.
 -->
 <Project>
+  <!-- The supported Mono runtime pack; the desktop's framework is in refii-launcher.csproj. -->
+  <PropertyGroup Condition="'$(GodotTargetPlatform)' == 'android'">
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+
   <!--
     ANDROID NATIVEAOT (opt-in through the exporter's nativeaot flag).
 

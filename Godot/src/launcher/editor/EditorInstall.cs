@@ -69,22 +69,36 @@ public static class EditorInstall
 			return await VerifyAsync(existing, report).ConfigureAwait(false);
 		}
 
-		report("Looking up the current Godot release...");
-		(string? version, string? archiveUrl, string? sumsUrl, string lookupError) =
-			await ResolveReleaseAsync(pins).ConfigureAwait(false);
+		// Our own engine, named by the package. Only packages without that pin look up a release.
+		bool pinned = pins.GodotVersion.Length > 0;
+		if (pinned && (pins.EditorUrl.Length == 0 || pins.EditorSha256.Length == 0))
+		{
+			return (false, $"Godot {pins.GodotVersion} has no editor for this computer yet.");
+		}
+
+		if (!pinned)
+		{
+			report("Looking up the current Godot release...");
+		}
+
+		(string? version, string? archiveUrl, string? sumsUrl, string lookupError) = pinned
+			? (pins.GodotVersion, pins.EditorUrl, null, string.Empty)
+			: await ResolveReleaseAsync(pins).ConfigureAwait(false);
 		if (version is null || archiveUrl is null)
 		{
 			return (false, lookupError);
 		}
 
-		if (sumsUrl is null)
+		if (!pinned && sumsUrl is null)
 		{
 			return (false,
 				$"Godot {version} publishes no {pins.ChecksumAsset}, so the download cannot be " +
 				"verified. Install the editor by hand, or try again when the release is complete.");
 		}
 
-		string archiveName = EditorWorkspace.ArchiveNameFor(version, pins)!;
+		string archiveName = pinned
+			? Path.GetFileName(new Uri(archiveUrl).LocalPath)
+			: EditorWorkspace.ArchiveNameFor(version, pins)!;
 		Directory.CreateDirectory(EditorWorkspace.GodotRoot);
 		string archivePath = Path.Combine(EditorWorkspace.GodotRoot, archiveName);
 
@@ -94,7 +108,9 @@ public static class EditorInstall
 			await DownloadAsync(archiveUrl, archivePath).ConfigureAwait(false);
 
 			report("Checking the download...");
-			string? expected = await FindChecksumAsync(sumsUrl, archiveName).ConfigureAwait(false);
+			string? expected = pinned
+				? pins.EditorSha256
+				: await FindChecksumAsync(sumsUrl!, archiveName).ConfigureAwait(false);
 			if (expected is null)
 			{
 				File.Delete(archivePath);
@@ -103,7 +119,7 @@ public static class EditorInstall
 					"cannot be verified.");
 			}
 
-			string actual = Sha512(archivePath);
+			string actual = pinned ? Sha256(archivePath) : Sha512(archivePath);
 			if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
 			{
 				File.Delete(archivePath);
@@ -485,6 +501,12 @@ public static class EditorInstall
 	{
 		using FileStream stream = File.OpenRead(path);
 		return Convert.ToHexString(SHA512.HashData(stream)).ToLowerInvariant();
+	}
+
+	private static string Sha256(string path)
+	{
+		using FileStream stream = File.OpenRead(path);
+		return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
 	}
 
 	/// <summary>Unpacks a zip with macOS's own ditto; throws when it fails.</summary>

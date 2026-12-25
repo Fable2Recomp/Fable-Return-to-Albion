@@ -307,6 +307,17 @@ function(refii_stage_windows_runtime_dlls target_name)
     set_property(GLOBAL PROPERTY REFII_WINDOWS_RUNTIME_DLL_LAST_TARGET "${target_name}")
 endfunction()
 
+# Before the folders that read them: a first configure would otherwise build no tools.
+option(REFII_BUILD_TOOLS
+    "Build optional lightweight test tool executables (bnk extractor, decompiler, shader utilities)"
+    ON
+)
+set(REFII_TOOL_OUTPUT_DIR
+    "${REFII_PACKAGE_OUTPUT_DIR}/tools"
+    CACHE STRING
+    "Output directory for optional lightweight tool executables"
+    FORCE
+)
 option(REFII_BUILD_NATIVE_LUA "Build the native Lua runtime and Lua tools" ON)
 option(REFII_BUILD_SHADER_PIPELINE "Build shader SBK extraction/compilation pipeline tooling" ON)
 
@@ -478,10 +489,6 @@ option(REFII_BUILD_UPSCALER "Build the Real-ESRGAN texture upscaler (ncnn + Vulk
 # The C ABI Godot P/Invokes to host the guest in its own process, rather than spawning
 # `refii` as a child. Cheap to build and it links only the runtime.
 option(REFII_BUILD_HOST_BRIDGE "Build the Godot host bridge over the guest runtime" ON)
-option(REFII_BUILD_TOOLS
-    "Build optional lightweight test tool executables (bnk extractor, decompiler, shader utilities)"
-    ON
-)
 
 
 # The shader pipeline's input/output/workspace/translator cache knobs used to
@@ -491,12 +498,6 @@ option(REFII_BUILD_TOOLS
 # remaining shader jobs are compiling the tools and seeding the launcher's
 # default target list.
 
-set(REFII_TOOL_OUTPUT_DIR
-    "${REFII_PACKAGE_OUTPUT_DIR}/tools"
-    CACHE STRING
-    "Output directory for optional lightweight tool executables"
-    FORCE
-)
 if(APPLE)
     set(REFII_SHADER_DEFAULT_VALIDATION_TARGETS "vulkan,metal")
 elseif(WIN32)

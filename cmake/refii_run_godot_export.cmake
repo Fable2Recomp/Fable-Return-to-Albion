@@ -8,17 +8,7 @@
 
 cmake_minimum_required(VERSION 3.24)
 
-if(NOT DEFINED REFII_GODOT_FLOOR OR REFII_GODOT_FLOOR STREQUAL "")
-    set(REFII_GODOT_FLOOR "4.7")
-endif()
-if(NOT DEFINED REFII_GODOT_FLAVOUR OR REFII_GODOT_FLAVOUR STREQUAL "")
-    set(REFII_GODOT_FLAVOUR "mono")
-endif()
-if(NOT DEFINED REFII_DOTNET_MAJOR OR REFII_DOTNET_MAJOR STREQUAL "")
-    set(REFII_DOTNET_MAJOR "8")
-endif()
-
-foreach(_required PRESET WORK_DIR APP_NAME OUT_BINARY ZIP_PATH PROJECT_DIR STAGING_ROOT)
+foreach(_required PRESET WORK_DIR APP_NAME OUT_BINARY ZIP_PATH PROJECT_DIR STAGING_ROOT GODOT_SCRIPT)
     if(NOT ${_required})
         message(FATAL_ERROR "refii_run_godot_export: ${_required} not set")
     endif()
@@ -26,9 +16,12 @@ endforeach()
 
 get_filename_component(_repo_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
+# The Godot, .NET and editor pins this package states (sdk/pins.json) come from here as well.
+include("${GODOT_SCRIPT}")
+refii_godot_editor_pin("${TOOL_PLATFORM}" "${TOOL_ARCH}" _editor_url _editor_sha)
+
 # Fetch the pinned Godot editor on demand if REFII_GODOT_EXECUTABLE was left empty.
-if(NOT GODOT AND GODOT_SCRIPT AND EXISTS "${GODOT_SCRIPT}")
-    include("${GODOT_SCRIPT}")
+if(NOT GODOT)
     refii_fetch_godot("${HOST_PLATFORM}" "${HOST_ARCH}"
                       "${TOOL_PLATFORM}" "${TOOL_ARCH}"
                       "${GODOT_DIR}" "${TOOL_CACHE}" GODOT)
@@ -39,9 +32,10 @@ if(NOT GODOT OR NOT EXISTS "${GODOT}")
         "Godot binary not found at '${GODOT}'.\n"
         "Leave REFII_GODOT_EXECUTABLE unset to fetch the pinned one (see "
         "cmake/refii_fetch_godot.cmake), or set it:\n"
-        "  cmake -B <build> -DREFII_GODOT_EXECUTABLE=/path/to/Godot_v4.7.1-stable_mono_linux.x86_64\n"
+        "  cmake -B <build> -DREFII_GODOT_EXECUTABLE=/path/to/Godot_v${REFII_GODOT_VERSION}_mono_linux.x86_64\n"
         "It must be the MONO/.NET build - the standard build cannot export a C# project.")
 endif()
+refii_godot_stage_nupkgs("${GODOT}")
 
 if(NOT EXISTS "${STAGING_ROOT}/bin")
     message(FATAL_ERROR
@@ -140,6 +134,9 @@ execute_process(
             "--godot-floor=${REFII_GODOT_FLOOR}"
             "--godot-flavour=${REFII_GODOT_FLAVOUR}"
             "--dotnet-major=${REFII_DOTNET_MAJOR}"
+            "--godot-version=${REFII_GODOT_VERSION}"
+            "--editor-url=${_editor_url}"
+            "--editor-sha256=${_editor_sha}"
     RESULT_VARIABLE _pkg_rc
 )
 

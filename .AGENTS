@@ -13,7 +13,7 @@ The project architecture is divided into two collaborating layers:
    - Statically recompiled PowerPC executable source files (`refii_recomp.*.cpp`).
    - Executes the original game loops, AI, physics, simulation, and low-level game scripts.
    - Communicates with the host through `src/hostbridge/`, `src/vfs/`, and native host interfaces.
-2. **Host Engine (Godot 4 / C# .NET 8)**:
+2. **Host Engine (Godot 4.8 / C# .NET 10)**:
    - Located under `Godot/`.
    - Acts as the presentation runtime, UI, launcher, modding platform, and asset loader.
    - Hosts the Virtual File System (`BnkFileSystem`) that parses Xbox 360 `.bnk` archives, Title Updates (`.gdb.tu`), localized string databases (`book.babel`), tiled textures (`.tex`), and 3D models (`.mdl`).

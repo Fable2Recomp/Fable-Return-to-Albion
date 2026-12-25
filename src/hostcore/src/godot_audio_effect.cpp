@@ -13,8 +13,8 @@
 // clock: every frame taken is a credit, so the guest runs at the device's rate. Nothing here
 // blocks; an empty ring is written as silence and counted.
 //
-// Written against the raw C interface rather than godot-cpp: godot-cpp has no 4.7 line while
-// this project runs 4.7.1, and the surface needed is one class pair with three virtuals.
+// Written against the raw C interface rather than godot-cpp: godot-cpp has no line for
+// the versions this project runs (4.8, Android 4.7.1), and the surface needed is one class pair with three virtuals.
 
 #include "host_abi.h"
 
@@ -211,7 +211,7 @@ Name g_audio_effect_name;    // "AudioEffect"
 Name g_audio_instance_name;  // "AudioEffectInstance"
 bool g_registered = false;
 
-/// Virtual method hashes, from the 4.7.1 extension API (`--dump-extension-api`). Godot asks
+/// Virtual method hashes, from the 4.7.1 and 4.8 extension APIs, which agree (`--dump-extension-api`). Godot asks
 /// for each virtual by name AND hash; dispatching on the hash is what godot-cpp does too.
 constexpr uint32_t kHashInstantiate = 1659796816u;    // AudioEffect::_instantiate
 constexpr uint32_t kHashProcess = 1649997291u;        // AudioEffectInstance::_process

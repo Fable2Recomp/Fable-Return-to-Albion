@@ -471,7 +471,7 @@ public sealed class BuildCacheUnitTests
             // Read-only parity check against pinned Windows export template when present in workspace.
             string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
             string templatePath = Path.Combine(
-                repoRoot, "tools", "godot", "editor_data", "export_templates", "4.7.1.stable.mono", "windows_release_x86_64.exe");
+                repoRoot, "tools", "godot", "editor_data", "export_templates", "4.8.stable.mono", "windows_release_x86_64.exe");
             if (File.Exists(templatePath))
             {
                 using var tfs = File.OpenRead(templatePath);

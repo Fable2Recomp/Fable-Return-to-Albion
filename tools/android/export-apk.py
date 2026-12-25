@@ -261,6 +261,26 @@ def android_export_settings(text: str, rendering_method: str = "forward_plus") -
 STARTUP_SPLASH = "res://assets/ui/preparation_seal.png"
 
 
+def pin_android_engine(project: Path) -> None:
+    """Take the staged copy back to the Godot the Android templates are built from.
+
+    The desktop runs our own Godot 4.8 on .NET 10. Android keeps the official 4.7.1 with this
+    repository's patches, so the copy asks for its packages, .NET and feature tag. NuGet.config goes:
+    it sends Godot's packages to the desktop editor's folder, which has no 4.7.1.
+    """
+    for path, pattern, replacement in (
+        (project / "refii-launcher.csproj", r'Sdk="Godot\.NET\.Sdk/[^"]+"', 'Sdk="Godot.NET.Sdk/4.7.1"'),
+        (project / "refii-launcher.csproj", r"<TargetFramework>net[0-9.]+</TargetFramework>",
+         "<TargetFramework>net8.0</TargetFramework>"),
+        (project / "project.godot", r'config/features=PackedStringArray\("[0-9.]+"', 'config/features=PackedStringArray("4.7"'),
+    ):
+        text, count = re.subn(pattern, replacement, path.read_text(encoding="utf-8"))
+        if count != 1:
+            raise ValueError(f"Expected exactly one {pattern} in {path.name}")
+        path.write_text(text, encoding="utf-8")
+    (project / "NuGet.config").unlink()
+
+
 def startup_splash_settings(project_text: str) -> str:
     """Show the startup screen's seal on black as the staged Android build's boot splash.
 
@@ -612,6 +632,7 @@ def main() -> int:
         target = project / path.relative_to(source / "Godot")
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
+    pin_android_engine(project)
     entry = project / "src/android/AndroidGame.tscn"
     if not entry.is_file():
         raise ValueError("Android entry scene missing; wait for source completion before export")

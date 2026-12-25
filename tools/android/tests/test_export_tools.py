@@ -1,6 +1,7 @@
 """Small synthetic boundary tests; no SDK, game files, Godot or device needed."""
 import importlib.util
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
@@ -70,6 +71,24 @@ class PrivacyAndStagingTests(unittest.TestCase):
             with patch.object(exporter.subprocess, "check_output", return_value=("\0".join(names) + "\0").encode()):
                 found = {p.relative_to(root).as_posix() for p in exporter.source_files(root)}
             self.assertEqual(found, {names[0], names[1], names[-1]})
+
+    def test_the_staged_copy_goes_back_to_the_android_engine(self):
+        source = Path(__file__).resolve().parents[3] / "Godot"
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            for name in ("refii-launcher.csproj", "project.godot", "NuGet.config"):
+                shutil.copyfile(source / name, project / name)
+            exporter.pin_android_engine(project)
+            staged = (project / "refii-launcher.csproj").read_text(encoding="utf-8")
+            self.assertIn('Sdk="Godot.NET.Sdk/4.7.1"', staged)
+            self.assertIn("<TargetFramework>net8.0</TargetFramework>", staged)
+            self.assertNotIn("net10.0", staged)
+            self.assertIn('config/features=PackedStringArray("4.7", "C#"',
+                          (project / "project.godot").read_text(encoding="utf-8"))
+            self.assertFalse((project / "NuGet.config").exists())
+            with self.assertRaises(ValueError):
+                (project / "refii-launcher.csproj").write_text("<Project />", encoding="utf-8")
+                exporter.pin_android_engine(project)
 
     def test_source_ancestor_links_and_junctions_rejected_before_copy(self):
         with tempfile.TemporaryDirectory() as temporary:

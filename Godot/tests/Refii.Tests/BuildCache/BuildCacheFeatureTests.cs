@@ -57,6 +57,9 @@ public sealed class BuildCacheFeatureTests
             File.WriteAllText(Path.Combine(projectDir, ".godot", "ignored_editor_cache.bin"), "cache");
             File.WriteAllText(Path.Combine(projectDir, "levels", "baked_level.scn"), "non-redistributable");
 
+            Directory.CreateDirectory(Path.Combine(repoRoot, "tools", "godot-nupkgs"));
+            File.WriteAllText(Path.Combine(repoRoot, "tools", "godot-nupkgs", "GodotSharp.4.8.0.nupkg"), "package");
+
             File.WriteAllText(Path.Combine(repoRoot, "Fable2", "metadata", "rexnet.toml"), "title_id = 0x4D5307F1\n");
             File.WriteAllText(Path.Combine(repoRoot, "Fable2", "mods-src", "hotbar", "mod.toml"), "id = 'hotbar'\n");
             string extraModFile = Path.Combine(repoRoot, "Fable2", "mods-src", "hotbar", "extra.lua");
@@ -99,9 +102,12 @@ public sealed class BuildCacheFeatureTests
                 CrtDirs: Array.Empty<string>(),
                 ObjdumpPath: string.Empty,
                 StripPath: string.Empty,
-                GodotFloor: "4.7",
+                GodotFloor: "4.8",
                 GodotFlavour: "mono",
-                DotnetMajor: "8",
+                DotnetMajor: "10",
+                GodotVersion: "4.8-test1",
+                EditorUrl: "https://example.invalid/editor.zip",
+                EditorSha256: "abc123",
                 CacheDir: cacheDir,
                 PreservedExportFiles: preservedExport);
 
@@ -118,7 +124,16 @@ public sealed class BuildCacheFeatureTests
             AssertThat(Directory.Exists(Path.Combine(appDir, "sdk", "levels"))).IsFalse();
             AssertThat(File.Exists(Path.Combine(appDir, "bin", "recompile", "zig", ".refii-zig-stamp"))).IsFalse();
             AssertThat(File.Exists(Path.Combine(appDir, "bin", "recompile", "zig", "zig"))).IsTrue();
-            AssertThat(File.Exists(Path.Combine(appDir, "sdk", "pins.json"))).IsTrue();
+            AssertThat(File.Exists(Path.Combine(appDir, "tools", "godot-nupkgs", "GodotSharp.4.8.0.nupkg"))).IsTrue();
+            using (var pins = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(appDir, "sdk", "pins.json"))))
+            {
+                AssertThat(pins.RootElement.GetProperty("godotFloor").GetString()).IsEqual("4.8");
+                AssertThat(pins.RootElement.GetProperty("dotnetMajor").GetString()).IsEqual("10");
+                AssertThat(pins.RootElement.GetProperty("godotVersion").GetString()).IsEqual("4.8-test1");
+                AssertThat(pins.RootElement.GetProperty("editorUrl").GetString()).IsEqual("https://example.invalid/editor.zip");
+                AssertThat(pins.RootElement.GetProperty("editorSha256").GetString()).IsEqual("abc123");
+            }
+
             AssertThat(File.ReadAllText(Path.Combine(appDir, "bundled-mods", "Fable2", "manifest.txt")))
                 .IsEqual("hotbar/extra.lua\nhotbar/mod.toml\n");
 
