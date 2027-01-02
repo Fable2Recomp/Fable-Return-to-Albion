@@ -8510,9 +8510,11 @@ void RefiiCoopInventoryListPlayer(PPCRegister& r4) {
 
 // Preserves OnGuestTick-staged appearance dirty bits across `lhEngine_FrameUpdate`'s early flush
 // (`sub_82231A28`, TU1 0x82231A28 / disc 0x82231A70): OnGuestTick (`lhTickDelegate_ForwardToInner`)
-// runs before `lhEngine_FrameUpdate` in `lhGameLoop_Tick`, so any dye/morph mutation performed in
-// OnGuestTick that still has `comp17+176` pending would otherwise have `comp3+144` zeroed and its
-// entry removed from `render_mgr+88` before `Render_GraphicAppearance_Update` runs later that tick.
+// runs before `lhEngine_FrameUpdate` in `lhGameLoop_Tick`, so a mutation performed in OnGuestTick
+// would otherwise have `comp3+144` zeroed and its entry removed from `render_mgr+88` before
+// `Render_GraphicAppearance_Update` runs later that tick. The draw (disc `sub_82211410`) takes
+// 0x80 down itself, so 0x80 still up here is a change not drawn yet: worn clothes, a stripped
+// slot. 0x40 stays up after a draw and counts only while `comp17+176` is pending.
 REX_EXTERN(rex_lhEngine_FrameUpdate) {
   REX_FUNC_PROLOGUE();
 
@@ -8550,8 +8552,9 @@ REX_EXTERN(rex_lhEngine_FrameUpdate) {
           if (!refii::vfs::LooksLikeGuestPointer(comp3) || !refii::vfs::LooksLikeGuestPointer(comp17)) {
             continue;
           }
-          const uint32_t bits = refii::vfs::LoadGuestU32(base, comp3 + 144u) & 0xC0u;
-          if (bits != 0u && base[comp17 + 176u] != 0u) {
+          const uint32_t undrawn = base[comp17 + 176u] != 0u ? 0xC0u : 0x80u;
+          const uint32_t bits = refii::vfs::LoadGuestU32(base, comp3 + 144u) & undrawn;
+          if (bits != 0u) {
             preserved.push_back({entity, comp3, bits});
           }
         }
