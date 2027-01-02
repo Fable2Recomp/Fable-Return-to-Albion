@@ -574,6 +574,12 @@ public static partial class Engine_LevelScene
     private const float VistaOceanHalfExtent = 8000f;
 
     /// <summary>
+    /// The ocean draws before every water body: neither writes depth, and by distance alone the sheet
+    /// would cover the lakes that lie above it.
+    /// </summary>
+    private const int VistaOceanRenderPriority = -3;
+
+    /// <summary>
     /// Computes the node-local Y offset for <c>VistaOcean</c> (whose mesh vertices are baked at
     /// <c>baseHeight - 0.1</c>) from <see cref="WaterThemeParam.OceanWaterHeightOffset"/> and
     /// Fable 3's elevation-based anti-z-fight drop (<c>sub_821A9F30</c>:

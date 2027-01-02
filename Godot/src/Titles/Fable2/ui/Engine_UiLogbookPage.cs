@@ -22,9 +22,11 @@ public static class Engine_UiLogbookPage
 	/// 61 expressions, 62 completed quests, 65 renown, 66 attractiveness, 67 stats, 68 dog,
 	/// 69 help — by switching the pages' `active` attribute. The guest keys that on its own
 	/// highlight, which never moves on this host-driven list, so the selection is stated here:
-	/// the row's page on, the other seven off; a heading (a folder) shows none.
+	/// the row's page on, the other seven off; a heading (a folder) shows none. On the page, the tick or
+	/// the cross of each renown expression and dog trick.
 	/// </summary>
-	public static IReadOnlyDictionary<string, bool> Active(Engine_UiExpandableMenu.Item? row)
+	public static IReadOnlyDictionary<string, bool> Active(
+		Engine_UiExpandableMenu.Item? row, Refii.Host.HostBridge.HeroDerived hero)
 	{
 		var active = new Dictionary<string, bool>();
 		foreach (string page in SubjectPages)
@@ -55,8 +57,46 @@ public static class Engine_UiLogbookPage
 		active["Foreground.Book.Pages.ExpressionsPage.Contents.Effects.Stats"] = count > 0;
 		active["Foreground.Book.Pages.ExpressionsPage.Contents.Effects.line"] = count > 0;
 
+		// THE EXPRESSIONS RENOWN UNLOCKS. Each of the five authors its tick and its cross on one spot,
+		// and the page's Show hides the one that does not hold (`sub_829B9960`; disc `sub_828D3208`).
+		if (Engine_UiPageFills.Of(LogbookScreenId, PagesScope) is { } pages)
+		{
+			foreach ((string path, bool on) in pages.Shown)
+			{
+				if (IsHeroPage(path))
+				{
+					active[path] = on;
+				}
+			}
+		}
+
+		// THE DOG'S TEN TRICKS, a tick and a cross each: the fill `sub_829BC750` (disc `sub_828D5B30`)
+		// hides `<trick>Off` for a trick in the dog's list (c97+740..744) and `<trick>On` for any other.
+		if (hero.DogKnown)
+		{
+			foreach (string trick in DogTricks)
+			{
+				active[$"{DogTrickPath}{trick}{(hero.DogKnowsTrick(RecordIdOf(trick)) ? "Off" : "On")}"] = false;
+			}
+		}
+
 		return active;
 	}
+
+	private const string DogTrickPath = "Foreground.Book.Pages.DogPage.Contents.LogBook.Dog.";
+
+	/// <summary>The tricks the dog page lists, by the record each is named for, in the fill's order.</summary>
+	private static readonly string[] DogTricks =
+	{
+		"ExpressionDogTrickBackFlip", "ExpressionDogTrickBeg", "ExpressionDogTrickBunnyHop",
+		"ExpressionDogTrickChaseTail", "ExpressionDogTrickGrowl", "ExpressionDogTrickHideNose",
+		"ExpressionDogTrickPissOnTarget", "ExpressionDogTrickPlayDead", "ExpressionDogTrickRollOver",
+		"ExpressionDogTrickWave",
+	};
+
+	/// <summary>The id of the record a name leads to, 0 for none.</summary>
+	private static uint RecordIdOf(string name) =>
+		Engine_GameGdb.TryLookup(name, out GdbCursor at) ? at.View.RecordHash(at.Record) : 0u;
 
 	/// <summary>
 	/// The shown subject page's OPEN pose. Every subject page's master leaves `Contents`
@@ -539,9 +579,8 @@ public static class Engine_UiLogbookPage
 	/// <summary>
 	/// The morality, renown and attractiveness pages as their own Shows wrote them when the book
 	/// opened (`@PageFill 17 pages`, gui_screen_stub_logbook.cpp): the band name and description, the
-	/// four axis captions, the renown number, the eleven attractiveness rows and each page's title.
-	/// The renown page's six region rows are found by `GuiElement_Resolve_p` (`sub_829B9960`) and are not
-	/// in that statement; they are ranked here from the sampled renown.
+	/// four axis captions, the renown number and its six region rows, the eleven attractiveness rows and
+	/// each page's title.
 	/// </summary>
 	private static void HeroPages(
 		Dictionary<string, string> values,
@@ -564,11 +603,6 @@ public static class Engine_UiLogbookPage
 			values[$"Stats.{path}"] = string.Empty;
 		}
 
-		foreach (string region in RenownRegionRows)
-		{
-			values[$"RenownPage.Contents.LogBook.Renown.{region}"] = string.Empty;
-		}
-
 		if (Engine_UiPageFills.Of(LogbookScreenId, PagesScope) is { } pages)
 		{
 			foreach ((string path, string text) in pages.Texts)
@@ -589,18 +623,6 @@ public static class Engine_UiLogbookPage
 		if (!hero.Known)
 		{
 			return;
-		}
-
-		// THE SIX REGION ROWS — `sub_829B9960`/`sub_824E6168`: each shows the Babel tag
-		// `GUI_SCREEN_PERSONALITY_RENOWN_LEVEL_<n>`, n = how many of the GDB
-		// `RegionRenownBands` lie below the hero's renown plus that region's own bonus (the
-		// per-region map at c57+168, which the sample does not carry — taken as 0), and blank
-		// once the renown clears every band.
-		string level = RenownLevelTag(hero.Renown);
-		string levelText = level.Length == 0 ? string.Empty : Babel(strings, level);
-		foreach (string region in RenownRegionRows)
-		{
-			values[$"RenownPage.Contents.LogBook.Renown.{region}"] = levelText;
 		}
 
 		// The dog's name, or the Babel key the guest resolves in its place (`sub_823A8148`):
@@ -667,6 +689,12 @@ public static class Engine_UiLogbookPage
 		"MoralityPage.Contents.LogBook.Morality.Pure",
 		"RenownPage.Contents.LogBook.Title",
 		"RenownPage.Contents.LogBook.Renown.CurrentStateValue",
+		"RenownPage.Contents.LogBook.Renown.BowerstoneValue",
+		"RenownPage.Contents.LogBook.Renown.RavenscarValue",
+		"RenownPage.Contents.LogBook.Renown.WestcliffValue",
+		"RenownPage.Contents.LogBook.Renown.BloodstoneValue",
+		"RenownPage.Contents.LogBook.Renown.FairfaxValue",
+		"RenownPage.Contents.LogBook.Renown.BowerlakeValue",
 		"AttractivenessPage.Contents.LogBook.Title",
 		"AttractivenessPage.Contents.LogBook.Attractiveness.ClothingValue",
 		"AttractivenessPage.Contents.LogBook.Attractiveness.HairValue",
@@ -680,57 +708,6 @@ public static class Engine_UiLogbookPage
 		"AttractivenessPage.Contents.LogBook.Attractiveness.ScarsValue",
 		"AttractivenessPage.Contents.LogBook.Attractiveness.HomeBonusValue",
 	};
-
-	private static readonly string[] RenownRegionRows =
-	{
-		"BowerstoneValue", "RavenscarValue", "WestcliffValue",
-		"BloodstoneValue", "FairfaxValue", "BowerlakeValue",
-	};
-
-	/// <summary>
-	/// The `RegionRenownBands` record's numeric fields, ascending — read once. Every numeric
-	/// field of the record is a band; the guest walks them sorted (`sub_824E6168`).
-	/// </summary>
-	private static float[]? _renownBands;
-
-	private static string RenownLevelTag(int renown)
-	{
-		if (_renownBands is null)
-		{
-			var bands = new List<float>();
-			if (Refii.Gdb.Engine_GameGdb.Database is { } multi &&
-				multi.TryLookup(Refii.Core.Engine_GameHash.Fnv1("RegionRenownBands"), out Refii.Gdb.GdbCursor cursor))
-			{
-				foreach ((uint _, Refii.Gdb.GdbFieldType type, uint raw) in multi.InheritedFields(cursor))
-				{
-					switch (type)
-					{
-						case Refii.Gdb.GdbFieldType.Float:
-							bands.Add(System.BitConverter.Int32BitsToSingle((int)raw));
-							break;
-						case Refii.Gdb.GdbFieldType.Int:
-							bands.Add((int)raw);
-							break;
-					}
-				}
-			}
-
-			bands.Sort();
-			_renownBands = bands.ToArray();
-			Godot.GD.Print($"[logbook] RegionRenownBands: {(_renownBands.Length == 0 ? "NOT FOUND" : string.Join(", ", _renownBands))}");
-		}
-
-		int index = 0;
-		foreach (float band in _renownBands)
-		{
-			if (renown > band)
-			{
-				++index;
-			}
-		}
-
-		return index >= _renownBands.Length ? string.Empty : $"GUI_SCREEN_PERSONALITY_RENOWN_LEVEL_{index}";
-	}
 
 	/// <summary>
 	/// The dog's state caption. Eight tags, indexed by `c97+276`, which the guest clamps to 0

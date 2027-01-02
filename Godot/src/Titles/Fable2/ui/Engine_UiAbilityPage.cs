@@ -671,11 +671,9 @@ public static class Engine_UiAbilityPage
 
 		values[StatsHeading] = string.Empty;
 
-		// The guest's own two gates: the Type whitelist at `0x829a75c0` and the max-level test
-		// at `0x829a761c`. A Type outside 1..14 hides the block too, which the whitelist covers.
-		bool spell = ability.Type >= 7 && ability.Type <= 14;
+		bool spell = IsSpell(ability.Type);
 		bool physical = StatRowTag.ContainsKey(ability.Type);
-		if (!known || level == StatsHiddenAtLevel || !(spell || physical))
+		if (!known || !HasStats(ability.Type, level))
 		{
 			return;
 		}
@@ -709,6 +707,48 @@ public static class Engine_UiAbilityPage
 		values["Stats.targetted.EffectValue1"] = value;
 	}
 
+	private static bool IsSpell(int type) => type >= 7 && type <= 14;
+
+	/// <summary>
+	/// The guest's own two gates: the Type whitelist at `0x829a75c0` and the max-level test at
+	/// `0x829a761c`. A Type outside 1..14 hides the block too, which the whitelist covers.
+	/// </summary>
+	private static bool HasStats(int type, int level) =>
+		level != StatsHiddenAtLevel && (IsSpell(type) || StatRowTag.ContainsKey(type));
+
+	private const string StatsBlock = "Foreground.Book.Pages.Page2.Contents.Text.Stats";
+
+	private const string AreaStatsBlock = StatsBlock + ".area";
+
+	/// <summary>
+	/// The stats block and its area half, switched as disc `sub_828F8478` does: the block off for an
+	/// ability without stats, the area half on for a spell and off for a physical ability. Both carry an
+	/// authored heading and line that clearing the rows leaves standing.
+	/// </summary>
+	public static IReadOnlyDictionary<string, bool> StatsBlocks(Engine_UiExpandableMenu.Item? row, int[]? levels)
+	{
+		if (row is null || IsCategory(row) || string.IsNullOrEmpty(row.Name) ||
+			Engine_UiModAbilities.TryGet(row.Name, out _) ||
+			!Engine_AbilityRecords.TryGet(row.Name, out Engine_AbilityRecords.Ability ability))
+		{
+			return StatsBlocks(type: 0, level: 0);
+		}
+
+		int level = levels is not null && ability.Type >= 0 && ability.Type < levels.Length
+			? levels[ability.Type]
+			: 0;
+		return StatsBlocks(ability.Type, level);
+	}
+
+	public static IReadOnlyDictionary<string, bool> StatsBlocks(int type, int level)
+	{
+		bool shown = HasStats(type, level);
+		return new Dictionary<string, bool>(2)
+		{
+			[StatsBlock] = shown,
+			[AreaStatsBlock] = shown && IsSpell(type),
+		};
+	}
 
 	/// <summary>
 	/// The eight spell families, by ability Type — `sub_8260CFA0`, indexed by
@@ -877,7 +917,6 @@ public static class Engine_UiAbilityPage
 
 		return rows;
 	}
-
 
 	/// <summary>The tarot card quad — one element carries both the still and the movie.</summary>
 	/// <summary>The tarot card's quad — the still lands here, and the preview movie paints

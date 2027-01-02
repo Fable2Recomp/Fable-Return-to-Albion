@@ -510,6 +510,12 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         /// <summary>The time windows the same scrub opens and closes.</summary>
         public List<BoundWindow> Windows { get; } = new();
 
+        /// <summary>
+        /// The nodes the scrub turns or swaps (a hold ring's half-discs). Their box changes with the
+        /// playhead, so a layout that measures the piece leaves them out.
+        /// </summary>
+        public HashSet<Node> Swept { get; } = new();
+
         /// <summary>The clone's text elements, for a piece that paints live element text.</summary>
         public List<(MeshInstance3D Node, int Ordinal)> LiveTextNodes { get; } = new();
 
@@ -2522,9 +2528,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
         }
 
         Node3D? row = button is null ? null : RowUnder(button, title ?? body!);
-        Engine_UiTopBoxLayout.Extent? titleExtent = title is null ? null : DrawnExtent(title);
-        Engine_UiTopBoxLayout.Extent? bodyExtent = body is null ? null : DrawnExtent(body);
-        Engine_UiTopBoxLayout.Extent? rowExtent = row is null ? null : DrawnExtent(row);
+        Transform3D view = GlobalTransform.AffineInverse();
+        Engine_UiTopBoxLayout.Extent? titleExtent = title is null ? null : DrawnExtent(title, view);
+        Engine_UiTopBoxLayout.Extent? bodyExtent = body is null ? null : DrawnExtent(body, view);
+        Engine_UiTopBoxLayout.Extent? rowExtent = row is null ? null : DrawnExtent(row, view, built.Swept);
         Vector3 origin = ToLocal(anchor.GlobalPosition);
 
         // THE FIRST LINE STANDS WHERE THE FILE PUTS IT. The fit (TU1 `sub_823FC8F0`, Fable 3
@@ -2780,19 +2787,25 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
     }
 
     /// <summary>
-    /// What a subtree draws, in this view's space: every visible, non-transparent mesh under
-    /// <paramref name="node"/> (itself included), less canvas-sized containers — the same cut
-    /// <see cref="SubtreeBounds"/> makes — or null when it draws nothing.
+    /// What a subtree draws, in the space <paramref name="view"/> maps the world to: every visible,
+    /// non-transparent mesh under <paramref name="node"/> (itself included), less canvas-sized
+    /// containers — the same cut <see cref="SubtreeBounds"/> makes — and less what
+    /// <paramref name="swept"/> names, or null when it draws nothing.
     /// </summary>
-    private Engine_UiTopBoxLayout.Extent? DrawnExtent(Node node)
+    internal static Engine_UiTopBoxLayout.Extent? DrawnExtent(Node node, Transform3D view, HashSet<Node>? swept = null)
     {
+        if (swept is not null && swept.Contains(node))
+        {
+            return null;
+        }
+
         Engine_UiTopBoxLayout.Extent? extent = null;
         if (node is MeshInstance3D mesh && TextBounds(mesh) is not null)
         {
             // A text line may run most of the screen's width (the job sign's instructions): only a
             // block wider than the screen itself is not a row. Half the width dropped a long body
             // from the layout, which then stood wherever its node was, off-centre.
-            Aabb box = GlobalTransform.AffineInverse() * (mesh.GlobalTransform * mesh.Mesh.GetAabb());
+            Aabb box = view * (mesh.GlobalTransform * mesh.Mesh.GetAabb());
             if (box.Size.X <= Engine_HudLayout.DesignWidth &&
                 box.Size.Y <= Engine_HudLayout.DesignHeight * 0.5f)
             {
@@ -2802,7 +2815,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
         for (int i = 0, count = node.GetChildCount(); i < count; i++)
         {
-            if (DrawnExtent(node.GetChild(i)) is { } child)
+            if (DrawnExtent(node.GetChild(i), view, swept) is { } child)
             {
                 extent = extent is { } e ? e.Union(child) : child;
             }
@@ -3271,7 +3284,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
 
             built.Tinted[ordinal] = colour;
             _walkMutated = true;
-            if (Engine_UiElementTint.Tint(node, new Color(colour.R, colour.G, colour.B, colour.A), own: true))
+            if (Engine_UiElementTint.Tint(node, new Color(colour.R, colour.G, colour.B, colour.A)))
             {
                 built.ShownTexts.Remove(ordinal);
             }
@@ -3304,7 +3317,7 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             _walkMutated = true;
             UiNode? file = Screen is { } doc && ordinal >= 0 && ordinal < doc.Nodes.Length ? doc.Nodes[ordinal] : null;
             if (built.Binding.NodeFor(ordinal) is { } node && GodotObject.IsInstanceValid(node) &&
-                Engine_UiElementTint.Restore(node, file, own: true))
+                Engine_UiElementTint.Restore(node, file))
             {
                 built.ShownTexts.Remove(ordinal);
             }
@@ -3498,6 +3511,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             };
 
             built.Tracks.Add(new BoundTrack(animation, node, target, baseline, value, pulse, timeOrdinal));
+            if (target == Engine_UiTimeline.Target.RotationZ)
+            {
+                built.Swept.Add(node);
+            }
         }
 
         int source = built.StateOf(element);
@@ -3515,6 +3532,10 @@ public sealed partial class Engine_HudView : Node3D, IEvaluatedExpressionHud
             }
 
             built.Windows.Add(new BoundWindow(slot, window, value, pulse, timeOrdinal));
+            if (built.Binding.NodeFor(window.Ordinal) is { } windowed)
+            {
+                built.Swept.Add(windowed);
+            }
 
             // At rest until a value arrives, as the tracks are: t = 0.
             built.Binding.Gate(slot, window.IsOpen(0f));

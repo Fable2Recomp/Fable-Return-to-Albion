@@ -418,10 +418,12 @@ void refii_bridge_fx_ev_attach(uint32_t handle, uint32_t owner_entity, uint32_t 
     return;
   }
   std::lock_guard<std::mutex> lock(g_lock);
-  ActiveEntry& e = EnsureEntry(handle);
-  if (e.suppressed) {
+  // Found, not claimed: an owner is stated for an effect its create already stated.
+  auto it = g_active.find(handle);
+  if (it == g_active.end() || it->second.suppressed) {
     return;
   }
+  ActiveEntry& e = it->second;
   const bool record_hash_changed =
       (owner_record_hash != 0u && e.owner_record_hash != owner_record_hash);
   if (record_hash_changed) {

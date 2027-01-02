@@ -289,6 +289,7 @@ set(REFII_VFS_PPC_HOOK_SOURCES
     ${REFII_VFS_ROOT}/src/hooks/mod_frontend_lua.cpp
     ${REFII_VFS_ROOT}/src/hooks/mod_frontend_lua_vm.cpp
     ${REFII_VFS_ROOT}/src/hooks/spell_fx_lifetime.cpp
+    ${REFII_VFS_ROOT}/src/hooks/electrified_shock.cpp
     ${REFII_VFS_ROOT}/src/hooks/target_highlight.cpp
     ${REFII_VFS_ROOT}/src/hooks/static_mesh_stated.cpp
     ${REFII_VFS_ROOT}/src/hooks/entity_appearance.cpp

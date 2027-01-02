@@ -430,6 +430,8 @@ public partial class GameInput
 	/// </summary>
 	public static bool InOverlay => Engine_TitleGame.Active.Input.PointerOverlay;
 
+	public static bool OverlayFreesPointer(bool inOverlay, bool keyboardMouse) => inOverlay && keyboardMouse;
+
 	/// <summary>
 	/// The play state, the mouse capture and the attack mode, once per frame. The cursor is
 	/// captured for the camera only in play with the window focused; anything that takes the
@@ -446,7 +448,8 @@ public partial class GameInput
 		bool blocksInput = GameDevMenu.BlocksInput || Refii.Core.Engine_CullingAudit.FreezeFreeCamActive || Refii.Core.Engine_FreeCamera.DevFreeCamActive;
 		// A finger is not a mouse to capture: the touch controls own the screen in play.
 		// A guest map's cursor is a stick the mouse drives: captured there too (FeedMouseMotion).
-		bool capture = MouseInput && MouseLock && devices && (Playing || MapHasMouse) && !InOverlay && !blocksInput &&
+		bool capture = MouseInput && MouseLock && devices && (Playing || MapHasMouse) &&
+			!OverlayFreesPointer(InOverlay, Engine_UiInputMode.KeyboardMouse) && !blocksInput &&
 			!GameDevMenu.KeyboardCaptured && !Engine_UiInputMode.Touch;
 		if (!Refii.Core.Engine_CullingAudit.FreezeFreeCamActive && !Refii.Core.Engine_FreeCamera.DevFreeCamActive)
 		{

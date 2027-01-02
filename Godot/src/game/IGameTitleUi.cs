@@ -12,6 +12,9 @@ public interface IGameTitleUi
 {
 	GameVideo? Video { get; set; }
 
+	/// <summary>The font the title draws a story movie's captions in, or null until the UI has one.</summary>
+	UiFont? MovieCaptionFont { get; }
+
 	/// <summary>A movie plays inside one of the UI's screens rather than over it.</summary>
 	bool HasEmbeddedMovie { get; }
 

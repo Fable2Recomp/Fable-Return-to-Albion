@@ -65,9 +65,11 @@ public sealed class EngineMemoryTierTests
     {
         AssertThat(Engine_UiBookPrebuild.Wants("pause", lowRam: false)).IsTrue();
         AssertThat(Engine_UiBookPrebuild.Wants("items", lowRam: false)).IsTrue();
+        AssertThat(Engine_UiBookPrebuild.Wants("worldmap", lowRam: false)).IsTrue();
         AssertThat(Engine_UiBookPrebuild.Wants("abilities", lowRam: false)).IsFalse();
         AssertThat(Engine_UiBookPrebuild.Wants("pause", lowRam: true)).IsFalse();
         AssertThat(Engine_UiBookPrebuild.Wants("items", lowRam: true)).IsFalse();
+        AssertThat(Engine_UiBookPrebuild.Wants("worldmap", lowRam: true)).IsFalse();
     }
 
     [TestCase]

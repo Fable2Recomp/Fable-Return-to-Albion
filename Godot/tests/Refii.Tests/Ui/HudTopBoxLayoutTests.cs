@@ -1,6 +1,8 @@
 namespace Refii.Tests.Ui;
 
+using System.Collections.Generic;
 using GdUnit4;
+using Godot;
 using static GdUnit4.Assertions;
 using Refii.Titles.Fable2;
 using Refii.Ui;
@@ -172,5 +174,40 @@ public class HudTopBoxLayoutTests
 		AssertThat(Engine_UiHudRegistryWrites.TakesText(Refii.Core.Engine_GameHash.Fnv1("TopMain"))).IsFalse();
 		AssertThat(Engine_UiHudRegistryWrites.TakesText(Refii.Core.Engine_GameHash.Fnv1("RightTopButton"))).IsTrue();
 		AssertThat(Engine_UiHudRegistryWrites.TakesText(Refii.Core.Engine_GameHash.Fnv1("Subtitles"))).IsTrue();
+	}
+
+	/// <summary>
+	/// The job sign's hold ring: its half-disc turns about the ring's centre while A is held, so its
+	/// box grows and shrinks. The button row is measured without it and keeps its size.
+	/// </summary>
+	[TestCase]
+	[RequireGodotRuntime]
+	public void ATurningHoldRingKeepsTheButtonRowsSize()
+	{
+		using var labelMesh = new QuadMesh { Size = new Vector2(100f, 20f) };
+		using var discMesh = new QuadMesh { Size = new Vector2(20f, 40f) };
+		var row = new Node3D();
+		var label = new MeshInstance3D { Mesh = labelMesh };
+		var pivot = new Node3D { Position = new Vector3(70f, 0f, 0f) };
+		var disc = new MeshInstance3D { Mesh = discMesh, Position = new Vector3(10f, 0f, 0f) };
+		row.AddChild(label);
+		row.AddChild(pivot);
+		pivot.AddChild(disc);
+		((SceneTree)Engine.GetMainLoop()).Root.AddChild(row);
+		var swept = new HashSet<Node> { pivot };
+		try
+		{
+			Engine_UiTopBoxLayout.Extent? rest = Engine_HudView.DrawnExtent(row, Transform3D.Identity, swept);
+			Engine_UiTopBoxLayout.Extent? whole = Engine_HudView.DrawnExtent(row, Transform3D.Identity);
+			pivot.Rotation = new Vector3(0f, 0f, Mathf.Pi * 0.75f);
+
+			AssertThat(rest).IsNotNull();
+			AssertThat(Engine_HudView.DrawnExtent(row, Transform3D.Identity, swept)).IsEqual(rest);
+			AssertThat(Engine_HudView.DrawnExtent(row, Transform3D.Identity)).IsNotEqual(whole);
+		}
+		finally
+		{
+			row.Free();
+		}
 	}
 }

@@ -398,6 +398,26 @@ public static class Engine_ShadowProxy
 	}
 
 	/// <summary>
+	/// Moves <paramref name="proxy"/> to <paramref name="layers"/> and has the renderer pair it with
+	/// the lights around it again. Main thread.
+	/// </summary>
+	/// <remarks>
+	/// Godot tests a light's cull mask against an instance's layers once, when their bounds first
+	/// meet (`_instance_pair`), and Forward+ keeps that answer across a layer change. A character
+	/// walking into a building was already within reach of the lamps inside, so they never took the
+	/// proxy up and its moves no longer re-rendered their shadow maps. Hiding the instance drops its
+	/// pairs while the old layers still match, and showing it finds them anew. Written on the
+	/// instance, not the node, so nothing listening to the node's visibility hears of it.
+	/// </remarks>
+	private static void SetPairedLayers(MeshInstance3D proxy, uint layers)
+	{
+		Rid instance = proxy.GetInstance();
+		RenderingServer.InstanceSetVisible(instance, false);
+		proxy.Layers = layers;
+		RenderingServer.InstanceSetVisible(instance, proxy.IsVisibleInTree());
+	}
+
+	/// <summary>
 	/// The reconcile cadence's call: <see cref="Sync"/> only when the hidden set moved since the
 	/// proxy was built. No engine call otherwise — this runs for every entity, every second.
 	/// </summary>
@@ -594,7 +614,7 @@ public static class Engine_ShadowProxy
 		bool layersChanged = proxy.Layers != targetLayers;
 		if (layersChanged)
 		{
-			proxy.Layers = targetLayers;
+			SetPairedLayers(proxy, targetLayers);
 		}
 
 		// The body's screen-size cull caps the caster, while ComputeSkinnedShadowRange clamps

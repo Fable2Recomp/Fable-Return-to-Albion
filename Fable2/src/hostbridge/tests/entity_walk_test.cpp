@@ -640,6 +640,118 @@ void TestAppearanceIsStatedOnly() {
   refii_bridge_entities_clear();
 }
 
+SyntheticMemory* g_snapshot_memory = nullptr;
+
+bool CopySynthetic(const uint8_t* /*base*/, uint32_t address, void* out, std::size_t size) {
+  std::memcpy(out, g_snapshot_memory->At(address), size);
+  return true;
+}
+
+uint32_t StatedPartCount(uint32_t entity) {
+  uint32_t hashes[REFII_MORPH_PARTS_MAX]{};
+  uint32_t built = 0u;
+  uint64_t displaced = 0u;
+  uint32_t generation = 0u;
+  return refii_bridge_morph_parts_read(entity, 0u, hashes, REFII_MORPH_PARTS_MAX, &built, &displaced, &generation);
+}
+
+/// A shock takes a creature's morph out of the active list, draws its skeleton instead, rebuilds the
+/// morph while it is out and links it again.
+void TestMeshSwapRefreshesModelAndParts() {
+  refii_bridge_static_world_clear();
+  refii_bridge_entities_clear();
+  walk::StepPartitionState().ClearPartition();
+  const uint32_t owned[1] = {0xCAFE9999u};
+  refii_bridge_static_world_set_owned_records(owned, 1u);
+
+  SyntheticMemory mem;
+  const uint32_t wm = 0x10080000u;
+  const uint32_t em = 0x10081000u;
+  const uint32_t list_head = 0x10082000u;
+  const uint32_t entity = 0x10083000u;
+  const uint32_t place = 0x10084000u;
+  const uint32_t look = 0x10085000u;
+  const uint32_t pairs = 0x10086000u;
+  const uint32_t anim_mesh = 0x10087000u;
+  const uint32_t morph = 0x10088000u;
+  const uint32_t source = 0x10089000u;
+  const uint32_t sentinel = 0x1008A000u;
+  const uint32_t link = 0x1008B000u;
+  for (uint32_t a : {wm, em, list_head, entity, place, pairs, anim_mesh, morph, source, sentinel, link}) {
+    mem.EnsureRange(a, 0x100u);
+  }
+
+  mem.Put32(em + 8u, list_head);
+  mem.Put32(em + 0x10u, 256u);
+  mem.Put32(list_head + 8u, entity);
+  mem.Put8(entity + 144u, 0x40u);
+  mem.Put32(entity + 0x24u, (1u << 3u) | (1u << 6u) | (1u << 17u));
+  mem.Put32(entity + 0x48u, pairs);
+  mem.Put32(entity + 0x4Cu, pairs + 24u);
+  mem.Put32(entity + 0x7Cu, place);
+  InitConstructedLook(mem, look);
+  mem.Put32(pairs + 0u, 3u);
+  mem.Put32(pairs + 4u, look);
+  mem.Put32(pairs + 8u, 6u);
+  mem.Put32(pairs + 12u, anim_mesh);
+  mem.Put32(pairs + 16u, 17u);
+  mem.Put32(pairs + 20u, morph);
+  mem.Put32(place + 0u, 0x82007258u);
+  mem.PutF(place + 0x3Cu, 1.0f);
+  mem.Put32(morph + 4u, entity);
+  mem.Put32(morph + 0x28u, source);
+  mem.Put32(morph + 0x2Cu, source + 8u);
+  mem.Put32(source + 0u, 0x11111111u);
+  mem.Put32(source + 4u, 0x22222222u);
+  mem.Put32(look + 0x10u, sentinel);
+  mem.Put32(link + 0u, sentinel);
+  mem.Put32(link + 8u, morph + 0x0Cu);
+  const auto link_morph = [&](bool linked) { mem.Put32(sentinel, linked ? link : sentinel); };
+
+  walk::HooksCallbacks cb{};
+  cb.enable_partition = true;
+  auto identity = [](uint32_t a) { return a; };
+  RefiiEntityFrameHeader header{};
+  RefiiEntityDelta deltas[4]{};
+
+  link_morph(true);
+  walk::PublishGuestStep(mem, em, wm, 1ull, 1u, 0u, 0u, identity, cb);
+  Require(refii_bridge_entities_drain(&header, deltas, 4u) == 1u && deltas[0].model_hash == 0u,
+          "a morph creature states no model of its own");
+  Require(StatedPartCount(entity) == 2u, "a linked morph states its parts");
+
+  // The guest's changed bit alone, as when the entity was marked before an earlier step.
+  link_morph(false);
+  mem.Put32(anim_mesh + 0x20u, 0x48A82A60u);
+  mem.Put32(look + 0x90u, 0x84u);
+  walk::PublishGuestStep(mem, em, wm, 2ull, 2u, 0u, 0u, identity, cb);
+  Require(refii_bridge_entities_drain(&header, deltas, 4u) == 1u && deltas[0].model_hash == 0x48A82A60u,
+          "the changed bit makes the walk read the mesh drawn in the morph's place");
+  Require(StatedPartCount(entity) == 0u, "the changed bit makes the walk drop the unlinked morph's parts");
+
+  link_morph(true);
+  mem.Put32(anim_mesh + 0x20u, 0u);
+  walk::PublishGuestStep(mem, em, wm, 3ull, 3u, 0u, 0u, identity, cb);
+  Require(refii_bridge_entities_drain(&header, deltas, 4u) == 1u && deltas[0].model_hash == 0u,
+          "the changed bit makes the walk drop the swapped mesh");
+  Require(StatedPartCount(entity) == 2u, "the changed bit makes the walk read the relinked morph's parts");
+
+  mem.Put32(look + 0x90u, 4u);
+  link_morph(false);
+  g_snapshot_memory = &mem;
+  const uint8_t base = 0u;
+  const refii::hostcore::GuestMemoryView view{&base, CopySynthetic};
+  refii::hostcore::CaptureAppearanceSnapshot(
+      view, entity, refii::hostcore::kFable2AppearanceCaptureLayout,
+      [&](uint32_t, uint8_t id) { return id == 3u ? look : id == 17u ? morph : 0u; });
+  g_snapshot_memory = nullptr;
+  Require(StatedPartCount(entity) == 2u, "a rebuild while the morph is out states no empty part list");
+
+  walk::StepPartitionState().ClearPartition();
+  refii_bridge_static_world_clear();
+  refii_bridge_entities_clear();
+}
+
 }  // namespace
 
 int main() {
@@ -649,6 +761,7 @@ int main() {
   TestPlausibleGapAndAlignment();
   TestPartitionDeadEvictionAndCountedReconcile();
   TestAppearanceIsStatedOnly();
+  TestMeshSwapRefreshesModelAndParts();
   if (g_failures != 0) {
     std::fprintf(stderr, "refii_entity_walk_test: %d failure(s)\n", g_failures);
     return 1;

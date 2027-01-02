@@ -79,6 +79,9 @@ public partial class Engine_UiPresentationHost : Node3D
 	/// </summary>
 	public bool TryWarmTexture(string relativePath) => Textures is not null && Textures.TryWarmOne(relativePath);
 
+	/// <summary>Lets go of the full-size pictures the outgoing area's screens used (<see cref="Engine_UiTextureCache.ReleaseShownAlone"/>).</summary>
+	public static void ReleaseRegionTextures() => ActiveInstance?.Textures?.ReleaseShownAlone();
+
 	/// <summary>Non-blocking check for whether <paramref name="relativePath"/> is already in the UI texture cache.</summary>
 	public bool IsTextureCached(string relativePath) => Textures is not null && Textures.IsCached(relativePath);
 

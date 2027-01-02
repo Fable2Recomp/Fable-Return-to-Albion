@@ -113,6 +113,12 @@ public sealed class Engine_ArrivalFit
 	/// <summary>A stand drawn this close to its statement (m, rad, scalar units) is put exactly on it.</summary>
 	public const float RestMetres = 1e-3f;
 
+	/// <summary>
+	/// A last step this far against the line (m) is a turn back, whose way up to the turn is still to
+	/// be drawn; a shorter one is a standing body settling.
+	/// </summary>
+	private const float TurnBackMetres = 0.02f;
+
 	public const float RestRadians = 1e-3f;
 
 	public const float RestScalar = 1e-3f;
@@ -157,6 +163,12 @@ public sealed class Engine_ArrivalFit
 	/// <summary>An unchanged statement waits for its frame instant to say whether it is a stop.</summary>
 	private bool _stillPending;
 
+	/// <summary>
+	/// A later game tick stated the newest placement again: the body stands there, so the drawn
+	/// transform may run up to it but not past it. The next move clears it.
+	/// </summary>
+	private bool _restated;
+
 	private Vector3 _position;
 	private Quaternion _rotation = Quaternion.Identity;
 	private float _scalar;
@@ -191,6 +203,7 @@ public sealed class Engine_ArrivalFit
 		fit.Push(0UL, origin, rotation, scalar);
 		fit._fromRest = true;
 		fit._stillPending = false;
+		fit._restated = false;
 		fit._stillWhenUnchanged = stillWhenUnchanged;
 		fit._periodSec = 1.0 / 15.0;
 		fit._jitterSec = 0.0;
@@ -226,9 +239,10 @@ public sealed class Engine_ArrivalFit
 	/// <summary>
 	/// A statement, timed by the next frame that draws it. <paramref name="still"/>: unchanged from
 	/// the newest, which is a stop only once the move before it is <see cref="StillUsec"/> old.
-	/// Two statements in one frame: the later replaces the earlier.
+	/// Two statements in one frame: the later replaces the earlier. <paramref name="laterTick"/>: the
+	/// unchanged statement belongs to a later game tick than the newest.
 	/// </summary>
-	public void Observe(Vector3 origin, Quaternion rotation, float scalar, bool still)
+	public void Observe(Vector3 origin, Quaternion rotation, float scalar, bool still, bool laterTick = false)
 	{
 		if (!_stillWhenUnchanged && still)
 		{
@@ -239,10 +253,16 @@ public sealed class Engine_ArrivalFit
 		if (still)
 		{
 			_stillPending = true;
+			if (laterTick)
+			{
+				_restated = true;
+			}
+
 			return;
 		}
 
 		_stillPending = false;
+		_restated = false;
 		if (_count > 0 && Back(0).Usec == 0UL && !(_fromRest && _count == 1))
 		{
 			Back(0) = new Arrival { Origin = origin, Rotation = rotation.Normalized(), Scalar = scalar };
@@ -371,7 +391,7 @@ public sealed class Engine_ArrivalFit
 		_stillPending = false;
 
 		Line(nowUsec, out Vector3 target, out Quaternion turn, out float scalarTarget,
-			out Vector3 velocity, out Vector3 spin, out float scalarRate);
+			out Vector3 velocity, out Vector3 spin, out float scalarRate, out Vector3 slope);
 
 		// Moved by the line's own motion, then pulled onto it: a new statement bends the drawn
 		// path over a few frames instead of moving it in one. Pull briskly onto rests (_count == 1).
@@ -395,7 +415,7 @@ public sealed class Engine_ArrivalFit
 			}
 		}
 
-		_position = nextPosition;
+		_position = HeldAtNewest(nextPosition, slope);
 		if ((!_stillWhenUnchanged || _count == 2) && _count >= 2)
 		{
 			Vector3 seg = Back(0).Origin - Back(_count - 1).Origin;
@@ -452,6 +472,33 @@ public sealed class Engine_ArrivalFit
 	}
 
 	/// <summary>
+	/// <paramref name="next"/> without the part that leads further past the newest statement than the
+	/// last step alone carries the body in the coast: nowhere once a later tick restated it. The
+	/// line's own slope is the mean of the whole ring, which a body that slows down or stops has
+	/// already lost. What was drawn past it before stays, for the follower to ease back.
+	/// </summary>
+	private Vector3 HeldAtNewest(Vector3 next, Vector3 slope)
+	{
+		if (!_stillWhenUnchanged || _count < 2 || slope.LengthSquared() < 1e-8f)
+		{
+			return next;
+		}
+
+		Vector3 newest = Back(0).Origin;
+		Vector3 ahead = slope.Normalized();
+		float lastStep = _restated ? 0f : (newest - Back(1).Origin).Dot(ahead);
+		if (lastStep < -TurnBackMetres)
+		{
+			return next;
+		}
+
+		float coast = lastStep * (float)(((CoastUsec + (0.5 * FadeUsec)) * 1e-6) / _periodSec);
+		float allowed = Mathf.Max(Mathf.Max(coast, 0f), (_position - newest).Dot(ahead));
+		float over = (next - newest).Dot(ahead) - allowed;
+		return over > 0f ? next - (ahead * over) : next;
+	}
+
+	/// <summary>
 	/// The least-squares line through the ring against arrival time, evaluated at the draw point
 	/// (the frame less <see cref="DelayUsec"/>, held <see cref="CoastUsec"/> past the newest
 	/// arrival), and its slope — none once held. Offsets are taken from the newest statement, so a
@@ -459,7 +506,7 @@ public sealed class Engine_ArrivalFit
 	/// newest's frame.
 	/// </summary>
 	private void Line(ulong nowUsec, out Vector3 target, out Quaternion turn, out float scalarTarget,
-		out Vector3 velocity, out Vector3 spin, out float scalarRate)
+		out Vector3 velocity, out Vector3 spin, out float scalarRate, out Vector3 slope)
 	{
 		ref Arrival newest = ref Back(0);
 		Quaternion inverse = newest.Rotation.Inverse();
@@ -506,8 +553,9 @@ public sealed class Engine_ArrivalFit
 			slopeS = 0.0;
 		}
 
+		slope = slopeP;
 		double past = ((double)nowUsec - _delayUsec - newest.Usec) * 1e-6;
-		if (!_stillWhenUnchanged && past >= 0.0)
+		if ((!_stillWhenUnchanged || _restated) && past >= 0.0)
 		{
 			target = newest.Origin;
 			turn = newest.Rotation;

@@ -219,6 +219,7 @@ public sealed partial class Engine_ClipAnimator
 		_clipScale = new Vector3[bones];
 		System.Array.Fill(_clipScale, Vector3.One);
 		_boneEverClipScaled = new bool[bones];
+		_handover = new Engine_CrossfadeHandover(bones);
 		_restRotation = new Quaternion[bones];
 		_restPosition = new Vector3[bones];
 		_parents = new int[bones];

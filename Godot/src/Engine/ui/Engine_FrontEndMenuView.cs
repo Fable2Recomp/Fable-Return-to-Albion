@@ -461,8 +461,9 @@ public partial class Engine_FrontEndMenuView : Node3D
 	/// <summary>`slot.x - 500` — where a flying-in row starts.</summary>
 	private const float FlyInDistance = 500f;
 
-	/// <summary>The folder open when the rows were last laid out, to tell a fold from a scroll.</summary>
-	private Engine_UiExpandableMenu.Item? _lastExpanded;
+	/// <summary>The rows open when the list was last laid out, and its menu, to tell a fold from a scroll.</summary>
+	private HashSet<Engine_UiExpandableMenu.Item> _openRows = new();
+	private Engine_FrontEndMenu? _openRowsOf;
 
 	/// <summary>Where one row is on its own from/to interpolation, its delay honoured.</summary>
 	private float RowT(int row)
@@ -486,10 +487,13 @@ public partial class Engine_FrontEndMenuView : Node3D
 	/// <summary>
 	/// Rows are mid-slide. This is the TWEEN; <see cref="Animating"/> is the PRESS GATE, and they
 	/// are separate: a plain cursor move slides the column but never blocks A (its delay is 0),
-	/// while a fold cascade does both.
+	/// while a fold does both, the gate for a shorter time than the slide.
 	/// </summary>
 	private bool _sliding;
 	private bool _animating;
+
+	/// <summary>Seconds until the press gate drops.</summary>
+	private double _gateLeft;
 
 	/// <summary>
 	/// Whether this list draws its cursor. False for a list that is still on screen but no
@@ -644,6 +648,11 @@ public partial class Engine_FrontEndMenuView : Node3D
 
 	private void ShowModel(Engine_FrontEndMenu menu)
 	{
+		if (!ReferenceEquals(Menu, menu))
+		{
+			Animating = false;
+		}
+
 		Menu = menu;
 		_seek = null;
 		if (_rows[0] is not null)
@@ -1220,7 +1229,7 @@ public partial class Engine_FrontEndMenuView : Node3D
 
 			if (RowTemplate is not null)
 			{
-				var frame = (Node3D)RowTemplate.Duplicate();
+				var frame = Engine_UiArtClone.Clone(RowTemplate);
 				frame.Name = "Frame";
 				// The template was authored at its own place in the presentation; the slot
 				// supplies the position.
@@ -1544,7 +1553,7 @@ public partial class Engine_FrontEndMenuView : Node3D
 	{
 		if (CursorTemplate is not null)
 		{
-			_cursor = (Node3D)CursorTemplate.Duplicate();
+			_cursor = Engine_UiArtClone.Clone(CursorTemplate);
 			_cursor.Name = "Cursor";
 
 			// `UpdateCursorColor` (`expandablemenuformatting.dis main.16` pc22-31) writes
@@ -1723,31 +1732,6 @@ public partial class Engine_FrontEndMenuView : Node3D
 
 		// Each entry keeps the node it was already on: `AnimatePropertiesToIndex(comp, index)`
 		// moves a COMPONENT to a slot, so the component persists and the slot changes.
-		// Which entries were on screen before this pass decides whether the press gate arms.
-		var drawnBefore = new System.Collections.Generic.HashSet<Engine_UiExpandableMenu.Item>(
-			ReferenceEqualityComparer.Instance as
-				System.Collections.Generic.IEqualityComparer<Engine_UiExpandableMenu.Item>);
-		foreach (Engine_UiExpandableMenu.Item? was in _rowItem)
-		{
-			if (was is not null)
-			{
-				drawnBefore.Add(was);
-			}
-		}
-
-		bool cascade = false;
-		for (int i = 0; i < count; ++i)
-		{
-			if (!drawnBefore.Remove(entry[i]!))
-			{
-				cascade = true;
-			}
-		}
-
-		// Anything left in the set was drawn a moment ago and is not now: a component animating
-		// OUT counts as much as one animating in.
-		cascade |= drawnBefore.Count > 0;
-
 		var taken = new bool[_rows.Length];
 		var assigned = new int[count];
 		for (int i = 0; i < count; ++i)
@@ -1806,15 +1790,27 @@ public partial class Engine_FrontEndMenuView : Node3D
 			}
 		}
 
-		// A fold, not a scroll: the open folder changed, so the arriving rows fly in from the left.
+		// A fold, not a scroll: the open rows changed, so the arriving rows fly in from the left.
 		// Counted before any row is touched, so the batch delay is one number for all of them.
-		bool foldChanged = !ReferenceEquals(_lastExpanded, Menu.Expanded);
-		_lastExpanded = Menu.Expanded;
+		var openRows = new HashSet<Engine_UiExpandableMenu.Item>();
+		foreach (Engine_UiExpandableMenu.Item item in Menu.Visible)
+		{
+			if (item.IsOpen && item.Children.Count > 0)
+			{
+				openRows.Add(item);
+			}
+		}
+
+		bool foldChanged = !openRows.SetEquals(_openRows);
+		bool folded = foldChanged && listWasOnScreen && ReferenceEquals(_openRowsOf, Menu);
+		bool rowsFoldedAway = !_openRows.IsSubsetOf(openRows);
+		_openRows = openRows;
+		_openRowsOf = Menu;
 		int arriving = 0;
 		for (int i = 0; i < count; ++i)
 		{
 			int r = assigned[i];
-			if (r >= 0 && entry[i]!.Depth > 1 && !(_rowItem[r] is not null && _rows[r].Visible))
+			if (r >= 0 && entry[i]!.Depth > 1 && !(ReferenceEquals(_rowItem[r], entry[i]) && _rows[r].Visible))
 			{
 				++arriving;
 			}
@@ -1833,7 +1829,8 @@ public partial class Engine_FrontEndMenuView : Node3D
 				continue;
 			}
 
-			bool wasDrawn = _rowItem[row] is not null && _rows[row].Visible;
+			// Drawing THIS entry: a node taken over from a row that just left is not where the entry was.
+			bool wasDrawn = ReferenceEquals(_rowItem[row], entry[i]) && _rows[row].Visible;
 
 			// An arriving entry starts one slot further out: the window moved by one, and slots 1
 			// and 12 are the zero-opacity gutters, so it fades up on the way in.
@@ -1925,14 +1922,22 @@ public partial class Engine_FrontEndMenuView : Node3D
 		_elapsed = 0.0;
 		_sliding = count > 0;
 
-		// The press gate arms only for a cascade. `WaitForInput` (`expandablemenuinput.dis main.4`)
+		// The press gate arms only for a fold. `WaitForInput` (`expandablemenuinput.dis main.4`)
 		// blocks on a set's `time_delay`, never its duration (`pc17 LT R7 &lt; R6`), and
 		// `ProcessAnimationList` stamps `start_time` only on a set whose delay is non-zero
 		// (`expandablemenuanimation.dis main.3 pc7..13`). The two scroll call sites pass three
 		// arguments (`formatting main.12 pc86..89`, `main.13 pc108..111`) and
 		// `AnimatePropertiesToIndex` defaults the delay to 0 (`animation main.7 pc45..47 TESTSET`),
-		// so a plain cursor move never blocks A; only `AnimateComponentIn`/`Out` passes a delay.
-		Animating = cascade;
+		// so a plain cursor move never blocks A, not even one that brings a row in at the edge; only
+		// `AnimateComponentIn`/`Out` on a fold passes a delay. The sets run one after the other, each
+		// with its share of `ANIMATE_IN_TIME` or `ANIMATE_OUT_TIME`, so a batch blocks for that time.
+		if (folded)
+		{
+			_gateLeft = (rowsFoldedAway ? Engine_UiMenuConstants.AnimateOutTime : 0.0) +
+				(arriving > 0 ? Engine_UiMenuConstants.AnimateInTime : 0.0);
+			Animating = _gateLeft > 0.0;
+		}
+
 		ApplyPoses();
 	}
 
@@ -1947,6 +1952,12 @@ public partial class Engine_FrontEndMenuView : Node3D
 		ApplyCursorVisibility();
 		Seek();
 		UpdateScrollBar();
+		if (Animating)
+		{
+			_gateLeft -= delta;
+			Animating = _gateLeft > 0.0;
+		}
+
 		if (!_sliding)
 		{
 			return;
@@ -1962,14 +1973,13 @@ public partial class Engine_FrontEndMenuView : Node3D
 		if (AnimateTime <= 0.0 || _elapsed >= AnimateTime + longest)
 		{
 			_sliding = false;
-			Animating = false;
 		}
 
 		ApplyPoses();
 	}
 
 	/// <summary>
-	/// Whether a row is mid-slide — `g_Menu:WaitForInput()`. Published to the model, which
+	/// Whether a fold still blocks A — `g_Menu:WaitForInput()`. Published to the model, which
 	/// implements `SelectMenuItem`'s first line, `if self:WaitForInput() then return end`; the
 	/// drawing surface is the only thing here that knows.
 	/// </summary>

@@ -169,11 +169,6 @@ uint32_t PlayerEntityForKey(const uint8_t* base, uint32_t wanted) {
     return wanted == 1u || wanted == 2u ? refii_bridge_player_hero(static_cast<int32_t>(wanted)) : 0u;
 }
 
-/// One component off an entity by id, or 0 (core/entity_component.h).
-uint32_t EntityComponent(const uint8_t* base, uint32_t entity, uint32_t id) {
-    return refii::fable2::EntityComponentAt(base, entity, id);
-}
-
 /// Encodes the guest LHString whose HANDLE sits at `at` as NUL-terminated UTF-8 into `out`.
 ///
 /// Returns the bytes written INCLUDING the terminator, so a caller packing several strings back

@@ -150,6 +150,8 @@ public sealed class CsaFileTests
         private readonly List<uint> _words = new();
         private int _bits;
 
+        public uint Position => (uint)_bits;
+
         public void Write(uint value, int count)
         {
             for (int i = 0; i < count; i++)
@@ -364,6 +366,87 @@ public sealed class CsaFileTests
     {
         Engine_AnimDataFile.ClipHeader header = HeaderOf(SyntheticWithModelSpaceHand(2, new byte[] { 2, 1, 0xFF, 1 }));
         AssertThat(header.ModelSpaceTracks).IsEqual(new[] { 1, 2 });
+    }
+
+    /// <summary>
+    /// The same three bones as a Fable 2 clip: the word at header +8 names the one track stored in
+    /// model space (0xFF = none), and the skeleton is the bank's track map.
+    /// </summary>
+    private static byte[] SyntheticFable2Clip(uint modelSpaceTrack)
+    {
+        const float half = 0.70710677f;
+        float[][] bones =
+        {
+            new[] { 0f, 0f, 0f, 1f, 0f, 0f, 0f },
+            new[] { 0f, 0f, half, half, 0.26f, 0f, 0f },
+            new[] { 0f, 0f, half, half, 0.26f, 0.219f, 0f },
+        };
+        uint[] parentTags = { 255u, 0u, 1u };
+
+        var b = new List<byte>();
+        U32(b, Engine_AnimDataFile.ExpectedMagic);
+        U32(b, Engine_AnimDataFile.ExpectedVersion);
+        U32(b, modelSpaceTrack);
+        U32(b, (uint)bones.Length);
+        U32(b, 2);
+        U32(b, 1);
+
+        var w = new BitWriter();
+        for (int i = 0; i < bones.Length; i++)
+        {
+            U32(b, w.Position);
+            w.Write(parentTags[i], 8);
+            w.Write(0u, 2);
+            for (int channel = 0; channel < 7; channel++)
+            {
+                Channel(w, bones[i][channel], channel >= 4);
+            }
+        }
+
+        w.Bytes(b);
+        return b.ToArray();
+    }
+
+    private static DecodedPose DecodeFable2(uint modelSpaceTrack)
+    {
+        byte[] bytes = SyntheticFable2Clip(modelSpaceTrack);
+        var file = new Engine_AnimDataFile();
+        file.Attach(bytes);
+        var clip = new AnimClip
+        {
+            Key0 = 1u, DataOffset = 0u, DataSizeBytes = (uint)bytes.Length, Fps = 30.0f, TocFrameCount = 2u,
+            TrackMap = new[]
+            {
+                new AnimTrackBone { Name = "Locator", Parent = -1 },
+                new AnimTrackBone { Name = "Shadow_L_BlendHand", Parent = 0 },
+                new AnimTrackBone { Name = "Carry_Hand_DummyObject", Parent = 1 },
+            },
+        };
+        var pose = new DecodedPose();
+        AssertThat(new Engine_AnimDecoder(file).Decode(clip, 0.0f, pose)).IsTrue();
+        return pose;
+    }
+
+    /// <summary>
+    /// WoodsmanChop marks its left carry dummy: read as a local, the log a woodcutter sets down
+    /// rode the hand a metre from where the clip puts it.
+    /// </summary>
+    [TestCase]
+    public void Fable2CarryDummyInModelSpaceIsBroughtUnderTheHand()
+    {
+        DecodedPose pose = DecodeFable2(2u);
+        AssertThat(pose.BoneTrans[6]).IsEqualApprox(0.219f, 2e-3f);
+        AssertThat(pose.BoneTrans[7]).IsEqualApprox(0.0f, 2e-3f);
+        AssertThat(Math.Abs(pose.BoneQuats[8 + 3])).IsEqualApprox(1.0f, 2e-3f);
+    }
+
+    [TestCase]
+    public void Fable2ClipWithoutAMarkedTrackKeepsItsLocals()
+    {
+        DecodedPose pose = DecodeFable2(0xFFu);
+        AssertThat(pose.BoneTrans[6]).IsEqualApprox(0.26f, 2e-3f);
+        AssertThat(pose.BoneTrans[7]).IsEqualApprox(0.219f, 2e-3f);
+        AssertThat(pose.BoneQuats[8 + 2]).IsEqualApprox(0.70710677f, 2e-3f);
     }
 
     /// <summary>Compose then Localise is the identity on a model-space transform — the guest's sub_8222AD80 / sub_82D4AFD8 pair.</summary>

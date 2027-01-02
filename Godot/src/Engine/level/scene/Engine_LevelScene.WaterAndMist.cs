@@ -1539,6 +1539,7 @@ public static partial class Engine_LevelScene
             material.SetShaderParameter("has_terrain_height", false);
         }
         material.SetShaderParameter("ocean_mode", true);
+        material.RenderPriority = VistaOceanRenderPriority;
 
         float height = body.BaseHeight - 0.1f;
         Vector3 centre = bounds.GetCenter();

@@ -18,7 +18,8 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	// Static names: a string literal passed as a StringName is a new finalizable object per call,
 	// and these are written for every sprite every frame.
 	private static readonly StringName Param_tint = "tint";
-	private static readonly StringName Param_sight = "sight";
+	private static readonly StringName Param_sight_depth = "sight_depth";
+	private static readonly StringName Param_sight_map = "sight_map";
 	private static readonly StringName Param_tex = "tex";
 	private static readonly StringName Param_glyphs = "glyphs";
 	private static readonly StringName Param_atlas = "atlas";
@@ -99,9 +100,10 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 
 	/// <summary>Where one icon falls this frame.</summary>
 	/// <param name="Canvas">HUD canvas units.</param>
-	/// <param name="Sight">The anchor on the WORLD viewport — uv.xy and its depth there — for
-	/// the marker shader's line-of-sight test.</param>
-	public readonly record struct Placed(Vector2 Canvas, Vector3 Sight);
+	/// <param name="SightDepth">The anchor's depth in the scene capture the marker shader tests each
+	/// pixel against; 0 untested.</param>
+	/// <param name="SightMap">From the window's uv to that capture's: scale.xy, offset.zw.</param>
+	public readonly record struct Placed(Vector2 Canvas, float SightDepth, Vector4 SightMap);
 
 	/// <summary>
 	/// Places a guest world anchor, or null when it is behind the camera. Asked from
@@ -144,7 +146,8 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		public float DrawnScale { get; set; } = float.NaN;
 		public float DrawnAlpha { get; set; } = float.NaN;
 		public Vector2 LastCanvas { get; set; } = new(float.NaN, float.NaN);
-		public Vector3 LastSight { get; set; } = new(float.NaN, float.NaN, float.NaN);
+		public float LastSightDepth { get; set; } = float.NaN;
+		public Vector4 LastSightMap { get; set; }
 		public float LastPieceScale { get; set; } = float.NaN;
 		public float LastSize { get; set; } = float.NaN;
 		public float LastTitleHeight { get; set; } = float.NaN;
@@ -539,7 +542,7 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			}
 
 			float size = Mathf.Max(IconSize * drawn.DrawnScale, 0.001f);
-			float barLift = PlaceBar(drawn, sprite, drawn.DrawnScale, drawn.DrawnAlpha, at.Sight);
+			float barLift = PlaceBar(drawn, sprite, drawn.DrawnScale, drawn.DrawnAlpha, at);
 			float titleHeight = sprite.Title.Length > 0 ? TextSize : 0f;
 			bool badgeVisible = sprite.Badge.Length != 0;
 			if (drawn.Badge.Visible != badgeVisible)
@@ -565,7 +568,7 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			}
 
 			bool colourChanged = !drawn.LastColour.IsEqualApprox(drawnColour);
-			bool sightChanged = !drawn.LastSight.IsEqualApprox(at.Sight);
+			bool sightChanged = drawn.LastSightDepth != at.SightDepth || drawn.LastSightMap != at.SightMap;
 			if (colourChanged)
 			{
 				drawn.LastColour = drawnColour;
@@ -574,8 +577,9 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			}
 			if (sightChanged)
 			{
-				drawn.LastSight = at.Sight;
-				drawn.IconMaterial.SetShaderParameter(Param_sight, at.Sight);
+				drawn.LastSightDepth = at.SightDepth;
+				drawn.LastSightMap = at.SightMap;
+				StateSight(drawn.IconMaterial, at);
 				++VisualGeneration;
 			}
 
@@ -585,19 +589,19 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 			if (drawn.TitleMaterial is { } title)
 			{
 				if (colourChanged) title.SetShaderParameter(Param_tint, ink);
-				if (sightChanged) title.SetShaderParameter(Param_sight, at.Sight);
+				if (sightChanged) StateSight(title, at);
 			}
 
 			if (drawn.OpinionMaterial is { } opinion)
 			{
 				if (colourChanged) opinion.SetShaderParameter(Param_tint, ink);
-				if (sightChanged) opinion.SetShaderParameter(Param_sight, at.Sight);
+				if (sightChanged) StateSight(opinion, at);
 			}
 
 			if (drawn.BadgeMaterial is { } badge)
 			{
 				if (colourChanged) badge.SetShaderParameter(Param_tint, new Color(1f, 1f, 1f, drawn.DrawnAlpha));
-				if (sightChanged) badge.SetShaderParameter(Param_sight, at.Sight);
+				if (sightChanged) StateSight(badge, at);
 			}
 		}
 
@@ -618,7 +622,7 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 	/// to right from the bar's left edge, sized by the sprite's scale and faded and sight-tested with
 	/// it — and the height the stack above it is lifted by; 0 (and the quads hidden) with no bar.
 	/// </summary>
-	private float PlaceBar(Drawn drawn, Sprite sprite, float drawnScale, float drawnAlpha, Vector3 sight)
+	private float PlaceBar(Drawn drawn, Sprite sprite, float drawnScale, float drawnAlpha, in Placed at)
 	{
 		if (sprite.Meter is not { } bar)
 		{
@@ -697,10 +701,16 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 				++VisualGeneration;
 			}
 			material.SetShaderParameter(Param_tint, new Color(tint.R, tint.G, tint.B, tint.A * alpha));
-			material.SetShaderParameter(Param_sight, sight);
+			StateSight(material, at);
 		}
 
 		return height + BarGap;
+	}
+
+	private static void StateSight(ShaderMaterial material, in Placed at)
+	{
+		material.SetShaderParameter(Param_sight_depth, at.SightDepth);
+		material.SetShaderParameter(Param_sight_map, at.SightMap);
 	}
 
 	private Drawn Build(Sprite sprite, uint key)
@@ -772,7 +782,7 @@ public sealed partial class Engine_HudWorldSprites : Node3D
 		drawn.DrawnScale = float.NaN;
 		drawn.DrawnAlpha = float.NaN;
 		drawn.LastCanvas = new Vector2(float.NaN, float.NaN);
-		drawn.LastSight = new Vector3(float.NaN, float.NaN, float.NaN);
+		drawn.LastSightDepth = float.NaN;
 		drawn.LastPieceScale = float.NaN;
 		drawn.LastSize = float.NaN;
 		drawn.LastTitleHeight = float.NaN;

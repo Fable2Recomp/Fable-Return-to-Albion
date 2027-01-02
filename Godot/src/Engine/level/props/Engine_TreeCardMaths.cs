@@ -161,18 +161,18 @@ public static class Engine_TreeCardMaths
         bool settled = seconds >= LightSettleSeconds;
         if (angle > SunHardDegrees || (settled && angle > SunSoftDegrees))
         {
-            return $"sun angle {angle:0.0} deg";
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"sun angle {angle:0.0} deg");
         }
 
         bool hardCooldownElapsed = seconds >= MinHardLightRecaptureSeconds;
         if ((hardCooldownElapsed && sunShare > ColourHardShare) || (settled && sunShare > ColourSoftShare))
         {
-            return $"sun colour {sunShare * 100f:0.0}%";
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"sun colour {sunShare * 100f:0.0}%");
         }
 
         if ((hardCooldownElapsed && ambientShare > ColourHardShare) || (settled && ambientShare > ColourSoftShare))
         {
-            return $"ambient {ambientShare * 100f:0.0}%";
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"ambient {ambientShare * 100f:0.0}%");
         }
 
         return null;

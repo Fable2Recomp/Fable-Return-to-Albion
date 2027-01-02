@@ -37,6 +37,15 @@ public sealed partial class Engine_TickTimeline
 	private float _drawnScalar;
 	private ulong _lastUsec;
 
+	/// <summary>The draw tick of the last smoothed draw; NaN while the body rests or is tick-locked.</summary>
+	private double _smoothedTick = double.NaN;
+
+	/// <summary>The glide from the last smoothed draw onto the tick-locked path.</summary>
+	private Transform3D _takeoverFrom;
+	private Transform3D _takeoverTo;
+	private double _takeoverStart;
+	private double _takeoverEnd = double.NegativeInfinity;
+
 	/// <param name="stillWhenUnchanged">
 	/// True for a placement the guest writes on every tick it moves (a body, the camera); false for
 	/// sparse emitters (FX/meshless records) that only rewrite on some ticks and clamp rather than coasting.
@@ -114,6 +123,7 @@ public sealed partial class Engine_TickTimeline
 		_rotation = rot;
 		_drawnScalar = scalar;
 		_lastUsec = 0UL;
+		ForgetTakeover();
 		ReleaseArrivals();
 	}
 
@@ -123,6 +133,7 @@ public sealed partial class Engine_TickTimeline
 		_started = false;
 		_hasOlder = false;
 		_lastUsec = 0UL;
+		ForgetTakeover();
 		ReleaseArrivals();
 	}
 
@@ -157,6 +168,8 @@ public sealed partial class Engine_TickTimeline
 		_older = Turned(_older);
 		_previous = Turned(_previous);
 		Newest = Turned(Newest);
+		_takeoverFrom = Turned(_takeoverFrom);
+		_takeoverTo = Turned(_takeoverTo);
 		_newestRotation = (rotation * _newestRotation).Normalized();
 		_position = pivot + (turn * (_position - pivot));
 		_rotation = (rotation * _rotation).Normalized();
@@ -178,14 +191,15 @@ public sealed partial class Engine_TickTimeline
 		bool unchanged = sample.IsEqualApprox(Newest) && Mathf.IsEqualApprox(scalar, NewestScalar);
 		if (unchanged)
 		{
-			if (tick > _stamp)
+			bool laterTick = tick > _stamp;
+			if (laterTick)
 			{
-				_stamp = tick;
+				ShiftRing(tick);
 			}
 
 			if (_arrivals is not null && _stillWhenUnchanged)
 			{
-				_arrivals.Observe(Newest.Origin, _newestRotation, NewestScalar, still: true);
+				_arrivals.Observe(Newest.Origin, _newestRotation, NewestScalar, still: true, laterTick);
 			}
 
 			return;
@@ -200,11 +214,7 @@ public sealed partial class Engine_TickTimeline
 		Quaternion rot = sample.Basis.GetRotationQuaternion();
 		_arrivals.Observe(sample.Origin, rot, scalar, still: false);
 
-		_older = (tick - _stamp) <= 1.5 ? _previous : Newest;
-		_hasOlder = true;
-		_previous = Newest;
-		_previousStamp = _stamp;
-		_stamp = tick;
+		ShiftRing(tick);
 		Newest = sample;
 		NewestScalar = scalar;
 		_newestRotation = rot;
@@ -220,7 +230,6 @@ public sealed partial class Engine_TickTimeline
 	/// <summary>Advances the drawn transform using an optional shared <see cref="Engine_ArrivalFit"/> delay override.</summary>
 	public Transform3D Advance(ulong nowUsec, double drawTick, double? sharedDelayUsec)
 	{
-		_ = drawTick;
 		if (!_started)
 		{
 			return Newest;
@@ -237,6 +246,7 @@ public sealed partial class Engine_TickTimeline
 		}
 
 		_lastUsec = clockUsec;
+		ForgetTakeover();
 		if (_arrivals is null)
 		{
 			return DrawnTransform;
@@ -249,8 +259,10 @@ public sealed partial class Engine_TickTimeline
 			_rotation = _newestRotation;
 			_drawnScalar = NewestScalar;
 			ReleaseArrivals();
+			return DrawnTransform;
 		}
 
+		_smoothedTick = drawTick;
 		return DrawnTransform;
 	}
 
@@ -260,6 +272,11 @@ public sealed partial class Engine_TickTimeline
 	/// eliminating <see cref="Engine_ArrivalFit"/> lag during scripted cutscenes while keeping
 	/// <see cref="_position"/> and <see cref="_rotation"/> continuous for handoff back to free roam.
 	/// </summary>
+	/// <remarks>
+	/// The smoother may have drawn the body ahead of this path. Joining the path where it stands now
+	/// would pull the body back, so it glides from where it was drawn to the newest sample instead,
+	/// and arrives on that sample's tick, where the two meet.
+	/// </remarks>
 	public Transform3D AdvanceTickLocked(double drawTick)
 	{
 		if (!_started)
@@ -273,6 +290,26 @@ public sealed partial class Engine_TickTimeline
 		{
 			_position = Newest.Origin;
 			_rotation = _newestRotation;
+			_drawnScalar = NewestScalar;
+			return DrawnTransform;
+		}
+
+		if (!double.IsNaN(_smoothedTick))
+		{
+			_takeoverFrom = DrawnTransform;
+			_takeoverTo = Newest;
+			_takeoverStart = System.Math.Max(_smoothedTick, drawTick - 1.0);
+			_takeoverEnd = _stamp;
+			_smoothedTick = double.NaN;
+		}
+
+		if (_takeoverEnd > drawTick)
+		{
+			float glided = (float)System.Math.Clamp(
+				(drawTick - _takeoverStart) / (_takeoverEnd - _takeoverStart), 0.0, 1.0);
+			_position = _takeoverFrom.Origin.Lerp(_takeoverTo.Origin, glided);
+			_rotation = _takeoverFrom.Basis.GetRotationQuaternion().Slerp(
+				_takeoverTo.Basis.GetRotationQuaternion(), glided).Normalized();
 			_drawnScalar = NewestScalar;
 			return DrawnTransform;
 		}
@@ -293,6 +330,21 @@ public sealed partial class Engine_TickTimeline
 		_rotation = blended.Basis.GetRotationQuaternion().Normalized();
 		_drawnScalar = NewestScalar;
 		return DrawnTransform;
+	}
+
+	private void ShiftRing(double tick)
+	{
+		_older = (tick - _stamp) <= 1.5 ? _previous : Newest;
+		_hasOlder = true;
+		_previous = Newest;
+		_previousStamp = _stamp;
+		_stamp = tick;
+	}
+
+	private void ForgetTakeover()
+	{
+		_smoothedTick = double.NaN;
+		_takeoverEnd = double.NegativeInfinity;
 	}
 
 	private void ReleaseArrivals()

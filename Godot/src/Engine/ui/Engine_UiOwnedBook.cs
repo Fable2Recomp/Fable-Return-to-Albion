@@ -3655,6 +3655,16 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 	}
 
 	/// <summary>
+	/// A canvas height in the units <paramref name="node"/> moves in, its parent's. The scroll
+	/// region is measured on the canvas; under a scaled parent (the pause page's minimap) the
+	/// same number would stop short of the last line.
+	/// </summary>
+	internal static float InParentUnits(Node3D node, Transform3D toCanvas, float height) =>
+		node.GetParent() is Node3D parent
+			? height / (toCanvas * parent.GlobalTransform).Basis.Scale.Y
+			: height;
+
+	/// <summary>
 	/// THE SCROLL REGION — `sub_828C3250`/`sub_829ED788`. The right stick slides the content
 	/// group inside the mask's band; the clip is the mask's and already painted on the content
 	/// by the binding. The guest moves each registered row; moving the group is the same
@@ -3780,7 +3790,7 @@ public sealed partial class Engine_UiOwnedBook : Node3D
 
 		if (offset - lead != 0f)
 		{
-			SetStatedYOf(content, StatedYOf(content) + offset - lead);
+			SetStatedYOf(content, StatedYOf(content) + InParentUnits(content, toCanvas, offset - lead));
 		}
 
 		if (barPath.Length != 0 && NodeByPath(barPath) is { } bar)

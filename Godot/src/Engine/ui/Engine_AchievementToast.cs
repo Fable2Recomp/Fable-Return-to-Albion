@@ -401,7 +401,7 @@ public sealed partial class Engine_AchievementToast : Node3D
 
 	private static void Fade(MeshInstance3D? label, float opacity)
 	{
-		if (label?.MaterialOverride is ShaderMaterial material)
+		if (label is not null && Engine_UiSceneBuilder.EnsureOwnedMaterial(label) is { } material)
 		{
 			material.SetShaderParameter(OpacityName, opacity);
 			Engine_UiTheme.FadeInlineIcons(label, opacity);

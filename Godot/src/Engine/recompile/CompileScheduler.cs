@@ -30,7 +30,7 @@ public static class CompileScheduler
     /// <summary>Minimum free RAM reserved for Desktop OS and apps while compilers run (1 GiB).</summary>
     public const long DesktopFreeMemoryFloorBytes = 1024L * 1024 * 1024;
 
-    private const int MemoryRecheckMilliseconds = 1000;
+    internal const int MemoryRecheckMilliseconds = 1000;
     private const int KilledUnitRetries = 3;
 
     /// <summary>
@@ -109,6 +109,10 @@ public static class CompileScheduler
         long memoryJobs = Math.Max(1L, (availableBytes - DesktopFreeMemoryFloorBytes) / DesktopJobMemoryBytes);
         return (int)Math.Clamp(memoryJobs, 1L, cpuTarget);
     }
+
+    /// <summary>Whether <paramref name="availableBytes"/> of free RAM leaves room for one more Desktop compiler. Unknown (not positive) does.</summary>
+    internal static bool HasRoomForDesktopJob(long availableBytes) =>
+        availableBytes <= 0 || availableBytes >= DesktopFreeMemoryFloorBytes + DesktopJobMemoryBytes;
 
     /// <summary>Queries currently available physical memory in bytes on Windows, Linux, Android, or macOS, or <c>-1</c> when unavailable.</summary>
     /// <returns>Available physical RAM in bytes, or <c>-1</c>.</returns>

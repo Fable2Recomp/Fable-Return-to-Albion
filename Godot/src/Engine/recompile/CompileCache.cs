@@ -612,7 +612,9 @@ public sealed class CompileCache
     /// Number of successful build generations to retain (<c>1</c> keeps only entries used by this build, matching Android;
     /// <c>&gt; 1</c> retains recent generations on Desktop so toggling mods or configs reuses objects immediately).
     /// </param>
-    /// <param name="maxBytes">Optional total byte budget across retained <c>.o</c>/<c>.pch</c> files (<c>0</c> = unlimited).</param>
+    /// <param name="maxBytes">Optional byte budget for the <c>.o</c>/<c>.pch</c> files kept from older generations
+    /// (<c>0</c> = unlimited). This build's own files are always kept and do not count: one full build alone can
+    /// exceed the budget, which would leave no room for any older generation.</param>
     /// <param name="preservedFileNames">Optional non-object filenames in <c>root</c> to leave untouched (e.g. <c>codegen.partition.json</c>).</param>
     public void KeepOnlyUsed(
         int maxGenerations = 1,
@@ -717,16 +719,20 @@ public sealed class CompileCache
             .ToList();
 
         var keptUnitSet = new HashSet<string>(StringComparer.Ordinal);
-        long accumulatedBytes = 0;
+        long olderBytes = 0;
         foreach (var (id, gen) in keptUnits)
         {
             long size = new FileInfo(Path.Combine(_root, id + ".o")).Length;
-            if (maxBytes > 0 && gen < currentGen && accumulatedBytes + size > maxBytes)
+            if (gen < currentGen)
             {
-                continue;
+                if (maxBytes > 0 && olderBytes + size > maxBytes)
+                {
+                    continue;
+                }
+
+                olderBytes += size;
             }
 
-            accumulatedBytes += size;
             keptUnitSet.Add(id);
         }
 
@@ -763,14 +769,19 @@ public sealed class CompileCache
 
             long gen = pchFileGens.GetValueOrDefault(pchName, currentGen);
             long size = new FileInfo(full).Length;
-            if (maxBytes > 0 && gen < currentGen && accumulatedBytes + size > maxBytes)
+            if (gen >= currentGen)
+            {
+                continue;
+            }
+
+            if (maxBytes > 0 && olderBytes + size > maxBytes)
             {
                 neededPchFiles.Remove(pchName);
                 neededPchFiles.Remove(Path.ChangeExtension(pchName, ".ref"));
             }
             else
             {
-                accumulatedBytes += size;
+                olderBytes += size;
             }
         }
 

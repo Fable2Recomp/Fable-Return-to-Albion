@@ -97,6 +97,7 @@ public partial class GameWorld
 	private long _retirementManagedBefore, _retirementManagedAfter;
 	private long _retirementTextureBefore, _retirementTextureAfter;
 	private long _retirementBufferBefore, _retirementBufferAfter;
+	private Refii.Core.Engine_VideoMemory.Reading? _retirementVideoMemory;
 
 	/// <summary>Whether a retirement still holds the next build back.</summary>
 	private bool RetirementBlocksBuild => _retirement?.Status.NewBuildBlocked == true;
@@ -114,9 +115,12 @@ public partial class GameWorld
 		_retirementManagedBefore = _retirementManagedAfter;
 		_retirementTextureBefore = _retirementTextureAfter;
 		_retirementBufferBefore = _retirementBufferAfter;
+		_retirementVideoMemory = Refii.Core.Engine_VideoMemory.Read();
 		SetWorldBuildHeld(true);
 		GD.Print($"[region-retirement] started: managed {_retirementManagedBefore} B, textures {_retirementTextureBefore} B, " +
-			$"buffers {_retirementBufferBefore} B; {_standing}");
+			$"buffers {_retirementBufferBefore} B; " +
+			(_retirementVideoMemory is { } memory ? $"graphics memory {memory.Used} of {memory.Budget} B granted; " : string.Empty) +
+			_standing);
 	}
 
 	/// <summary>
@@ -176,7 +180,7 @@ public partial class GameWorld
 		{
 			try
 			{
-				if (work == RegionRetirementWork.ClearAndCollect) Refii.Core.Engine_LevelCaches.ReleaseRegion();
+				if (work == RegionRetirementWork.ClearAndCollect) Refii.Core.Engine_LevelCaches.ReleaseRegion(_retirementVideoMemory?.Free);
 				// The last pass forces a real compaction while the loading cover is opaque and the
 				// outgoing region's assets are released, avoiding multi-second mid-gameplay stalls.
 				bool compact = _retirement.NextCollectionIsLast && CompactsLargeObjectsOnRetirement();

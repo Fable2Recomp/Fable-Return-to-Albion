@@ -1622,6 +1622,21 @@ public sealed class Dx12AndMemoryOptimizationTests
 		AssertThat(GameWindow.ResolveEffectiveMaxFps(120, focused: false, loadCoverHeld: true, idleMenuCapped: false, unfocusedMaxFps: 30)).IsEqual(120);
 	}
 
+	[TestCase(512, 2009L, 512L, TestName = "room for all of it")]
+	[TestCase(512, 205L, 205L, TestName = "only what is free")]
+	[TestCase(512, 0L, 0L, TestName = "nothing on a full card")]
+	[TestCase(0, 2009L, 0L, TestName = "turned off")]
+	public void RegionCache_KeepsNoMoreThanTheGraphicsMemoryLeftFree(int budgetMb, long freeMb, long keptMb)
+	{
+		AssertThat(Engine_LevelCaches.ResolveRegionCacheBudgetBytes(budgetMb, freeMb << 20)).IsEqual(keptMb << 20);
+	}
+
+	[TestCase]
+	public void RegionCache_KeepsItsBudgetWhereTheFreeGraphicsMemoryIsUnknown()
+	{
+		AssertThat(Engine_LevelCaches.ResolveRegionCacheBudgetBytes(512, null)).IsEqual(512L << 20);
+	}
+
 	/// <summary>
 	/// Verifies <see cref="GameWorld.AreGuestEntitiesReadyForMount"/> ignores stale <c>worldReady</c>
 	/// during blocking State 3 loads and waits for <c>WorldIsActive</c> (ABI &gt;= 50), and that

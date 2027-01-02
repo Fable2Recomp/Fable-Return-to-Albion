@@ -550,7 +550,8 @@ public partial class Engine_ShadowReach : Node
 				}
 				else if (outdoorsInSunlight)
 				{
-					bool casterIndoors = (entry.Node.Layers & Engine_LightZones.IndoorMask) != 0u;
+					bool casterIndoors = (entry.Node.Layers & Engine_LightZones.IndoorMask) != 0u &&
+						Engine_LightZones.IsEnclosed(entry.Node.Layers);
 					Vector3 boxCenter = entry.Bounds.GetCenter();
 					Vector3 boxHalf = entry.Bounds.Size * 0.5f;
 					Refii.Core.Engine_VisibilityOracle.VisibilityTier approxTier =

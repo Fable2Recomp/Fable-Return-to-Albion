@@ -345,6 +345,8 @@ public sealed class Engine_ViewTwin
 			twin.Transparency = transparency;
 		}
 
+		Engine_FadedCutouts.Set(twin, transparency > 0f);
+
 		if (twin.GIMode != body.GIMode)
 		{
 			twin.GIMode = body.GIMode;

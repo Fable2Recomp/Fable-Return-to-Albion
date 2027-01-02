@@ -243,7 +243,11 @@ public sealed class Fable2Title : Engine_TitleGame
 
 	public override bool IsTitleRecord(uint record) => record == Engine_MorphMirrorRuntime.Record;
 
-	public override bool? AllowsVistaOcean(Refii.Level.LevelEntry level) => Fable2LevelRules.AllowsVistaOcean(level);
+	/// <summary>
+	/// Fable 2 makes a vista ocean wherever a level states water and leaves showing it to the theme's
+	/// `WATER_VISTA_DISABLED`: 0 in Bowerstone Market, below the Spire, 1 in the Crucible.
+	/// </summary>
+	public override bool? AllowsVistaOcean(Refii.Level.LevelEntry level) => true;
 
 	public override bool? AllowsCoastalSurf(Refii.Level.LevelEntry level) => Fable2LevelRules.AllowsCoastalSurf(level);
 

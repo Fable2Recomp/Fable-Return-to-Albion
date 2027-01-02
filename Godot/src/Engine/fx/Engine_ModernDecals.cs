@@ -197,7 +197,7 @@ public partial class Engine_ModernDecals : Node3D
             {
                 Engine_DecalFeed.Decal? decal = ring[s];
                 ref DrawnDecal slot = ref _drawn[s];
-                if (slot.Node is { } old && (decal is null || slot.Serial != decal.Serial))
+                if (slot.Node is { } old && (decal is null || slot.Serial != decal.Serial || !IsInstanceValid(old)))
                 {
                     if (slot.OracleSlot >= 0)
                     {

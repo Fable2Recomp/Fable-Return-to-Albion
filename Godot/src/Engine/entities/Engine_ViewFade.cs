@@ -381,6 +381,8 @@ public static class Engine_ViewFade
 			body.MaterialOverlay = overlay;
 		}
 
+		Engine_FadedCutouts.Set(body, transparency > 0f);
+
 		Overridden.Add(body);
 	}
 

@@ -7,6 +7,16 @@ using Refii.Level;
 [TestSuite]
 public class VistaOceanGatingTests
 {
+    [TestCase("albion/bloodstone", "bloodstone", true)]
+    [TestCase("albion/reaver beach (bloodtsone)", "reaver beach", true)]
+    [TestCase("albion/ravenscar", "ravenscar", true)]
+    [TestCase("albion/tatteredspire", "tatteredspire", true)]
+    [TestCase("albion/mysteryisland", "mysteryisland", true)]
+    [TestCase("albion/dunecrestnew", "dunecrestnew", true)]
+    [TestCase("albion/westcliff", "westcliff", true)]
+    [TestCase("albion/caves/westcliff/westcliffexterior", "westcliffexterior", true)]
+    [TestCase("albion/caves/bloodstone/bloodstone_assault", "bloodstone_assault", true)]
+    [TestCase("albion/wraithmarsh", "wraithmarsh", true)]
     [TestCase("albion/bwsmarket", "bwsmarket", false)]
     [TestCase("albion/bwsslums", "bwsslums", false)]
     [TestCase("albion/bwscemetary", "bwscemetary", false)]
@@ -22,7 +32,8 @@ public class VistaOceanGatingTests
     [TestCase("albion/tombs/wraithmarsh/autumnshrine", "autumnshrine", false)]
     [TestCase("albion/demondoors/brightwooddd", "brightwooddd", false)]
     [TestCase("albion/caves/dunecrest/waterfallcave", "waterfallcave", false)]
-    public void TestInlandAndUndergroundLevelsDoNotAllowVistaOcean(string levelPath, string name, bool expected)
+    public void TestFable2LeavesTheVistaOceanToTheThemeAndSurfToTheCoast(
+        string levelPath, string name, bool expectedCoastalSurf)
     {
         var entry = new LevelEntry
         {
@@ -32,52 +43,7 @@ public class VistaOceanGatingTests
             Group = name,
         };
 
-        bool allowed = Engine_LevelScene.AllowsVistaOcean(entry);
-        AssertThat(allowed).IsEqual(expected);
-    }
-
-    [TestCase("albion/bloodstone", "bloodstone", true)]
-    [TestCase("albion/reaver beach (bloodtsone)", "reaver beach", true)]
-    [TestCase("albion/ravenscar", "ravenscar", true)]
-    [TestCase("albion/tatteredspire", "tatteredspire", true)]
-    [TestCase("albion/mysteryisland", "mysteryisland", true)]
-    [TestCase("albion/dunecrestnew", "dunecrestnew", true)]
-    [TestCase("albion/westcliff", "westcliff", true)]
-    [TestCase("albion/caves/westcliff/westcliffexterior", "westcliffexterior", true)]
-    [TestCase("albion/caves/bloodstone/bloodstone_assault", "bloodstone_assault", true)]
-    [TestCase("albion/wraithmarsh", "wraithmarsh", true)]
-    public void TestCoastalMaritimeLevelsAllowVistaOcean(string levelPath, string name, bool expected)
-    {
-        var entry = new LevelEntry
-        {
-            World = "albion",
-            LevelPath = levelPath,
-            Name = name,
-            Group = name,
-        };
-
-        bool allowed = Engine_LevelScene.AllowsVistaOcean(entry);
-        AssertThat(allowed).IsEqual(expected);
-    }
-
-    [TestCase("albion/wraithmarsh", "wraithmarsh", true, true)]
-    [TestCase("albion/bloodstone", "bloodstone", true, true)]
-    [TestCase("albion/westcliff", "westcliff", true, true)]
-    [TestCase("albion/mysteryisland", "mysteryisland", true, true)]
-    [TestCase("albion/bowerlake", "bowerlake", false, false)]
-    [TestCase("albion/bwsmarket", "bwsmarket", false, false)]
-    public void TestCoastalSurfMatchesVistaOceanForOceanSheet(
-        string levelPath, string name, bool expectedVistaOcean, bool expectedCoastalSurf)
-    {
-        var entry = new LevelEntry
-        {
-            World = "albion",
-            LevelPath = levelPath,
-            Name = name,
-            Group = name,
-        };
-
-        AssertThat(Engine_LevelScene.AllowsVistaOcean(entry)).IsEqual(expectedVistaOcean);
+        AssertThat(Engine_LevelScene.AllowsVistaOcean(entry)).IsTrue();
         AssertThat(Engine_LevelScene.AllowsCoastalSurf(entry)).IsEqual(expectedCoastalSurf);
     }
 

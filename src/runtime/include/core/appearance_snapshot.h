@@ -232,10 +232,13 @@ inline void CaptureAppearanceSnapshot(const GuestMemoryView& view, uint32_t enti
     }
   }
 
-  detail::AppendEyeHashes(view, entity, renderable, layout, find_component, hashes, written,
-                          REFII_MORPH_PARTS_MAX);
-  refii_bridge_morph_parts_set(entity, hashes, written, morph_active ? built_count : 0u,
-                               displaced_mask);
+  // The guest also rebuilds a morph it has taken out of the active list and is about to put back.
+  // That list is not what the entity draws; the walk states the parts once the step has ended.
+  if (morph_active) {
+    detail::AppendEyeHashes(view, entity, renderable, layout, find_component, hashes, written,
+                            REFII_MORPH_PARTS_MAX);
+    refii_bridge_morph_parts_set(entity, hashes, written, built_count, displaced_mask);
+  }
   if (!hide_inputs.empty()) {
     refii_bridge_part_hides_set(entity, hide_inputs.data(),
                                 static_cast<uint32_t>(hide_inputs.size()));

@@ -177,7 +177,7 @@ public sealed class FogWaterSkyTests
     {
         // The stage's 0.3 grey ambient reaches only its own StandardMaterial3D overrides, set on every surface.
         string stage = File("res://src/Engine/ui/Engine_UiStageMaterial.cs");
-        AssertThat(stage).Contains("var material = new StandardMaterial3D");
+        AssertThat(stage).Contains("private static StandardMaterial3D Plain() => new()");
         AssertThat(stage).Contains("target.SetSurfaceOverrideMaterial(surface, material);");
         AssertThat(stage).Contains("for (int surface = 0; surface < mesh.GetSurfaceCount(); ++surface)");
     }

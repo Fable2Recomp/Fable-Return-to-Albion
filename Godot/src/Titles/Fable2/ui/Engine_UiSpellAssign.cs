@@ -613,7 +613,7 @@ public sealed partial class Engine_UiSpellAssign : Node3D
 		node.Visible = true;
 		Engine_UiSceneBuilder.SetQuadOpacity(node, 1f);
 		if (ResolveTexture?.Invoke(IconFolder + Wills[will].Icon + ".tex") is { } picture &&
-			node.MaterialOverride is ShaderMaterial material)
+			Engine_UiSceneBuilder.EnsureOwnedMaterial(node) is { } material)
 		{
 			material.SetShaderParameter("diffuse_tex", picture);
 		}

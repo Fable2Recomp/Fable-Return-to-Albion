@@ -59,3 +59,48 @@ if(NOT CMAKE_CROSSCOMPILING)
         COMMAND refii_entity_walk_test
         COMMENT "Fable 2 entity walk: synthetic big-endian guest walk & P4 consumption")
 endif()
+
+# The component lookup against freed guest pages. Windows only: elsewhere the guarded reads need the
+# bridge's fault handlers installed.
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(refii_entity_component_test
+        ${CMAKE_CURRENT_LIST_DIR}/tests/entity_component_test.cpp)
+    target_include_directories(refii_entity_component_test PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/src
+        ${CMAKE_CURRENT_LIST_DIR}/../vfs/include)
+    target_link_libraries(refii_entity_component_test PRIVATE refii_hostcore)
+    set_target_properties(refii_entity_component_test PROPERTIES
+        CXX_STANDARD 23
+        CXX_STANDARD_REQUIRED ON
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    refii_stage_windows_runtime_dlls(refii_entity_component_test)
+    add_custom_command(TARGET refii_entity_component_test POST_BUILD
+        COMMAND refii_entity_component_test
+        COMMENT "Fable 2 component lookup: freed guest pages")
+endif()
+
+# One hook source compiled as the payload compiles it, run against a test that stands in for the guest calls it makes.
+function(refii_add_hook_test name hook_source comment)
+    add_executable(refii_${name}
+        ${CMAKE_CURRENT_LIST_DIR}/tests/${name}.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/../vfs/src/hooks/${hook_source})
+    target_include_directories(refii_${name} PRIVATE $<TARGET_PROPERTY:refii_hooks,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(refii_${name} PRIVATE $<TARGET_PROPERTY:refii_hooks,COMPILE_DEFINITIONS>)
+    target_compile_options(refii_${name} PRIVATE $<TARGET_PROPERTY:refii_hooks,COMPILE_OPTIONS>)
+    target_link_libraries(refii_${name} PRIVATE rex::runtime)
+    set_target_properties(refii_${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_custom_command(TARGET refii_${name} POST_BUILD
+        COMMAND refii_${name}
+        COMMENT "Fable 2 ${comment}")
+endfunction()
+
+if(NOT CMAKE_CROSSCOMPILING AND TARGET refii_hooks)
+    refii_add_hook_test(book_levers_test gui_screen_stub_book_levers.cpp
+        "item books: a change of clothes restates the list")
+    refii_add_hook_test(gift_screen_test gui_screen_stub_gift.cpp
+        "gift book: a row fills both pages")
+    refii_add_hook_test(texture_holder_test render_suppression_hooks.cpp
+        "texture holders: every listed holder is answered")
+    refii_add_hook_test(page_fills_test page_fills_stated.cpp
+        "page fills: an element found below a parent is named")
+endif()

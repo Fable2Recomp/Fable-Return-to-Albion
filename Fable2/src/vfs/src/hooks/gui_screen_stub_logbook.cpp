@@ -61,8 +61,10 @@ bool g_logbook_update_said = false;
 // disc 0x828D37F4 → `@Slider.Set`), the eleven rows (`sub_829BABF0` on `…Attractiveness.<Row>Value`), the
 // title. Each page reads the hero at page+28 (h+132 / h+280 / h+316 above). The registration runs inside
 // screen 17's "pages" fill (page_fills_stated.cpp): every element those Shows find by name is stated as
-// one `@PageFill 17 pages 0`. The region rows of the renown page (`sub_829B9960`) and the dog page's fill
-// find theirs through `GuiElement_Resolve_p` and are not stated by it. The whole open runs for the
+// one `@PageFill 17 pages 0`, the renown page's six region rows and the tick or cross of its five
+// expressions (`sub_829B9960`) with them. The dog page's fill `sub_829BC750` (disc `sub_828D5B30`) is run by
+// that page's per-tick slot, which the dropped book tick no longer calls: Godot fills the page from the
+// sampled dog (Engine_UiLogbookPage), player two's own on player two's book. The whole open runs for the
 // screen's owner (OwnerScope): the completed-quest rows' list picks "the local player" inline.
 //
 // THE BOOK'S PLAYER IS h+4. The open picks its hero on it (`lwz r11,4(r30)` / `cmpwi cr6,r11,0` 0x826D8E8C,

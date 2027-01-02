@@ -18,7 +18,7 @@ namespace Refii.Models;
 /// THE SHELLS FADE WITH THE BODY, A REMASTER CHOICE (the title's never do: Engine_EntityAppearance,
 /// "THE FUR SHELLS FADE WITH THE BODY"). The shell node takes the body's Transparency, while the body
 /// keeps its depth the chain also draws each shell's depth first (fur_shell_depth.gdshader, render
-/// priority -128), so only the nearest surviving texel blends. At rest neither exists.
+/// priority after the world's cutouts), so only the nearest surviving texel blends. At rest neither exists.
 /// </remarks>
 public static class Engine_ModernFur
 {
@@ -660,8 +660,12 @@ public static class Engine_ModernFur
 
     private static void LinkPassChain(ShaderMaterial[] passes, ShaderMaterial[]? depth, int count)
     {
+        int priority = depth is null || Refii.Core.Engine_Platform.IsMobileRenderer
+            ? Engine_MdlMaterial.CutoutRenderPriority
+            : Refii.Entities.Engine_FadedCutouts.RaisedPriority;
         for (int i = 0; i < passes.Length; i++)
         {
+            passes[i].RenderPriority = priority;
             passes[i].NextPass = i + 1 < count ? passes[i + 1]
                 : i + 1 == count && depth is not null ? depth[0] : null;
             if (depth is not null)
@@ -698,7 +702,7 @@ public static class Engine_ModernFur
         var passes = new ShaderMaterial[count];
         for (int i = 0; i < passes.Length; i++)
         {
-            var pass = new ShaderMaterial { Shader = _depthShader, RenderPriority = (int)Material.RenderPriorityMin };
+            var pass = new ShaderMaterial { Shader = _depthShader, RenderPriority = Refii.Entities.Engine_FadedCutouts.DepthPriority };
             pass.SetShaderParameter(LayerName, i + layerOffset);
             pass.SetShaderParameter(CardModeName, cardMode);
             pass.SetShaderParameter(FalloffName, falloff);

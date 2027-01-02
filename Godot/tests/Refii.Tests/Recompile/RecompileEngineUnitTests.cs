@@ -374,6 +374,87 @@ public sealed class RecompileEngineUnitTests
         }
     }
 
+    /// <summary>
+    /// Verifies the byte budget of <see cref="CompileCache.KeepOnlyUsed"/> covers older generations only: a build
+    /// whose own objects exceed it still leaves room for the previous build's objects and precompiled header.
+    /// </summary>
+    [TestCase]
+    public void ABuildLargerThanTheBudgetKeepsThePreviousGeneration()
+    {
+        string tempRoot = Path.Combine(TestTemp.Root, "compile_cache_budget_" + Guid.NewGuid().ToString("N"));
+        string genDir = Path.Combine(tempRoot, "generated");
+        string workDir = Path.Combine(tempRoot, "work");
+        string cacheDir = Path.Combine(tempRoot, "objects");
+        const int objectBytes = 1000;
+        const long budget = 1500;
+        Directory.CreateDirectory(genDir);
+        Directory.CreateDirectory(workDir);
+
+        try
+        {
+            string header = Path.Combine(genDir, "refii_pch.h");
+            string unitA = Path.Combine(genDir, "a.cpp");
+            string unitB = Path.Combine(genDir, "b.cpp");
+            foreach (string file in new[] { header, unitA, unitB })
+            {
+                File.WriteAllText(file, Path.GetFileName(file));
+            }
+
+            CompileCache Open() => new(
+                cacheDir,
+                new[] { CompileInputRoot.DiskHashed("generated/", genDir) },
+                Array.Empty<string>(),
+                Array.Empty<string>(),
+                "recipe",
+                workDir);
+
+            void Store(CompileCache cache, string unit, string[] flags)
+            {
+                string built = Path.Combine(workDir, Path.GetFileName(unit) + ".o");
+                File.WriteAllBytes(built, new byte[objectBytes]);
+                File.WriteAllText(built + ".d", $"{built}: {unit}\n");
+                cache.Store(unit, built, built + ".d", usesPch: false, flags);
+            }
+
+            string[] none = Array.Empty<string>();
+            string[] modded = { "-DMOD" };
+
+            // The unmodded build: two objects, together past the budget, and a precompiled header.
+            CompileCache first = Open();
+            string pch = Path.Combine(workDir, "refii_pch.pch");
+            File.WriteAllBytes(pch, new byte[100]);
+            File.WriteAllText(pch + ".d", $"{pch}: {header}\n");
+            first.StorePch(pch + ".d", pch, header, "salt");
+            Store(first, unitA, none);
+            Store(first, unitB, none);
+            first.KeepOnlyUsed(maxGenerations: 3, maxBytes: budget);
+
+            // The modded build recompiles one of them and needs no precompiled header.
+            CompileCache second = Open();
+            AssertThat(second.Find(unitA, none)).IsNotNull();
+            Store(second, unitB, modded);
+            second.KeepOnlyUsed(maxGenerations: 3, maxBytes: budget);
+
+            CompileCache third = Open();
+            AssertThat(third.Find(unitB, none))
+                .OverrideFailureMessage("the previous build's object was dropped")
+                .IsNotNull();
+            AssertThat(third.FindPchArtifact(header, "salt"))
+                .OverrideFailureMessage("the previous build's precompiled header was dropped")
+                .IsNotNull();
+
+            // The budget still holds for the older generations: this build uses two of the four objects, and of the
+            // two it does not use only one fits.
+            Store(third, unitA, modded);
+            third.KeepOnlyUsed(maxGenerations: 3, maxBytes: budget);
+            AssertThat(Directory.GetFiles(cacheDir, "*.o").Length).IsEqual(3);
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     /// <summary>Verifies LPT unit ordering and Desktop/Android concurrency planning formulas in <see cref="CompileScheduler"/>.</summary>
     [TestCase]
     public void SchedulerOrdersLargestUnitsFirstAndPlansJobsSafely()

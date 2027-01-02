@@ -19,7 +19,7 @@ public class PaintedEnvThemeTests
 
 	private static string Colour(string name, float x, float y, float z, float w) =>
 		$"<ThemeParam Name=\"{name}\" param_type=\"rgbcolourwithfactor\"><TimelineItem><Time type=\"float\">0.000000 0</Time>" +
-		$"<Value><X type=\"float\">{x}</X><Y type=\"float\">{y}</Y><Z type=\"float\">{z}</Z><W type=\"float\">{w}</W></Value>" +
+		string.Create(System.Globalization.CultureInfo.InvariantCulture, $"<Value><X type=\"float\">{x}</X><Y type=\"float\">{y}</Y><Z type=\"float\">{z}</Z><W type=\"float\">{w}</W></Value>") +
 		"</TimelineItem></ThemeParam>";
 
 	private static byte[] Theme(float fadeIn, string parameters) => Encoding.ASCII.GetBytes(

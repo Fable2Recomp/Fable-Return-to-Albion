@@ -517,7 +517,7 @@ public sealed partial class Engine_ClipAnimator
 		// Once their pose has been written to both the live skeleton and (when present) its shadow
 		// skeleton, and no channel's sampled time, weight, or list order has changed, folding on the
 		// ThreadPool and calling Write() at display rate produces zero bone changes.
-		if (!IsCharacterRig && !_hasFacialRig && _hasWritten && !_scaleDirty && !_hasMorph && _postKinds == 0 &&
+		if (!IsCharacterRig && !_hasFacialRig && !_handover.Settling && _hasWritten && !_scaleDirty && !_hasMorph && _postKinds == 0 &&
 			_channels.Count == _writtenChannelCount && _channels.Count > 0 &&
 			!(Refii.Entities.Engine_ShadowSkeletons.WriteNow(_skeleton, out _) && HasPendingShadowSync()))
 		{
@@ -571,6 +571,7 @@ public sealed partial class Engine_ClipAnimator
 		TakeStatedPose(frameDt, bones);
 		_foldBones = bones;
 		_foldPairAt = pairAt;
+		_foldSeconds = frameDt;
 		_foldAlpha = alpha;
 		_foldOnMain = false;
 		foreach (Channel c in _channels.Values)
@@ -602,7 +603,7 @@ public sealed partial class Engine_ClipAnimator
 			return;
 		}
 
-		if (_channels.Count == 1)
+		if (_channels.Count == 1 && !_handover.Pending)
 		{
 			var e = _channels.GetEnumerator();
 			if (e.MoveNext())
@@ -821,6 +822,8 @@ public sealed partial class Engine_ClipAnimator
 		}
 		_overlays.Clear();
 		bool partnerSampled = false;
+		float topSampledWeight = 0f;
+		float partnerSampledWeight = 0f;
 		float topRecordWeight = _recordWeight.GetValueOrDefault(topUid);
 		float runnerRecordWeight = runnerWeight;
 
@@ -913,6 +916,7 @@ public sealed partial class Engine_ClipAnimator
 				if (weight > 1e-5f)
 				{
 					Sample(built, time, weight, false, _rotation, _rotationWeight, _position, _positionWeight, bones, _scale, _scaleWeight);
+					topSampledWeight += weight;
 				}
 			}
 			else if ((leaf.Uid == runnerUid || _extraRunners.Contains(leaf.Uid)) && topShare < 1f)
@@ -924,10 +928,20 @@ public sealed partial class Engine_ClipAnimator
 				if (weight > 1e-5f)
 				{
 					Sample(built, time, weight, false, _layerRotation, _layerRotationWeight, _layerPosition, _layerPositionWeight, bones, _layerScale, _layerScaleWeight);
+					partnerSampledWeight += weight;
 					partnerSampled = true;
 				}
 			}
 			// a third primary never reaches the pose in the guest either
+		}
+
+		AccumulateOmittedAsRest(topSampledWeight, bones,
+			_rotation, _rotationWeight, _restRotation, _position, _positionWeight, _restPosition, _scale, _scaleWeight);
+		if (partnerSampled)
+		{
+			AccumulateOmittedAsRest(partnerSampledWeight, bones,
+				_layerRotation, _layerRotationWeight, _restRotation,
+				_layerPosition, _layerPositionWeight, _restPosition, _layerScale, _layerScaleWeight);
 		}
 
 		// Apply the primary record's aim and look post-ops (`+8` aim, `+12` look) to the inner
@@ -973,6 +987,10 @@ public sealed partial class Engine_ClipAnimator
 			}
 		}
 
+		_handover.Apply(
+			topUid, statesPartnerSet ? 0u : runnerUid, topShare, _foldSeconds, _rotation, _rotationWeight, _position, _positionWeight,
+			_restRotation, _restPosition);
+
 		if (_overlays.Count > 1)
 		{
 			_overlays.Sort((a, b) =>
@@ -1012,12 +1030,19 @@ public sealed partial class Engine_ClipAnimator
 			System.Array.Clear(_layerRotationWeight, 0, bones);
 			System.Array.Clear(_layerPositionWeight, 0, bones);
 			System.Array.Clear(_layerScaleWeight, 0, bones);
+			float layerSampledWeight = 0f;
 			for (int k = i; k < j; ++k)
 			{
 				Channel c = _overlays[k];
-				Sample(c.Built, c.Time, (c.Weight * c.OverlayFade) / Mathf.Max(layerWeight, 1e-5f), false,
+				float weight = (c.Weight * c.OverlayFade) / Mathf.Max(layerWeight, 1e-5f);
+				Sample(c.Built, c.Time, weight, false,
 					_layerRotation, _layerRotationWeight, _layerPosition, _layerPositionWeight, bones, _layerScale, _layerScaleWeight);
+				layerSampledWeight += weight;
 			}
+
+			AccumulateOmittedAsRest(layerSampledWeight, bones,
+				_layerRotation, _layerRotationWeight, _restRotation,
+				_layerPosition, _layerPositionWeight, _restPosition, _layerScale, _layerScaleWeight);
 
 			byte[] mask = MaskTaken(uid, maskNode);
 			float effectiveLayerWeight = recordCap > 1e-5f ? Mathf.Min(layerWeight, recordCap) : layerWeight;

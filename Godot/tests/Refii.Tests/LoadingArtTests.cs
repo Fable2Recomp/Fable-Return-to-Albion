@@ -249,4 +249,31 @@ public sealed class LoadingArtTests
 		AssertThat(Engine_UiLoadingArt.FurnitureOnThePicture(new Vector2(1400f, 1050f), 0f, 1280f)).IsFalse();
 		AssertThat(Engine_UiLoadingArt.FurnitureOnThePicture(new Vector2(1680f, 1050f), 0f, 1280f)).IsFalse();
 	}
+
+	/// <summary>A save states its "Saving content" screen in the middle of a guest frame and holds that frame until
+	/// it is written: a guest frame that was polled once is polled again.</summary>
+	[TestCase]
+	[RequireGodotRuntime]
+	public void TheLoadingScreenIsPolledAgainWhileTheGuestHoldsItsFrame()
+	{
+		var screen = new GameLoadingScreen();
+		((SceneTree)Engine.GetMainLoop()).Root.AddChild(screen);
+		try
+		{
+			var furniture = screen.GetNode<Control>("LoadingLayer/LoadingFurniture");
+			Refii.Core.Engine_GuestFrame.Publish(7u);
+			for (int poll = 0; poll < 2; ++poll)
+			{
+				// The guest has no screen up, so every poll that reads it takes this down.
+				furniture.Visible = true;
+				screen.Poll();
+				AssertThat(furniture.Visible).IsFalse();
+			}
+		}
+		finally
+		{
+			Refii.Core.Engine_GuestFrame.Publish(0u);
+			screen.Free();
+		}
+	}
 }

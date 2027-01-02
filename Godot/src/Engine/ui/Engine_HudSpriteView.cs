@@ -93,14 +93,15 @@ public sealed class Engine_HudSpriteView
 	public bool Update() => Camera is { } camera && Projector.Update(camera, Viewport, Godot.Engine.GetProcessFrames());
 
 	/// <summary>
-	/// A Godot world point's place in this view's seat, in seat canvas units, and its line of sight
-	/// (uv.xy and depth on the view, or x &lt; 0 untested); null when behind the camera. A half has a
+	/// A Godot world point's place in this view's seat, in seat canvas units, its depth in the scene
+	/// capture (0 untested) and the way from the window to that capture; null when behind the camera.
+	/// The capture is the frame before's, so both are read through that frame's camera. A half has a
 	/// neighbour, so with <paramref name="clip"/> a point outside the half's view is not drawn rather
 	/// than drawn over the other player's picture; the whole window keeps no such test.
 	/// </summary>
 	public Engine_HudWorldSprites.Placed? Place(Vector3 world, bool clip)
 	{
-		if (!Update() || !Projector.TryProject(world, out Vector2 pixel, out float depth))
+		if (!Update() || !Projector.TryProject(world, out Vector2 pixel, out _))
 		{
 			return null;
 		}
@@ -110,11 +111,30 @@ public sealed class Engine_HudSpriteView
 			return null;
 		}
 
-		return new Engine_HudWorldSprites.Placed(
-			Frame.FromPixel(SeatPixel(pixel)),
-			TestSight
-				? new Vector3(pixel.X / Viewport.X, pixel.Y / Viewport.Y, depth)
-				: new Vector3(-1f, 0f, 0f));
+		Vector2 canvas = Frame.FromPixel(SeatPixel(pixel));
+		if (!TestSight || !Projector.TryProjectLast(world, out Vector2 captured, out float capturedDepth))
+		{
+			return new Engine_HudWorldSprites.Placed(canvas, 0f, WholeWindow);
+		}
+
+		return new Engine_HudWorldSprites.Placed(canvas, capturedDepth, CaptureMap(captured - pixel));
+	}
+
+	/// <summary>The map of a window that is its own capture: scale.xy, offset.zw.</summary>
+	public static readonly Vector4 WholeWindow = new(1f, 1f, 0f, 0f);
+
+	/// <summary>
+	/// From the window's uv to this view's capture (scale.xy, offset.zw): <see cref="WindowPixel"/>
+	/// undone, then <paramref name="moved"/>, the viewport pixels the point has moved by since the
+	/// capture was taken.
+	/// </summary>
+	private Vector4 CaptureMap(Vector2 moved)
+	{
+		Vector2 start = WindowPixel(Vector2.Zero);
+		Vector2 perPixel = WindowPixel(Vector2.One) - start;
+		Vector2 scale = Screen / (perPixel * Viewport);
+		Vector2 offset = (moved - (start / perPixel)) / Viewport;
+		return new Vector4(scale.X, scale.Y, offset.X, offset.Y);
 	}
 
 	/// <summary>

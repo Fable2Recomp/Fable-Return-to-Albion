@@ -15,6 +15,16 @@ bool DispatchPauseBack(PPCContext& ctx, uint8_t* base, uint32_t screen);
 /// `PauseCycle:<p>:prev|next` — a ported book's LB / RB, behind that screen's own gate.
 bool DispatchPauseCycle(PPCContext& ctx, uint8_t* base, uint32_t screen, uint32_t player, bool next);
 
+/// The rows of the items (15) or clothing (16) book stated again by the list's own populate, for the hero
+/// the list shows. Nothing while that screen is not up.
+void RestateBookList(PPCContext& ctx, uint8_t* base, uint32_t screen);
+
+/// `Items:<p>:use|equip:<ticket>:<record>` and `Clothing:<p>:wear|outfit:<ticket>:<record>|remove:<event
+/// type 91..97>|dye2` — an item book's row for player `p`, by its population ticket and its record; the
+/// book's list is restated after it.
+bool DispatchItemLever(PPCContext& ctx, uint8_t* base, bool clothing, uint32_t player, const std::string& verb,
+                       uint32_t ticket, uint32_t value);
+
 /// `Options:<p>:<setting>:<value>` — one options setting through the guest's own setter: gamma
 /// (profile + live brightness), gammalive (live brightness only), sfx / music / speech / speaker
 /// (applied live), subtitles, invert, and player one's breadcrumbs / tutorials / orbs / autojoin.
@@ -61,6 +71,10 @@ void ClothingScreenUpdate(PPCContext& ctx, uint8_t* base);
 /// runs the player's direct inventory call.
 bool DispatchClothing(PPCContext& ctx, uint8_t* base, uint32_t player, const std::string& verb, uint32_t ticket,
                       uint32_t value);
+
+/// The clothing screen's mannequin put back in `hero`'s clothes, after a press changed them: the levers
+/// act on the player alone, where the guest's handlers changed both. Nothing while none stands.
+void RedressClothingMannequin(PPCContext& ctx, uint8_t* base, uint32_t hero);
 
 /// `Card:<p>:dismiss|equip` — the received-item card's Done (after its one second) and Equip now,
 /// through the guest's own dismiss `sub_82538BF0`.

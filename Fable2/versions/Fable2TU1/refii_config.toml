@@ -11692,6 +11692,7 @@
 0x82571FF0 = { name = "rex_CECGraphicAppearance_ScalarDtor" }
 0x825720A8 = { name = "rex_CECGraphicAppearance_ApplyDefinition" }
 0x82572238 = { name = "rex_CECGraphicAppearance_Serialize" }
+0x825728E8 = { name = "rex_CECGraphicAppearance_Invalidate" }
 0x82573318 = { name = "rex_CECGraphicAppearance_ReplicateAppearance" }
 0x825738F0 = { name = "rex_CECGraphicAppearance_SetHighlightColour" }
 0x828E7EE0 = { name = "rex_CECGraphicAppearanceStaticMesh_SetMesh" }
@@ -12146,6 +12147,7 @@
 # A page fill's element writes, stated by the names it gave (page_fills_stated.cpp): the name
 # lookup, shown, opacity, text colour, the shop's front page fill, upgrade furniture's card, real estate's two page fills.
 0x82426798 = { name = "rex_lhGuiElement_FindByName" }
+0x824265A0 = { name = "rex_lhGuiElement_Resolve" }
 # The shop's front page for an online joiner: its three write-by-name wrappers, taken while the host runs the
 # fill for the joiner (coop_shop_for_joiner.cpp RelayFront); otherwise as shipped.
 0x8246B888 = { name = "rex_lhGuiElement_TextByName" }
@@ -14561,3 +14563,11 @@ registers = ["r1"]
 name = "RefiiEngineIdleWaitCall"
 address = 0x82388344
 registers = ["r1"]
+
+# CECElectrified's update after its damage tick, at `lfs f0,0x2C(r31)`: r31 the component. True (its own hit removed
+# it) jumps to the epilogue, so no lightning starts on a dead victim (electrified_shock.cpp).
+[[midasm_hook]]
+name = "RefiiElectrifiedDiedOfShock"
+address = 0x8294D204
+registers = ["r31"]
+jump_address_on_true = 0x8294D508

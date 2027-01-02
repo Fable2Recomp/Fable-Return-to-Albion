@@ -618,6 +618,7 @@ public static class Engine_HiddenClusters
 				state.ShownVariant = variant;
 				// The classic transfer pair is per surface index: rebuilt for the new mesh.
 				Refii.Models.Engine_ClassicTransfer.Apply(node);
+				Engine_FadedCutouts.Refresh(node);
 				Engine_EntityHighlight.Sync(node);
 			}
 
@@ -635,6 +636,7 @@ public static class Engine_HiddenClusters
 		}
 
 		WriteOverrides(node, state, hidden);
+		Engine_FadedCutouts.Refresh(node);
 	}
 
 	private static void WriteOverrides(MeshInstance3D node, SurfaceState state, UInt128 wanted)

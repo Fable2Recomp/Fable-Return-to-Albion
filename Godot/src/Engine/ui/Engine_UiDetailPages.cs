@@ -94,10 +94,13 @@ public static class Engine_UiDetailPages
 
 	/// <summary>
 	/// Elements this screen's provider switches on or off outright — see
-	/// <see cref="Engine_UiOwnedBook.HostActive"/>. Empty for a screen with none.
+	/// <see cref="Engine_UiOwnedBook.HostActive"/>. Empty for a screen with none. The derived
+	/// sample is asked of every caller: the logbook ticks the dog's tricks by it, and without it
+	/// each trick draws its tick over its cross.
 	/// </summary>
-	public static IReadOnlyDictionary<string, bool> Active(uint screenId, Engine_UiExpandableMenu.Item? row) =>
-		Provider(screenId)?.Active(Row(screenId, row)) ?? Engine_UiPageProviders.NoActive;
+	public static IReadOnlyDictionary<string, bool> Active(
+		uint screenId, Engine_UiExpandableMenu.Item? row, Refii.Host.HostBridge.HeroDerived hero) =>
+		Provider(screenId)?.Active(Row(screenId, row) with { Hero = hero }) ?? Engine_UiPageProviders.NoActive;
 
 	/// <summary>
 	/// Elements whose opacity this screen's provider states outright — see

@@ -294,7 +294,7 @@ public static class Engine_UiTimeline
     /// half-texel inset (Engine_UiSceneBuilder.InsetAxis) so the band's edges do not bleed.</summary>
     private static void SetUvScaleV(Node node, float extent)
     {
-        if (node is not MeshInstance3D mesh || mesh.MaterialOverride is not ShaderMaterial material)
+        if (node is not MeshInstance3D mesh || Engine_UiSceneBuilder.EnsureOwnedMaterial(mesh) is not { } material)
         {
             return;
         }
@@ -329,7 +329,7 @@ public static class Engine_UiTimeline
     /// owned copies, so this cannot fade a sibling or the pattern book.</summary>
     private static void SetOpacity(Node node, float alpha)
     {
-        if (node is MeshInstance3D mesh && mesh.MaterialOverride is ShaderMaterial material)
+        if (node is MeshInstance3D mesh && Engine_UiSceneBuilder.EnsureOwnedMaterial(mesh) is { } material)
         {
             material.SetShaderParameter(OpacityName, alpha);
         }

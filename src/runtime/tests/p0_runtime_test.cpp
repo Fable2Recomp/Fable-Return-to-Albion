@@ -1587,6 +1587,28 @@ void TestFxSplinesMultiEmitter324AndReconcileZombies() {
   refii_bridge_fx_ev_clear();
 }
 
+void TestFxAttachLeavesEndedEffectEnded() {
+  refii_bridge_fx_ev_clear();
+  const uint32_t handle = 0x7101u;
+  const uint32_t owner = 0x20001000u;
+  refii_bridge_fx_ev_create(handle, 0x12341234u, owner, 0u, REFII_FX_EVENT_FLAG_STARTED);
+  refii_bridge_fx_ev_kill(handle);
+
+  RefiiFxEvent evs[16]{};
+  float pts[16]{};
+  uint32_t pt_count = 0u;
+  refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count);
+
+  // An emitter component keeps its handle after the effect ended, and can still be attached.
+  refii_bridge_fx_ev_attach(handle, owner, 0x20002000u, 0xCAFEBABEu);
+  Require(refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count) == 0u,
+          "attaching an ended effect states nothing");
+  refii_bridge_fx_ev_kill(handle);
+  Require(refii_bridge_fx_ev_drain(evs, 16u, pts, 16u, &pt_count) == 0u,
+          "attaching an ended effect leaves nothing to end");
+  refii_bridge_fx_ev_clear();
+}
+
 void TestFxHostRecordHashUpdateAndStaticTransformSuppress() {
   refii_bridge_fx_ev_clear();
   refii_bridge_static_world_clear();
@@ -1827,6 +1849,7 @@ int main() {
   TestStaticWorldStatedModelPromotes();
   TestTextureLayersEmptyCommitSemantics();
   TestFxSplinesMultiEmitter324AndReconcileZombies();
+  TestFxAttachLeavesEndedEffectEnded();
   TestFxHostRecordHashUpdateAndStaticTransformSuppress();
   TestRexPayloadBridgeNullSafe();
   TestUtf8ConversionInvalidBytesNoThrow();

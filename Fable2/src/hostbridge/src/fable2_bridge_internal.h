@@ -145,6 +145,7 @@ uint32_t MenuRowItem(uint32_t index, char* out_icon, size_t icon_capacity, int32
 
 #include "core/gui_native_calls.h"
 #include "core/queue_put_back.h"
+#include "entity_component_read.h"
 #include "gui/gui_display_box.h"
 #include "gui/gui_menu_chunks.h"
 #include "gui/gui_told_statements.h"
@@ -163,7 +164,6 @@ uint32_t RefiiFnv1(const std::string& text);
 uint32_t ResolvePlayerHero(const uint8_t* base);
 uint32_t PlayerMapRecordForKey(const uint8_t* base, uint32_t wanted);
 uint32_t PlayerEntityForKey(const uint8_t* base, uint32_t wanted);
-uint32_t EntityComponent(const uint8_t* base, uint32_t entity, uint32_t id);
 
 uint32_t ClassicThemeScene(const uint8_t* base);
 uint32_t Fable2ClassicScene(const uint8_t* base);

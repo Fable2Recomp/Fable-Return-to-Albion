@@ -51,10 +51,11 @@ public sealed class Engine_AnimDataFile
         public int[] Parents { get; set; } = Array.Empty<int>();
 
         /// <summary>
-        /// Tracks the body stores in MODEL space (body+6..+9, 0xFF = none): the hands and feet of a
-        /// biped. The decoder re-localises them against the composed parent chain as the guest's
-        /// <c>sub_82D4B428</c> does (compose the chain with <c>sub_8222AD80</c> up to the root, then
-        /// <c>sub_82D4AFD8</c>: conjugate(parent) ⊗ model, model.t − parent.t rotated back).
+        /// Tracks the body stores in MODEL space: a Fable 3 biped's hands and feet (body+6..+9,
+        /// 0xFF = none), a Fable 2 clip's carry dummy (header +0x08). The decoder re-localises them
+        /// against the composed parent chain as the guest's <c>sub_82D4B428</c> does (compose the
+        /// chain with <c>sub_8222AD80</c> up to the root, then <c>sub_82D4AFD8</c>:
+        /// conjugate(parent) ⊗ model, model.t − parent.t rotated back).
         /// </summary>
         public int[] ModelSpaceTracks { get; set; } = Array.Empty<int>();
 
@@ -217,7 +218,32 @@ public sealed class Engine_AnimDataFile
         }
 
         header.BoneOffsets = offsets;
+        ReadCarryTrack(header, clip, Engine_AnimReader.ReadU32Be(_blob, offset + 0x08));
         header.Ok = true;
         return header;
+    }
+
+    /// <summary>
+    /// A Fable 2 clip can name ONE model-space track, at +0x08 (0xFF = none). 19 of the 4,082
+    /// shipped clips do, always a carry dummy (Carry_Hand_DummyObject or ...Object1): the thing the
+    /// hand picks up or sets down keeps its place by the body while the hand comes and goes. The
+    /// skeleton is the bank's track map; the parent tags in the bitstream are the same list.
+    /// </summary>
+    private static void ReadCarryTrack(ClipHeader header, AnimClip clip, uint track)
+    {
+        if (track == 0xFF || track >= header.BoneCount ||
+            clip.TrackMap is null || clip.TrackMap.Count != header.BoneCount)
+        {
+            return;
+        }
+
+        var parents = new int[clip.TrackMap.Count];
+        for (int i = 0; i < parents.Length; i++)
+        {
+            parents[i] = clip.TrackMap[i].Parent;
+        }
+
+        header.Parents = parents;
+        header.ModelSpaceTracks = new[] { (int)track };
     }
 }

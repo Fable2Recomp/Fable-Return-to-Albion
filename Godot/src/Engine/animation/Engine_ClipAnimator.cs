@@ -703,6 +703,10 @@ public sealed partial class Engine_ClipAnimator : System.Threading.IThreadPoolWo
 
 	private double _foldPairAt;
 
+	private float _foldSeconds;
+
+	private Engine_CrossfadeHandover _handover = new(0);
+
 	private float _foldAlpha;
 
 	private bool _foldOnMain;
@@ -1076,6 +1080,43 @@ public sealed partial class Engine_ClipAnimator : System.Threading.IThreadPoolWo
 		Vector3 topP = topWeight > 1e-5f ? topAccum / topWeight : restPosition;
 		Vector3 partP = partnerWeight > 1e-5f ? partnerAccum / partnerWeight : restPosition;
 		return partP.Lerp(topP, topShare);
+	}
+
+	/// <summary>
+	/// Gives each bone the share of the clips that omit it, once every leaf of one record is sampled.
+	/// The guest evaluates each leaf to a whole pose and copies the skeleton rest pose for a bone the
+	/// clip does not key (<c>sub_822351B0</c>), so in a tree of several clips the omitting ones pull
+	/// that bone toward rest by their weight. Without it the one clip that keys the bone draws it at
+	/// full strength. A bone no clip keys keeps weight 0 and is drawn at rest by the caller.
+	/// </summary>
+	internal static void AccumulateOmittedAsRest(
+		float sampledWeight, int bones,
+		Quaternion[] rotation, float[] rotationWeight, Quaternion[] restRotation,
+		Vector3[] position, float[] positionWeight, Vector3[] restPosition,
+		Vector3[] scale, float[] scaleWeight)
+	{
+		for (int b = 0; b < bones; ++b)
+		{
+			float omitted = sampledWeight - rotationWeight[b];
+			if (rotationWeight[b] > 0f && omitted > 1e-4f)
+			{
+				Accumulate(ref rotation[b], ref rotationWeight[b], restRotation[b], omitted);
+			}
+
+			omitted = sampledWeight - positionWeight[b];
+			if (positionWeight[b] > 0f && omitted > 1e-4f)
+			{
+				position[b] += restPosition[b] * omitted;
+				positionWeight[b] += omitted;
+			}
+
+			omitted = sampledWeight - scaleWeight[b];
+			if (scaleWeight[b] > 0f && omitted > 1e-4f)
+			{
+				scale[b] += Vector3.One * omitted;
+				scaleWeight[b] += omitted;
+			}
+		}
 	}
 
 	private static void Accumulate(ref Quaternion sum, ref float sumWeight, Quaternion q, float weight)

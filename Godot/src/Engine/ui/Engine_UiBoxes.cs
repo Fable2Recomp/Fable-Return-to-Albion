@@ -267,7 +267,7 @@ public partial class Engine_UiMenuBox : Node3D, IUiSurfaceView
 				 button.GetNodeOrNull<MeshInstance3D>(P("Choice1/Choice1"))) is { } labelNode)
 			{
 				if (labels[i] is { Length: > 0 } label) Theme.SetMeshText(labelNode, label);
-				if (labelNode.MaterialOverride is ShaderMaterial material)
+				if (Engine_UiSceneBuilder.EnsureOwnedMaterial(labelNode) is { } material)
 					material.SetShaderParameter("opacity", opacity);
 			}
 
@@ -1256,7 +1256,7 @@ public partial class Engine_UiReceiveItems : Node3D, IUiSurfaceView
 			// in the pattern book's coordinates; the shader clips in WORLD xy, and the card is
 			// drawn scaled and placed by its surface, so the rect is carried through this
 			// panel's transform or the description is discarded whole.
-			if (backNode.MaterialOverride is ShaderMaterial text && IsInsideTree())
+			if (IsInsideTree() && Engine_UiSceneBuilder.EnsureOwnedMaterial(backNode) is { } text)
 			{
 				Vector4 rect = new(-1e9f, -1e9f, 1e9f, 1e9f);
 				if (BackClip is { } clip)

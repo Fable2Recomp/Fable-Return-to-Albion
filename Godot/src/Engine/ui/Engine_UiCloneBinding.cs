@@ -261,8 +261,8 @@ public sealed class Engine_UiCloneBinding
 	private void Bind(Node node, Engine_UiScreen screen,
 		IReadOnlySet<string>? suppressed, bool isRoot)
 	{
-		if (node is Node3D spatial && node.HasMeta("object_id") &&
-			screen.NodeForObjectId((uint)node.GetMeta("object_id")) is { } element)
+		if (node is Node3D spatial && node.HasMeta(Engine_UiSceneBuilder.ObjectIdMeta) &&
+			screen.NodeForObjectId((uint)node.GetMeta(Engine_UiSceneBuilder.ObjectIdMeta)) is { } element)
 		{
 			if (Suppresses(suppressed, element))
 			{

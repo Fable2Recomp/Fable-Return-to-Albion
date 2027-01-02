@@ -186,10 +186,9 @@ void EmitEmitterAttach(const uint8_t* base, uint32_t emitter, uint32_t explicit_
     refii_bridge_fx_ev_entity_active(host_record_hash, host_entity, active);
   }
   if (handle != 0u && Plausible(owner)) {
-    const uint32_t name_hash = LoadU32(base, handle + 4u);
-    // Host-ownership contract: pass 0u, 0u here (matching Fable 3) so refii_bridge_fx_ev_attach
-    // owns the attach state transition cleanly and emits REFII_FX_EVENT_ATTACH once.
-    refii_bridge_fx_ev_create(handle, name_hash, 0u, 0u, REFII_FX_EVENT_FLAG_STARTED);
+    // Attach only: the instance constructor stated the effect. The emitter holds its reference past
+    // the registry erase that ended it, so a create here would bring an ended effect back, and
+    // nothing would end it again.
     refii_bridge_fx_ev_attach(handle, owner, attached, host_record_hash);
   }
 }

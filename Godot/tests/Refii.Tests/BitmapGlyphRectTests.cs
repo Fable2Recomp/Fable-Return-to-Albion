@@ -30,7 +30,7 @@ public sealed class BitmapGlyphRectTests
 	}
 
 	/// <summary>A minimal .bft: header, one glyph, a one-entry char map, a Fable 2 .tex header, blank texels.</summary>
-	private static Engine_BitmapFont Fable2Font(int width, int height, int lineHeight,
+	internal static Engine_BitmapFont Fable2Font(int width, int height, int lineHeight,
 		float u0, float v0, float u1, float v1, int drawWidth)
 	{
 		var d = new byte[25 + 22 + 4 + 2 + 88 + width * height / 2];

@@ -947,6 +947,7 @@ public sealed class Engine_BgfDocument
 		BgfSlide? best = null;
 		int bestHidden = int.MaxValue;
 		float bestDisplacement = float.MaxValue;
+		var pose = new Dictionary<uint, float>();
 
 		foreach (BgfSlide s in owned)
 		{
@@ -965,7 +966,7 @@ public sealed class Engine_BgfDocument
 				// and an activated track where it ends — `Outro` commands the menu on canvas at
 				// -400 and runs it to -800; `on` commands the dialog to opacity 0 and runs it
 				// to 100.
-				var pose = new Dictionary<uint, float>();
+				pose.Clear();
 				foreach (BgfAttribute a in e.Commands)
 				{
 					if (a.Type == BgfValueType.Float)

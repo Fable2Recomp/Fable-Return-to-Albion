@@ -212,6 +212,9 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
   // container at V+3412: sorted 24-byte nodes from `*(list+4)` to `*(list+8)`, node+0 the
   // object tag, node+12..+16 the object pointer array (`sub_82A8B998`, `sub_821D4F60`).
   // Tag 46 = texture holder (`sub_82A41680`: +80 box).
+  // Every listed holder is asked every frame: a new holder takes the slot of a finished one, so
+  // an unchanged array says nothing about its boxes, and an ambusher whose box is never answered
+  // (disc `sub_821B6668` hides it until its textures are in) fights and dies invisible.
   const auto load32 = [base](uint32_t at) {
     uint32_t raw;
     std::memcpy(&raw, base + at, sizeof(raw));
@@ -249,20 +252,6 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
     return;
   }
 
-  struct Tag46ViewCache {
-    uint32_t nodes_begin = 0u;
-    uint32_t nodes_end = 0u;
-    uint64_t objects_sig = 0u;
-    bool all_satisfied = false;
-  };
-  static std::unordered_map<uint32_t, Tag46ViewCache> s_tag46_cache;
-  static uint32_t s_tag46_epoch = 0u;
-  const uint32_t cur_epoch = g_light_draw_epoch.load(std::memory_order_acquire);
-  if (cur_epoch != s_tag46_epoch) {
-    s_tag46_epoch = cur_epoch;
-    s_tag46_cache.clear();
-  }
-
   for (uint32_t slot = table_begin; slot + 4u <= table_end; slot += 4u) {
     const uint32_t view = load32(slot);
     if (!plausible(view)) {
@@ -285,23 +274,6 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
       continue;
     }
 
-    uint64_t obj_sig = 0ull;
-    for (uint32_t node = nodes_begin; node + 24u <= nodes_end; node += 24u) {
-      if (load32(node) == 46u) {
-        const uint32_t objects_begin = load32(node + 12u);
-        const uint32_t objects_end = load32(node + 16u);
-        obj_sig = (obj_sig * 1315423911ull) ^
-                  (static_cast<uint64_t>(objects_begin) << 32) ^ objects_end;
-      }
-    }
-
-    Tag46ViewCache& view_cache = s_tag46_cache[view];
-    if (view_cache.all_satisfied && view_cache.nodes_begin == nodes_begin &&
-        view_cache.nodes_end == nodes_end && view_cache.objects_sig == obj_sig) {
-      continue;
-    }
-
-    bool view_all_satisfied = true;
     for (uint32_t node = nodes_begin; node + 24u <= nodes_end; node += 24u) {
       if (load32(node) != 46u) {
         continue;
@@ -310,7 +282,6 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
       const uint32_t objects_begin = load32(node + 12u);
       const uint32_t objects_end = load32(node + 16u);
       if (!plausible(objects_begin) || objects_end < objects_begin) {
-        view_all_satisfied = false;
         continue;
       }
       if ((objects_end - objects_begin) / 4u > kMaxObjects) {
@@ -319,7 +290,6 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
                       "torn-read ceiling — SKIPPED, those textures stay unready (#{})",
                       view, (objects_end - objects_begin) / 4u, kMaxObjects, refused_objects);
         }
-        view_all_satisfied = false;
         continue;
       }
 
@@ -331,7 +301,6 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
 
         const uint32_t box = load32(holder + 80u);
         if (!plausible(box)) {
-          view_all_satisfied = false;
           continue;
         }
         if (load32(box + 8u) == 0u) {
@@ -340,10 +309,6 @@ REX_EXTERN(rex_lhRenderer_DrawScene) {
         }
       }
     }
-    view_cache.nodes_begin = nodes_begin;
-    view_cache.nodes_end = nodes_end;
-    view_cache.objects_sig = obj_sig;
-    view_cache.all_satisfied = view_all_satisfied;
   }
 
   if (frames % 300u == 1u) {

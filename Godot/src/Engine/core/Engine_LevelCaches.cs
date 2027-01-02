@@ -23,11 +23,22 @@ public static class Engine_LevelCaches
 	/// <summary>Default cross-region texture cache budget in MB when <c>region_cache_budget_mb</c> is unset.</summary>
 	public static int ResolveDefaultRegionCacheBudgetMb(bool isD3d12) => isD3d12 ? 256 : 512;
 
+	/// <summary>
+	/// The texture bytes to keep for the next region: at most <paramref name="budgetMb"/>, and no more
+	/// than what the standing region left free of the graphics memory the system grants this process
+	/// (<paramref name="videoMemoryFree"/>, null where it does not say). Past that grant the system moves
+	/// memory to RAM, and what it picks can be the screen's own buffers, which are then drawn from
+	/// there until something rebuilds them.
+	/// </summary>
+	public static long ResolveRegionCacheBudgetBytes(int budgetMb, long? videoMemoryFree) =>
+		System.Math.Min(System.Math.Max(0, budgetMb) * 1024L * 1024L, videoMemoryFree ?? long.MaxValue);
+
 	/// <summary>Drops every region-scoped cache. Idempotent.</summary>
-	public static void ReleaseRegion() => ReleaseRegion(Engine_MemoryTier.IsLowRam);
+	/// <param name="videoMemoryFree">The graphics memory still free while the region stood, null if unknown.</param>
+	public static void ReleaseRegion(long? videoMemoryFree = null) => ReleaseRegion(Engine_MemoryTier.IsLowRam, videoMemoryFree);
 
 	/// <summary>Drops every region-scoped cache, also permitting an actual desktop Godot lifecycle fixture.</summary>
-	internal static void ReleaseRegion(bool lowRamClear)
+	internal static void ReleaseRegion(bool lowRamClear, long? videoMemoryFree = null)
 	{
 		// Materials and prop meshes pin underlying textures and hold 64 KB-aligned D3D12 buffers,
 		// so clear them unconditionally while retaining only hot raw textures within budget.
@@ -58,7 +69,8 @@ public static class Engine_LevelCaches
 				budgetMb = defaultBudgetMb;
 			}
 
-			if (budgetMb <= 0)
+			long budgetBytes = ResolveRegionCacheBudgetBytes(budgetMb, videoMemoryFree);
+			if (budgetBytes <= 0)
 			{
 				fullTextureClear = true;
 				Refii.Textures.Engine_TexLibrary.Clear();
@@ -66,7 +78,7 @@ public static class Engine_LevelCaches
 			else
 			{
 				fullTextureClear = false;
-				Refii.Textures.Engine_TexLibrary.TrimToBudget((long)budgetMb * 1024L * 1024L);
+				Refii.Textures.Engine_TexLibrary.TrimToBudget(budgetBytes);
 			}
 		}
 		Refii.Level.Engine_LevelFx.ClearCaches();
@@ -100,6 +112,7 @@ public static class Engine_LevelCaches
 		{
 			Refii.Hero.Engine_HeroTextureMorph.TrimRegionTextures(retainCap: 32);
 		}
+		Refii.Ui.Engine_UiPresentationHost.ReleaseRegionTextures();
 		Refii.Physics.Engine_ClothPieces.Invalidate();
 		Refii.Lighting.Engine_LevelBakedLighting.ReleaseRegionReferences();
 		Refii.Level.Engine_TreeCards.Forget();

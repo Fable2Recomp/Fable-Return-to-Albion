@@ -19,7 +19,9 @@ namespace Refii.Animations;
 ///
 /// Only a re-time snaps: an error past <see cref="RestartSeconds"/> is a new position the guest
 /// put the clip at (`sub_82200F60` SetTime), not drift; so is a stated cut (`sub_822B4970` writes
-/// previous and current the same) and the first sight of a clip.
+/// previous and current the same) and the first sight of a clip. A one-shot clip that runs forward
+/// that far within one tick, its previous time still the last stated one, is not a re-time: the
+/// guest draws the whole way there across the tick, and so does the playhead.
 /// </remarks>
 public sealed class Engine_ClipPlayhead
 {
@@ -62,6 +64,9 @@ public sealed class Engine_ClipPlayhead
 	private double _stamp;
 	private double _length;
 	private bool _loop;
+
+	/// <summary>The tick a stated leap arrives on its current time; NaN while none is running.</summary>
+	private double _leapEnd = double.NaN;
 
 	/// <summary>Re-times taken (first sights and cuts excluded); run total, for the debug channel.</summary>
 	public static long Restarts;
@@ -138,6 +143,12 @@ public sealed class Engine_ClipPlayhead
 			setTimeCut = true;
 		}
 
+		bool continues = Started && !cut && !_loop && System.Math.Abs(previous - _current) < 1e-4;
+		if (current != _current)
+		{
+			_leapEnd = double.NaN;
+		}
+
 		double step;
 		if ((!Started || (!_loop && System.Math.Abs(_current) > 1e-4)) && !cut && rawPrevious == 0.0 && current > 1.5 / TicksPerSecond)
 		{
@@ -156,8 +167,16 @@ public sealed class Engine_ClipPlayhead
 			step = Gap(current - previous) / span;
 			if (!(step >= -RestartSeconds) || step >= RestartSeconds)
 			{
+				if (continues && step > 0.0)
+				{
+					_leapEnd = stamp;
+				}
+				else
+				{
+					cut = true;
+				}
+
 				step = 0.0;
-				cut = true;
 			}
 			else if (setTimeCut && step > 0.0 && step < 0.75 / TicksPerSecond && Rate > 0.1)
 			{
@@ -170,7 +189,7 @@ public sealed class Engine_ClipPlayhead
 		_current = current;
 		_stamp = stamp;
 		Rate = step * TicksPerSecond;
-		if (!Started || cut)
+		if (!Started || (cut && double.IsNaN(_leapEnd)))
 		{
 			Time = Reference(drawTick);
 			Error = 0.0;
@@ -188,7 +207,18 @@ public sealed class Engine_ClipPlayhead
 			return Time;
 		}
 
-		Time += Rate / TicksPerSecond * Refii.Core.Engine_DrawAdvance.Ticks(seconds, Refii.Entities.Engine_DrawnFrame.NowUsec, drawTick);
+		double ticks = Refii.Core.Engine_DrawAdvance.Ticks(seconds, Refii.Entities.Engine_DrawnFrame.NowUsec, drawTick);
+
+		if (AdvanceLeap(ticks, drawTick))
+		{
+			return Time;
+		}
+
+		if (!ReferenceHeld(drawTick))
+		{
+			Time += Rate / TicksPerSecond * ticks;
+		}
+
 		double error = Gap(Reference(drawTick) - Time);
 		Error = error;
 		if (System.Math.Abs(error) > RestartSeconds)
@@ -211,12 +241,44 @@ public sealed class Engine_ClipPlayhead
 		return Time;
 	}
 
+	/// <summary>
+	/// Moves a stated leap on by <paramref name="ticks"/>, so that it arrives on the guest's current
+	/// time at the tick that stated it. False when none is running.
+	/// </summary>
+	private bool AdvanceLeap(double ticks, double drawTick)
+	{
+		if (double.IsNaN(_leapEnd))
+		{
+			return false;
+		}
+
+		double remaining = _leapEnd - drawTick + ticks;
+		if (remaining > ticks)
+		{
+			Time += (_current - Time) * ticks / remaining;
+		}
+		else
+		{
+			Time = _current;
+			_leapEnd = double.NaN;
+		}
+
+		Error = 0.0;
+		return true;
+	}
+
 	/// <summary>Moves the playhead by one drawn frame at the last stated rate, unsteered.</summary>
 	public double Freewheel(double seconds, double drawTick)
 	{
 		if (Started && !Refii.Core.Engine_StatedPause.Latched)
 		{
-			Time += Rate / TicksPerSecond * Refii.Core.Engine_DrawAdvance.Ticks(seconds, Refii.Entities.Engine_DrawnFrame.NowUsec, drawTick);
+			double ticks = Refii.Core.Engine_DrawAdvance.Ticks(seconds, Refii.Entities.Engine_DrawnFrame.NowUsec, drawTick);
+			if (AdvanceLeap(ticks, drawTick))
+			{
+				return Time;
+			}
+
+			Time += Rate / TicksPerSecond * ticks;
 			if (!_loop && _length > 0.0 && Time >= _length)
 			{
 				Time = _length;
@@ -317,6 +379,8 @@ public sealed class Engine_ClipPlayhead
 		double alpha = System.Math.Clamp(drawTick - (_stamp - 1.0), -1.0, MaxLeadTicks);
 		return _previous + ((_current - _previous) * alpha);
 	}
+
+	private bool ReferenceHeld(double drawTick) => drawTick - (_stamp - 1.0) >= MaxLeadTicks;
 
 	/// <summary>A difference of clip times, the short way round a loop.</summary>
 	private double Gap(double gap)

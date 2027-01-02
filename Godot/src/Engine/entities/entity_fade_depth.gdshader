@@ -4,7 +4,7 @@ shader_type spatial;
 // passes skip the alpha, so only the entity's nearest surface blends over what is behind it.
 // Godot moves a faded instance (GeometryInstance3D.Transparency) out of the depth pre-pass, so every
 // layer of the body blended — skin through the coat, the far leg through the near one. This
-// overlay, drawn first in the transparent pass (render priority -128), puts the depth back.
+// overlay, drawn between the world's cutouts and the body (Engine_FadedCutouts), puts the depth back.
 render_mode unshaded, blend_add, depth_draw_always, cull_disabled, shadows_disabled, fog_disabled;
 
 void fragment() {

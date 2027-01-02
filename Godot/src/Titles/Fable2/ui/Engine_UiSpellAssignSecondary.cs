@@ -425,7 +425,7 @@ public sealed partial class Engine_UiSpellAssign
 			picture = ResolveTexture?.Invoke(texture.Replace('/', '\\'));
 		}
 
-		if (picture is null || node.MaterialOverride is not ShaderMaterial material)
+		if (picture is null || Engine_UiSceneBuilder.EnsureOwnedMaterial(node) is not { } material)
 		{
 			node.Visible = false;
 			return;

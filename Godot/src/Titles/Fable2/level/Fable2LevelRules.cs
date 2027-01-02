@@ -3,19 +3,19 @@ namespace Refii.Titles.Fable2;
 using Refii.Level;
 
 /// <summary>
-/// Fable 2's own level rules, by its level names: which vistas show an open ocean, and the
+/// Fable 2's own level rules, by its level names: which shores the surf breaks on, and the
 /// weather its story fixes in place (the childhood snow, Rookridge's rain, Knothole's seasons,
 /// the demon doors' realms).
 /// </summary>
 public static class Fable2LevelRules
 {
     /// <summary>
-    /// Whether a level features an open coastal ocean horizon that should receive the vista ocean sheet.
+    /// Whether a level's <c>VistaOcean</c> sheet should receive coastal beach rollers and wave-synced surf foam.
     /// Inland cities (e.g. Bowerstone Market/Slums), inland landscapes (Brightwood, Bower Lake, Fairfax,
-    /// Oakfield), and enclosed dungeons/caves do not feature an ocean horizon and must not receive the 5.7 km sheet,
-    /// which would otherwise slice through topography and flood low-lying streets and valleys.
+    /// Oakfield), and enclosed dungeons/caves see the sea at most in the distance, so theirs stays calm.
+    /// Authored inland/marsh <c>WaterBody</c> meshes always keep <c>coastal_surf = false</c> so marshes and lakes stay calm.
     /// </summary>
-    public static bool AllowsVistaOcean(LevelEntry level)
+    public static bool AllowsCoastalSurf(LevelEntry level)
     {
         string path = (level.LevelPath ?? string.Empty).ToLowerInvariant().Replace('\\', '/');
         string name = (level.Name ?? string.Empty).ToLowerInvariant();
@@ -65,12 +65,6 @@ public static class Fable2LevelRules
                name.Contains("westcliff") ||
                name.Contains("wraithmarsh");
     }
-
-    /// <summary>
-    /// Whether a level's <c>VistaOcean</c> sheet should receive coastal beach rollers and wave-synced surf foam.
-    /// Authored inland/marsh <c>WaterBody</c> meshes always keep <c>coastal_surf = false</c> so marshes and lakes stay calm.
-    /// </summary>
-    public static bool AllowsCoastalSurf(LevelEntry level) => AllowsVistaOcean(level);
 
     /// <summary>The weather Fable 2 fixes for a level, or null to leave it to the shell's rules.</summary>
     public static DynamicWeatherRule? WeatherRule(LevelEntry level)

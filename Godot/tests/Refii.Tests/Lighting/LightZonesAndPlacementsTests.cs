@@ -177,68 +177,53 @@ public class LightZonesAndPlacementsTests
     }
 
     [TestCase]
-    public void ResolvePropZone_SeparatesMarketStallsAndBuildingExteriorsFromInteriors()
+    public void ResolvePropZone_KeepsABuildingsOwnZoneExceptOnItsFacade()
+    {
+        const uint record = 0x830D537Fu;
+        const uint building = 0x030D537Fu;
+        const uint caravan = 0x11111111u;
+        const uint facade = 0x22222222u;
+        const uint room = 0x33333333u;
+        uint[] parts = [facade, room];
+        uint[] interiors = [room];
+
+        AssertThat(Engine_LightZones.ResolvePropZone(record, building, caravan, [], [])).IsEqual(building);
+        AssertThat(Engine_LightZones.ResolvePropZone(record, building, room, parts, interiors)).IsEqual(building);
+        AssertThat(Engine_LightZones.ResolvePropZone(record, building, facade, parts, interiors))
+            .IsEqual(Engine_ClassicZones.Outdoors);
+    }
+
+    [TestCase]
+    public void ZonedShell_IsLitByTheSunAndItsOwnLampsButNotByStreetLamps()
     {
         System.Environment.SetEnvironmentVariable("REFII_LIGHTING_MODEL", "modern");
-        const uint buildingRecord = 0x830D537Fu;
-        const uint buildingRawZone = 0x030D537Fu;
+        bool interior = Engine_LightingFrame.CurrentInterior;
+        try
+        {
+            Engine_LightingFrame.CurrentInterior = false;
+            const uint building = 0x030D537Fu;
+            foreach (uint layers in new[] { Engine_ReflectionLayer.ReflectedLayers, Engine_LevelLights.LampHostLayerMask })
+            {
+                uint shell = Engine_LightZones.ZonedShell(layers, building);
+                AssertThat(shell & Engine_LevelLighting.OutdoorSunCullMask).IsNotEqual(0u);
+                AssertThat(shell & Engine_LevelLighting.ResolveSunShadowCasterMask(true, true)).IsNotEqual(0u);
+                AssertThat(shell & Engine_LightZones.IndoorCullMask).IsNotEqual(0u);
+                AssertThat(shell & Engine_LightZones.OutdoorCullMask).IsEqual(0u);
+                AssertThat(shell & Engine_ReflectionLayer.Mask).IsEqual(layers & Engine_ReflectionLayer.Mask);
+                AssertThat(Engine_LightZones.IsEnclosed(shell)).IsFalse();
 
-        // 1. Open market stall (CECBuilding with 0 interior meshes) stays in Outdoors (1).
-        uint stallZone = Engine_LightZones.ResolvePropZone(
-            buildingRecord,
-            buildingRawZone,
-            "Art/Environment/Shared assets/ShopClutter/dotXSI/ESA_Shop_MarketStall_Gifts/ESA_Shop_MarketStall_Gifts.mdl",
-            interiorMeshCount: 0);
-        AssertThat(stallZone).IsEqual(Engine_ClassicZones.Outdoors);
-        AssertThat(Engine_LightZones.Zoned(Engine_LevelLights.LampHostLayerMask, stallZone))
-            .IsEqual(Engine_LevelLights.LampHostLayerMask);
+                uint room = Engine_LightZones.Zoned(layers, building);
+                AssertThat(room & Engine_LevelLighting.OutdoorSunCullMask).IsEqual(0u);
+                AssertThat(Engine_LightZones.IsEnclosed(room)).IsTrue();
 
-        // 2. Enclosed building's exterior mesh stays in Outdoors (1) so streetlights illuminate facades
-        //    and indoor lights do not bleed onto exterior walls.
-        uint exteriorZone = Engine_LightZones.ResolvePropZone(
-            buildingRecord,
-            buildingRawZone,
-            "Art/Environment/Regions/Bowerstone/Buildings/dotXSI/BS_TownHouse_01/BS_TownHouse_01_exterior.mdl",
-            interiorMeshCount: 1);
-        AssertThat(exteriorZone).IsEqual(Engine_ClassicZones.Outdoors);
-        uint defaultOutdoorLayers = 1u | Engine_LevelLights.EntityCasterLayerMask;
-        AssertThat(Engine_LightZones.Zoned(defaultOutdoorLayers, exteriorZone))
-            .IsEqual(defaultOutdoorLayers);
-
-        // 3. Enclosed building's interior mesh keeps the building's indoor zone and trades bit 1 for IndoorMask
-        //    (and EntityCasterLayerMask for IndoorEntityCasterMask so indoor movers pair with indoor lights).
-        Engine_LightingFrame.CurrentInterior = false;
-        uint interiorZone = Engine_LightZones.ResolvePropZone(
-            buildingRecord,
-            buildingRawZone,
-            "Art/Environment/Regions/Bowerstone/Buildings/dotXSI/BS_TownHouse_01/BS_TownHouse_01_interior.mdl",
-            interiorMeshCount: 1);
-        AssertThat(interiorZone).IsEqual(buildingRawZone);
-        AssertThat(Engine_LightZones.Zoned(defaultOutdoorLayers, interiorZone))
-            .IsEqual(Engine_LightZones.IndoorMask | Engine_LevelLights.IndoorEntityCasterMask);
-
-        // 3b. An indoor lamp-host fixture (e.g. tavern chandelier or wall oil lamp) trades LampHostLayerMask
-        //     for IndoorLampHostMask and never receives IndoorMask, so it is lit by indoor lights without
-        //     casting shadows onto itself.
-        AssertThat(Engine_LightZones.Zoned(Engine_LevelLights.LampHostLayerMask, interiorZone))
-            .IsEqual(Engine_LightZones.IndoorLampHostMask);
-
-        // 4. Single-mesh enclosed CECBuilding chamber in an interior level (e.g. Guild Hall 0x020599CE)
-        //    retains its building zone rather than being demoted to Outdoors, and Zoned() leaves layers intact.
-        Engine_LightingFrame.CurrentInterior = true;
-        const uint guildHallRecord = 0x820599CEu;
-        const uint guildHallZone = 0x020599CEu;
-        uint chamberZone = Engine_LightZones.ResolvePropZone(
-            guildHallRecord,
-            guildHallZone,
-            "Art/Environment/Regions/Caves/ThagsCave/ThagsCave_GuildHall.mdl",
-            interiorMeshCount: 0,
-            isLampHost: false);
-        AssertThat(chamberZone).IsEqual(guildHallZone);
-        AssertThat(Engine_LightZones.Zoned(defaultOutdoorLayers, chamberZone))
-            .IsEqual(defaultOutdoorLayers);
-        Engine_LightingFrame.CurrentInterior = false;
-        System.Environment.SetEnvironmentVariable("REFII_LIGHTING_MODEL", null);
+                AssertThat(Engine_LightZones.ZonedShell(layers, Engine_ClassicZones.Outdoors)).IsEqual(layers);
+            }
+        }
+        finally
+        {
+            Engine_LightingFrame.CurrentInterior = interior;
+            System.Environment.SetEnvironmentVariable("REFII_LIGHTING_MODEL", null);
+        }
     }
 
     [TestCase]
@@ -1909,6 +1894,52 @@ public class LightZonesAndPlacementsTests
         finally
         {
             Engine_LevelFx.ClearCaches();
+        }
+    }
+
+    [TestCase]
+    [RequireGodotRuntime]
+    public void Pump_ZonesEveryLampOfARegionEnteredLongAfterTheGameStarted()
+    {
+        const uint building = 0x00ABCDEFu;
+        uint[] records = { 0x91000001u, 0x91000002u, 0x91000003u };
+        var lamps = new List<OmniLight3D>();
+        try
+        {
+            Engine_LightZones.Clear();
+            Engine_ClassicZones.Clear();
+            Engine_GuestFrame.Publish(0u);
+            for (int i = 0; i < 2000; i++)
+            {
+                Engine_LightZones.Pump();
+            }
+
+            foreach (uint record in records)
+            {
+                var lamp = new OmniLight3D();
+                lamps.Add(lamp);
+                Engine_LightZones.AddLight(lamp, record);
+                Engine_ClassicZones.NoteStaticZone(record, 0u, building, building);
+            }
+
+            for (int i = 0; i < 240; i++)
+            {
+                Engine_LightZones.Pump();
+            }
+
+            foreach (OmniLight3D lamp in lamps)
+            {
+                AssertThat(lamp.LightCullMask).IsEqual(Engine_LightZones.IndoorCullMask);
+            }
+        }
+        finally
+        {
+            Engine_LightZones.Clear();
+            Engine_ClassicZones.Clear();
+            foreach (OmniLight3D lamp in lamps)
+            {
+                lamp.Free();
+            }
         }
     }
 }

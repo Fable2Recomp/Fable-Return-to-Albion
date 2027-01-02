@@ -442,7 +442,7 @@ public partial class UiStudioSettingsView : VBoxContainer
 
 		// The options screen's own page switches and placements with no list row picked (Page1,
 		// its contents on the leaf), as the game stands them, then the host page over them.
-		_book.HostActive = Engine_UiDetailPages.Active(screen, null);
+		_book.HostActive = Engine_UiDetailPages.Active(screen, null, default);
 		_book.HostOpacity = Engine_UiDetailPages.Opacities(screen, null);
 		_book.HostPositions = Engine_UiDetailPages.Positions(screen, default, null);
 		_book.HostRotations = Engine_UiDetailPages.Rotations(screen, null);

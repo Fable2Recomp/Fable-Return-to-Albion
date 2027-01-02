@@ -66,8 +66,8 @@ public class ModValidateTests
         // (Blades + and Fireball + Force Push have none).
         var expected = new Dictionary<string, int>
         {
-            ["cheat_menu"] = 2, ["first_person"] = 4, ["health_bars"] = 3, ["hotbar"] = 6, ["minimap"] = 4,
-            ["portal_gun"] = 5, ["quicksave"] = 2, ["quickslots"] = 5, ["satchel"] = 2, ["skate"] = 2,
+            ["cheat_menu"] = 2, ["first_person"] = 4, ["health_bars"] = 3, ["hotbar"] = 6, ["lasting_impressions"] = 1,
+            ["minimap"] = 4, ["portal_gun"] = 5, ["put_the_chair_down"] = 1, ["quicksave"] = 2, ["quickslots"] = 5, ["satchel"] = 2, ["seen_it_all"] = 1, ["skate"] = 2,
             ["souls_combat"] = 5, ["spell_weaving"] = 20, ["toggle_sprint"] = 3,
         };
         AssertThat(Directory.GetDirectories(Path.Combine(root, "Fable2", "mods-src")).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray())

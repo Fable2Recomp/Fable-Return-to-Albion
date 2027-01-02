@@ -206,6 +206,24 @@ if(REFII_BUILD_TOOLS)
     )
     refii_stage_windows_runtime_dlls(refii-luac32)
 
+    # The game's Lua as a program, for the tests that run a script (LuaRun.cs).
+    add_executable(refii-lua32
+        ${REFII_LUA_ROOT}/src/tools/luadec/lua32_main.cpp
+    )
+    target_include_directories(refii-lua32 PRIVATE ${REFII_LUA_ROOT}/thirdparty/lua512/src)
+    if(MSVC)
+        target_compile_options(refii-lua32 PRIVATE /w)
+    else()
+        target_compile_options(refii-lua32 PRIVATE -w)
+    endif()
+    set_target_properties(refii-lua32 PROPERTIES
+        OUTPUT_NAME refii-lua32
+        CXX_STANDARD 23
+        CXX_STANDARD_REQUIRED ON
+        RUNTIME_OUTPUT_DIRECTORY "${REFII_TOOL_OUTPUT_DIR}"
+    )
+    refii_stage_windows_runtime_dlls(refii-lua32)
+
     # The decompiler on its own: one chunk to Lua text or a listing.
     add_executable(refii-luadec
         ${REFII_LUA_ROOT}/src/tools/luadec/luadec_main.cpp

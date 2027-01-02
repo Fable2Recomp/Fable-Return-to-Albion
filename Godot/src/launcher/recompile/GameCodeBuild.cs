@@ -339,13 +339,12 @@ public static class GameCodeBuild
 	/// <returns>Planned worker count of at least 1.</returns>
 	public static int JobCount()
 	{
-		Driver? driver = ActiveDriver;
-		int cores = driver?.ProcessorCountOverride ?? Environment.ProcessorCount;
-		long availableMemory = driver?.AvailableMemoryBytesOverride != null
-			? driver.AvailableMemoryBytesOverride()
-			: CompileScheduler.AvailableMemoryBytes();
-		return CompileScheduler.PlanDesktopJobs(cores, availableMemory, UseAllCores);
+		int cores = ActiveDriver?.ProcessorCountOverride ?? Environment.ProcessorCount;
+		return CompileScheduler.PlanDesktopJobs(cores, AvailableMemory(), UseAllCores);
 	}
+
+	private static long AvailableMemory() =>
+		ActiveDriver?.AvailableMemoryBytesOverride?.Invoke() ?? CompileScheduler.AvailableMemoryBytes();
 
 	public readonly record struct Progress(string Status, float Fraction);
 
@@ -3587,6 +3586,23 @@ public static class GameCodeBuild
 				0.40f + 0.55f * Math.Clamp((float)done / total, 0.0f, 1.0f)));
 		}
 
+		// The jobs were planned from the memory free now; a game or browser opened during the build
+		// can take it. One compiler may always run, so the build keeps moving.
+		int compiling = 0;
+		bool TryStartUnit()
+		{
+			lock (failureLock)
+			{
+				if (compiling > 0 && !CompileScheduler.HasRoomForDesktopJob(AvailableMemory()))
+				{
+					return false;
+				}
+
+				compiling++;
+				return true;
+			}
+		}
+
 		using var gate = new SemaphoreSlim(jobs);
 		var running = new List<Task>(dispatchOrder.Count);
 
@@ -3603,8 +3619,14 @@ public static class GameCodeBuild
 
 				await control.WaitWhilePausedAsync(cancellation).ConfigureAwait(false);
 				await gate.WaitAsync(cancellation).ConfigureAwait(false);
+				bool started = false;
 				try
 				{
+					while (!(started = TryStartUnit()))
+					{
+						await Task.Delay(CompileScheduler.MemoryRecheckMilliseconds, cancellation).ConfigureAwait(false);
+					}
+
 					lock (failureLock)
 					{
 						if (failure.Length != 0)
@@ -3703,6 +3725,14 @@ public static class GameCodeBuild
 				}
 				finally
 				{
+					if (started)
+					{
+						lock (failureLock)
+						{
+							compiling--;
+						}
+					}
+
 					gate.Release();
 					if (isWarmupProbe)
 					{
@@ -4229,7 +4259,7 @@ public static class GameCodeBuild
 				return (-1, LogResult(-1, "could not start " + executable));
 			}
 
-			control.Attach(process);
+			control.Attach(process, belowNormal: !UseAllCores);
 			Task<string> output = process.StandardOutput.ReadToEndAsync();
 			Task<string> errors = process.StandardError.ReadToEndAsync();
 			try

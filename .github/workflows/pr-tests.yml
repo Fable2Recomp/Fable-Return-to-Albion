@@ -104,6 +104,8 @@ jobs:
             _luadec_obj/luadec_oracle.o \
             _luadec_obj/luadec_chunk.o \
             _luadec_obj/luadec.o
+          g++ -std=c++23 -O2 -w -I"$LUADEC_DIR" -I"$LUA512_INC" \
+            "$LUADEC_DIR/lua32_main.cpp" -o out/build/pr-tests/tools/refii-lua32
           rm -rf _luadec_obj
 
       - name: Run Refii.Tests

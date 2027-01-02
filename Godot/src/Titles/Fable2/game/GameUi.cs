@@ -1577,7 +1577,7 @@ public partial class GameUi : Node, IGameTitleUi
 				// list level last put them.
 				pageBook.HostPositions =
 					Engine_UiDetailPages.Positions(state.ScreenId, pageSliders, pageRow);
-				pageBook.HostActive = Engine_UiDetailPages.Active(state.ScreenId, pageRow);
+				pageBook.HostActive = Engine_UiDetailPages.Active(state.ScreenId, pageRow, default);
 				pageBook.HostOpacity = Engine_UiDetailPages.Opacities(state.ScreenId, pageRow);
 				pageBook.HostRotations = Engine_UiDetailPages.Rotations(state.ScreenId, pageRow);
 				pageBook.HostTints = Engine_UiDetailPages.Tints(state.ScreenId, pageRow);
@@ -1629,7 +1629,7 @@ public partial class GameUi : Node, IGameTitleUi
 				_books.Book(state.ScreenId) is { } bladeBook)
 			{
 				bladeBook.HostActive = Engine_UiDetailPages.Active(
-					state.ScreenId, _screenMenu?.Script.Highlighted);
+					state.ScreenId, _screenMenu?.Script.Highlighted, default);
 				bladeBook.HostPositions = Engine_UiDetailPages.Positions(
 					state.ScreenId, default, _screenMenu?.Script.Highlighted);
 			}
@@ -1718,7 +1718,7 @@ public partial class GameUi : Node, IGameTitleUi
 				abilityBook.HostPositions =
 					Engine_UiDetailPages.Positions(state.ScreenId, sliders, _screenMenu?.Script.Highlighted, hero);
 				abilityBook.HostActive =
-					Engine_UiDetailPages.Active(state.ScreenId, _screenMenu?.Script.Highlighted);
+					Engine_UiDetailPages.Active(state.ScreenId, _screenMenu?.Script.Highlighted, hero);
 				// The opacity claims ride here too: this path marks the frame filled, so the owned
 				// screen driver that also sets them stands down, and without this line no item
 				// book ever received one (the clothing footer, the shop's front-page parchment).
@@ -4271,6 +4271,16 @@ public partial class GameUi : Node, IGameTitleUi
 	private System.Collections.Generic.List<string>? _hudWarmPaths;
 	private int _hudWarmCursor;
 
+	/// <summary>
+	/// Whether a UI texture is worth decoding under the load cover, ahead of its first use: the
+	/// HUD's and the menus' small art. The texture cache keeps what it loads, so the full-size
+	/// pictures (maps, loading screens) wait until one is shown.
+	/// </summary>
+	internal static bool WarmsForHud(string path) =>
+		path.StartsWith("art\\gui\\", System.StringComparison.OrdinalIgnoreCase) &&
+		!path.StartsWith("art\\gui\\frontend", System.StringComparison.OrdinalIgnoreCase) &&
+		!Engine_UiTextureCache.IsShownAlone(path);
+
 	private void WarmHudTexturesIncremental()
 	{
 		if (_presentation?.TextureNames is not { } names)
@@ -4283,8 +4293,7 @@ public partial class GameUi : Node, IGameTitleUi
 			_hudWarmPaths = new System.Collections.Generic.List<string>(160);
 			foreach (string path in names.Entries.Values)
 			{
-				if (path.StartsWith("art\\gui\\", System.StringComparison.OrdinalIgnoreCase) &&
-					!path.StartsWith("art\\gui\\frontend", System.StringComparison.OrdinalIgnoreCase))
+				if (WarmsForHud(path))
 				{
 					_hudWarmPaths.Add(path);
 				}
@@ -5456,6 +5465,8 @@ public partial class GameUi : Node, IGameTitleUi
 	/// The highlighted outfit is tried on it through the pump (`Inventory:tryon`, the mechanism
 	/// the guest's own dye mode uses on highlight), and put back on leaving the outfit rows.
 	/// Single garments keep the item-alone view. Null when the row is not an outfit.
+	/// A row with nothing of its own to show (a None row, a heading) stands the mannequin in the
+	/// hero's clothes, as the original does on every row (<see cref="Mannequin"/>).
 	/// </summary>
 	private Fable2Bridge.UiPreviewObject? OutfitTryOn(Engine_UiExpandableMenu.Item? row)
 	{
@@ -5476,18 +5487,21 @@ public partial class GameUi : Node, IGameTitleUi
 
 		_triedOn = record;
 		_triedOnBody = body;
-		if (record == 0u || body == 0u)
-		{
-			return null;
-		}
+		return record == 0u ? null : Mannequin();
+	}
 
-		uint mannequin = body;
+	/// <summary>The clothing screen's mannequin as it stands dressed; null while none is filed.</summary>
+	private static Fable2Bridge.UiPreviewObject? Mannequin()
+	{
+		uint body = Engine_UiPreviewFigures.Entity(Engine_UiPreviewFigures.Clothing);
 
-		// Turned a quarter to face the viewer, as the co-op body is: the composed body's
-		// forward is +X. The scale is the panel's fit of a standing figure.
-		return new Fable2Bridge.UiPreviewObject(
-			EquipmentScreenId, 0u, mannequin, Vector3.Zero,
-			new Vector3(0f, Mathf.Pi / 2f, 0f), MannequinScale, 0);
+		// Turned half round to face the viewer: the composed body's forward is -Z. The scale is
+		// the panel's fit of a standing figure.
+		return body == 0u
+			? null
+			: new Fable2Bridge.UiPreviewObject(
+				EquipmentScreenId, 0u, body, Vector3.Zero,
+				new Vector3(0f, Mathf.Pi, 0f), MannequinScale, 0);
 	}
 
 	/// <summary>The outfit record last tried on the mannequin; 0 = the hero's own clothes.</summary>
@@ -5570,6 +5584,11 @@ public partial class GameUi : Node, IGameTitleUi
 			if (spinning is null && provider == Fable2PageProviders.ItemBook)
 			{
 				spinning = Engine_UiItemPage.Preview(up, menu.Script.Highlighted);
+			}
+
+			if (spinning is null && up == EquipmentScreenId)
+			{
+				spinning = Mannequin();
 			}
 		}
 
@@ -6031,7 +6050,7 @@ public partial class GameUi : Node, IGameTitleUi
 			upId, row,
 			default, default, default, default,
 			book.Book?.Strings, optionsPageOpen: false);
-		book.HostActive = Engine_UiDetailPages.Active(upId, row);
+		book.HostActive = Engine_UiDetailPages.Active(upId, row, default);
 		book.HostOpacity = Engine_UiDetailPages.Opacities(upId, row);
 		book.HostTints = Engine_UiDetailPages.Tints(upId, row);
 		book.HostPositions = Engine_UiDetailPages.Positions(upId, default, row);
@@ -9724,6 +9743,9 @@ public partial class GameUi : Node, IGameTitleUi
 
 	/// <summary>The video player, so an embedded movie can be drawn into the element hosting it.</summary>
 	public GameVideo? Video { get; set; }
+
+	/// <summary>`gui_normal`, the font the guest measures and draws its movie captions in.</summary>
+	public UiFont? MovieCaptionFont => _presentation?.Fonts?.Get(UiFontBucket.Normal);
 
 	/// <summary>Element ordinals currently hosting a movie, per presentation address.</summary>
 	private readonly System.Collections.Generic.Dictionary<uint, int> _movieSlots = new();

@@ -28,6 +28,34 @@ namespace Refii.Tests.Recompile;
 public sealed class GameCodeBuildFeatureTests
 {
     /// <summary>
+    /// Memory running out after the jobs were planned (a game started beside the build) holds further
+    /// compilers back while one runs, and the build still finishes.
+    /// </summary>
+    [TestCase]
+    public async Task MemoryRunningOutDuringTheBuildHoldsCompilersBack()
+    {
+        using var fixture = new DesktopBuildFixture(processorCount: 8);
+        fixture.UnitCompileMilliseconds = 60;
+        fixture.AvailableMemory = () =>
+            fixture.CompiledUnits.Count == 0 ? 32L * 1024 * 1024 * 1024 : 1024L * 1024 * 1024;
+
+        AssertOk(await GameCodeBuild.RunAsync(Engine_Title.Fable2, _ => { }, new BuildControl()));
+        AssertThat(fixture.CompiledUnits.Count).IsEqual(8);
+        AssertThat(fixture.MostUnitsAtOnce).IsEqual(1);
+    }
+
+    /// <summary>With memory to spare the planned jobs do run side by side.</summary>
+    [TestCase]
+    public async Task EnoughMemoryKeepsTheCompilersParallel()
+    {
+        using var fixture = new DesktopBuildFixture(processorCount: 8);
+        fixture.UnitCompileMilliseconds = 60;
+
+        AssertOk(await GameCodeBuild.RunAsync(Engine_Title.Fable2, _ => { }, new BuildControl()));
+        AssertThat(fixture.MostUnitsAtOnce).IsGreater(1);
+    }
+
+    /// <summary>
     /// Verifies a cold Desktop build runs codegen + PCH + all TUs, applies post-codegen transforms,
     /// skips <c>-include-pch</c> on units with extra flags, links in exact <c>0..N-1</c> order,
     /// and a subsequent warm build skips codegen, PCH compile, and every TU compile (<c>0</c> compiles).
@@ -595,10 +623,56 @@ public sealed class GameCodeBuildFeatureTests
                 ToolchainVersion = _ => "0.16.0-test",
                 SdkVersion = () => "1.0.0-test",
                 ProcessorCountOverride = processorCount,
-                AvailableMemoryBytesOverride = () => 32L * 1024 * 1024 * 1024,
+                AvailableMemoryBytesOverride = () => AvailableMemory(),
                 GenerateCode = HandleGenerateCode,
-                RunProcessAsync = HandleRunProcessAsync,
+                RunProcessAsync = CountUnitsAtOnceAsync,
             });
+        }
+
+        /// <summary>Free physical memory the build sees.</summary>
+        public Func<long> AvailableMemory { get; set; } = () => 32L * 1024 * 1024 * 1024;
+
+        /// <summary>How long each unit's compiler stays running after its object is written.</summary>
+        public int UnitCompileMilliseconds { get; set; }
+
+        /// <summary>Most unit compilers that ran at the same time.</summary>
+        public int MostUnitsAtOnce { get; private set; }
+
+        private int _unitsRunning;
+
+        private async Task<(int Code, string Output)> CountUnitsAtOnceAsync(
+            string executable,
+            IReadOnlyList<string> arguments,
+            string workingDirectory,
+            IReadOnlyDictionary<string, string> environment,
+            BuildControl control,
+            CancellationToken cancellation)
+        {
+            if (UnitCompileMilliseconds == 0 || !arguments.Contains("-c"))
+            {
+                return await HandleRunProcessAsync(
+                    executable, arguments, workingDirectory, environment, control, cancellation);
+            }
+
+            lock (_stateLock)
+            {
+                MostUnitsAtOnce = Math.Max(MostUnitsAtOnce, ++_unitsRunning);
+            }
+
+            try
+            {
+                (int Code, string Output) result = await HandleRunProcessAsync(
+                    executable, arguments, workingDirectory, environment, control, cancellation);
+                await Task.Delay(UnitCompileMilliseconds, cancellation);
+                return result;
+            }
+            finally
+            {
+                lock (_stateLock)
+                {
+                    _unitsRunning--;
+                }
+            }
         }
 
         public void ResetCounters()

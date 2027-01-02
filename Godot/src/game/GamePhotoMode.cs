@@ -509,12 +509,7 @@ public partial class GamePhotoMode : Node
             string folder = Path.Combine(pictures, "Refii");
             Directory.CreateDirectory(folder);
             string path = Path.Combine(folder, $"{Refii.Core.Engine_Title.Active.Folder}_{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}_{Guid.NewGuid().ToString("N")[..6]}.png");
-            using Image photo = GetViewport().GetTexture().GetImage();
-            // An HDR 2D viewport holds linear colour whatever format it reads back in: a float
-            // format on the desktop, eight bits on Android's mobile renderer.
-            bool linear = GetViewport().UseHdr2D || photo.GetFormat() is Image.Format.Rgbah or Image.Format.Rgbaf;
-            photo.Convert(Image.Format.Rgba8);
-            if (linear) photo.LinearToSrgb();
+            using Image photo = GameScreenImage.Capture(GetViewport());
             // Written by .NET, not Godot's file layer: on Android that layer cannot write the shared
             // Pictures folder an app creates its own media in, and a file written there directly is
             // indexed into the phone's gallery.

@@ -1,13 +1,19 @@
 // A PAGE FILL'S ELEMENT WRITES, STATED — see hooks/page_fills_stated.h.
 //
-// THE NAME. Every book page fill finds its elements by name through one function,
-//   `sub_82426798(&name r3, presentation r4)` → the element (TU1; disc `sub_823F8C30`, 23
-//   instructions, identical): a copy of the name (`sub_821F0240` 0x824267bc), the resolve
-//   `GuiElement_Resolve_p(copy, 0, presentation)` (0x824267cc), the name destroyed (0x824267d4).
+// THE NAME. Every element a fill writes comes from `GuiElement_Resolve_p(&name r3, parent r4,
+//   presentation r5)` (TU1 0x824265A0 / disc `sub_823F8A38`): the element the dotted name leads to
+//   below `parent`, 0 for the presentation's root. It walks the name a part at a time by calling itself,
+//   so only the outermost call carries the name the fill gave. The path stated is that name, behind the
+//   parent's own when the fill resolved the parent too: the renown page's six regions and five
+//   expressions (`sub_829B9960`; disc `sub_828D2D40` / `sub_828D3208`) are found below `…Renown`. An
+//   element below a parent the fill did not resolve has no path and is not stated.
+//   Most fills reach it through `sub_82426798(&name r3, presentation r4)` (TU1; disc `sub_823F8C30`, 23
+//   instructions, identical): a copy of the name (`sub_821F0240` 0x824267bc), the resolve of the copy
+//   with no parent (0x824267cc), the name destroyed (0x824267d4).
 // The name wrappers call it first: text `sub_8246B888(pres, &name, &text)` (0x8246b8b8), slide
 // `sub_82426D18(&name, pres, slide)` (0x82426d4c), shown `sub_82426328(&name, pres, on)` (0x8242635c),
-// opacity `sub_82426140(&name, pres, f1)` (0x82426174). The name is read at the entry, before the copy
-// is consumed, and kept for the element it answers while a fill is open.
+// opacity `sub_82426140(&name, pres, f1)` (0x82426174). The name is read at the entry, before it is
+// consumed, and kept for the element it answers while a fill is open.
 //
 // THE VALUES, by the calls that carry them:
 //   text     SetText (TU1 0x82425DD0 / disc 0x823F8268: r3 element, r4 presentation, r5 the text) and
@@ -117,6 +123,9 @@ thread_local uint32_t t_serial = 0u;
 
 /// Inside `sub_82426260`: its opacity write states the flag, not a second value.
 thread_local bool t_in_shown = false;
+
+/// Inside `GuiElement_Resolve_p`: its calls of itself carry the rest of a name, not one a fill gave.
+thread_local bool t_resolving = false;
 
 /// What the last outermost close did (LastPageFillClosed).
 thread_local refii::vfs::PageFillClosed t_closed;
@@ -361,8 +370,34 @@ void NotePageFillRecord(const char* what, uint32_t record) {
 
 }  // namespace refii::vfs
 
-// `sub_82426798(&name r3, presentation r4)` (TU1; disc 0x823F8C30): the name every fill finds its
-// elements by. Read at the entry — the call consumes its copy (0x824267d4).
+// `GuiElement_Resolve_p(&name r3, parent r4, presentation r5)` (TU1 0x824265A0; disc 0x823F8A38). The
+// name is read at the entry: the walk cuts each part off it and destroys it.
+REX_EXTERN(rex_lhGuiElement_Resolve) {
+    REX_FUNC_PROLOGUE();
+    if (!t_fill.open || t_resolving) {
+        __imp__rex_lhGuiElement_Resolve(ctx, base);
+        return;
+    }
+    std::string path = refii::vfs::ReadGuestLhString(base, ctx.r3.u32);
+    const uint32_t parent = ctx.r4.u32;
+    t_resolving = true;
+    __imp__rex_lhGuiElement_Resolve(ctx, base);
+    t_resolving = false;
+    if (ctx.r3.u32 == 0u || path.empty()) {
+        return;
+    }
+    if (parent != 0u) {
+        const auto above = t_fill.names.find(parent);
+        if (above == t_fill.names.end()) {
+            return;
+        }
+        path = above->second + "." + path;
+    }
+    t_fill.names[ctx.r3.u32] = std::move(path);
+}
+
+// `sub_82426798(&name r3, presentation r4)` (TU1; disc 0x823F8C30): the finder by full name, which
+// resolves it (rex_lhGuiElement_Resolve above). A relay has no presentation to resolve in.
 REX_EXTERN(rex_lhGuiElement_FindByName) {
     REX_FUNC_PROLOGUE();
     // A relay (no presentation here): the name answers a stand-in, and the copy the caller handed is released
@@ -381,15 +416,7 @@ REX_EXTERN(rex_lhGuiElement_FindByName) {
         ctx.r3.u64 = element;
         return;
     }
-    if (!t_fill.open) {
-        __imp__rex_lhGuiElement_FindByName(ctx, base);
-        return;
-    }
-    std::string name = refii::vfs::ReadGuestLhString(base, ctx.r3.u32);
     __imp__rex_lhGuiElement_FindByName(ctx, base);
-    if (ctx.r3.u32 != 0u && !name.empty()) {
-        t_fill.names[ctx.r3.u32] = std::move(name);
-    }
 }
 
 // `sub_82426260(element r3, presentation r4, on r5)` (TU1; disc 0x823F86F8): shown or not.

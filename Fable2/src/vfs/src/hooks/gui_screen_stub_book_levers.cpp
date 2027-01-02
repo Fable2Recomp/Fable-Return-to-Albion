@@ -1,5 +1,6 @@
 // THE PORTED BOOKS' SHARED LEVERS (S7): B at a book's root and LB / RB, the spine calls the abilities
-// (14), items (15), clothing (16), logbook (17), options (18) and world map (23) handlers made.
+// (14), items (15), clothing (16), logbook (17), options (18) and world map (23) handlers made; and the
+// item books' (15, 16) rows, with the lists restated after them.
 // guest_tick_pump.cpp dispatches them.
 #include <algorithm>
 #include <cctype>
@@ -11,9 +12,12 @@
 #include <rex/logging.h>
 
 #include "core/guest_build.h"
+#include "core/guest_state.h"
+#include "core/payload_bridge.h"
 #include "core/refii_mod.h"
 #include "hooks/gui_screen_stub_support.h"
 #include "hooks/gui_screen_stubs.h"
+#include "hooks/item_rows_stated.h"
 #include "hooks/ppc_externs.h"
 #include "vfs_hooks_private.h"
 
@@ -25,6 +29,11 @@ using refii::mods::LoadU32;
 using refii::mods::StoreU32;
 
 namespace refii::vfs {
+
+// guest_tick_pump.cpp: this machine is an online joiner; the direct inventory call.
+bool IsCoopJoiner(uint8_t* base);
+bool DispatchInventoryAction(PPCContext& ctx, uint8_t* base, const std::string& body, int32_t addressed,
+                             uint32_t ticket);
 
 bool DispatchPauseBack(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   const uint32_t g = Gui(base);
@@ -166,6 +175,58 @@ bool DispatchPauseCycle(PPCContext& ctx, uint8_t* base, uint32_t screen, uint32_
   Call(ctx, base, s.frame, next ? 0x826B8878u : 0x826B8780u, {LoadU32(base, g + 76u)});
   REXLOG_INFO("Refii guest-tick pump: PauseCycle on screen {} — {}", screen, next ? "next" : "previous");
   return true;
+}
+
+// The list's own populate, h+24 vf+4. Items: `sub_829B0A50` (`li r4,1 ; b sub_829B0A58`, the mode at h+372
+// read inside, 0x829B0B7C), the call the guest's row answer makes after a weapon (0x826D1C08 / disc
+// 0x8257D654), here after every use so a count the use changed and a stack it emptied are stated again.
+// Clothing: `sub_829B1E78` / `sub_828CAF98` (vt 0x820EE0D4 / disc 0x820E1D88, stored by the ctor `stw
+// r8,0x18(r31)` 0x826D294C / 0x8257E384), the call OnEnter makes (0x826D2D58..0x826D2D6C), whose rows state
+// their worn mark through `sub_826D0890` and the None rows theirs through `sub_829B3340`. The guest's own
+// wear marks only the HIGHLIGHTED row (`sub_826D48F0`: `lhGuiMenu_GetHighlightedItemData` then
+// `sub_826C1A50(.., 1)`), not the row a lever names. The populate has returned, so the capture is whole:
+// settled here, before the caller tells the host to read it.
+void RestateBookList(PPCContext& ctx, uint8_t* base, uint32_t screen) {
+  if (refii_bridge_stated_screen_now() != screen) {
+    return;
+  }
+  const Scratch s = Claim(ctx);
+  const uint32_t h = ScreenHandler(ctx, base, s.frame, screen, screen == 15u ? 0x820CFEB0u : 0x820CFEDCu);
+  if (h == 0u) {
+    return;
+  }
+  const uint32_t list = h + 24u;
+  const uint32_t vtable = LoadU32(base, list);
+  PPCFunc* populate = Plausible(vtable) ? FindGuestFunction(LoadU32(base, vtable + 4u)) : nullptr;
+  if (populate == nullptr) {
+    return;
+  }
+  ListedHeroScope listed(base, screen);
+  PPCContext work = ctx;
+  work.r1.u32 = s.frame;
+  work.r3.u32 = list;
+  SafeInvokeGuestCall(populate, work, base);
+  refii_bridge_menu_settle();
+}
+
+// The items screen's row is its own handler's type 3 arm on the ticket (CommitItemThroughScreen); the
+// clothing screen's are gui_screen_stub_clothing.cpp's, decided on the player's worn list. An online
+// joiner's hero is not the one the guest's screen code picks (the `game+140` chooser), and player two's
+// items commit to no pending record of their own: both take the direct inventory call.
+bool DispatchItemLever(PPCContext& ctx, uint8_t* base, bool clothing, uint32_t player, const std::string& verb,
+                       uint32_t ticket, uint32_t value) {
+  const std::string direct = (clothing && verb == "remove" ? std::string("unequip") : verb) + ":" + std::to_string(value);
+  const bool taken = clothing && !IsCoopJoiner(base) && DispatchClothing(ctx, base, player, verb, ticket, value);
+  const bool ran = taken || DispatchInventoryAction(ctx, base, direct, 0, ticket);
+  if (clothing) {
+    RedressClothingMannequin(ctx, base, refii_mod_player_hero(base, static_cast<int32_t>(player)));
+  }
+  // Not `dye2`: a dye-mode lever (h+220 == 5), whose rows are the populate plus the dye targets
+  // `sub_829B2168(h+24)` (OnEnter 0x826D2DA4); the populate alone would drop them.
+  if (verb != "dye2") {
+    RestateBookList(ctx, base, clothing ? 16u : 15u);
+  }
+  return ran;
 }
 
 }  // namespace refii::vfs

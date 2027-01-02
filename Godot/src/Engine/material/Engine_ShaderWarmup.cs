@@ -60,6 +60,7 @@ public partial class Engine_ShaderWarmup : Node
 	private System.Threading.CancellationTokenSource? _musicCancel;
 
 	private SubViewport _viewport = null!;
+	private SubViewport _figureView = null!;
 	private Node3D _spatialRoot = null!;
 	private Camera3D _camera = null!;
 	private CanvasLayer _screen = null!;
@@ -453,6 +454,9 @@ public partial class Engine_ShaderWarmup : Node
 			_viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
 			_viewport.QueueFree();
 		}
+
+		_figureView.QueueFree();
+		_figureView = null!;
 		_mesh = null!;
 		_quadMesh = null!;
 		_uiIconQuadMesh = null!;
@@ -1154,6 +1158,8 @@ public partial class Engine_ShaderWarmup : Node
 		Refii.Ui.Engine_UiParticles.WarmQuadShader();
 
 		_mesh = FullAttributeMesh();
+		_figureView = Refii.Ui.Engine_UiFigureStage.WarmupView(ItemAttributeMesh());
+		AddChild(_figureView);
 		_quadMesh = new QuadMesh { Size = Vector2.One };
 		_uiIconQuadMesh = UiIconQuadAttributeMesh();
 		_uiTextMesh = UiTextAttributeMesh(includeUv2: false);
@@ -1274,6 +1280,24 @@ public partial class Engine_ShaderWarmup : Node
 	/// </summary>
 	private static ArrayMesh FullAttributeMesh()
 	{
+		var mesh = new ArrayMesh();
+		Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, FullAttributes());
+		return mesh;
+	}
+
+	/// <summary>The vertex layout of an item model: <see cref="FullAttributeMesh"/>'s without TexUV2, indexed.</summary>
+	private static ArrayMesh ItemAttributeMesh()
+	{
+		Godot.Collections.Array arrays = FullAttributes();
+		arrays[(int)Mesh.ArrayType.TexUV2] = default;
+		arrays[(int)Mesh.ArrayType.Index] = new int[] { 0, 1, 2 };
+		var mesh = new ArrayMesh();
+		Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, arrays);
+		return mesh;
+	}
+
+	private static Godot.Collections.Array FullAttributes()
+	{
 		var arrays = new Godot.Collections.Array();
 		arrays.Resize((int)Mesh.ArrayType.Max);
 		arrays[(int)Mesh.ArrayType.Vertex] = new Vector3[]
@@ -1301,9 +1325,7 @@ public partial class Engine_ShaderWarmup : Node
 			new(0, 0), new(1, 0), new(0.5f, 1),
 		};
 
-		var mesh = new ArrayMesh();
-		Refii.Core.Engine_ArrayMeshes.AddSurface(mesh, Mesh.PrimitiveType.Triangles, arrays);
-		return mesh;
+		return arrays;
 	}
 
 	/// <summary>Above touch controls (140) and below Options (150): blocks stray taps during boot.</summary>

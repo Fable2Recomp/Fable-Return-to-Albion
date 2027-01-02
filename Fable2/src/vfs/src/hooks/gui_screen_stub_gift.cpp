@@ -138,7 +138,10 @@ REX_EXTERN(rex_lhGuiGiftGivingScreen_OnEnter) {
 // Update TU1 0x826C4568 / disc 0x825A0508. Kept: the highlight edge `sub_826C4468` / 0x825A0408 — the
 // highlighted row (`lhGuiMenu_GetHighlightedItemData` 0x826C44E4, answered natively from the row Godot
 // states); on a new id the item page's fill `sub_829AA588(h+96)` (0x826C44FC / 0x828FC2F8: name,
-// description, value, the preview's Set) and h+352 = the id (0x826C4500); on a category row (type 301)
+// the preview's Set) and h+352 = the id (0x826C4500); page 2's +12 (disc `sub_828FC980`), the call the
+// book's tick makes while that page is up, whose own edge (page+28, -1 from its +4) runs the fill disc
+// `sub_828FCA50`: the name, the value, the stars, the description. It runs here with page 1's fill, so one
+// statement holds both pages before the player turns to the second; on a category row (type 301)
 // the preview's Hide `sub_828C3FD8(h+128)` (0x826C4534 / 0x82834DA0) — and the gold text
 // `sub_8246B5E8(pres, 0x8349B088, 1)` (0x826C45AC / 0x82837218 with 0x83498ED8). Dropped: the child tick
 // `sub_826D5D00` (0x826C457C), the book's slide `sub_82990A98` (0x826C454C) and tick `sub_82990730`
@@ -153,9 +156,10 @@ REX_EXTERN(rex_lhGuiGiftGivingScreen_Update) {
   HighlightedRow(ctx, base, s.frame, s.data, s.data + 0x40u, &type, &id);
   if (id != LoadU32(base, h + 0x160u)) {
     // Stated as screen 25's "row" fill for the row's ticket (page_fills_stated.cpp): the name, the Gold row's
-    // text and bag image, the preview.
+    // text and bag image, the preview, and page 2's lines.
     refii::vfs::OpenPageFill(25u, "row");
     Call(ctx, base, s.frame, 0x829AA588u, {h + 0x60u});
+    CallSlot(ctx, base, s.frame, h + 0x140u, 3u, {});
     refii::vfs::ClosePageFill(id);
     StoreU32(base, h + 0x160u, id);
   }

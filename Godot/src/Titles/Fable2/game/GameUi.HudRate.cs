@@ -173,7 +173,10 @@ public partial class GameUi
                 twoOrigin.DistanceSquaredTo(_hudLastTwoOrigin) > 1e-6f ||
                 twoForward.Dot(_hudLastTwoForward) < 0.999998f ||
                 System.MathF.Abs(twoFov - _hudLastTwoFov) > 1e-3f)));
-        bool extraDirty = marks != _hudLastMarks || marksMoved;
+        // The world cuts the sprites per pixel, so whoever walks past one changes it while both the
+        // sprite and the camera stand still.
+        bool marksCut = (_worldSprites?.Shown ?? 0) > 0 || _worldSpritesTwo is { Visible: true, Shown: > 0 };
+        bool extraDirty = marks != _hudLastMarks || marksMoved || marksCut;
         _hudLastMarks = marks;
         if (marks > 0)
         {

@@ -25,13 +25,12 @@ public class UiArtCloneTests
 
     [TestCase]
     [RequireGodotRuntime]
-    public void TestACachedCloneIsWhatDuplicateGives()
+    public void TestACloneIsWhatDuplicateGives()
     {
         Node3D art = Art();
         try
         {
-            // The first is a plain duplicate, the second packs the art, the third comes from that scene.
-            foreach (Node3D clone in new[] { Engine_UiArtClone.Clone(art), Engine_UiArtClone.Clone(art), Engine_UiArtClone.Clone(art) })
+            foreach (Node3D clone in new[] { Engine_UiArtClone.Clone(art), Engine_UiArtClone.Clone(art) })
             {
                 var duplicate = (Node3D)art.Duplicate();
                 try
@@ -95,7 +94,7 @@ public class UiArtCloneTests
 
     [TestCase]
     [RequireGodotRuntime]
-    public void TestEveryCloneRepeatsTheDuplicateAndPackingLeavesTheArtAlone()
+    public void TestEveryCloneRepeatsTheDuplicateAndLeavesTheArtAlone()
     {
         // Under a parent, as art is in a pattern book's tree.
         var book = new Node3D { Name = "Book" };
@@ -107,7 +106,7 @@ public class UiArtCloneTests
             var duplicate = (Node3D)art.Duplicate();
             string expected = Describe(duplicate);
             duplicate.Free();
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 2; i++)
             {
                 Node3D clone = Engine_UiArtClone.Clone(art);
                 AssertThat(Describe(clone)).IsEqual(expected);
@@ -120,5 +119,48 @@ public class UiArtCloneTests
             }
         }
         finally { book.Free(); }
+    }
+
+    /// <summary>
+    /// The art the clone copies by name, as the scene builder makes it: quads (one
+    /// hidden, one faded and tinted), a text and a camera. Every property it states must reach the clone.
+    /// </summary>
+    [TestCase]
+    [RequireGodotRuntime]
+    public void TestAClonedScreenRepeatsEverythingTheBuilderStates()
+    {
+        UiNode Quad(int ordinal, float opacity = 100f, float tint = 0f) => new()
+        {
+            Ordinal = ordinal, ObjectId = (uint)ordinal + 1u, Name = $"quad{ordinal}", Type = BgfElementType.Node, Opacity = opacity,
+            PositionX = ordinal * 10f, ScaleX = 2f, PivotX = 3f,
+            Quad = new UiQuad { UMax = 1f, VMax = 1f, R = 1f, TintAmount = tint, Source = new FacUvRecord() },
+        };
+        var label = new UiNode
+        {
+            Ordinal = 3, Name = "label", Type = BgfElementType.Text,
+            Text = new UiText { Display = "\0", Size = 18, Source = new FacTextRecord() },
+        };
+        UiNode top = Quad(0), hidden = Quad(1, opacity: 0f), tinted = Quad(2, opacity: 50f, tint: 1f);
+        top.Children.Add(hidden);
+        top.Children.Add(tinted);
+        tinted.Children.Add(label);
+        var screen = new Engine_UiScreen { Name = "screen", Nodes = new[] { top, hidden, tinted, label }, Roots = new[] { top } };
+        var font = new UiFont(BitmapGlyphRectTests.Fable2Font(512, 256, lineHeight: 27,
+            u0: 0f, v0: 0f, u1: 9f / 511, v1: 27f / 255, drawWidth: 10), new PlaceholderTexture2D());
+        Node3D art = new Engine_UiSceneBuilder { KeepInactiveForCatalogue = true, FontResolver = _ => (font, 1f) }.Build(screen);
+        art.AddChild(new Camera3D { Name = "Eye", Fov = 33f });
+        var duplicate = (Node3D)art.Duplicate();
+        Node3D clone = Engine_UiArtClone.Clone(art);
+        try
+        {
+            AssertThat(Describe(art)).Contains("label");
+            AssertThat(Describe(clone)).IsEqual(Describe(duplicate));
+        }
+        finally
+        {
+            clone.Free();
+            duplicate.Free();
+            art.Free();
+        }
     }
 }

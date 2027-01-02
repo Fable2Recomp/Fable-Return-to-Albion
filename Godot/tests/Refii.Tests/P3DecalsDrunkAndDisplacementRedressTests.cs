@@ -1,7 +1,9 @@
 namespace Refii.Tests;
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using GdUnit4;
 using Godot;
 using Refii.Fx;
@@ -83,4 +85,55 @@ public sealed class P3DecalsDrunkAndDisplacementRedressTests
         string f2DecalStateCpp = Path.Combine(RepoSourceHelper.RepoRoot, "Fable2", "src", "vfs", "src", "core", "decal_state.cpp");
         AssertThat(File.Exists(f2DecalStateCpp)).IsFalse();
     }
+
+    /// <summary>An owner freed with its decal still parented takes the decal's node with it: the next pump makes it
+    /// again instead of placing the freed one.</summary>
+    [TestCase]
+    [RequireGodotRuntime]
+    public void ADecalFreedWithItsOwnerIsMadeAgain()
+    {
+        const uint Texture = 5u;
+        var root = new Node3D();
+        ((SceneTree)Engine.GetMainLoop()).Root.AddChild(root);
+        try
+        {
+            var decals = new Engine_ModernDecals();
+            root.AddChild(decals);
+            var feed = Private<Engine_DecalFeed>(decals, "_feed");
+            Private<Engine_DecalFeed.Decal?[]>(feed, "_slots")[0] = new Engine_DecalFeed.Decal
+            {
+                Serial = 1u,
+                Owner = 1u,
+                Texture = Texture,
+                Direction = new Vector3(0f, 0f, -1f),
+                Half = Vector2.One,
+            };
+            Field(feed, "_hasSerial").SetValue(feed, true);
+            Private<Dictionary<uint, (Texture2D? Texture, bool HasAlpha)>>(decals, "_textures")[Texture] =
+                (new PlaceholderTexture2D(), true);
+
+            Refii.Core.Engine_GuestFrame.Publish(0u);
+            decals.Pump();
+            AssertThat(decals.GetChildCount()).IsEqual(1);
+
+            var owner = new Node3D();
+            root.AddChild(owner);
+            decals.GetChild(0).Reparent(owner);
+            owner.Free();
+            AssertThat(decals.GetChildCount()).IsEqual(0);
+
+            decals.Pump();
+            AssertThat(decals.GetChildCount()).IsEqual(1);
+            AssertThat(decals.Drawn).IsEqual(1);
+        }
+        finally
+        {
+            root.Free();
+        }
+    }
+
+    private static FieldInfo Field(object of, string name) =>
+        of.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    private static T Private<T>(object of, string name) => (T)Field(of, name).GetValue(of)!;
 }

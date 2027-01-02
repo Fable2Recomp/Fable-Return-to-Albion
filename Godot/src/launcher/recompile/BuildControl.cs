@@ -110,9 +110,23 @@ public sealed class BuildControl : IDisposable
 	/// Puts a compiler process under this control for as long as it runs. Attached while
 	/// paused, it is frozen on the spot: the unit passed the pause gate before the pause
 	/// was asked for, and its compiler must not run on while everything else is held.
+	/// <paramref name="belowNormal"/> lowers its OS priority, which the compilers it starts
+	/// itself inherit.
 	/// </summary>
-	internal void Attach(Process process)
+	internal void Attach(Process process, bool belowNormal)
 	{
+		if (belowNormal)
+		{
+			try
+			{
+				process.PriorityClass = ProcessPriorityClass.BelowNormal;
+			}
+			catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+			{
+				// Finished already, or the system refused: the build goes on at normal priority.
+			}
+		}
+
 		lock (_gate)
 		{
 			_processes.Add(process);

@@ -15,6 +15,9 @@ public sealed class Engine_CameraProjector
 	private Vector2 _viewportSize;
 	private float _near;
 	private bool _valid;
+	private Transform3D _lastView;
+	private Projection _lastProjection;
+	private bool _hasLast;
 
 	/// <summary>True when a valid camera snapshot is cached.</summary>
 	public bool Valid => _valid;
@@ -49,6 +52,9 @@ public sealed class Engine_CameraProjector
 
 		if (!_valid || frame != _frame || !ReferenceEquals(camera, _camera) || viewportSize != _viewportSize)
 		{
+			_hasLast = _valid && frame == _frame + 1ul && ReferenceEquals(camera, _camera) && viewportSize == _viewportSize;
+			_lastView = _view;
+			_lastProjection = _projection;
 			_camera = camera;
 			_frame = frame;
 			_viewportSize = viewportSize;
@@ -66,7 +72,20 @@ public sealed class Engine_CameraProjector
 	/// and Godot reversed-Z depth (1 at near plane, 0 at far plane). Returns false if behind the
 	/// near plane (<c>-eye.Z &lt; Near</c>) or non-finite.
 	/// </summary>
-	public bool TryProject(Vector3 world, out Vector2 pixel, out float reversedDepth)
+	public bool TryProject(Vector3 world, out Vector2 pixel, out float reversedDepth) =>
+		TryProject(world, _view, _projection, out pixel, out reversedDepth);
+
+	/// <summary>
+	/// <see cref="TryProject(Vector3, out Vector2, out float)"/> through the camera as it stood on
+	/// the frame before, which is the frame a scene-depth capture read now was taken on. Answers
+	/// through the current camera when the frame before is not known.
+	/// </summary>
+	public bool TryProjectLast(Vector3 world, out Vector2 pixel, out float reversedDepth) =>
+		_hasLast
+			? TryProject(world, _lastView, _lastProjection, out pixel, out reversedDepth)
+			: TryProject(world, out pixel, out reversedDepth);
+
+	private bool TryProject(Vector3 world, Transform3D view, Projection projection, out Vector2 pixel, out float reversedDepth)
 	{
 		if (!_valid || !world.IsFinite())
 		{
@@ -75,7 +94,7 @@ public sealed class Engine_CameraProjector
 			return false;
 		}
 
-		Vector3 eye = _view * world;
+		Vector3 eye = view * world;
 		// Matches Camera3D::is_position_behind() / Godot projection convention (-Z forward).
 		if (-eye.Z < _near)
 		{
@@ -84,7 +103,7 @@ public sealed class Engine_CameraProjector
 			return false;
 		}
 
-		Vector4 clip = _projection * new Vector4(eye.X, eye.Y, eye.Z, 1f);
+		Vector4 clip = projection * new Vector4(eye.X, eye.Y, eye.Z, 1f);
 		if (!float.IsFinite(clip.W) || clip.W <= 1e-4f)
 		{
 			pixel = Vector2.Zero;

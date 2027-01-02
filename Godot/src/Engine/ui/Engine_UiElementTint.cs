@@ -25,11 +25,11 @@ public static class Engine_UiElementTint
 	/// Writes <paramref name="colour"/> onto the node. True when the node is a text whose colour
 	/// is now <paramref name="colour"/> — the caller re-meshes its shown string.
 	/// </summary>
-	/// <param name="own">
-	/// Give each tinted quad its own material first: a cloned piece shares its source's (Godot's
+	/// <remarks>
+	/// Each tinted quad takes its own material first: a cloned piece shares its source's (Godot's
 	/// `Duplicate()` keeps resources), and a tint written there would reach every bearer.
-	/// </param>
-	public static bool Tint(Node node, Color colour, bool own = false)
+	/// </remarks>
+	public static bool Tint(Node node, Color colour)
 	{
 		if (node is MeshInstance3D text && text.HasMeta(TextColour))
 		{
@@ -42,10 +42,10 @@ public static class Engine_UiElementTint
 			return true;
 		}
 
-		Paint(node, colour, own);
+		Paint(node, colour);
 		foreach (Node child in node.GetChildren())
 		{
-			Paint(child, colour, own);
+			Paint(child, colour);
 		}
 
 		return false;
@@ -55,32 +55,24 @@ public static class Engine_UiElementTint
 	/// Puts the file's colour back: a text's built colour (true — the caller re-meshes), a quad's
 	/// authored tint from <paramref name="file"/>.
 	/// </summary>
-	public static bool Restore(Node node, UiNode? file, bool own = false)
+	public static bool Restore(Node node, UiNode? file)
 	{
 		if (node is MeshInstance3D text && text.HasMeta(AuthoredTextColour))
 		{
-			return Tint(text, (Color)text.GetMeta(AuthoredTextColour), own);
+			return Tint(text, (Color)text.GetMeta(AuthoredTextColour));
 		}
 
 		if (file?.Quad is { } quad)
 		{
-			Tint(node, new Color(quad.R, quad.G, quad.B, quad.TintAmount), own);
+			Tint(node, new Color(quad.R, quad.G, quad.B, quad.TintAmount));
 		}
 
 		return false;
 	}
 
-	private static void Paint(Node target, Color colour, bool own)
+	private static void Paint(Node target, Color colour)
 	{
-		if (target is not MeshInstance3D mesh || mesh.MaterialOverride is not ShaderMaterial)
-		{
-			return;
-		}
-
-		ShaderMaterial? material = own
-			? Engine_UiSceneBuilder.EnsureOwnedMaterial(mesh)
-			: mesh.MaterialOverride as ShaderMaterial;
-		if (material is not null)
+		if (target is MeshInstance3D mesh && Engine_UiSceneBuilder.EnsureOwnedMaterial(mesh) is { } material)
 		{
 			material.SetShaderParameter(TintRgb, new Vector3(colour.R, colour.G, colour.B));
 			material.SetShaderParameter(TintAmount, colour.A);

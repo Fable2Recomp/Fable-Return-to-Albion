@@ -1002,7 +1002,7 @@ public partial class Engine_ClassicFur : Node
         var passes = new ShaderMaterial[furred.Passes.Length];
         for (int i = 0; i < passes.Length; i++)
         {
-            var pass = new ShaderMaterial { Shader = _depthShader, RenderPriority = (int)Material.RenderPriorityMin };
+            var pass = new ShaderMaterial { Shader = _depthShader, RenderPriority = Refii.Entities.Engine_FadedCutouts.DepthPriority };
             pass.SetShaderParameter(ShellRow, furred.Rows[i]);
             pass.SetShaderParameter("xr_spec_constants", 2u);
             pass.SetShaderParameter("xr_alpha_threshold", 16f / 255f);

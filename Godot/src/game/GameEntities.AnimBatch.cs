@@ -1122,7 +1122,8 @@ public partial class GameEntities
 
         Transform3D drawn = cutsceneActive
             ? body.AdvanceTickLocked(Refii.Entities.Engine_DrawnFrame.DrawTick)
-            : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec, double.NaN, sharedHeroDelay);
+            : body.Advance(Refii.Entities.Engine_DrawnFrame.NowUsec,
+                Refii.Entities.Engine_DrawnFrame.DrawTick, sharedHeroDelay);
         if (body.Settled)
         {
             DynamicEntityRecord.RemoveMover(_movers, rec);

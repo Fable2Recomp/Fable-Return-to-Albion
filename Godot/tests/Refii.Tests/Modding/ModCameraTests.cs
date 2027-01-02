@@ -180,6 +180,48 @@ public class ModCameraTests
     }
 
     [TestCase]
+    public void TheMouseCameraKeepsItsPitch()
+    {
+        string? root = RepoRoot();
+
+        if (root == null)
+        {
+            return;
+        }
+
+        string core = Read(root, "Godot", "src", "Titles", "Fable2", "host", "CoopHeroLua.cs");
+        int from = core.IndexOf("C.CamGetHeight = C.Permanent(", StringComparison.Ordinal);
+        int to = core.IndexOf("SACCamera.GetHeight = C.CamGetHeight", StringComparison.Ordinal);
+        AssertThat(from > 0 && to > from).IsTrue();
+        string getHeight = core[from..to];
+        int mouse = getHeight.IndexOf("pitch = self == RefiiMouseLookCamera and C.CamMousePitch or nil", StringComparison.Ordinal);
+        int shipped = getHeight.IndexOf("return get_height(", StringComparison.Ordinal);
+        AssertThat(mouse > 0 && shipped > mouse).IsTrue();
+    }
+
+    [TestCase]
+    public void TheMouseCameraKeepsItsHeadingPastObstacles()
+    {
+        string? root = RepoRoot();
+
+        if (root == null)
+        {
+            return;
+        }
+
+        string core = Read(root, "Godot", "src", "Titles", "Fable2", "host", "CoopHeroLua.cs");
+        int from = core.IndexOf("C.DealWithCollision = C.Permanent(", StringComparison.Ordinal);
+        int to = core.IndexOf("SACCamera.DealWithCollision = C.DealWithCollision", StringComparison.Ordinal);
+        AssertThat(from > 0 && to > from).IsTrue();
+        string dealWithCollision = core[from..to];
+        int kept = dealWithCollision.IndexOf("local kept = self.PreBoundCamPos", StringComparison.Ordinal);
+        int called = dealWithCollision.IndexOf("deal_with_collision(self, pos, focus, ...)", StringComparison.Ordinal);
+        int restored = dealWithCollision.IndexOf("self.PreBoundCamPos = kept", StringComparison.Ordinal);
+        AssertThat(kept > 0 && called > kept && restored > called).IsTrue();
+        AssertThat(dealWithCollision.Contains("if self == RefiiMouseLookCamera then", StringComparison.Ordinal)).IsTrue();
+    }
+
+    [TestCase]
     public void HiddenPartsAreKeptPerHandle()
     {
         Engine_HiddenParts.Clear();

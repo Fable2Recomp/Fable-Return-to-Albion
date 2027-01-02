@@ -156,6 +156,21 @@ public sealed class UiNode
 /// </summary>
 public sealed class Engine_UiScreen
 {
+	// Every element reads all of these: hashed once, not once an element.
+	private static readonly uint PositionXId = Engine_GameHash.AttributeId("position.x");
+	private static readonly uint PositionYId = Engine_GameHash.AttributeId("position.y");
+	private static readonly uint PositionZId = Engine_GameHash.AttributeId("position.z");
+	private static readonly uint RotationXId = Engine_GameHash.AttributeId("rotation.x");
+	private static readonly uint RotationYId = Engine_GameHash.AttributeId("rotation.y");
+	private static readonly uint RotationZId = Engine_GameHash.AttributeId("rotation.z");
+	private static readonly uint ScaleXId = Engine_GameHash.AttributeId("scale.x");
+	private static readonly uint ScaleYId = Engine_GameHash.AttributeId("scale.y");
+	private static readonly uint ScaleZId = Engine_GameHash.AttributeId("scale.z");
+	private static readonly uint PivotXId = Engine_GameHash.AttributeId("pivot.x");
+	private static readonly uint PivotYId = Engine_GameHash.AttributeId("pivot.y");
+	private static readonly uint PivotZId = Engine_GameHash.AttributeId("pivot.z");
+	private static readonly uint OpacityId = Engine_GameHash.AttributeId("opacity");
+
 	public string Name = string.Empty;
 
 	/// <summary>Authoring canvas — 960x720 for most screens.</summary>
@@ -281,22 +296,22 @@ public sealed class Engine_UiScreen
 
 			// Three layers, lowest first: the .bsg base, the element's own attributes, then the
 			// applied slide's commands. The slide is the engine's LAST write and wins.
-			float Attr(string name, float fallback) => Float(doc, i, e, name, fallback);
+			float Attr(uint id, float fallback) => Float(doc, i, e, id, fallback);
 
-			n.PositionX = Attr("position.x", b?.PositionX ?? 0f);
-			n.PositionY = Attr("position.y", b?.PositionY ?? 0f);
-			n.PositionZ = Attr("position.z", b?.PositionZ ?? 0f);
-			n.RotationX = Attr("rotation.x", b?.RotationX ?? 0f);
-			n.RotationY = Attr("rotation.y", b?.RotationY ?? 0f);
-			n.RotationZ = Attr("rotation.z", b?.RotationZ ?? 0f);
-			n.ScaleX = Attr("scale.x", b?.ScaleX ?? 1f);
-			n.ScaleY = Attr("scale.y", b?.ScaleY ?? 1f);
-			n.ScaleZ = Attr("scale.z", b?.ScaleZ ?? 1f);
-			n.PivotX = Attr("pivot.x", b?.PivotX ?? 0f);
-			n.PivotY = Attr("pivot.y", b?.PivotY ?? 0f);
-			n.PivotZ = Attr("pivot.z", b?.PivotZ ?? 0f);
+			n.PositionX = Attr(PositionXId, b?.PositionX ?? 0f);
+			n.PositionY = Attr(PositionYId, b?.PositionY ?? 0f);
+			n.PositionZ = Attr(PositionZId, b?.PositionZ ?? 0f);
+			n.RotationX = Attr(RotationXId, b?.RotationX ?? 0f);
+			n.RotationY = Attr(RotationYId, b?.RotationY ?? 0f);
+			n.RotationZ = Attr(RotationZId, b?.RotationZ ?? 0f);
+			n.ScaleX = Attr(ScaleXId, b?.ScaleX ?? 1f);
+			n.ScaleY = Attr(ScaleYId, b?.ScaleY ?? 1f);
+			n.ScaleZ = Attr(ScaleZId, b?.ScaleZ ?? 1f);
+			n.PivotX = Attr(PivotXId, b?.PivotX ?? 0f);
+			n.PivotY = Attr(PivotYId, b?.PivotY ?? 0f);
+			n.PivotZ = Attr(PivotZId, b?.PivotZ ?? 0f);
 			// .bsg opacity is 0..1; the .bgf attribute is 0..100.
-			n.Opacity = Attr("opacity", (b?.Opacity ?? 1f) * 100f);
+			n.Opacity = Attr(OpacityId, (b?.Opacity ?? 1f) * 100f);
 			n.Visible = i < doc.MasterActive.Length ? doc.MasterActive[i] : true;
 
 			nodes[i] = n;
@@ -563,11 +578,8 @@ public sealed class Engine_UiScreen
 	/// (<c>beq</c> at 0x822847C8). The element's record keeps its own TYPE — the applier forwards
 	/// only the id and the raw value word (0x82BB6934).
 	/// </summary>
-	private static float Float(Engine_BgfDocument doc, int ordinal, BgfElement e, string attribute,
-		float fallback)
+	private static float Float(Engine_BgfDocument doc, int ordinal, BgfElement e, uint id, float fallback)
 	{
-		uint id = Engine_GameHash.AttributeId(attribute);
-
 		if (!e.TryGetAttribute(id, out var a) || a.Type != BgfValueType.Float)
 			return fallback;
 

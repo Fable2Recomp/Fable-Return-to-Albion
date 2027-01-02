@@ -823,7 +823,7 @@ public static class SettingMetadata
         ["loh_compaction"] = ("Tidy memory after loading", "Packs memory together after each loading screen, which frees some."),
         ["anim_collapse_constant_tracks"] = ("Lighter animations", "Animation data that never changes is stored once. The same motion."),
         ["fx_prefetch_prepare"] = ("Prepare effects in the background", "Effect images are readied ahead instead of when first seen."),
-        ["region_cache_budget_mb"] = ("Texture memory between regions", "How many MiB of textures to keep for the next area. Zero frees the cache on travel."),
+        ["region_cache_budget_mb"] = ("Texture memory between regions", "How many MiB of textures to keep for the next area at most. Less is kept when the graphics memory is full. Zero frees the cache on travel."),
         ["android_render_thread"] = ("Separate render thread", "Draws on a thread of its own. Takes effect at the next start."),
         [Refii.Models.Engine_MeshCompression.Key] = ("Compact scenery models", "Scenery models take less graphics memory, in a slightly coarser form. Takes effect at the next start."),
         ["lite_material_folds_low_ram"] = ("Prebuilt shaders (low memory)", "Which prebuilt material choices the low-memory mode keeps: all of them by default, as without it. The same picture."),

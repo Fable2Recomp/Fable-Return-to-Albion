@@ -205,7 +205,7 @@ public sealed class Engine_UiHostScreen
 
 		_book.HostValues = values;
 		_book.HostTextures = Engine_UiDetailPages.Textures(ScreenId, row);
-		_book.HostActive = Engine_UiDetailPages.Active(ScreenId, row);
+		_book.HostActive = Engine_UiDetailPages.Active(ScreenId, row, default);
 
 		// The provider's own slides only. The book's leaf/folder page rule (`hostRows`) is for a
 		// host row inside a guest-driven book; this screen draws the whole book itself and its

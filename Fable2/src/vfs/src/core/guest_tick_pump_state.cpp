@@ -1037,7 +1037,7 @@ int32_t refii_bridge_player_two_hold_prompt_get(float* at, char* title, uint32_t
   return 1;
 }
 
-/// Clears the partial-population flag. Called once per guest tick.
+/// Clears the partial-population flag. Called once per guest tick, and after a populate the pump ran itself.
 void refii_bridge_menu_settle(void) {
   refii::vfs::g_menu_populating.store(false, std::memory_order_release);
 }

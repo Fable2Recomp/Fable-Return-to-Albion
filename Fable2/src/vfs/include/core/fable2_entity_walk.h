@@ -675,6 +675,9 @@ inline void PublishGuestStep(const Memory& memory, uint32_t em, uint32_t wm, uin
         }
       }
 
+      // Set from the change of what it draws until the guest's draw walk submits it.
+      refresh_appearance = refresh_appearance || (look.Word(0x90u) & 0x80u) != 0u;
+
       own_light_zone = look.Word(0xD0u);
       light_zone = EntityLightZone(memory, fields, entity, renderable, &look);
 

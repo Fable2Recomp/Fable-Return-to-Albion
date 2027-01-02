@@ -35,14 +35,7 @@ public static class Engine_UiStageMaterial
 		for (int surface = 0; surface < mesh.GetSurfaceCount(); ++surface)
 		{
 			Material? stated = mesh.SurfaceGetMaterial(surface);
-			var material = new StandardMaterial3D
-			{
-				Roughness = 0.85f,
-
-				// The anchor's basis can be mirrored and hair cards and capes are single sheets.
-				CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-				AlbedoColor = new Color(0.62f, 0.60f, 0.56f),
-			};
+			var material = Plain();
 
 			string cover = "solid";
 			bool flat = false;
@@ -81,8 +74,7 @@ public static class Engine_UiStageMaterial
 
 				if (source.NextPass is ShaderMaterial)
 				{
-					material.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
-					material.DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.OpaqueOnly;
+					SeeThrough(material);
 					cover = "translucent";
 				}
 				else if (Flag(source, AlphaScissorOn))
@@ -108,6 +100,54 @@ public static class Engine_UiStageMaterial
 		}
 
 		return textured;
+	}
+
+	/// <summary>
+	/// One material for every shader <see cref="Dress"/> can ask for: each cover, with and without a
+	/// normal map and a self-illumination. Textures are left unset, since a shader depends only on
+	/// which features are on.
+	/// </summary>
+	public static IEnumerable<StandardMaterial3D> Variants()
+	{
+		for (int features = 0; features < 4; ++features)
+		{
+			foreach (BaseMaterial3D.TransparencyEnum cover in new[]
+			{
+				BaseMaterial3D.TransparencyEnum.Disabled,
+				BaseMaterial3D.TransparencyEnum.AlphaScissor,
+				BaseMaterial3D.TransparencyEnum.Alpha,
+			})
+			{
+				StandardMaterial3D material = Plain();
+				material.NormalEnabled = (features & 1) != 0;
+				material.EmissionEnabled = (features & 2) != 0;
+				if (cover == BaseMaterial3D.TransparencyEnum.Alpha)
+				{
+					SeeThrough(material);
+				}
+				else
+				{
+					material.Transparency = cover;
+				}
+
+				yield return material;
+			}
+		}
+	}
+
+	private static StandardMaterial3D Plain() => new()
+	{
+		Roughness = 0.85f,
+
+		// The anchor's basis can be mirrored and hair cards and capes are single sheets.
+		CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+		AlbedoColor = new Color(0.62f, 0.60f, 0.56f),
+	};
+
+	private static void SeeThrough(StandardMaterial3D material)
+	{
+		material.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+		material.DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.OpaqueOnly;
 	}
 
 	/// <summary>A texture slot (diffuse, normal, specular, self-illumination) as the material binds it.</summary>

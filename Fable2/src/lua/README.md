@@ -10,7 +10,8 @@ Layout:
   a guest script.
 - `src/tools/luadec/` contains the Lua 5.1 decompiler (`luadec_chunk`, `luadec`)
   and its byte-exact oracle (`luadec_oracle`), plus the `refii-luadec` and
-  `refii-luac32` command lines.
+  `refii-luac32` command lines, and `refii-lua32`, which runs a Lua text from
+  standard input for the tests.
 - `thirdparty/lua512/` contains Lua 5.1.2 with the game's `continue` statement,
   the compiler the shipped scripts were built with. The oracle compiles it as
   C++ inside a namespace.

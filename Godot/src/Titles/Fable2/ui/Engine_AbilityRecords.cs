@@ -285,9 +285,11 @@ public static class Engine_AbilityRecords
 	}
 
 	/// <summary>
-	/// The spell-stat chain `HeroMagicDef` -> family -> `&lt;Family&gt;Targeted`/`&lt;Family&gt;Area` ->
-	/// `Power&lt;level&gt;`, each hop a type-6 reference (`sub_8260D580`); all stats live on the
-	/// `Power` entry. False at the first missing hop, as `sub_829A79C0`.
+	/// The spell-stat chain: the hero's spell manager names its spell set in `SpellBalanceRecordRef`
+	/// (disc `sub_82427FC0` stores it at manager `+400`), then the set's family ->
+	/// `&lt;Family&gt;Targeted`/`&lt;Family&gt;Area` -> `Power&lt;level&gt;` (TU1 `sub_8260D580`, disc
+	/// `sub_82622940`); all stats live on the `Power` entry. Other creatures carry sets of their own.
+	/// False at the first missing hop, as `sub_829A79C0`.
 	/// </summary>
 	public static bool TryPowerEntry(string family, bool area, int level, out GdbCursor entry)
 	{
@@ -298,18 +300,24 @@ public static class Engine_AbilityRecords
 			return false;
 		}
 
-		return Engine_GameGdb.TryLookup("HeroMagicDef", out GdbCursor root) &&
-			TryRef(multi, root, family, out GdbCursor spell) &&
+		return Engine_GameGdb.TryLookup("CreatureHero", out GdbCursor hero) &&
+			TryRef(multi, hero, "SpellManagerComponent", out GdbCursor manager) &&
+			TryRef(multi, manager, "SpellBalanceRecordRef", GdbFieldType.ResourceReference, out GdbCursor set) &&
+			TryRef(multi, set, family, out GdbCursor spell) &&
 			TryRef(multi, spell, family + (area ? "Area" : "Targeted"), out GdbCursor half) &&
 			TryRef(multi, half, "Power" + level.ToString(CultureInfo.InvariantCulture), out entry);
 	}
 
 	/// <summary>One type-6 record reference hop, following the parent chain.</summary>
-	public static bool TryRef(GdbMulti multi, GdbCursor at, string property, out GdbCursor target)
+	public static bool TryRef(GdbMulti multi, GdbCursor at, string property, out GdbCursor target) =>
+		TryRef(multi, at, property, GdbFieldType.Reference, out target);
+
+	private static bool TryRef(
+		GdbMulti multi, GdbCursor at, string property, GdbFieldType type, out GdbCursor target)
 	{
 		target = default;
 		return multi.TryFindInherited(
-				at, Engine_GameHash.Fnv1(property), (int)GdbFieldType.Reference,
+				at, Engine_GameHash.Fnv1(property), (int)type,
 				out _, out uint hash, out _) &&
 			multi.TryLookup(hash, out target);
 	}

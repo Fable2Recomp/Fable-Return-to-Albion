@@ -130,6 +130,24 @@ REX_EXTERN(rex_CECGraphicAppearance_ReplicateAppearance) {
   REFII_VFS_NATIVE_PASSTHROUGH(rex_CECGraphicAppearance_ReplicateAppearance);
 }
 
+// sub_825728E8(CECGraphicAppearance* r3) (disc sub_82547590): WHAT THE ENTITY DRAWS is about to change.
+// It tells every linked subcomponent to drop what it submitted. The guest calls it before each change
+// of the +12 list or of a listed mesh: the morph's and the eyes' removal, the animated mesh's model
+// (disc sub_82550450), the morph rebuild (disc sub_8246B220), and the electric shock that takes a
+// creature's morph out, draws its skeleton in its place and puts the morph back (disc sub_82977498).
+// The walk holds the model and the parts it read until the entity is marked, so the mark is made here;
+// it reads them at the end of the step, after the change. The setters skip the call while +144 bit
+// 0x80 is still set, which the walk tests itself.
+REX_EXTERN(rex_CECGraphicAppearance_Invalidate) {
+  refii::vfs::EnsureAlternateSignalStack();
+  REX_FUNC_PROLOGUE();
+  const uint32_t component = ctx.r3.u32;
+  if (base != nullptr && component >= 0x10000u && component < 0xC0000000u) {
+    refii::fable2::walk::MarkPartitionEntityDirty(refii::vfs::LoadGuestU32(base, component + 4u));
+  }
+  REFII_VFS_NATIVE_PASSTHROUGH(rex_CECGraphicAppearance_Invalidate);
+}
+
 // sub_82572238(CECGraphicAppearance* r3, archive r4, version r5): both directions; a save
 // restates what the component already holds, which records nothing new.
 REX_EXTERN(rex_CECGraphicAppearance_Serialize) {

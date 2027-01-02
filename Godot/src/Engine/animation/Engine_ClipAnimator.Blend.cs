@@ -183,6 +183,7 @@ public sealed partial class Engine_ClipAnimator
 			_shadowNeedsFullSync = true;
 		}
 		_hasWritten = false;
+		_handover.Reset();
 		_writtenChannelCount = -1;
 		IsSettled = false;
 	}

@@ -244,6 +244,10 @@ public static class Engine_EntityAppearance
             return;
         }
         cloth.Transparency = node.Transparency;
+        if (cloth is MeshInstance3D clothMesh)
+        {
+            Engine_FadedCutouts.Set(clothMesh, node.Transparency > 0f);
+        }
         // A node never tinted holds no value, and Nil puts the cloth's back to the default too.
         bool tinted = Tints.TryGetValue(node, out (Vector4 Modern, Vector4? Classic) tint);
         ClothTint written = ClothTints.GetOrCreateValue(cloth);
@@ -429,6 +433,8 @@ public static class Engine_EntityAppearance
                 Overlays[node] = overlay;
             }
         }
+
+        Engine_FadedCutouts.Set(node, blended);
     }
 
     /// <summary>
@@ -483,12 +489,14 @@ public static class Engine_EntityAppearance
         {
             node.MaterialOverlay = overlay;
         }
+
+        Engine_FadedCutouts.Set(node, (carried & OverlayDepth) != 0);
     }
 
     /// <summary>
-    /// The overlay for a combination. The depth writer draws ahead of every other transparent
-    /// surface (render priority -128), so the faded body's own surfaces then pass only where they
-    /// are nearest; the mask alone draws with the rest.
+    /// The overlay for a combination. The depth writer draws after the world's cutouts and
+    /// ahead of the faded body (<see cref="Engine_FadedCutouts"/>), so the body's own surfaces then
+    /// pass only where they are nearest; the mask alone draws with the rest.
     /// </summary>
     private static Shader? OverlayShader(int overlay)
     {
@@ -523,7 +531,7 @@ public static class Engine_EntityAppearance
         return OverlayMaterials[overlay] ??= new ShaderMaterial
         {
             Shader = OverlayShader(overlay),
-            RenderPriority = (overlay & OverlayDepth) != 0 ? (int)Material.RenderPriorityMin : 0,
+            RenderPriority = (overlay & OverlayDepth) != 0 ? Engine_FadedCutouts.DepthPriority : 0,
         };
     }
 
@@ -532,6 +540,11 @@ public static class Engine_EntityAppearance
         Applied.Remove(node);
         Tints.Remove(node);
         Overlays.Remove(node);
+        if (GodotObject.IsInstanceValid(node))
+        {
+            Engine_FadedCutouts.Set(node, false);
+        }
+
         if (Masked.Remove(node))
         {
             MaskedCount = Masked.Count;
