@@ -5465,6 +5465,8 @@ public partial class GameUi : Node, IGameTitleUi
 	/// The highlighted outfit is tried on it through the pump (`Inventory:tryon`, the mechanism
 	/// the guest's own dye mode uses on highlight), and put back on leaving the outfit rows.
 	/// Single garments keep the item-alone view. Null when the row is not an outfit.
+	/// A row with nothing of its own to show (a None row, a heading) stands the mannequin in the
+	/// hero's clothes, as the original does on every row (<see cref="Mannequin"/>).
 	/// </summary>
 	private Fable2Bridge.UiPreviewObject? OutfitTryOn(Engine_UiExpandableMenu.Item? row)
 	{
@@ -5485,18 +5487,21 @@ public partial class GameUi : Node, IGameTitleUi
 
 		_triedOn = record;
 		_triedOnBody = body;
-		if (record == 0u || body == 0u)
-		{
-			return null;
-		}
+		return record == 0u ? null : Mannequin();
+	}
 
-		uint mannequin = body;
+	/// <summary>The clothing screen's mannequin as it stands dressed; null while none is filed.</summary>
+	private static Fable2Bridge.UiPreviewObject? Mannequin()
+	{
+		uint body = Engine_UiPreviewFigures.Entity(Engine_UiPreviewFigures.Clothing);
 
-		// Turned a quarter to face the viewer, as the co-op body is: the composed body's
-		// forward is +X. The scale is the panel's fit of a standing figure.
-		return new Fable2Bridge.UiPreviewObject(
-			EquipmentScreenId, 0u, mannequin, Vector3.Zero,
-			new Vector3(0f, Mathf.Pi / 2f, 0f), MannequinScale, 0);
+		// Turned half round to face the viewer: the composed body's forward is -Z. The scale is
+		// the panel's fit of a standing figure.
+		return body == 0u
+			? null
+			: new Fable2Bridge.UiPreviewObject(
+				EquipmentScreenId, 0u, body, Vector3.Zero,
+				new Vector3(0f, Mathf.Pi, 0f), MannequinScale, 0);
 	}
 
 	/// <summary>The outfit record last tried on the mannequin; 0 = the hero's own clothes.</summary>
@@ -5579,6 +5584,11 @@ public partial class GameUi : Node, IGameTitleUi
 			if (spinning is null && provider == Fable2PageProviders.ItemBook)
 			{
 				spinning = Engine_UiItemPage.Preview(up, menu.Script.Highlighted);
+			}
+
+			if (spinning is null && up == EquipmentScreenId)
+			{
+				spinning = Mannequin();
 			}
 		}
 

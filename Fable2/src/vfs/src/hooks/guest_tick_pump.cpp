@@ -1522,6 +1522,15 @@ void TryOnMannequin(PPCContext& ctx, uint8_t* base, const PPCContext& saved, uin
               "{} owned piece(s) put on", mannequin, record, put, owned);
 }
 
+void RedressClothingMannequin(PPCContext& ctx, uint8_t* base, uint32_t hero) {
+  if (hero == 0u || StatedClothingMannequin() == 0u) {
+    return;
+  }
+  const PPCContext saved = ctx;
+  TryOnMannequin(ctx, base, saved, (ctx.r1.u32 - 0x200u) & ~0xFu, hero, 0u);
+  ctx = saved;
+}
+
 /// AN ITEM ROW COMMITTED THROUGH THE SCREEN THAT LISTS IT, so the screen's own answer runs with
 /// every side effect it has. Two list screens answer their item rows' event type 3 with a decision
 /// tree of the guest's own:

@@ -135,4 +135,36 @@ public sealed class Fable2ItemBookUiTests
             Engine_UiPageFills.Reset();
         }
     }
+
+    [TestCase]
+    public void ClothingHeading_KeepsThePageForTheMannequinWithoutItsFooter()
+    {
+        IReadOnlyDictionary<string, bool> clothing = HeadingPage(EquipmentScreenId);
+        AssertThat(clothing["Foreground.Book.Pages.Page1"]).IsTrue();
+        AssertThat(clothing[Fable2PageProviders.EquipmentFooterPath]).IsFalse();
+
+        AssertThat(HeadingPage(GiftScreenId)["Foreground.Book.Pages.Page1"]).IsFalse();
+    }
+
+    private static IReadOnlyDictionary<string, bool> HeadingPage(uint screenId)
+    {
+        Fable2PageProviders.Register();
+        Fable2PageProviders.BookPage = 0;
+        var heading = new Engine_UiExpandableMenu.Item
+        {
+            Name = "Outfits",
+            EventType = (int)Engine_UiMenuConstants.EventType.Submenu,
+        };
+
+        return Engine_UiPageProviders.Find(Fable2PageProviders.ItemBook)!.Active(new Engine_UiPageContext
+        {
+            ScreenId = screenId,
+            Row = heading,
+            Vitals = default,
+            Hero = default,
+            Crime = default,
+            Sliders = default,
+            Strings = null,
+        });
+    }
 }

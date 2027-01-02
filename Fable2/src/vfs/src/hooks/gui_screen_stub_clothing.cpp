@@ -45,8 +45,9 @@ using refii::mods::StoreU32;
 // next wear of that piece refused. Here every decision is taken on the PLAYER's component 15 and every
 // consequence is applied to the player alone. The mannequin calls that are kept, none of which is read
 // back by a lever: its spawn `sub_826D7650` (OnEnter below), its destroy `sub_826D7E90` (the ported
-// OnExit, TU1 0x826D2DF8 / disc 0x8257E890, and B at the list's root, DispatchPauseBack), and the try-on
-// that dresses it for the highlighted outfit (`Inventory:tryon`, guest_tick_pump.cpp TryOnMannequin).
+// OnExit, TU1 0x826D2DF8 / disc 0x8257E890, and B at the list's root, DispatchPauseBack), the try-on
+// that dresses it for the highlighted outfit (`Inventory:tryon`, guest_tick_pump.cpp TryOnMannequin), and
+// its return to the player's clothes after a press changed them (RedressClothingMannequin).
 // Godot draws it through the entity feed.
 
 namespace {
@@ -294,6 +295,7 @@ REX_EXTERN(rex_lhGuiClothingScreen_OnMenuEvent) {
     Call(ctx, base, s.frame, 0x826D4118u, {h});
     if (const uint32_t hero = refii_mod_player_hero(base, 1); hero != 0u) {
       refii_bridge_appearance_mark_dirty(hero, REFII_APPEARANCE_DIRTY_WORN_DYES);
+      refii::vfs::RedressClothingMannequin(ctx, base, hero);
     }
     REXLOG_INFO("Refii screen stub: clothing (16) — the Outfits' None row: every garment taken off");
     return;

@@ -906,11 +906,18 @@ public static class Fable2PageProviders
 		/// <summary>The page that is up, plus the star strip.</summary>
 		public IReadOnlyDictionary<string, bool> Active(in Engine_UiPageContext page)
 		{
+			// The clothing book's page stays up on a heading too: the mannequin stands on it in
+			// the hero's clothes on every row. A heading has no second page and nothing to select.
+			bool clothing = page.ScreenId == EquipmentScreenId;
 			Dictionary<string, bool> active = BookPages(
-				BookPage, page.Row,
+				BookPage, clothing ? null : page.Row,
 				page.ScreenId == ShopScreenId ? ShopPageElements : BookPageElements);
 			AddItemStars(active, page.Row);
 			RowSwitches(active, page);
+			if (clothing && IsFolder(page.Row))
+			{
+				active[EquipmentFooterPath] = false;
+			}
 
 			// THE SHOP'S FRONT PAGE IS ITS OWN UNIT. `Foreground.FrontPage` (name, owner,
 			// keeper, discount, wealth) is not one of the book's pages; the guest shows it on
@@ -1288,9 +1295,7 @@ public static class Fable2PageProviders
 		// spell-selector row alike show no right page. The shipped mechanism is the Book's
 		// `HidePages` slide, which HIDES NOTHING — it moves `Pages` to x 0, a position the host's
 		// own `PageStackAt` pins anyway — so the page switch here is the one that must say it.
-		bool folder = row is { Children.Count: > 0 } ||
-			row?.EventType == (int)Engine_UiMenuConstants.EventType.Submenu ||
-			row?.EventType == (int)Engine_UiMenuConstants.EventType.AssignSpellsAbilityItem;
+		bool folder = IsFolder(row);
 
 		var active = new Dictionary<string, bool>(pages.Length);
 		for (int i = 0; i < pages.Length; ++i)
@@ -1300,6 +1305,11 @@ public static class Fable2PageProviders
 
 		return active;
 	}
+
+	private static bool IsFolder(Engine_UiExpandableMenu.Item? row) =>
+		row is { Children.Count: > 0 } ||
+		row?.EventType == (int)Engine_UiMenuConstants.EventType.Submenu ||
+		row?.EventType == (int)Engine_UiMenuConstants.EventType.AssignSpellsAbilityItem;
 
 	/// <summary>
 	/// The same switch for a screen whose rows are all leaves — crime, options — so there is no

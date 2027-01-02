@@ -72,6 +72,10 @@ void ClothingScreenUpdate(PPCContext& ctx, uint8_t* base);
 bool DispatchClothing(PPCContext& ctx, uint8_t* base, uint32_t player, const std::string& verb, uint32_t ticket,
                       uint32_t value);
 
+/// The clothing screen's mannequin put back in `hero`'s clothes, after a press changed them: the levers
+/// act on the player alone, where the guest's handlers changed both. Nothing while none stands.
+void RedressClothingMannequin(PPCContext& ctx, uint8_t* base, uint32_t hero);
+
 /// `Card:<p>:dismiss|equip` — the received-item card's Done (after its one second) and Equip now,
 /// through the guest's own dismiss `sub_82538BF0`.
 bool DispatchCard(PPCContext& ctx, uint8_t* base, uint32_t player, const std::string& verb);

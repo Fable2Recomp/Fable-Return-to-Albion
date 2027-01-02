@@ -218,6 +218,9 @@ bool DispatchItemLever(PPCContext& ctx, uint8_t* base, bool clothing, uint32_t p
   const std::string direct = (clothing && verb == "remove" ? std::string("unequip") : verb) + ":" + std::to_string(value);
   const bool taken = clothing && !IsCoopJoiner(base) && DispatchClothing(ctx, base, player, verb, ticket, value);
   const bool ran = taken || DispatchInventoryAction(ctx, base, direct, 0, ticket);
+  if (clothing) {
+    RedressClothingMannequin(ctx, base, refii_mod_player_hero(base, static_cast<int32_t>(player)));
+  }
   // Not `dye2`: a dye-mode lever (h+220 == 5), whose rows are the populate plus the dye targets
   // `sub_829B2168(h+24)` (OnEnter 0x826D2DA4); the populate alone would drop them.
   if (verb != "dye2") {
